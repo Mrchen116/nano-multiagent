@@ -522,3 +522,16 @@ Issues：无。Recommendations：无。
 - R30-W1 — specs/im/web-chat-ux.md:47–49 仅修改桌面个人菜单场景（宽度至少 768px），未约束问题明显的窄屏，且目前写法允许带相机标记的头像旁继续保留重复上传按钮。建议在同文件 Web 个人设置场景中统一规定宽窄屏均以头像本身作为唯一可辨认的上传或更换入口，保留裁剪与已有头像移除，具体相机样式留在设计中。这样可直接验收用户要求，避免把图标选择固化为桌面导航契约。
 
 Recommendations：无。
+
+## Round 31
+
+- reviewer: Codex /root/m11design，target: 3c4821239
+- review_mode: closure，mode_reason: 仅复核 R30-W1 的验收范围，其余沿用 Round 30。
+- started_at: 2026-12-13T07:27:00+09:00，completed_at: 2026-12-13T07:27:09+09:00，duration: 9s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### 历史问题闭环
+
+- R30-W1 — Author Resolution 见 3c4821239。specs/im/web-chat-ux.md:47–53 恢复桌面菜单原有职责，并独立规定桌面和窄屏均以头像本身作为唯一可辨认的上传或更换入口，排除重复文字按钮。键盘、裁剪、取消回焦、自定义头像移除与昵称草稿保护均纳入验收。closed。
+
+Issues：无。Recommendations：无。
