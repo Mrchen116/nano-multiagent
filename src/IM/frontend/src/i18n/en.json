@@ -2043,7 +2043,7 @@
     },
     "dreaming": {
       "label": "Dreaming · Automatic memory organization",
-      "help": "Save key details for future chats. You can still read and organize saved memories when this is off.",
+      "help": "Automatically save key details for future chats. You can still use and organize saved memories when this is off.",
       "unavailable": "Currently unavailable. Missing tools: {{tools}}"
     }
   },

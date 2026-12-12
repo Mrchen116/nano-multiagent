@@ -1987,7 +1987,7 @@
   "feature": {
     "intelligent_ui": {
       "label": "交互卡片",
-      "help": "对比方案时优先用卡片，方便你直接选择。关闭后仍可能收到卡片。"
+      "help": "优先用卡片帮你对比和选择。关闭后仍可能收到卡片。"
     },
     "plugin_management": {
       "label": "插件开发与管理",
@@ -2000,7 +2000,7 @@
     "unavailable": "当前电脑暂不支持该特性（缺少必需工具或 Skill）。",
     "task_graph": {
       "label": "任务图",
-      "help": "把复杂任务拆成步骤，记住做到哪一步，方便接着做。"
+      "help": "把复杂任务拆成步骤，跟踪进度，方便下次接着做。"
     },
     "proactive_planning": {
       "about": "关于主动筹划",
