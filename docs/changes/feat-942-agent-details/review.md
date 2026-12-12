@@ -127,3 +127,8 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - change-code-review（m2code）首轮 Changes Requested，确认失败时已知 pending 提示与清空活跃时段后空对象误报，两项先复现，e63a03357 复审 Approved。/tmp/942-navred2、/tmp/942-navgreen2。最终 39 文件 395 项通过，含浏览器历史、beforeunload 事件、移动导航、同页保存与组合目录修复。/tmp/942-navverified、/tmp/942-navbuild。文档、平台检查与 diff check 通过。
 - 53662 Chromium 1280/390 验证取消、放弃、二级统计、页头聊天、底部与桌面导航、切助手及还原不提示。首次实操发现隐式默认值和工具顺序导致误判，已修复并复跑。/tmp/942-navf1280、/tmp/942-navf390。55715 PA 最终静态版本 index-D8_2v6He.js 在 390 录制能力编辑→切自动化取消→底栏聊天放弃→返回核实原值，feat942/m9-nav/navigation.mp4 已抽帧自查。55715 未保存编辑，53662 保留试用。未在原生 iOS 或桌面壳实测，未改服务端、未推送或合入。
 - frontend-experience-review 与 product-journey-review（m2ux）Approved。53662 daily-quality 实际推理强度高→中→高，两次 200，回读仅版本和时间改变，未带入之前放弃的配置。宽窄屏、浏览器返回、Esc、二级切换实测通过，另以受控响应核待确认、保存中与活跃时段。/tmp/942-ux-m9.qIbQ0w/audit.json。最终 tsc -b 通过。
+
+## M10 能力卡片
+- 范围 72eceaedc..73e7b1c83，设计 R20。change-code-review（m2code）Approved 至 af0ce2361，首轮发现整卡点击样式可能命中旧节点的定期检查标题。将样式限定在能力卡片标签，独立 Chromium 旧结构对照已确认恢复。后续仅修正记忆说明的旧文本测试。运行能力、开关名称、依赖和权限未改变。
+- frontend-experience-review、product-journey-review（m2ux）Approved。53662 桌面与模拟触屏核验个人、普通全局、新建及英文。开关、卡片空白和文案切换一次，问号悬停、点击、触屏、键盘查看与关闭不改值，恢复后无草稿。独立证据 /tmp/942-ux-m10.wmbYeR/。55715 的 1280 宽截图六项同为 72px，原 94/133px。390 宽检查浮层不出屏。录屏 feat942/m10/planning.mp4 已抽帧核对。未保存配置，未跑原生客户端。
+- /tmp/942-fred、/tmp/942-fgreen 定向回归先红后绿。类型检查、最终构建及 diff check 通过。扩围首次 395/398，旧英文记忆说明断言已改用开关的可访问描述，另两项等待页面和恢复连接未通过，随后两份文件单跑 33/33 和 4/4 通过，未再全组重跑。见 /tmp/942-ffinal、/tmp/942-fdetail、/tmp/942-fnode。保留试用环境及 active 单元，未推送或合入。
