@@ -14,7 +14,6 @@ import { Avatar, agentPresenceStatus } from "../../chat/components/avatar";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
-import type { listPublicAgents } from "./public-agents";
 import "../../people/people-directory.css";
 
 /** Public profile and Work never load another person's writable configuration. */
@@ -66,7 +65,7 @@ export function AgentProfilePage() {
     && (managing.current === agentId || !!agent && isOwner);
   useEffect(() => {
     if (!returnToList) return;
-    client.setQueryData<Awaited<ReturnType<typeof listPublicAgents>>>(["public-agents", self],
+    client.setQueryData<Contact[]>(["contacts", self, "agents"],
       agents => agents?.filter(item => item.agent_id !== agentId));
     for (const key of [["settings", "agents"], ["chat", "agents"], ["chat", "conversations"], ["agent-work", agentId]]) {
       void client.invalidateQueries({ queryKey: key });
