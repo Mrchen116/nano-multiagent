@@ -120,3 +120,10 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 
 ### M8 选择后台引擎与角色留空
 - change-code-review（m2code）复核 8288f78ea..5f29a5590 Approved。global-mode.ts 的派工指引支持复杂任务示例，未测量用户实际 Token 占比，也未承诺套餐抵扣。5526cb43a 仅缩短中文主引擎提示以适配窄屏。最终 4 文件 70 项通过、构建通过（/tmp/942-m10final、/tmp/942-m10build-final）。55715 Chromium 1280/390 新建页检查角色约定、两处引擎提示及展开和收起，截图 feat942/m10/final-*。未提交创建或变更引擎与计费。
+
+## M9 本页编辑和离开确认
+- 基线 ceab9d12c，范围 d326b8cbd..e63a03357，覆盖 M1/M3 的跨页保留与一起提交。设计 R16–R19。原 55715 PA 390 宽度复现能力→自动化与直接底栏聊天均不确认，组件基线三项失败。/tmp/942-navbefore、/tmp/942-navred。
+- React Router 数据路由覆盖站内地址与 view 变化，私聊创建先确认，浏览器关闭刷新保留原生提示能力。页内定位和还原后的编辑不拦截。保留已保存配置和版本基线、同页能力依赖与角色部分成功语义。针对模型、工具同时失效保留就地处理能力依赖的路径；放弃或切页使迟到的使用检查失效。即时操作及专用连接/插件弹窗维持现有边界。
+- change-code-review（m2code）首轮 Changes Requested，确认失败时已知 pending 提示与清空活跃时段后空对象误报，两项先复现，e63a03357 复审 Approved。/tmp/942-navred2、/tmp/942-navgreen2。最终 39 文件 395 项通过，含浏览器历史、beforeunload 事件、移动导航、同页保存与组合目录修复。/tmp/942-navverified、/tmp/942-navbuild。文档、平台检查与 diff check 通过。
+- 53662 Chromium 1280/390 验证取消、放弃、二级统计、页头聊天、底部与桌面导航、切助手及还原不提示。首次实操发现隐式默认值和工具顺序导致误判，已修复并复跑。/tmp/942-navf1280、/tmp/942-navf390。55715 PA 最终静态版本 index-D8_2v6He.js 在 390 录制能力编辑→切自动化取消→底栏聊天放弃→返回核实原值，feat942/m9-nav/navigation.mp4 已抽帧自查。55715 未保存编辑，53662 保留试用。未在原生 iOS 或桌面壳实测，未改服务端、未推送或合入。
+- frontend-experience-review 与 product-journey-review（m2ux）Approved。53662 daily-quality 实际推理强度高→中→高，两次 200，回读仅版本和时间改变，未带入之前放弃的配置。宽窄屏、浏览器返回、Esc、二级切换实测通过，另以受控响应核待确认、保存中与活跃时段。/tmp/942-ux-m9.qIbQ0w/audit.json。最终 tsc -b 通过。
