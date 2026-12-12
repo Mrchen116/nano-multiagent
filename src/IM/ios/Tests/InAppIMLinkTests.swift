@@ -215,7 +215,7 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.settingsModels.friendlyLabel(directory: empty, locale: "zh"), "模型服务")
         XCTAssertEqual(InAppIMRoute.settingsModels.friendlyLabel(directory: empty, locale: "en"), "Model services")
         XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "zh"), "成员管理")
-        XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "en"), "Company members")
+        XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "en"), "Team members")
         XCTAssertEqual(InAppIMRoute.settingsPolicies.friendlyLabel(directory: empty, locale: "zh"), "用量与规则")
         XCTAssertEqual(InAppIMRoute.settingsPolicies.friendlyLabel(directory: empty, locale: "en"), "Usage & policies")
         XCTAssertEqual(InAppIMRoute.settingsAccount.friendlyLabel(directory: empty, locale: "zh"), "账号设置")

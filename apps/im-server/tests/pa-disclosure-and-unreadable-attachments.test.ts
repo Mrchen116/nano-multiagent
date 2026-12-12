@@ -264,7 +264,7 @@ it('requires PA disclosure review when messaging same-owner project/team Agents,
     expect(deliveredMsg.attachments[0]).not.toHaveProperty('local_path');
     expect(deliveredMsg.attachments[0]!.url).toMatch(/^\/im\/v1\/conversations\/c_pa_to_proj\/attachments\//);
 
-    // 3) Sending to `c_pa_to_team` projects `eligible_company_members_via_team_agent`!
+    // 3) Sending to `c_pa_to_team` projects `eligible_team_members_via_team_agent`!
     const teamProposal = await service.actions.prepareChecked(principal, {
       ...args,
       request_key: 'pa-to-team-msg',
@@ -274,7 +274,7 @@ it('requires PA disclosure review when messaging same-owner project/team Agents,
     expect(teamProposal.state).toBe('prepared');
     expect(teamProposal.evidence.recipient.members.find((m: any) => m.id === 'team_bot')).toMatchObject({
       collaboration_scope: 'team',
-      downstream_exposure: { scope: 'eligible_company_members_via_team_agent' },
+      downstream_exposure: { scope: 'eligible_team_members_via_team_agent' },
     });
   } finally {
     rmSync(folder, { recursive: true, force: true });

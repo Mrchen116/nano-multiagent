@@ -7,15 +7,19 @@ function route<P extends RoutePath, M extends (typeof imHttpRoutes)[NoInfer<P>][
   return { method, url };
 }
 
-const membership = z.enum(['none', 'pending', 'active', 'suspended']);
+const membership = z.enum(['pending', 'active', 'rejected', 'suspended']);
 export const registrationModes = z.enum(['open', 'invite', 'closed']);
 export const oauthProviders = z.enum(['google', 'github']);
 export const passwordResetModes = z.enum(['email', 'admin']);
 export const oauthClients = z.enum(['web', 'ios']);
 
+export const teamRole = z.enum(['owner', 'admin', 'member']).nullable();
+export const teamSettings = z.object({name: z.string(), public_application_enabled: z.boolean()});
+export const teamProjection = teamSettings.extend({active_member_count: z.number().int().nonnegative(), invite_enabled: z.boolean(), pending_request_count: z.number().int().nonnegative()});
+
 const member = z.object({
   id: z.string(), username: z.string(), display_name: z.string(), avatar_version: z.string().nullable().optional(),
-  membership_status: membership.exclude(['none']), is_company_admin: z.boolean(),
+  membership_status: membership, team_role: teamRole, is_company_admin: z.boolean(),
   node_count: z.number().int().nonnegative(), agent_count: z.number().int().nonnegative(),
 });
 
@@ -23,7 +27,7 @@ const member = z.object({
 export const identityUser = z.object({
   id: z.string(), username: z.string(), display_name: z.string(), owner_id: z.string(), locale: z.string(),
   timezone: z.string().nullable().optional(), default_entry_node_id: z.string().nullable(), owned_node_ids: z.array(z.string()),
-  created_at: z.string(), membership_status: membership, personal_space_enabled: z.boolean().optional(),
+  created_at: z.string(), membership_status: membership, team_role: teamRole, team: teamProjection.optional(),
   account_status: membership.optional(), is_company_admin: z.boolean(), avatar_version: z.string().nullable().optional(),
   email: z.string().nullable().optional(), email_verified: z.boolean().optional(), has_password: z.boolean().optional(),
   is_solo_owner: z.boolean().optional(),
@@ -68,6 +72,7 @@ const registerBody = z.object({
 });
 
 const setupBody = z.object({
+  team_name: textField(1, 128).optional(),
   username: textField(1, 64),
   password: textField(1, 256),
   display_name: textField(0, 128).optional(),
@@ -145,9 +150,9 @@ export const soloTeamHostingResponse = z.object({
 export type SoloTeamHostingState = z.output<typeof soloTeamHostingResponse>;
 
 const credential = z.object({refresh_token: z.string().min(1)});
-const actions = z.enum(['approve','suspend']);
+const actions = z.enum(['approve','reject','suspend']);
 const memberParams = z.object({user_id: z.string(), action: actions});
-const memberQuery = z.object({cursor:z.string().max(128).optional()});
+const memberQuery = z.object({status: membership.optional(), cursor:z.string().max(128).optional()});
 
 export const authConfigResponse = z.object({
   registration_mode: registrationModes,
@@ -157,7 +162,8 @@ export const authConfigResponse = z.object({
   oauth_providers: z.array(oauthProviders),
   setup_required: z.boolean().default(false),
   solo_mode: z.boolean().optional(),
-  team_hosting_enabled: z.boolean().optional(),
+  team_name: z.string(),
+  public_application_enabled: z.boolean(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -258,6 +264,10 @@ const createInviteBody = z.object({
 
 /** Bind Fastify registrations, request inputs and successful response decoders to identity operations. */
 export const identityHttp = {
+  teamSettings: {route: route('/im/v1/team/settings','GET'), response: teamSettings},
+  updateTeamSettings: {route: route('/im/v1/team/settings','PUT'), body: z.object({name: textField(1, 128).optional(), public_application_enabled: z.boolean().optional()}), response: teamSettings},
+  invitePreview: {route: route('/im/v1/auth/invite-preview','GET'), query: z.object({code:z.string().max(128)}), response:z.object({valid:z.boolean(),team_name:z.string(),inviter_display_name:z.string().optional()})},
+  redeemInvite: {route: route('/im/v1/team/redeem-invite','POST'), body:z.object({code:textField(1,128)}), response:identityUser},
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
   setup: {route: route('/im/v1/auth/setup','POST'), body: setupBody, session: sessions},
@@ -330,6 +340,10 @@ function request<T>(endpoint: {url: string; method: string}, response: z.ZodType
 
 /** Encode the browser identity and team operations, retaining the decoder selected by each operation. */
 export const identityRequests = {
+  teamSettings() { const op=identityHttp.teamSettings; return request(op.route,op.response); },
+  updateTeamSettings(input: z.input<typeof identityHttp.updateTeamSettings.body>) { const op=identityHttp.updateTeamSettings; return request(op.route,op.response,{body:op.body.parse(input)}); },
+  invitePreview(code:string) { const op=identityHttp.invitePreview; return request(op.route,op.response,{path:imRequestPath(op.route.url,op.route.method,{query:{code}})}); },
+  redeemInvite(code:string) { const op=identityHttp.redeemInvite; return request(op.route,op.response,{body:{code}}); },
   config() {
     const op = identityHttp.config;
     return request(op.route, op.response);
@@ -420,9 +434,9 @@ export const identityRequests = {
     const op = identityHttp.join;
     return request(op.route, op.response, {body:{}});
   },
-  members(cursor: string) {
+  members(cursor: string, status?: z.output<typeof membership>) {
     const op = identityHttp.members;
-    return request(op.route, op.response, {path:imRequestPath(op.route.url, op.route.method, {query:{cursor}})});
+    return request(op.route, op.response, {path:imRequestPath(op.route.url, op.route.method, {query:{cursor,status}})});
   },
   changeMember(userId: string, action: MemberAction) {
     const op = identityHttp.changeMember;

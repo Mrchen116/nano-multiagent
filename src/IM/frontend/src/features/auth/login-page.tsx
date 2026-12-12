@@ -56,6 +56,8 @@ export function LoginPage() {
 
   useEffect(() => {
     if (signOut) {
+      // Account changes remount this route. Consume the logout request before the next login.
+      navigate(location.pathname + location.search + location.hash, { replace: true, state: { ...state, signOut: false } });
       void logout().catch(() => setFormError("serviceUnavailable"));
     }
   }, [signOut]);
@@ -146,10 +148,10 @@ export function LoginPage() {
               aria-disabled={submitting}
               tabIndex={submitting ? -1 : undefined}
               onClick={(event) => submitting && event.preventDefault()}
-              to="/register"
+              to="/join"
               state={{ from }}
             >
-              {t("auth.login.registerLink")}
+              {t("teamJoin.join")}
             </Link>
           </>
         ) : null

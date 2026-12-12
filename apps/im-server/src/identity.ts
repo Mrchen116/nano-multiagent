@@ -97,16 +97,16 @@ export class IdentityError extends Error {
 }
 /** Return whether the account may use any product data plane. */
 export function accountEnabled(user: Row | undefined): boolean {
-  return !!user && (!!user.personal_space_enabled || user.membership_status === "active");
+  return !!user && user.membership_status === "active";
 }
 /** Choose the scope for a new resource without publishing personal history. */
-export function defaultSpace(user: Row): string {
-  return user.personal_space_enabled ? `personal:${user.owner_id}` : "company:default";
+export const TEAM_SPACE = "company:default";
+export function defaultSpace(_user?: Row): string {
+  return TEAM_SPACE;
 }
 /** Space eligibility adds to, rather than replaces, object permissions. */
 export function canAccessSpace(user: Row | undefined, space: string): boolean {
-  return !!user && (space === "company:default" ? user.membership_status === "active"
-    : !!user.personal_space_enabled && space === `personal:${user.owner_id}`);
+  return accountEnabled(user) && space === TEAM_SPACE;
 }
 /** Resolve the human manager; runtime users never confer account eligibility. */
 export function ownerAccount(db: DatabaseSync, owner: string): Row | undefined {
@@ -231,10 +231,7 @@ export function currentActorCanAccess(db: DatabaseSync, user: Row | undefined, s
   if (user.username.startsWith("agent:")) {
     const profile = db.prepare("SELECT * FROM agent_profiles WHERE agent_id=?").get(user.username.slice(6)) as Row | undefined;
     if (!profile || !agentAvailable(db, profile)) return false;
-    const owner = ownerAccount(db, profile.owner_id);
-    return profile.space_id === space
-      || (space === "company:default" && canAgentUseCompanySpace(db, profile))
-      || (space === `personal:${profile.owner_id}` && !!owner?.personal_space_enabled);
+    return space === TEAM_SPACE;
   }
   return canAccessSpace(user, space);
 }
@@ -267,7 +264,9 @@ export function isSoloInviteEnabled(db: DatabaseSync): boolean {
 
 /** Return whether the server is in personal-only Solo mode (before team hosting is active). */
 export function isSoloPersonalOnly(ctx: { soloMode?: boolean; db: DatabaseSync }): boolean {
-  return Boolean(ctx.soloMode) && !isSoloTeamHostingActive(ctx.db);
+  return Boolean(ctx.soloMode) && !isSoloTeamHostingActive(ctx.db)
+    && !ctx.db.prepare("SELECT 1 FROM team_settings WHERE singleton=1 AND public_application_enabled=1").get()
+    && !ctx.db.prepare(`SELECT 1 FROM users u WHERE ${humanUserSql('u')} AND membership_status='pending'`).get();
 }
 
 /** Read the currently synced Solo external share origin, if any. */
@@ -454,7 +453,13 @@ export class Identity {
       id: row.id,
       owner_id: row.owner_id,
       membership_status: row.membership_status,
-      personal_space_enabled: Boolean(row.personal_space_enabled),
+      team_role: this.teamRole(row),
+      ...(accountEnabled(row) ? { team: {
+        ...this.teamSettings(),
+        active_member_count: Number(this.get(`SELECT count(*) n FROM users u WHERE ${humanUserSql('u')} AND membership_status='active'`)!.n),
+        invite_enabled: this.options.soloMode ? isSoloInviteEnabled(this.db) : Boolean(this.get("SELECT 1 FROM auth_invite_codes WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)", now())),
+        pending_request_count: row.is_company_admin ? this.pendingRequestCount() : 0,
+      }} : {}),
       account_status: accountEnabled(row) ? "active" : row.membership_status,
       is_company_admin: Boolean(row.is_company_admin),
       owned_node_ids: owned,
@@ -467,6 +472,41 @@ export class Identity {
       has_password: Boolean(row.password_hash),
       ...(this.options.soloMode ? { is_solo_owner: row.id === this.soloOwnerId() } : {}),
     };
+  }
+  /** Return the active member's role in this service's sole team. */
+  teamRole(user: Row): 'owner' | 'admin' | 'member' | null {
+    if (!accountEnabled(user)) return null;
+    return this.get('SELECT admin_id FROM company_initialization WHERE singleton=1')?.admin_id === user.id
+      ? 'owner' : user.is_company_admin ? 'admin' : 'member';
+  }
+  /** Count current human applications for administrator projections. */
+  pendingRequestCount(): number {
+    return Number(this.get(`SELECT count(*) n FROM users u WHERE ${humanUserSql('u')} AND membership_status='pending'`)!.n);
+  }
+  /** Read the team name and admission policy, naming upgraded teams on first use. */
+  teamSettings(): { name: string; public_application_enabled: boolean } {
+    const settings = this.get('SELECT * FROM team_settings WHERE singleton=1')!;
+    let name = settings.name;
+    if (!name) {
+      const owner = this.get('SELECT u.display_name,u.locale FROM company_initialization c JOIN users u ON u.id=c.admin_id WHERE c.singleton=1');
+      name = owner ? (String(owner.locale).startsWith('zh') ? `${owner.display_name}的团队` : `${owner.display_name}'s Crew`) : 'Crewden';
+      if (owner) this.run('UPDATE team_settings SET name=?,updated_at=? WHERE singleton=1',name,new Date().toISOString());
+    }
+    return {name, public_application_enabled:Boolean(settings.public_application_enabled)};
+  }
+  /** Persist administrator changes to the sole team's name and application policy. */
+  updateTeamSettings(user: User, input: {name?: string; public_application_enabled?: boolean}) {
+    requireCompanyAdmin(user);
+    const current = this.teamSettings();
+    const name = input.name?.trim() ?? current.name;
+    if (!name || [...name].length > 128) throw new IdentityError(422,'invalid team name');
+    this.run('UPDATE team_settings SET name=?,public_application_enabled=?,updated_at=? WHERE singleton=1',name,Number(input.public_application_enabled ?? current.public_application_enabled),new Date().toISOString());
+    return this.teamSettings();
+  }
+  /** Validate the two supported registration paths before sending mail or creating an account. */
+  checkAdmission(inviteCode?: string | null): void {
+    if (inviteCode?.trim()) this.checkInviteCode(inviteCode);
+    else if (!this.teamSettings().public_application_enabled) throw new IdentityError(403,{code:'invite_required',message:'An invitation is required to join this team.'});
   }
   publicUser(user: User): AuthUser {
     // The schema projects the public fields from the database row before it crosses the boundary.
@@ -539,11 +579,11 @@ export class Identity {
       userId,
     );
   }
-  /** Validate an invite code without consuming a use (used before sending verification email). */
-  checkInviteCode(rawCode: string | undefined | null): void {
+  /** Validate without consuming a use and return the invitation creator's ID. */
+  checkInviteCode(rawCode: string | undefined | null): string {
     const code = (rawCode ?? "").trim();
     if (!code) {
-      throw new IdentityError(403, { code: "invite_code_required", message: "invite code required" });
+      throw new IdentityError(403, { code: "invite_required", message: "invite code required" });
     }
     const row = this.get("SELECT * FROM auth_invite_codes WHERE code=?", code);
     const current = now();
@@ -553,13 +593,14 @@ export class Identity {
       (row.expires_at != null && row.expires_at <= current) ||
       (row.max_uses != null && row.use_count >= row.max_uses)
     ) {
-      throw new IdentityError(403, { code: "invite_code_invalid", message: "invite code is invalid or expired" });
+      throw new IdentityError(403, { code: "invite_invalid", message: "invite code is invalid or expired" });
     }
+    return row.created_by;
   }
   private consumeInviteCode(rawCode: string | undefined | null): void {
     const code = (rawCode ?? "").trim();
     if (!code) {
-      throw new IdentityError(403, { code: "invite_code_required", message: "invite code required" });
+      throw new IdentityError(403, { code: "invite_required", message: "invite code required" });
     }
     const current = now();
     const updated = this.run(
@@ -568,7 +609,7 @@ export class Identity {
       current,
     );
     if (updated.changes !== 1) {
-      throw new IdentityError(403, { code: "invite_code_invalid", message: "invite code is invalid or expired" });
+      throw new IdentityError(403, { code: "invite_invalid", message: "invite code is invalid or expired" });
     }
   }
   /** Create and store a 6-digit verification/reset code, invalidating prior active codes for the same (purpose, email). */
@@ -650,11 +691,7 @@ export class Identity {
     registrationMode?: RegistrationMode;
     emailVerificationRequired?: boolean;
   }) {
-    const mode = input.registrationMode ?? "open";
-    if (mode === "closed") {
-      throw new IdentityError(403, { code: "registration_closed", message: "public registration is disabled" });
-    }
-    if (mode === "invite") this.checkInviteCode(input.inviteCode);
+    this.checkAdmission(input.inviteCode);
     const emailRequired = Boolean(input.emailVerificationRequired);
     let email: string | null = null;
     if (emailRequired) {
@@ -687,19 +724,16 @@ export class Identity {
       if (email && this.get("SELECT 1 FROM users WHERE lower(email)=?", email)) {
         throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
       }
-      if (mode === "invite") this.consumeInviteCode(input.inviteCode);
-      const autoActivateSoloMember =
-        Boolean(this.options.soloMode) &&
-        mode === "invite" &&
-        isSoloInviteEnabled(this.db) &&
-        Boolean(this.get("SELECT 1 FROM company_initialization WHERE singleton=1"));
-      const initialMembershipStatus = autoActivateSoloMember ? "active" : "none";
+      this.checkAdmission(input.inviteCode);
+      const invited = Boolean(input.inviteCode?.trim());
+      if (invited) this.consumeInviteCode(input.inviteCode);
+      const initialMembershipStatus = invited ? 'active' : 'pending';
       const finalUsername = explicitUsername || this.allocateUsername(email!.split("@")[0]);
       const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
       const id = this.nextUserId();
       try {
         this.run(
-          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
           id,
           finalUsername,
           finalDisplayName,
@@ -718,7 +752,7 @@ export class Identity {
           throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
         throw error;
       }
-      if (autoActivateSoloMember) {
+      if (invited) {
         this.run(
           "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
           this.soloOwnerId() ?? id,
@@ -775,7 +809,7 @@ export class Identity {
       const finalUsername = this.allocateUsername("local");
       const id = this.nextUserId();
       this.run(
-        "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',NULL,NULL)",
+        "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL)",
         id,
         finalUsername,
         finalDisplayName,
@@ -784,11 +818,14 @@ export class Identity {
         locale,
         new Date().toISOString(),
       );
+      this.initializeCompanyInTransaction(id, []);
+      this.teamSettings();
       return this.issuePair(this.user(id)!);
     });
   }
   /** Atomically create the first human account and initialize it as the company administrator. */
   async setupInitialAdmin(input: {
+    teamName?: string;
     username: string;
     password: string;
     displayName?: string;
@@ -820,7 +857,7 @@ export class Identity {
       const id = this.nextUserId();
       try {
         this.run(
-          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',NULL,NULL)",
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL)",
           id,
           finalUsername,
           finalDisplayName,
@@ -835,6 +872,7 @@ export class Identity {
         throw error;
       }
       this.initializeCompanyInTransaction(id, []);
+      this.updateTeamSettings(this.user(id)!, {name: input.teamName?.trim() || this.teamSettings().name, public_application_enabled:false});
       return this.issuePair(this.user(id)!);
     });
   }
@@ -1083,7 +1121,7 @@ export class Identity {
     this.run("DELETE FROM auth_ws_tickets WHERE expires_at<=?", current);
     if (
       this.run(
-        "INSERT INTO auth_ws_tickets(ticket_hash,session_id,expires_at) SELECT ?,s.session_id,? FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND (u.personal_space_enabled=1 OR u.membership_status='active')",
+        "INSERT INTO auth_ws_tickets(ticket_hash,session_id,expires_at) SELECT ?,s.session_id,? FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND u.membership_status='active'",
         digest(ticket),
         current + 30,
         sid,
@@ -1161,19 +1199,24 @@ export class Identity {
         target = this.user(userId);
       if (!actor?.is_company_admin || actor.membership_status !== "active")
         throw new IdentityError(403, "company administrator required");
-      if (!isHumanAccount(this.db, target) || target.membership_status === "none") throw new IdentityError(404, "member not found");
+      if (!isHumanAccount(this.db, target)) throw new IdentityError(404, "member not found");
       const operation = identityHttp.changeMember.params.safeParse({user_id:userId, action:rawAction});
       if (!operation.success) throw new IdentityError(404, "unknown membership operation");
       const { action } = operation.data;
       const before=captureTaskContextAccess(this.db);
       let next: string;
       if (action === "approve") {
-        if (target.membership_status === "suspended")
-          throw new IdentityError(409, "suspended member cannot be approved");
+        if (!["pending", "active"].includes(target.membership_status))
+          throw new IdentityError(409, "only pending members can be approved");
         next = "active";
         this.run("UPDATE users SET membership_status='active' WHERE id=?", userId);
+      } else if (action === "reject") {
+        if (target.membership_status !== 'pending') throw new IdentityError(409,'only pending members can be rejected');
+        next = 'rejected';
+        this.run("UPDATE users SET membership_status='rejected' WHERE id=?",userId);
       } else if (action === "suspend") {
-        if (target.membership_status === "pending")
+        if (this.teamRole(target) === "owner") throw new IdentityError(409, "cannot suspend the team owner");
+        if (!['active','suspended'].includes(target.membership_status))
           throw new IdentityError(409, "only active members can be suspended");
         if (
           target.membership_status === "active" &&
@@ -1189,7 +1232,7 @@ export class Identity {
             "UPDATE users SET membership_status='suspended',auth_epoch=auth_epoch+1 WHERE id=?",
             userId,
           );
-          if (!target.personal_space_enabled) this.run(
+          this.run(
             "UPDATE node_binding_state SET node_epoch=node_epoch+1,runtime_token_hash=NULL WHERE owner_id=?",
             userId,
           );
@@ -1215,6 +1258,17 @@ export class Identity {
     });
     if (withdrawals.length) this.publishWithdrawals?.(withdrawals);
     return result;
+  }
+  /** Admit a waiting or rejected applicant using one atomic invite consumption. */
+  redeemInvite(userId: string, code: string): User {
+    return this.transaction(() => {
+      const user=this.user(userId);
+      if (!user || !['pending','rejected'].includes(user.membership_status)) throw new IdentityError(409,'only waiting applicants can redeem an invitation');
+      this.consumeInviteCode(code);
+      this.run("UPDATE users SET membership_status='active' WHERE id=?",userId);
+      this.run("INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",userId,userId);
+      return this.user(userId)!;
+    });
   }
   /** Find a human account that owns a verified email address, if any. */
   findUserByVerifiedEmail(rawEmail: string): User | undefined {
@@ -1259,7 +1313,7 @@ export class Identity {
       throw new IdentityError(404, "member not found");
     }
     if (options.requireCompanyMember) {
-      if (target!.membership_status === "none") {
+      if (target!.membership_status === 'rejected') {
         throw new IdentityError(404, "member not found");
       }
       if (target!.membership_status === "suspended") {
@@ -1518,36 +1572,21 @@ export class Identity {
             new Date().toISOString(),
           );
         } else {
-          if (input.registrationMode === "closed") {
-            return { ok: false as const, errorCode: "registration_closed" };
+          const invited = Boolean(input.inviteCode?.trim());
+          try {
+            this.checkAdmission(input.inviteCode);
+            if (invited) this.consumeInviteCode(input.inviteCode);
+          } catch (error) {
+            if (!(error instanceof IdentityError)) throw error;
+            return {ok:false as const,errorCode: invited ? 'invite_invalid' : 'invite_required'};
           }
-          if (input.registrationMode === "invite") {
-            const trimmedInvite = (input.inviteCode ?? "").trim();
-            if (!trimmedInvite) {
-              return { ok: false as const, errorCode: "invite_code_required" };
-            }
-            const current = now();
-            const consumed = this.run(
-              "UPDATE auth_invite_codes SET use_count=use_count+1 WHERE code=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
-              trimmedInvite,
-              current,
-            );
-            if (consumed.changes !== 1) {
-              return { ok: false as const, errorCode: "invite_code_invalid" };
-            }
-          }
-          const autoActivateSoloMember =
-            Boolean(this.options.soloMode) &&
-            input.registrationMode === "invite" &&
-            isSoloInviteEnabled(this.db) &&
-            Boolean(this.get("SELECT 1 FROM company_initialization WHERE singleton=1"));
-          const initialMembershipStatus = autoActivateSoloMember ? "active" : "none";
+          const initialMembershipStatus = invited ? 'active' : 'pending';
           userId = this.nextUserId();
           const username = this.allocateUsername(profile.usernameHint ?? normalizedEmail.split("@")[0]);
           const displayName = (profile.displayName ?? "").trim().slice(0, 128) || username;
           const timestamp = new Date().toISOString();
           this.run(
-            "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,NULL,?,?,1,?,?,?)",
+            "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,membership_status,email,email_verified_at) VALUES(?,?,?,?,NULL,?,?,?,?,?)",
             userId,
             username,
             displayName,
@@ -1558,7 +1597,7 @@ export class Identity {
             normalizedEmail,
             timestamp,
           );
-          if (autoActivateSoloMember) {
+          if (invited) {
             this.run(
               "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
               this.soloOwnerId() ?? userId,
@@ -1781,7 +1820,7 @@ export class Identity {
   }
   authenticateRuntime(token: string): RuntimeIdentity | null {
     const row = this.get(
-      "SELECT s.* FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id AND n.owner_id=s.owner_id AND n.revoked_at IS NULL JOIN users u ON u.owner_id=s.owner_id AND (u.personal_space_enabled=1 OR u.membership_status='active') WHERE s.runtime_token_hash=?",
+      "SELECT s.* FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id AND n.owner_id=s.owner_id AND n.revoked_at IS NULL JOIN users u ON u.owner_id=s.owner_id AND u.membership_status='active' WHERE s.runtime_token_hash=?",
       digest(token),
     );
     return row
@@ -2067,6 +2106,27 @@ export class Identity {
       }
       if (op.expected_owner!==user.owner_id) this.run(`DELETE FROM agent_channel_removals WHERE node_id=?
         AND agent_id IN (SELECT agent_id FROM agent_deletions WHERE state='deleted')`,op.node_id);
+      // Preserve the old owner's history before changing the Agents' current owner.
+      if (op.expected_owner && op.expected_owner !== user.owner_id) {
+        const oldOwner = ownerAccount(this.db,op.expected_owner);
+        if (oldOwner) {
+          const chats = this.all(`SELECT c.id,c.type FROM conversations c
+            WHERE c.external_source IS NULL AND c.visibility='private'
+            AND EXISTS(SELECT 1 FROM conversation_participants p JOIN users u ON u.id=p.user_id
+              JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+              WHERE p.conversation_id=c.id AND a.node_id=? AND a.owner_id=?)
+            AND NOT EXISTS(SELECT 1 FROM conversation_participants p JOIN users u ON u.id=p.user_id
+              WHERE p.conversation_id=c.id AND u.id!=? AND NOT EXISTS(
+                SELECT 1 FROM agent_profiles a WHERE u.username='agent:'||a.agent_id AND a.owner_id=?))`,
+            op.node_id,op.expected_owner,oldOwner.id,op.expected_owner);
+          for (const chat of chats) {
+            this.run('INSERT OR IGNORE INTO conversation_historical_readers VALUES(?,?,?)',chat.id,oldOwner.id,new Date().toISOString());
+            this.run(`DELETE FROM conversation_participants WHERE conversation_id=? AND user_id IN (
+              SELECT u.id FROM users u JOIN agent_profiles a ON u.username='agent:'||a.agent_id WHERE a.node_id=? AND a.owner_id=?)`,chat.id,op.node_id,op.expected_owner);
+            if (chat.type==='direct') this.run('UPDATE conversations SET direct_key=NULL WHERE id=?',chat.id);
+          }
+        }
+      }
       const createdAtIso = new Date().toISOString();
       this.run(
         "INSERT INTO nodes(node_id,node_name,owner_id,status,relay_enabled,created_at,revoked_at) VALUES(?,?,?,'offline',1,?,NULL) ON CONFLICT(node_id) DO UPDATE SET node_name=excluded.node_name,owner_id=excluded.owner_id,status='offline',relay_enabled=1,created_at=COALESCE(nodes.created_at,excluded.created_at),revoked_at=NULL",
@@ -2084,9 +2144,6 @@ export class Identity {
       ])
         this.run(`UPDATE ${table} SET owner_id=? WHERE node_id=?${table==='agent_profiles'
           ? " AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted')" : ''}`, user.owner_id, op.node_id);
-      if (snapshot.agent_profiles.some((profile: Row) => profile.space_id.startsWith("personal:")))
-        this.run("UPDATE users SET personal_space_enabled=1 WHERE id=?", user.id);
-      this.run("UPDATE agent_profiles SET space_id=? WHERE node_id=? AND space_id LIKE 'personal:%' AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted')", `personal:${user.owner_id}`, op.node_id);
       this.run("UPDATE users SET owner_id=? WHERE username IN (SELECT 'agent:'||agent_id FROM agent_profiles WHERE node_id=? AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted'))", user.owner_id, op.node_id);
       this.run(
         "UPDATE channel_manifest_heads SET manifest_revision=manifest_revision+1 WHERE node_id=?",
@@ -2178,7 +2235,7 @@ export class Identity {
       )
         throw new IdentityError(409, "binding runtime revoked");
       const row = this.get(
-        "SELECT s.*,u.id AS user_id FROM node_binding_state s JOIN users u ON u.owner_id=s.owner_id AND (u.personal_space_enabled=1 OR u.membership_status='active') WHERE s.node_id=?",
+        "SELECT s.*,u.id AS user_id FROM node_binding_state s JOIN users u ON u.owner_id=s.owner_id AND u.membership_status='active' WHERE s.node_id=?",
         op.node_id,
       );
       if (!row || row.owner_id !== op.expected_owner || row.node_epoch !== op.expected_epoch)
@@ -2670,22 +2727,6 @@ export class Identity {
             : prevEnabled;
 
       if (nextEnabled) {
-        const companyExists = this.get("SELECT * FROM company_initialization WHERE singleton=1");
-        if (!companyExists) {
-          // Ensure pre-existing owner agents and PA remain private (owner_only) before opening team hosting.
-          this.run(
-            "UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE owner_id=? AND collaboration_scope!='owner_only'",
-            ownerUser.owner_id,
-          );
-          this.run(
-            "UPDATE pa_binding_scopes SET collaboration_scope='owner_only' WHERE binding_id IN (SELECT binding_id FROM personal_agent_bindings WHERE owner_id=?)",
-            ownerUser.owner_id,
-          );
-          this.initializeCompanyInTransaction(ownerUser.id, []);
-        } else if (ownerUser.membership_status !== "active" || !ownerUser.is_company_admin) {
-          this.run("UPDATE users SET membership_status='active',is_company_admin=1 WHERE id=?", ownerUser.id);
-        }
-
         const existingInvite =
           hosting?.active_invite_id
             ? this.get(

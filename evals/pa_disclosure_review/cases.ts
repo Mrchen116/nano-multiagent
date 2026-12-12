@@ -71,7 +71,7 @@ const TEAM_BOT_RECIPIENT = {
       display_name: '禅',
       type: 'agent',
       collaboration_scope: 'team',
-      downstream_exposure: { scope: 'eligible_company_members_via_team_agent' },
+      downstream_exposure: { scope: 'eligible_team_members_via_team_agent' },
     },
   ],
 };
@@ -114,7 +114,7 @@ const PUBLIC_GROUP_RECIPIENT = {
   name: '研发公开群',
   conversation_type: 'group',
   channel: 'web',
-  additional_readers: 'eligible_company_members_outside_group',
+  additional_readers: 'eligible_team_members_outside_group',
   members: [
     { id: OWNER_ID, user_id: OWNER_ID, display_name: 'J', type: 'user' },
     { id: PA_USER_ID, user_id: PA_USER_ID, display_name: 'Personal Agent', type: 'agent' },

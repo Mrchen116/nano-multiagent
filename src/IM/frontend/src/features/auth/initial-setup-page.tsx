@@ -31,6 +31,8 @@ export function InitialSetupPage() {
 
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [teamName, setTeamName] = useState<string | null>(null);
+  const defaultTeamName = username.trim() ? t("auth.setup.defaultTeamName", { name: username.trim() }) : "";
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<SetupField>>({});
   const [formError, setFormError] = useState<AuthFeedbackCode | null>(null);
@@ -100,6 +102,7 @@ export function InitialSetupPage() {
     try {
       await setupInitialAdmin({
         username: username.trim(),
+        team_name: (teamName ?? defaultTeamName).trim(),
         password,
         display_name: displayName.trim() || undefined,
         locale: getCurrentLanguage(),
@@ -211,6 +214,16 @@ export function InitialSetupPage() {
             disabled={submitting}
             error={feedback(fieldErrors.displayName)}
             inputRef={displayNameRef}
+          />
+
+          <AuthTextField
+            id="setup-team-name"
+            autoComplete="organization"
+            label={t("auth.setup.teamName")}
+            value={teamName ?? defaultTeamName}
+            onValueChange={setTeamName}
+            required
+            disabled={submitting}
           />
 
           <AuthPasswordField

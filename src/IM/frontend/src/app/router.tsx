@@ -8,6 +8,7 @@ import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
 import { PairRedeemPage } from "../features/auth/pair-redeem-page";
 import { InitialSetupPage } from "../features/auth/initial-setup-page";
+import { JoinPage } from "../features/auth/join-page";
 import { RegisterPage } from "../features/auth/register-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
@@ -83,6 +84,7 @@ export const appRoutes: RouteObject[] = [
   { path: "/pair", element: <PairRedeemPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
+  { path: "/join", element: <JoinPage /> },
   { path: "/forgot-password", element: <ForgotPasswordPage /> },
   { path: "/reset-password", element: <ResetPasswordPage /> },
   { path: "/auth/oauth/complete", element: <OAuthCompletePage /> },

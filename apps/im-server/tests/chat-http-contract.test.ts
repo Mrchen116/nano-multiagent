@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,8 @@ it('sends chat operations through the current IM listener and checks their actua
   const app = await createServer({dbPath:join(dir,'im.db'),publicUrl:'http://127.0.0.1',jwtSecret:'test-only'});
   try {
     const base = await app.listen({host:'127.0.0.1',port:0});
-    const alice = await app.im.identity.register('alice','alice-password','Alice');
-    const bob = await app.im.identity.register('bob','bob-password','Bob');
-    app.im.identity.initializeCompany(alice.user.id, [bob.user.id]);
+    const alice = await registerActiveUser(app.im.identity, 'alice','alice-password','Alice');
+    const bob = await registerActiveUser(app.im.identity, 'bob','bob-password','Bob');
 
     function send<T>(request:ChatRequest<T>, token = alice.access_token) {
       const headers = new Headers(request.init.headers);

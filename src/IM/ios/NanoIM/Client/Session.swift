@@ -157,6 +157,15 @@ actor Session {
         return try JSONDecoder().decode(IMAuthConfig.self, from: data)
     }
 
+    func previewInvite(code: String) async throws -> IMInvitePreview {
+        let operation = IMNativeOperation.identityInvitePreview
+        let request = try makeRequest(path: operation.template, method: "GET", body: .none,
+                                      query: IMQuery.identityInvitePreview(code: code).items, operations: IMInvitePreview.imReplies)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: operation.template, method: "GET", operations: IMInvitePreview.imReplies)
+        return try JSONDecoder().decode(IMInvitePreview.self, from: data)
+    }
+
     func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
         let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = IMSendEmailCodeBody(
@@ -228,6 +237,22 @@ actor Session {
         let request = try authRequest(.identityRegister, body: body)
         let (data, _) = try await tracked(request, expected: expected)
         let pair = try TokenPair.decode(data, for: .identityRegister)
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
+    func setupTeam(username: String, password: String, displayName: String?, teamName: String, locale: String) async throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let name = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = IMSetupBody(username: cleanUsername, password: password, display_name: displayName,
+                               locale: locale, team_name: name.isEmpty ? (locale.hasPrefix("zh") ? "\(cleanUsername)的团队" : "\(cleanUsername)'s Crew") : name)
+        let request = try authRequest(.identitySetup, body: body)
+        let (data, _) = try await tracked(request, expected: expected)
+        let pair = try TokenPair.decode(data, for: .identitySetup)
         try install(pair, expected: expected)
         return pair.user
     }

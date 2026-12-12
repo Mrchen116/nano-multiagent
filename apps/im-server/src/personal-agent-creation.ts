@@ -21,7 +21,7 @@ const fields = {
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
   features:'Boolean settings by capabilities.features[].key. Include required Features and tools together, and do NOT put required Skills into configuration.skills (skills is a denylist).',
-  collaboration_scope:"team (default: visible to team colleagues for direct and group collaboration), project (project-scoped: visible, direct-messageable, and Work-transparent only to team members currently sharing an active private group with this Agent), or owner_only (private: hidden from colleagues; communicates only with the owner and the owner's own Agents).",
+  collaboration_scope:"team (visible to team colleagues for direct and group collaboration), project (project-scoped: visible, direct-messageable, and Work-transparent only to team members currently sharing an active private group with this Agent), or owner_only (private: hidden from colleagues; communicates only with the owner and the owner's own Agents). Use defaults.collaboration_scope for the current team's default.",
   workspace_root:'null uses the target computer default; custom paths are validated by that computer.',
   confirm_existing_workspace:'true only after the owner explicitly confirms using the specified existing directory; never overwrite its contents.',
 };

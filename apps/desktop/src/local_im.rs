@@ -1616,7 +1616,6 @@ pub async fn start_and_rebootstrap_solo_im_process(
             .env("IM_PUBLIC_URL", &runtime_origin)
             .env("IM_FRONTEND_DIST_DIR", &bundle.ui_frontend)
             .env("IM_TRAJECTORY_DIST_DIR", &bundle.ui_trajectory)
-            .env("IM_REGISTRATION_MODE", "closed")
             .env("IM_OFFICIAL_RELEASE_FALLBACK", fallback_env)
             .env("CREWDEN_DESKTOP_HOME", &state.paths.desktop_home)
             .env("NANO_INSTALL_ROOT", &state.paths.nano_install_root)
@@ -1799,7 +1798,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
         Err((_, detail)) => {
             stop_active_solo_im(state).await;
             return Err(SoloStartFailure::Error(format!(
-                "个人空间账号初始化失败：{}",
+                "本机团队账号初始化失败：{}",
                 detail
             )));
         }

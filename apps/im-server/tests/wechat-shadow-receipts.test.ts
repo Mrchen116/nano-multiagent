@@ -20,7 +20,7 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     app.im.identity.authenticateRequest = () => app.im.identity.user('owner')!;
 
     for (const [id, displayName, mode, space] of [
-      ['pa_main', 'PA · 个人助手', 'global', 'personal:owner'],
+      ['pa_main', 'PA · 个人助手', 'global', 'company:default'],
       ['global_bot', '周报助手', 'global', 'company:default'],
       ['single_bot', 'SingleBot', 'single_thread', 'company:default'],
     ] as const) {

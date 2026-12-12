@@ -4,8 +4,18 @@ import { dirname } from "node:path";
 import { interactiveTextProjection } from "./interactive-source.js";
 import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
-/** Open the center's existing business database without replacing its data. */
-export function openDatabase(path: string): DatabaseSync {
+import { parseRegistrationMode } from "./auth-config.js";
+import type { RegistrationMode } from '@nano/product-contracts/im-identity-http';
+/** Open and migrate the center's business database without replacing its data.
+ *
+ * Args:
+ *   path: SQLite file path, or `:memory:` for an isolated in-memory database.
+ *   options: Hosting mode used to preserve the legacy registration policy.
+ *
+ * Returns:
+ *   An open database whose versioned migrations have committed successfully.
+ */
+export function openDatabase(path: string, options: { soloMode?: boolean; registrationMode?: RegistrationMode } = {}): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
@@ -250,6 +260,54 @@ export function openDatabase(path: string): DatabaseSync {
       addColumn("auth_sessions", "last_seen_at", "INTEGER");
       addColumn("nodes", "created_at", "TEXT");
       addColumn("nodes", "revoked_at", "INTEGER");
+    });
+    migrate("single-team-v1", () => {
+      db.exec(`CREATE TABLE team_settings (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        name TEXT,
+        public_application_enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )`);
+      // Use the pre-migration human-account definition, including passwordless
+      // OAuth accounts, without granting ownership to runtime/shadow identities.
+      const firstHuman = db.prepare(`SELECT u.id FROM users u
+        WHERE u.username NOT LIKE 'agent:%' AND u.username NOT LIKE 'shadow:%' AND u.username!='system'
+        AND ((u.password_hash IS NOT NULL AND u.password_hash!='')
+          OR EXISTS (SELECT 1 FROM user_oauth_accounts oa WHERE oa.user_id=u.id))
+        ORDER BY u.created_at,u.rowid LIMIT 1`).get() as { id: string } | undefined;
+      const initialized = db.prepare('SELECT admin_id FROM company_initialization WHERE singleton=1').get() as { admin_id: string } | undefined;
+      const ownerId = initialized?.admin_id ?? firstHuman?.id;
+      if (ownerId) {
+        if (!initialized) {
+          db.prepare('INSERT INTO company_initialization(singleton,admin_id,active_ids) VALUES(1,?,?)')
+            .run(ownerId, JSON.stringify([ownerId]));
+        }
+        db.prepare("UPDATE users SET membership_status='active',is_company_admin=1 WHERE id=?").run(ownerId);
+      }
+      db.exec("UPDATE users SET membership_status='pending' WHERE membership_status='none'");
+
+      // Clear the keys before reassigning them: two old spaces may contain the
+      // same pair, and the UNIQUE index must hold throughout the transaction.
+      const directs = db.prepare(`SELECT id,direct_key FROM conversations WHERE direct_key IS NOT NULL
+        ORDER BY last_message_at DESC,created_at DESC,rowid DESC`).all() as { id: string; direct_key: string }[];
+      db.exec('UPDATE conversations SET direct_key=NULL WHERE direct_key IS NOT NULL');
+      const assigned = new Set<string>();
+      const saveKey = db.prepare('UPDATE conversations SET direct_key=? WHERE id=?');
+      for (const direct of directs) {
+        const pairKey = direct.direct_key.replace(/^(?:personal:[^|]+|company:default)\|/, '');
+        const key = `company:default|${pairKey}`;
+        if (!assigned.has(key)) {
+          saveKey.run(key, direct.id);
+          assigned.add(key);
+        }
+      }
+      for (const table of ['conversations', 'agent_profiles', 'task_graphs', 'task_graph_mutation_receipts']) {
+        db.exec(`UPDATE ${table} SET space_id='company:default' WHERE space_id LIKE 'personal:%'`);
+      }
+      const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === '1');
+      const wasOpen = Boolean(firstHuman) && !soloMode && (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
+      db.prepare('INSERT INTO team_settings(singleton,name,public_application_enabled,updated_at) VALUES(1,NULL,?,?)')
+        .run(wasOpen ? 1 : 0, new Date().toISOString());
     });
     db.exec("COMMIT");
   } catch (error) {

@@ -84,7 +84,7 @@ it('binds Codex review, steering and confirmed interruption to the original thre
   expect(onReport.mock.calls.map(([, text]) => text).join('\n')).toMatch(
     /extra access[\s\S]*outside original scope/,
   );
-  expect(onEnd.mock.calls).toEqual([['turn-1', 'interrupted', 'Codex turn interrupted']]);
+  expect(onEnd.mock.calls).toEqual([['turn-1', 'interrupted', 'Codex turn interrupted', null]]);
   expect(turnTotals()).toEqual([['turn-1', null]]);
   expect(
     details().flatMap(({ fact }) =>
@@ -151,7 +151,7 @@ it('forwards a Claude control denial, native denial and final answer once while 
   await expect.poll(() => onReport.mock.calls.length).toBe(1);
   await worker.send('amend');
   await expect.poll(() => onEnd.mock.calls.length).toBe(1);
-  expect(onEnd.mock.calls).toEqual([['r2', 'completed', 'done']]);
+  expect(onEnd.mock.calls).toEqual([['r2', 'completed', 'done', 11]]);
   const inputs = (await frames()).filter((f) => f.type === 'user');
   expect(turnTotals()).toEqual([
     [inputs[0].uuid, 47],

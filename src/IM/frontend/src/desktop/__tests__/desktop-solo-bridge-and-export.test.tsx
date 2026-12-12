@@ -13,15 +13,15 @@ import { setDesktopBootContextForTest } from "../desktop-context";
 
 const TEAM_USER = testAuthUser("u-team-1", "czj", "陈子杰", {
   membership_status: "active",
-  is_company_admin: true,
+  team_role: "admin" as const, is_company_admin: true,
   default_entry_node_id: "node-team-1",
   owned_node_ids: ["node-team-1"],
 });
 
 const SOLO_OWNER = testAuthUser("u-solo-1", "local", "我", {
-  membership_status: "none",
-  is_company_admin: false,
-  personal_space_enabled: true,
+  team: {name:"My Crew", active_member_count:1, invite_enabled:false, public_application_enabled:false, pending_request_count:0},
+  membership_status: "active",
+  team_role: "owner" as const, is_company_admin: false,
   is_solo_owner: true,
   default_entry_node_id: "node-solo-1",
   owned_node_ids: ["node-solo-1"],
@@ -197,7 +197,7 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     renderRouter({ routes: appRoutes, initialEntries: ["/onboarding"], auth: TEAM_USER });
 
     const banner = await screen.findByTestId("onboarding-solo-models-banner");
-    expect(banner).toHaveTextContent("检测到个人空间已配置模型服务（无需重新填写 API Key）");
+    expect(banner).toHaveTextContent("检测到本机团队已配置模型服务（无需重新填写 API Key）");
     await user.click(within(banner).getByTestId("onboarding-import-solo-models-btn"));
 
     await waitFor(() =>
@@ -254,7 +254,7 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     await user.click(await screen.findByTestId("agents-open-solo-bridge-btn"));
     const dialog = await screen.findByTestId("solo-to-team-bridge-dialog");
     expect(within(dialog).getByTestId("solo-bridge-pa-privacy-note")).toHaveTextContent(
-      "个人专属助手与个人聊天记录仅保存在个人空间，不会导入团队。",
+      "个人专属助手与个人聊天记录仅保存在本机团队，不会导入团队。",
     );
 
     const nameInput = within(dialog).getByTestId("solo-bridge-agent-name-input");
@@ -267,7 +267,7 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     );
 
     await user.click(within(dialog).getByTestId("solo-bridge-advanced-toggle"));
-    await user.click(within(dialog).getByLabelText(/复制个人空间当前记忆快照/));
+    await user.click(within(dialog).getByLabelText(/复制本机团队当前记忆快照/));
     await user.click(within(dialog).getByTestId("solo-bridge-clone-agent-btn"));
 
     await waitFor(() =>

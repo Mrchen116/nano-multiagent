@@ -30,17 +30,7 @@ const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_s
 
 function observerOwners(db: DatabaseSync, participants: Row[], space: string): string[] {
   if (participants.length !== 2) return [];
-  const crossOwner = participants[0]!.owner_id && participants[1]!.owner_id && participants[0]!.owner_id !== participants[1]!.owner_id;
-  if (participants.every(p => p.owner_id && (
-    p.space_id === space
-    || space === `personal:${p.owner_id}`
-    || (space === 'company:default' && p.pa_owner && canOwnerObservePersonalAgentDirect(db, p))
-    || (crossOwner
-      && space === 'company:default'
-      && p.space_id === `personal:${p.owner_id}`
-      && Boolean(ownerAccount(db, p.owner_id)?.personal_space_enabled)
-      && canAccessSpace(ownerAccount(db, p.owner_id), space))
-  ))) {
+  if (participants.every(p => p.owner_id && p.space_id === space)) {
     return [...new Set(participants.map(p => p.owner_id))];
   }
   if (participants.filter(p => !p.username.startsWith('agent:')).length !== 1) return [];
@@ -77,16 +67,14 @@ export function readableConversationIds(db: DatabaseSync, user: Row): Set<string
       return new Set<string>(joined);
     }
   }
-  const spaces = agent
-    ? [...new Set(['company:default', agentProfile?.space_id, `personal:${agentProfile?.owner_id}`])]
-        .filter((space): space is string => !!space && canActorAccess(db, user.id, space))
-    : ['company:default', `personal:${user.owner_id}`].filter(space => canAccessSpace(user, space));
+  const spaces = canActorAccess(db,user.id,'company:default') ? ['company:default'] : [];
   const spaceList = JSON.stringify(spaces);
   const readable = new Set<string>(all(db, `SELECT c.id FROM conversations c
     WHERE c.space_id IN (SELECT value FROM json_each(?)) AND c.id IN (
       SELECT conversation_id FROM conversation_participants WHERE user_id=?
       UNION ALL SELECT id FROM conversations WHERE type='group' AND visibility='public')`, spaceList, user.id).map(c => c.id));
   if (agent || !spaces.length) return readable;
+  for (const row of all(db,'SELECT conversation_id FROM conversation_historical_readers WHERE user_id=?',user.id)) readable.add(row.conversation_id);
 
   // Only directs containing an owned Agent or PA can grant observation. Fetch
   // both participants so owner, pair cardinality and PA eligibility stay shared.
@@ -120,6 +108,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
   const user = one(db, 'SELECT * FROM users WHERE id=?', userId);
   if (!user) return;
   const isAgent = user.username.startsWith('agent:');
+  const archivedDirect = c.type === 'direct' && !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=?',c.id);
   const member = !!one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', c.id, userId);
   if (isAgent) {
     const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', user.username.slice(6));
@@ -129,17 +118,18 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
       ...c,
       is_member: member,
       is_observer: false,
-      can_write: member && !c.dissolved_at,
-      write_blocked_reason: null,
+      can_write: member && !c.dissolved_at && !archivedDirect,
+      write_blocked_reason: archivedDirect ? 'agent_transferred' : null,
       can_join: !member && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at && (profile!.collaboration_scope ?? 'team') === 'team',
       can_change_visibility: false,
     };
   }
   if (!currentActorCanAccess(db,user,c.space_id)) return;
-  const observer = !member && directAgentOwners(db,c).includes(userId);
+  const historicalReader = !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=? AND user_id=?',c.id,userId);
+  const observer = !member && (historicalReader || directAgentOwners(db,c).includes(userId));
   if (!member && !observer && !(c.type === 'group' && c.visibility === 'public')) return;
-  let canWrite = member && !c.dissolved_at;
-  let writeBlockedReason: string | null = null;
+  let canWrite = member && !c.dissolved_at && !archivedDirect;
+  let writeBlockedReason: string | null = archivedDirect ? 'agent_transferred' : null;
   if (canWrite && c.type === 'direct' && !c.external_source) {
     const peer = one(db, `SELECT ap.* FROM conversation_participants cp
       JOIN users u ON u.id=cp.user_id
@@ -162,7 +152,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
     is_observer: observer,
     can_write: canWrite,
     write_blocked_reason: writeBlockedReason,
-    can_join: !member && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at,
+    can_join: !member && !observer && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at,
     can_change_visibility: c.space_id === 'company:default' && member && !c.dissolved_at && c.type === 'group' && !!user.is_company_admin && !groupHasPrivateAgent(db, c.id) && !groupHasProjectAgent(db, c.id),
   };
 }
@@ -180,7 +170,7 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
 export function conversationReaderIds(db: DatabaseSync, id: string, candidates?: ReadonlySet<string>): string[] {
   const c = one(db,'SELECT * FROM conversations WHERE id=?',id);
   if (!c) return [];
-  const members = all(db, `SELECT u.id,u.username,u.owner_id,u.membership_status,u.personal_space_enabled
+  const members = all(db, `SELECT u.id,u.username,u.owner_id,u.membership_status
     FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?`, id);
   const readers = new Set<string>();
   for (const member of members) {
@@ -198,7 +188,7 @@ export function conversationReaderIds(db: DatabaseSync, id: string, candidates?:
   if (missingOwners.length) {
     for (const owner of all(
       db,
-      'SELECT id,username,owner_id,membership_status,personal_space_enabled FROM users WHERE id IN (SELECT value FROM json_each(?))',
+      'SELECT id,username,owner_id,membership_status FROM users WHERE id IN (SELECT value FROM json_each(?))',
       JSON.stringify(missingOwners),
     )) {
       if (!owner.username.startsWith('agent:') && canAccessSpace(owner, c.space_id)) {

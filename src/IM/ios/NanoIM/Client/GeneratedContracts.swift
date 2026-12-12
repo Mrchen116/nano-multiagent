@@ -125,7 +125,8 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
 
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
-        "GET /im/v1/company/members": .init(required: [], optional: ["cursor"]),
+        "GET /im/v1/auth/invite-preview": .init(required: ["code"], optional: []),
+        "GET /im/v1/company/members": .init(required: [], optional: ["cursor", "status"]),
         "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
         "GET /im/v1/contacts": .init(required: [], optional: ["q", "kind", "cursor"]),
         "GET /im/v1/messages/search": .init(required: ["q"], optional: ["kind", "limit", "cursor"]),
@@ -195,6 +196,9 @@ extension IMHTTPRoute {
         .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/audio/transcriptions", ["POST": .binary]),
         .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/invite-preview", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/team/settings", ["GET": .none, "HEAD": .none, "PUT": .json]),
+        .init("/im/v1/team/redeem-invite", ["POST": .json]),
         .init("/im/v1/auth/login", ["POST": .json]),
         .init("/im/v1/auth/logout", ["POST": .json]),
         .init("/im/v1/auth/me", ["GET": .none, "HEAD": .none]),
@@ -396,8 +400,11 @@ struct IMQuery: Sendable {
     static func chatRelayThread(agent_id: String? = nil, limit: String? = nil, before: String? = nil, from_cursor: String? = nil) -> Self {
         Self([("agent_id", agent_id), ("limit", limit), ("before", before), ("from_cursor", from_cursor)])
     }
-    static func identityMembers(cursor: String? = nil) -> Self {
-        Self([("cursor", cursor)])
+    static func identityInvitePreview(code: String) -> Self {
+        Self([("code", code)])
+    }
+    static func identityMembers(cursor: String? = nil, status: String? = nil) -> Self {
+        Self([("cursor", cursor), ("status", status)])
     }
     static func mediaUpload(file_name: String, conversation_id: String, agent_id: String? = nil, lifecycle_revision: String? = nil, external_incoming: String? = nil, screenshot: String? = nil, file: String? = nil) -> Self {
         Self([("file_name", file_name), ("conversation_id", conversation_id), ("agent_id", agent_id), ("lifecycle_revision", lifecycle_revision), ("external_incoming", external_incoming), ("screenshot", screenshot), ("file", file)])
@@ -518,8 +525,13 @@ extension IMNativeOperation {
     static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
     static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
     static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
+    static let identityTeamSettings = Self("identity.teamSettings", "GET", "/im/v1/team/settings")
+    static let identityUpdateTeamSettings = Self("identity.updateTeamSettings", "PUT", "/im/v1/team/settings")
+    static let identityInvitePreview = Self("identity.invitePreview", "GET", "/im/v1/auth/invite-preview")
+    static let identityRedeemInvite = Self("identity.redeemInvite", "POST", "/im/v1/team/redeem-invite")
     static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
     static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
+    static let identitySetup = Self("identity.setup", "POST", "/im/v1/auth/setup")
     static let identityPairRedeem = Self("identity.pairRedeem", "POST", "/im/v1/auth/pair-redeem")
     static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
     static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
@@ -534,7 +546,6 @@ extension IMNativeOperation {
     static let identityConfirmBindEmail = Self("identity.confirmBindEmail", "POST", "/im/v1/me/email/confirm")
     static let identityStartOAuthLink = Self("identity.startOAuthLink", "POST", "/im/v1/me/oauth/:provider/start")
     static let identityUnlinkOAuth = Self("identity.unlinkOAuth", "DELETE", "/im/v1/me/oauth/:provider")
-    static let identityJoin = Self("identity.join", "POST", "/im/v1/company/join")
     static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
     static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
     static let identityCreateMemberResetLink = Self("identity.createMemberResetLink", "POST", "/im/v1/company/members/:user_id/password-reset-link")

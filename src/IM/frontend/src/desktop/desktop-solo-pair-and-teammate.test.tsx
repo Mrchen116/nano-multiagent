@@ -16,9 +16,9 @@ const SOLO_OWNER = {
   username: "local",
   display_name: "JJ",
   owner_id: "u_solo_owner",
-  personal_space_enabled: true,
-  membership_status: "none" as const,
-  is_company_admin: false,
+  team: {name:"My Crew", active_member_count:1, invite_enabled:false, public_application_enabled:false, pending_request_count:0},
+  membership_status: "active" as const,
+  team_role: "owner" as const, is_company_admin: false,
   has_password: true,
   is_solo_owner: true,
   owned_node_ids: ["node-host-1"],
@@ -72,7 +72,7 @@ describe("Desktop Solo /pair redemption & invited teammate isolation", () => {
       }
       if (url.endsWith("/im/v1/auth/config")) {
         return Response.json({
-          registration_mode: "closed",
+          registration_mode: "closed", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -125,9 +125,8 @@ describe("Desktop Solo /pair redemption & invited teammate isolation", () => {
       username: "alex",
       display_name: "Alex",
       owner_id: "u_colleague",
-      personal_space_enabled: true,
       membership_status: "active" as const,
-      is_company_admin: false,
+      team_role: "member" as const, is_company_admin: false,
       has_password: true,
       is_solo_owner: false,
       owned_node_ids: [],
@@ -137,7 +136,7 @@ describe("Desktop Solo /pair redemption & invited teammate isolation", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return Response.json({
-          registration_mode: "invite",
+          registration_mode: "invite", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -204,7 +203,7 @@ describe("Desktop Solo /pair redemption & invited teammate isolation", () => {
       }
       if (url.endsWith("/im/v1/auth/config")) {
         return Response.json({
-          registration_mode: "closed",
+          registration_mode: "closed", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",

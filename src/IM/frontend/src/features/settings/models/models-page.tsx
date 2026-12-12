@@ -30,7 +30,7 @@ export function ModelsPage() {
       data-testid="models-open-solo-bridge-btn"
       onClick={() => setSoloBridgeOpen(true)}
     >
-      {text('从个人空间导入模型', 'Import from personal space')}
+      {text('从其他团队导入模型', 'Import from another crew')}
     </button>
   ) : null;
   const state = useQuery({ queryKey: ['onboarding', userId], queryFn: getOnboarding, refetchInterval: 3000 });

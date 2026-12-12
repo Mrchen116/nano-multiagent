@@ -1,3 +1,4 @@
+import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
@@ -459,6 +460,7 @@ export function ChatWorkspacePage() {
   );
   const mountedVisitKeyRef = useRef<string | null>(null);
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
+  const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1 && !s.user.team.invite_enabled && !s.user.team.public_application_enabled && s.user.team.pending_request_count === 0);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
   const personalAgent = useQuery({
@@ -485,7 +487,6 @@ export function ChatWorkspacePage() {
   const personalSetupPending = Boolean(personalAgent.data?.creation || rawPersonalBinding?.status === 'pending');
   const personalBinding = personalSetupPending ? null : rawPersonalBinding;
   const isPersonalConversation = Boolean(personalBinding && conversationId===personalBinding.conversation_id);
-  const personalSpace = useAuthStore((s) => s.user?.personal_space_enabled);
   useEffect(() => {
     const starter = location.state?.onboardingStarter;
     if (!conversationId || typeof starter !== "string") return;
@@ -2043,7 +2044,7 @@ export function ChatWorkspacePage() {
 
   const showList = !isMobile || !conversationId;
   const showDetail = !isMobile || Boolean(conversationId);
-  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
+  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus === "active" && isSingleMemberOwner && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
     && conversationsQuery.data !== undefined && localConversations.length === 0;
   const soloState = useSoloWorkspaceState();
   const shouldAutoRouteSoloOnboarding =
@@ -2153,6 +2154,7 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
+          joinRequestsEntry={<JoinRequestsEntry />}
           conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}
@@ -2412,7 +2414,7 @@ export function ChatWorkspacePage() {
           isBusy={createGroupMutation.isPending}
           error={createGroupMutation.isError && !pendingProjectContextShare}
           agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || (c.owner_user_id ?? c.owner_id) === selfUserId)).map(c => ({
-            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.kind === "agent" ? agentPresenceStatus(c.status, c.health) : c.status, space_id: c.space_id, collaboration_scope: c.collaboration_scope
+            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.kind === "agent" ? agentPresenceStatus(c.status, c.health) : c.status, owner_id: c.owner_id, collaboration_scope: c.collaboration_scope
           }))}
           onClose={() => { setPendingProjectContextShare(null); setShowNewGroup(false); }}
           onCreate={(payload) => createGroupMutation.mutate(payload)}

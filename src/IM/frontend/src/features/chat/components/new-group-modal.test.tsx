@@ -2,6 +2,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { useAuthStore } from "../../auth/auth-store";
+import { testAuthUser } from "../../../test/auth-user";
 import { i18n } from "../../../i18n";
 import { NewGroupModal } from "./new-group-modal";
 
@@ -12,20 +14,20 @@ const AGENTS = [
 ];
 
 describe("NewGroupModal", () => {
-  it("keeps a personal assistant group private before and after submission", async () => {
+  it("defaults a group with only owned assistants to private and permits an explicit public choice", async () => {
     const user = userEvent.setup();
     const onCreate = vi.fn();
-    render(<NewGroupModal agents={[{ agent_id: "personal", display_name: "My assistant", space_id: "personal:owner" }]}
+    useAuthStore.getState().setSession({access_token:"test",user:testAuthUser("owner","owner","Owner")});
+    render(<NewGroupModal agents={[{ agent_id: "personal", display_name: "My assistant", owner_id: "owner" }]}
       onClose={() => {}} onCreate={onCreate} />);
     await user.click(screen.getByLabelText("My assistant"));
     expect(screen.getByLabelText("Visibility")).toHaveValue("private");
-    expect(screen.getByLabelText("Visibility")).toBeDisabled();
-    expect(screen.getByText(/stay private in your personal space/)).toBeVisible();
+    expect(screen.getByLabelText("Visibility")).toBeEnabled();
     await user.click(screen.getByRole("button", { name: /Create group/ }));
     expect(onCreate).toHaveBeenCalledWith({ agentIds: ["personal"], userIds: [], name: "My assistant", visibility: "private" });
-    await user.click(screen.getByLabelText("My assistant"));
-    expect(screen.getByLabelText("Visibility")).toBeEnabled();
-    expect(screen.getByLabelText("Visibility")).toHaveValue("public");
+    await user.selectOptions(screen.getByLabelText("Visibility"), "public");
+    await user.click(screen.getByRole("button", { name: /Create group/ }));
+    expect(onCreate).toHaveBeenLastCalledWith({agentIds:["personal"],userIds:[],name:"My assistant",visibility:"public"});
   });
   it.each(["en", "zh"])("shows machine identity and translated presence in %s", async (locale) => {
     await act(async () => { await i18n.changeLanguage(locale); });

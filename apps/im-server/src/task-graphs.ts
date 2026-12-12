@@ -1,3 +1,4 @@
+import { isOwnerInternalConversation } from './collaboration.js';
 import {query} from './context.js';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -881,11 +882,11 @@ export class TaskGraphService {
     const p =
       actor.kind === "user"
         ? this.row(
-            "SELECT * FROM users WHERE id=? AND (personal_space_enabled=1 OR membership_status='active') AND username NOT LIKE 'agent:%'",
+            "SELECT * FROM users WHERE id=? AND membership_status='active' AND username NOT LIKE 'agent:%'",
             actor.id,
           )
         : this.row(
-            "SELECT u.id,p.owner_id,p.display_name,p.space_id,p.work_mode,owner.membership_status,owner.personal_space_enabled FROM agent_profiles p JOIN users u ON u.username='agent:'||p.agent_id JOIN nodes n ON n.node_id=p.node_id AND n.owner_id=p.owner_id JOIN users owner ON owner.owner_id=p.owner_id AND owner.username NOT LIKE 'agent:%' WHERE p.agent_id=? AND p.node_id=? AND p.is_stale=0 AND (owner.personal_space_enabled=1 OR owner.membership_status='active') AND n.status='online' AND (?=1 OR (EXISTS(SELECT 1 FROM json_each(p.tool_allowlist_json) WHERE value='task_graph') AND (?=0 OR COALESCE(json_extract(p.features_json,'$.task_graph'),1)=1)))",
+            "SELECT u.id,p.owner_id,p.display_name,p.space_id,p.work_mode,owner.membership_status FROM agent_profiles p JOIN users u ON u.username='agent:'||p.agent_id JOIN nodes n ON n.node_id=p.node_id AND n.owner_id=p.owner_id JOIN users owner ON owner.owner_id=p.owner_id AND owner.username NOT LIKE 'agent:%' WHERE p.agent_id=? AND p.node_id=? AND p.is_stale=0 AND owner.membership_status='active' AND n.status='online' AND (?=1 OR (EXISTS(SELECT 1 FROM json_each(p.tool_allowlist_json) WHERE value='task_graph') AND (?=0 OR COALESCE(json_extract(p.features_json,'$.task_graph'),1)=1)))",
             actor.id,
             actor.node_id ?? null, action==='execution_pause'?1:0, ['execution','execution_scopes'].includes(action)?1:0,
           );
@@ -1559,10 +1560,9 @@ export class TaskGraphService {
       const profile = this.row("SELECT * FROM agent_profiles WHERE agent_id=?", actor.id);
       if (!profile || !agentAvailable(this.db, profile)) return [];
       const owner = ownerAccount(this.db, profile.owner_id);
-      return [...new Set(["company:default", profile.space_id, `personal:${profile.owner_id}`])]
-        .filter((space): space is string => !!space && (space === profile.space_id || canAccessSpace(owner, space)));
+      return canActorAccess(this.db,user,'company:default') ? ['company:default'] : [];
     }
-    return ["company:default", `personal:${account.owner_id}`].filter(space=>canActorAccess(this.db,user,space));
+    return canActorAccess(this.db,user,'company:default') ? ['company:default'] : [];
   }
   private projectNodeCard(d: Obj, n: Obj, user: string, actor: Obj, conversation = this.projection(d, user)): Obj {
     const path: Obj[] = [];
@@ -1678,7 +1678,6 @@ export class TaskGraphService {
     const chat = text(args.conversation_id, "conversation_id");
     if (!this.chat(chat, user)) forbidden();
     const account = this.row("SELECT * FROM users WHERE id=?", user)!;
-    const personalSpace = `personal:${account.owner_id}`;
     const userActor = { type: "user", id: user };
     const ACTIVE_STATUSES = new Set(["proposed", "doing", "waiting", "in_review", "todo"]);
     const MAX_ITEMS = 500;
@@ -1711,7 +1710,7 @@ export class TaskGraphService {
       let meta = graphMetaCache.get(d.graph_id);
       if (!meta) {
         const conversation = this.projection(d, user);
-        const isPersonalChat = spaceId === personalSpace;
+        const isPersonalChat = isOwnerInternalConversation(this.db,d.conversation_id,account.owner_id);
         const isDirectAgentChatForUser =
           !isPersonalChat && this.directHumanPeerWithAgent(d.conversation_id) === user;
         const root = graphNode(d, d.root_node_id)!;
@@ -1821,7 +1820,6 @@ export class TaskGraphService {
     const cursorIdentity = { user, query, scope, targetAssignee, conversationId, section: sectionFilter };
     if (args.cursor != null && !sectionFilter) fail("invalid_arguments", "section is required when cursor is provided");
     const after = readCardCursor(args.cursor, cursorIdentity, "Invalid cursor for focus query");
-    const personalSpace = `personal:${account.owner_id}`;
     const userActor = { type: "user", id: user };
     const graphRows = this.rows(
       `SELECT g.document_json, c.space_id FROM task_graphs g
@@ -1847,7 +1845,7 @@ export class TaskGraphService {
       const d = JSON.parse(row.document_json);
       if (!this.chat(d.conversation_id, user)) continue;
       const conversation = this.projection(d, user);
-      const isPersonalChat = row.space_id === personalSpace;
+      const isPersonalChat = isOwnerInternalConversation(this.db,d.conversation_id,account.owner_id);
       const isDirectAgentChatForUser = !isPersonalChat && this.directHumanPeerWithAgent(d.conversation_id) === user;
       const isOwnPrivateOrAgentDirect = isPersonalChat || isDirectAgentChatForUser;
       const root = graphNode(d, d.root_node_id)!;
