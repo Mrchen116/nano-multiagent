@@ -645,7 +645,10 @@ it("keeps signature help behind a hoverable, keyboard and click disclosure", asy
   await user.hover(help);
   expect(screen.getByText(/Anyone who can see/)).toBeVisible();
   await user.unhover(help);
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.hover(screen.getByRole("button",{name:"Clear and turn off"}));
+  expect(screen.getByText(/Automatic updates are on/)).toBeVisible();
+  await user.hover(document.body);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await user.click(help);
   await user.unhover(help);
   expect(screen.getByText(/Automatic updates are on/)).toBeVisible();

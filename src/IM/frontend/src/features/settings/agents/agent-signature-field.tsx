@@ -31,6 +31,7 @@ export function AgentSignatureField({ saved, intent, canGenerate, disabled, onCh
   const invalid = invalidSignature(value);
   const help = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const closeTimer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState<"hover" | "pinned" | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -45,6 +46,7 @@ export function AgentSignatureField({ saved, intent, canGenerate, disabled, onCh
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
     return () => {
+      window.clearTimeout(closeTimer.current);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
     };
@@ -55,8 +57,14 @@ export function AgentSignatureField({ saved, intent, canGenerate, disabled, onCh
         <div className="inline-flex items-center gap-1">
           <label htmlFor="description">{zh ? "个性签名" : "Signature"}</label>
           <div ref={help} className="inline-flex"
-            onMouseEnter={() => setOpen(current => current ?? "hover")}
-            onMouseLeave={() => setOpen(current => current === "hover" ? null : current)}
+            onMouseEnter={() => {
+              window.clearTimeout(closeTimer.current);
+              setOpen(current => current ?? "hover");
+            }}
+            onMouseLeave={() => {
+              // Allow diagonal travel from the small icon to the wider action row.
+              if (open === "hover") closeTimer.current = window.setTimeout(() => setOpen(null), 220);
+            }}
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null); }}>
             <button ref={trigger} type="button" className="signature-help-trigger"
               aria-label={zh ? "关于个性签名" : "About signatures"} aria-expanded={!!open}
