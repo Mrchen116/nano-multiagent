@@ -51,6 +51,7 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   f.mode('silent');
   await f.start();
   await f.submit('task','schedule');
+  await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
   await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
   expect(f.rt.getSessionState('s')).toBe('running');
 });

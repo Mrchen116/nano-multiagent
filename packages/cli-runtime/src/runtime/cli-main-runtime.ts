@@ -793,19 +793,14 @@ export class CliMainRuntime {
 
       case 'configuration.usage': {
         const agentId = String(params.agentId);
-        const busy: Array<{ kind: string; name: string }> = [];
-        for (const slot of this.sessions.values()) {
-          if (slot.agentId === agentId && slot.state === 'running') {
-            busy.push({ kind: 'session', name: slot.sessionId });
-          }
-        }
         const activeSchedules = this.options.hostScheduler
           ? this.options.hostScheduler.jobs(agentId).filter(j => j.status === 'active').length
           : 0;
         return {
           checked_at: new Date(this.nowMs()).toISOString(),
           active_schedules: activeSchedules,
-          busy,
+          // A running session is not a feature, tool or skill. Recovery checks the slot directly.
+          busy: [],
         };
       }
 
