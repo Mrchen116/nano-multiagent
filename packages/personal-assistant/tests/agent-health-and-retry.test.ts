@@ -122,13 +122,55 @@ describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
     inbox.notification('personal-agent', 'sess-1', 'inbox-wake:1', () => 'new inbox', false, undefined, wake);
     inbox.admitWake('personal-agent', wake, 'sess-1', 'inbox-wake:1');
 
-    const first = inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1', '42');
+    const first = inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1');
     expect(first).toHaveLength(1);
-    expect(first[0]!.input.relay_task_id).toBe('relay-first-call');
+    expect(first[0]!.relay_task_id).toBe('relay-first-call');
+    inbox.settleWake('sess-1','inbox-wake:1',{error_code:'failed'});
     // Same turn deduplicated
-    expect(inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1', '42')).toHaveLength(0);
+    expect(inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1')).toHaveLength(0);
     // Input remains unconsumed for recovery/retry
     expect(inbox.hasUnreadTarget('personal-agent', 'c_bn8sop')).toBe(true);
+  });
+
+  it('ends an already admitted retry without dispatch evidence only after its root has stopped', () => {
+    const inbox = new InboxStore(':memory:');
+    const input=makeInput({metadata:{retry_notice_message_id:'card'}});
+    inbox.admitRetry(input);
+    inbox.admitWake(input.agent_id,inbox.wakePending(input.agent_id)!);
+    inbox.requeueUndispatched(input.agent_id,'retired');
+    expect(inbox.pendingRelays()).toMatchObject([{status:'failed',meta:{error_code:'interrupted'}}]);
+    expect(inbox.wakePending(input.agent_id)).toBeUndefined();
+    inbox.close();
+  });
+
+  it('binds each wake to its own relay, ignoring redelivery, earlier snapshots and prior attempts', () => {
+    const inbox = new InboxStore(':memory:');
+    const first = makeInput({relay_task_id:'old'});
+    const dispatch = (id: string) => {
+      const water = inbox.wakePending(first.agent_id)!;
+      inbox.notification(first.agent_id, 's', id, () => 'notice', false, undefined, water);
+      inbox.admitWake(first.agent_id, water, 's', id);
+    };
+    inbox.acceptRelay(first,true);
+    dispatch('old-wake');
+    const initial = makeInput({relay_task_id:'retry1', metadata:{retry_notice_message_id:'card'}});
+    inbox.admitRetry(initial);
+    dispatch('retry1-wake');
+    inbox.admitRetry(initial);
+    expect(inbox.wakePending(first.agent_id)).toBeUndefined();
+    const second = {...initial,relay_task_id:'retry2'};
+    inbox.admitRetry(second);
+    dispatch('retry2-wake');
+    inbox.admitRetry(initial);
+    expect(inbox.input(first.agent_id,'m1')?.relay_task_id).toBe('retry2');
+    const next = {...first, message:{...first.message,id:'m2'},relay_task_id:'other'};
+    inbox.acceptRelay(next,true);
+    dispatch('other-wake');
+    expect(inbox.unconsumedInputsForWake('s','old-wake')).toEqual([]);
+    expect(inbox.unconsumedInputsForWake('s','retry1-wake')).toEqual([]);
+    expect(inbox.unconsumedInputsForWake('s','other-wake').map(r=>r.relay_task_id)).toEqual(['other']);
+    expect(inbox.unconsumedInputsForWake('s','retry2-wake').map(r=>r.relay_task_id)).toEqual(['retry2']);
+    inbox.close();
   });
 
   it('projects agent_processing_failed bounce notice in InboxStore.read with short source_message_id and anti-loop hint', () => {
@@ -254,6 +296,92 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
   async function flushAsync() {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
+
+  it('on a cold ACP ledger, interrupts the started attempt and only submits the never-started batch again', async () => {
+    const {store, inbox} = agentSessionStores();
+    const agentId = 'a';
+    const notices = ['active','pending'].map(id => {
+      const input = makeInput({agent_id:agentId,relay_task_id:id,metadata:{retry_notice_message_id:id}});
+      input.message.id=id;
+      inbox.admitRetry(input);
+      const water = inbox.wakePending(agentId)!, key = 'inbox-wake:a:'+water;
+      inbox.notification(agentId,'main',key,()=>id,false,undefined,water);
+      inbox.admitWake(agentId,water,'main',key);
+      return key;
+    });
+    const events = [
+      {seq:0,time:1,type:'turn/start',data:{turn:1}},
+      {seq:1,time:2,type:'user/message',data:{source:{channel:'inbox',messageId:notices[0]}}},
+      {seq:2,time:3,type:'agent/inbox/spliced',data:{inserted:[{id:notices[1]}]}},
+      {seq:3,time:4,type:'turn/end',data:{turn:1,reason:{kind:'interrupted'}}},
+    ];
+    const submitted: string[]=[];
+    const agent = createGlobalAgent({store,inbox,
+      agents:[{agentId,revision:'1',workspace:'/tmp',mode:'global',provider:'p',model:'m',mainRuntime:'acp:lab'}],
+      relay:{ready:false,request:async()=>({type:'ack',payload:{}})},
+      runtime:{request:async(method,args:any)=>{
+        if(method==='session.work.root')return {durable:true,events:events.filter(e=>e.seq>(args.afterSeq??-1)),throughSeq:3,more:false};
+        if(method==='session.work.children')return {children:[]};
+        if(method==='session.recovery.probe')return {live:false,unseen:false};
+        if(method==='session.submit')submitted.push(args.inputId);
+        return {accepted:true,durable:true};
+      }},
+    });
+    try {
+      await agent.recover();
+      await agent.recover();
+      expect(submitted).toHaveLength(1);
+      expect(notices).not.toContain(submitted[0]);
+      expect(inbox.unconsumedInputsForWake('main',submitted[0]!).map(r=>r.relay_task_id)).toEqual(['pending']);
+      expect(inbox.pendingRelays().find(r=>r.input.relay_task_id==='active')).toMatchObject({status:'failed',meta:{error_code:'interrupted'}});
+    } finally {await agent.stop();inbox.close();store.close();}
+  });
+
+  it.each(['completed','error','cancelled'])('settles only dispatched retries after a mixed %s turn, reorders pending inputs once', async kind => {
+    const {store, inbox, binding} = agentSessionStores();
+    const events: RuntimeEvent[] = [{seq:0,time:1,type:'turn/start',data:{turn:1}}];
+    const submit: string[] = [];
+    const agent = createGlobalAgent({
+      store, inbox, agents:[{agentId:'a', workspace:'/tmp', revision:'1', mode:'global',provider:'p',model:'m'}],
+      relay:{ready:false, request:async()=>({type:'ack',payload:{}})},
+      runtime:{request:async(method,args:any)=>{
+        if(method==='session.work.root')return {durable:true,events:events.filter(e=>e.seq>(args.afterSeq??-1)),throughSeq:events.at(-1)!.seq,more:false};
+        if(method==='session.work.children')return {children:[]};
+        if(method==='session.submit')submit.push(args.inputId);
+        return {accepted:true,durable:true};
+      }},
+    });
+    try {
+      for (const id of ['read','unread','queued']) {
+        const input = makeInput({agent_id:'a',relay_task_id:id,conversation_id:id,metadata:{retry_notice_message_id:id}});
+        input.message.id = id;
+        inbox.admitRetry(input);
+        const water = inbox.wakePending('a')!, key = 'inbox-wake:a:' + water;
+        inbox.notification('a',binding.sessionId,key,()=>id,false,undefined,water);
+        inbox.admitWake('a',water,binding.sessionId,key);
+        if(id!=='queued')events.push({seq:events.length,time:2,type:'user/message',data:{source:{channel:'inbox',messageId:key}}});
+      }
+      const page=inbox.read('a','main','call',{target:'read'});
+      inbox.commitRead('main','call',[{type:'text',text:JSON.stringify(page)}],false,1);
+      events.push({seq:events.length,time:3,type:'turn/end',data:{turn:1,reason:{kind}}});
+      const oldWatermark = inbox.admittedWake('a');
+      await agent.holdRecovery('a');
+      const held = makeInput({agent_id:'a',relay_task_id:'held'});
+      await agent.receive(held);
+      expect(submit).toEqual([]);
+      await agent.settleRecovery('a');
+      const receipts=Object.fromEntries(inbox.pendingRelays().map(r=>[r.input.relay_task_id,r]));
+      expect(receipts.read?.status).toBe(kind==='completed'?'completed':'failed');
+      expect(receipts.unread?.status).toBe('failed');
+      if (kind==='cancelled') expect(receipts.unread?.meta?.error_code).toBe('cancelled');
+      expect(receipts.queued?.status).toBe('accepted');
+      expect(inbox.wakePending('a')).toBeGreaterThan(oldWatermark);
+      agent.releaseRecovery('a');
+      await agent.recoverForAgent('a');
+      expect(submit).toEqual(['inbox-wake:a:'+inbox.admittedWake('a')]);
+      expect(inbox.unconsumedInputsForWake('main',submit[0]!).map(r=>r.relay_task_id).sort()).toEqual(['held','queued']);
+    } finally { await agent.stop(); inbox.close(); store.close(); }
+  });
 
   it('does not mark degraded on /stop cancellation or fallback switch success, and reports degraded + structured meta on 503 failure', async () => {
     const { store, inbox, binding } = agentSessionStores({

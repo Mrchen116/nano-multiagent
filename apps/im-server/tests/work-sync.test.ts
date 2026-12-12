@@ -413,3 +413,62 @@ test('cursor-only readiness wakes the observed Agent once per newly confirmed sc
   gateway.browsers.clear();
   expect(gateway.work.activity('root','node','',12)).toMatchObject({record_sync_state:'current',running_count:0});
 });
+
+test.each([true,false])('two runtime switches retire each predecessor (ensure before WorkSync=%s)', async first => {
+  const { app, db, request } = await fixture();
+  db.prepare("UPDATE agent_profiles SET main_runtime='acp:lab' WHERE agent_id='root'").run();
+  const work = app.im.gateway.work;
+  work.register('root', 'main', 'node', { scope: 'global_main', runtime: 'acp:lab' });
+  const retired = { retired: true, retired_reason: 'runtime_switch' };
+  const events = [
+    ['main', retired],
+    ['intermediate', { runtime: 'dsh', supersedes_session_id: 'main' }],
+    ['intermediate', retired],
+    ['final', { runtime: 'acp:lab', supersedes_session_id: 'intermediate' }],
+  ].map(([session_id, metadata], i) => ({
+    ...event(i + 1), type: 'session_registered', session_id, payload: {scope:'global_main', ...metadata as object},
+  }));
+  const connection = {node_id:'node',owner_id:'alice',node_epoch:1,token:'runtime-secret',lastSeen:Date.now(),
+    socket:{readyState:1,send(){},close(){}}} as any;
+  app.im.gateway.nodes.set('node',connection);
+  const ensure = () => app.im.gateway.handle(connection,'agent.session.ensure',{
+    node_id:'node',agent_id:'root',session_id:'final',supersedes_session_ids:['intermediate','main'],
+  });
+  await expect(app.im.gateway.handle(connection,'agent.session.ensure',{
+    node_id:'node',agent_id:'root',session_id:'unrelated',main_runtime:'codex',
+  })).rejects.toThrow('main_session_conflict');
+  if (first) await ensure();
+  const posted = await request('POST', prefix + '/events', { from_seq: 1, events });
+  expect(posted.statusCode, posted.body).toBe(200);
+  if (!first) {
+    expect(work.session('root','main').retired).toBe(true);
+    await ensure();
+  }
+  expect(work.session('root','final').retired).toBeFalsy();
+  expect(work.session('root', 'final').supersedes_session_id).toBe('intermediate');
+  expect(() => work.register('root','intermediate','node',{scope:'global_main',runtime:'dsh'})).toThrow('retired_main_session');
+});
+
+test.each([true,false])('retains the recorded ACP runtime after retirement despite a stale profile (ensure first=%s)', async first => {
+  const {app, request} = await fixture();
+  const work = app.im.gateway.work;
+  const registration = {scope:'global_main', runtime:'acp:lab', runtime_display_name:'内网助手'};
+  const retired = {scope:'global_main',retired:true,retired_reason:'runtime_switch'};
+  const connection = {node_id:'node',owner_id:'alice',node_epoch:1,token:'runtime-secret',lastSeen:Date.now(),
+    socket:{readyState:1,send(){},close(){}}} as any;
+  app.im.gateway.nodes.set('node',connection);
+  const ensure = () => app.im.gateway.handle(connection,'agent.session.ensure',{
+    node_id:'node',agent_id:'root',session_id:'main',...(first ? {} : {main_runtime:'acp:lab'}),
+  });
+  if (first) await ensure();
+  const posted = await request('POST',prefix + '/events',{from_seq:1, events:[event(1,registration)]});
+  expect(posted.statusCode, posted.body).toBe(200);
+  if (!first) await ensure();
+  expect(work.session('root','main')).toMatchObject(registration);
+  await app.im.gateway.handle(connection,'agent.session.ensure',{
+    node_id:'node',agent_id:'root',session_id:'next',main_runtime:'dsh',supersedes_session_ids:['main'],
+  });
+  const closed = await request('POST',prefix + '/events',{from_seq:2, events:[{...event(2,retired),type:'session_registered'}]});
+  expect(closed.statusCode, closed.body).toBe(200);
+  expect(work.session('root','main')).toMatchObject({...registration,...retired});
+});

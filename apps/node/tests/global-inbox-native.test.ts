@@ -18,6 +18,7 @@ it('coalesces Inbox notices during a model request and notifies again after cons
   });
   let client: RuntimeClient | undefined, product: GlobalAgent | undefined, logs = '';
   const errors: unknown[] = [];
+  const receipts: Record<string,string> = {};
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as { port: number };
@@ -33,6 +34,7 @@ it('coalesces Inbox notices during a model request and notifies again after cons
     product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [config], store, inbox,
       runtime: client.rpc, image: async () => '', onError: error => errors.push(error),
       relay: { request: async (type, payload: any) => {
+        if (type === 'node.delivery_receipt') receipts[payload.relay_task_id] = payload.delivery_status;
         if (type === 'agent.work.append') return { type: 'ack', payload: { through_seq: payload.events.at(-1).seq } };
         if (type === 'conversation.query' && payload.action === 'describe') {
           // Match production routing: only an all-external query is handled locally.
@@ -96,6 +98,17 @@ it('coalesces Inbox notices during a model request and notifies again after cons
     respond(4);
     await expect.poll(async () => (await client!.rpc.request('session.observe', { sessionId: binding.sessionId }) as { status: string }).status).toBe('idle');
     expect(requests).toHaveLength(5);
+    await product.receive(input('working'));
+    await expect.poll(() => requests.length).toBe(6);
+    const retry = input('unread-retry');
+    retry.metadata.retry_notice_message_id='prior-notice';
+    await product.receive(retry);
+    await product.receive(input('newer'));
+    respond(5);
+    await expect.poll(() => requests.length).toBe(7);
+    expect(notices(6)).toBe(notices(5)+1);
+    respond(6);
+    await expect.poll(() => receipts['unread-retry']).toBe('failed');
     expect(errors).toEqual([]);
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
   finally {

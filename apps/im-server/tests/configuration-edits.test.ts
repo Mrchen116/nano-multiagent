@@ -165,3 +165,24 @@ it('defaults a created Agent to global mode and keeps an explicit single_thread 
     expect(explicit.json().work_mode).toBe('single_thread');
   } finally { await app.close(); }
 });
+
+it('replays an unacknowledged edit with the original proof and expiry, outside the configuration fingerprint',async()=>{
+  const {app,ctx,db}=settings();
+  db.prepare("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'").run();
+  const attempts:Array<Record<string,any>>=[];
+  ctx.gateway.request=(async (_node:string,command:string,payload:any)=>{
+    if(command==='agent.config.operation.status')return {operation_id:payload.operation_id,status:'pending'};
+    if(command!=='agent.config.apply')throw new Error(command);
+    attempts.push(payload);
+    if(attempts.length===1)throw Object.assign(new Error('timeout'),{statusCode:504});
+    return {operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,status:'rejected',error_code:'runtime_verification_expired'};
+  }) as typeof ctx.gateway.request;
+  const proof={ticket:'one-shot',allow_unverified:true};
+  const r=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Agent',profile_version:1,default_model:'candidate',runtime_verification:proof}});
+  expect(r.statusCode).toBe(409);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]).toMatchObject({runtime_verification:proof,authorization_deadline:expect.any(Number)});
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[1]!.agent).not.toHaveProperty('runtime_verification');
+  await app.close();
+});

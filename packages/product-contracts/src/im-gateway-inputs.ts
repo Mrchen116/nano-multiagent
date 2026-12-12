@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {workerRuntimeSchema} from './worker-runtimes.js';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
 import {agentFailureCategorySchema, agentHealthStateSchema} from './agent-health.js';
 import {eventRequests} from './event-sources.js';
@@ -76,7 +77,7 @@ export const gatewayInputs = {
   ...eventRequests,
   'node.heartbeat':z.object({status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
   'node.capabilities.changed':z.object({model_revision:text.optional()}),
-  'agent.session.ensure':agent.extend({session_id:id}),
+  'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
   'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
     kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),

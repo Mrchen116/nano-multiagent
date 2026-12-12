@@ -10,133 +10,105 @@ struct OptimisticPhotoPresentation {
     let onRetry: () -> Void
 }
 
+/// The server grants management access in the viewer-specific notice. Cached contact data may be stale.
+struct ProcessingNoticePresentation {
+    let notice: JSONValue
+    var submitting = false
+    var retryFailed = false
+    var recovered: Bool { notice["retry_state"].stringValue == "recovered" }
+    var retrying: Bool { !recovered && (submitting || notice["retry_state"].stringValue == "retrying") }
+    var showActions: Bool { !recovered && notice["can_retry"].boolValue == true }
+    var canRetry: Bool { showActions && !retrying }
+    var category: String? { notice["failure_category"].stringValue }
+    var cliIssue: Bool { category == "cli_auth_required" || category == "cli_rate_limited" }
+
+    func text(showName: Bool) -> String {
+        let name = notice["agent_display_name"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prefix = showName ? (name.isEmpty ? L("助手", "Assistant") : name) + " · " : ""
+        return prefix + status
+    }
+
+    private var status: String {
+        if recovered { return L("已重新处理", "Reprocessed") }
+        if retrying { return L("正在重试…", "Retrying…") }
+        if notice["retry_interrupted"].boolValue == true {
+            return L("重试已中断，请先查看工作记录，避免重复操作。", "Retry interrupted. Check the work records first to avoid repeating actions.")
+        }
+        if retryFailed { return L("未能提交重试，请稍后再试", "Couldn’t submit the retry. Try again later.") }
+        if showActions && category == "cli_auth_required" {
+            return L("请在所属电脑上重新登录，或切换引擎", "Sign in again on the host computer or switch engines.")
+        }
+        if showActions && category == "cli_rate_limited" {
+            return L("已达使用上限，请稍后重试或切换引擎", "Usage limit reached. Try again later or switch engines.")
+        }
+        return localizedAgentFailureReason(category)
+    }
+}
+
 struct AgentProcessingFailedNoticeView: View {
-    let client: IMClient
     let chat: ChatStore
     let message: ChatMessage
+    let showName: Bool
+    @Environment(ChatWorkNavigation.self) private var work
     @State private var showDetails = false
-    @State private var retrying = false
-    @State private var retryError: String? = nil
+    @State private var submitting = false
+    @State private var retryFailed = false
 
     var body: some View {
         let notice = message.system_notice ?? .null
-        let agentID = notice["agent_id"].stringValue ?? ""
-        let agentName = (notice["agent_display_name"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (agentID.isEmpty ? "Agent" : agentID)
-        let reason = localizedAgentFailureReason(notice["failure_category"].stringValue)
-        let retryState = notice["retry_state"].stringValue ?? "failed"
-        let isRecovered = retryState == "recovered"
-        let isRetrying = retrying || retryState == "retrying"
-        let failedModel = notice["failed_model"].stringValue
-        let turnID = notice["turn_id"].stringValue
-        let detail = notice["detail"].stringValue
-        let hasDetails = failedModel != nil || turnID != nil || detail != nil
-        let canRetry = notice["can_retry"].boolValue == true
-        let isOwnerView = canRetry || hasDetails
-        let isPersonal = chat.agentContacts[agentID]?.role == "personal"
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle().fill(isRecovered ? Color.green : Color.orange).frame(width: 8, height: 8)
-                Text(
-                    isRecovered
-                        ? L("\(agentName) 已重新处理完成", "\(agentName) reprocessed this message")
-                        : L("\(agentName) 未能完成处理", "\(agentName) couldn't process this message")
-                )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isRecovered ? Color.green.opacity(0.9) : Color(red: 0.47, green: 0.21, blue: 0.06))
-                Spacer(minLength: 4)
-                NanoTimestamp(value: notice["failed_at"].stringValue ?? message.created_at)
+        let state = ProcessingNoticePresentation(notice: notice, submitting: submitting, retryFailed: retryFailed)
+        HStack(spacing: 4) {
+            if state.recovered { Image(systemName: "checkmark").accessibilityHidden(true) }
+            Text(state.text(showName: showName)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if state.canRetry {
+                Button(action: retry) {
+                    Text(L("重试", "Retry")).fontWeight(.medium).foregroundStyle(NanoTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.fixedSize()
             }
-
-            if !isRecovered {
-                Text(L("原因：\(reason)", "Reason: \(reason)"))
-                    .font(.caption)
-                    .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
-            }
-
-            if hasDetails {
-                DisclosureGroup(L("查看技术详情", "Technical details"), isExpanded: $showDetails) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let failedModel {
-                            Text("\(L("模型", "Model")): \(failedModel)").font(.caption2.monospaced())
-                        }
-                        if let turnID {
-                            Text("\(L("回合", "Turn")): \(turnID)").font(.caption2.monospaced())
-                        }
-                        if let detail {
-                            Text("\(L("错误摘要", "Error")): \(detail)").font(.caption2.monospaced())
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
-                }
-                .font(.caption)
-                .tint(Color.orange)
-            }
-
-            if isOwnerView {
-                HStack(spacing: 8) {
-                    if canRetry {
-                        Button {
-                            guard !isRetrying, !isRecovered else { return }
-                            retrying = true
-                            retryError = nil
-                            Task {
-                                defer { retrying = false }
-                                do {
-                                    try await chat.retryProcessing(message.conversation_id, noticeMessageID: message.id)
-                                } catch {
-                                    retryError = L("重试请求失败，请稍后再试", "Retry request failed. Please try again.")
-                                }
-                            }
-                        } label: {
-                            Text(
-                                isRecovered
-                                    ? L("已重新处理", "Reprocessed")
-                                    : isRetrying
-                                        ? L("正在重试…", "Retrying…")
-                                        : L("重试处理", "Retry processing")
-                            )
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(isRecovered ? Color.green.opacity(0.18) : Color.orange, in: RoundedRectangle(cornerRadius: 6))
-                            .foregroundStyle(isRecovered ? Color.green : Color.white)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRetrying || isRecovered)
-                    }
-                    if !agentID.isEmpty {
-                        NavigationLink {
-                            AgentConfigView(client: client, agentID: agentID, personal: isPersonal)
-                        } label: {
-                            Text(L("切换模型", "Switch model"))
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 9).padding(.vertical, 5)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.45), lineWidth: 1))
-                                .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            if let retryError {
-                Text(retryError).font(.caption2).foregroundStyle(.red)
-            }
+            if state.showActions { more(state) }
         }
-        .padding(12)
-        .frame(maxWidth: 460, alignment: .leading)
-        .background(
-            isRecovered ? Color.green.opacity(0.08) : Color(red: 1.0, green: 0.984, blue: 0.922),
-            in: RoundedRectangle(cornerRadius: 10)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(isRecovered ? Color.green.opacity(0.35) : Color.orange.opacity(0.35), lineWidth: 1)
-        )
+        .font(.caption).foregroundStyle(NanoTheme.muted).buttonStyle(.plain)
+    }
+
+    private func more(_ state: ProcessingNoticePresentation) -> some View {
+        let notice = state.notice
+        let details = [
+            notice["failed_model"].stringValue.map { L("模型：", "Model: ") + $0 },
+            notice["turn_id"].stringValue.map { L("回合：", "Turn: ") + $0 },
+            notice["detail"].stringValue
+        ].compactMap { $0 }.joined(separator: "\n")
+        return Menu {
+            if let id = notice["agent_id"].stringValue, !id.isEmpty {
+                Button(state.cliIssue ? L("切换引擎", "Switch engine") : L("切换模型", "Switch model"), systemImage: "slider.horizontal.3") {
+                    work.failureDestination = .settings(id)
+                }
+                Button(L("查看工作记录", "View work records"), systemImage: "list.bullet.rectangle") {
+                    work.failureDestination = .work(id)
+                }
+            }
+            if !details.isEmpty {
+                Button(L("查看详情", "View details"), systemImage: "info.circle") { showDetails = true }
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(L("更多操作", "More actions"))
+        .accessibilityIdentifier("chat.processing.more.\(message.id)")
+        .alert(L("技术详情", "Technical details"), isPresented: $showDetails) {
+            Button(L("关闭", "Close"), role: .cancel) {}
+        } message: { Text(details) }
+    }
+
+    private func retry() {
+        guard !submitting else { return }
+        submitting = true
+        retryFailed = false
+        Task {
+            defer { submitting = false }
+            do { try await chat.retryProcessing(message.conversation_id, noticeMessageID: message.id) }
+            catch { retryFailed = true }
+        }
     }
 }
 
@@ -175,7 +147,7 @@ struct ChatMessageView: View {
                 .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
         } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
-            AgentProcessingFailedNoticeView(client: client, chat: chat, message: message)
+            AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
         } else if intelligentUI {

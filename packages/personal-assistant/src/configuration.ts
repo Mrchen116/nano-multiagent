@@ -10,6 +10,7 @@ interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfi
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean): Promise<CanonicalAgentConfiguration>;
+  verify?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
   persist(candidate: CanonicalAgentConfiguration): Promise<void>;
   prepare?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<ConfigurationPreparation>;
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
@@ -36,6 +37,15 @@ export class ConfigurationOperations {
       ...(receipt.error_code ? { error_code: receipt.error_code, message: receipt.message, ...(receipt.blocks ? {blocks: receipt.blocks} : {}) } : {}) };
   }
   status(id: string): ConfigurationResult { const receipt = this.get(id); return receipt ? this.result(receipt) : { operation_id: id, status: 'pending' }; }
+  /** Reconnecting a busy Agent must never queue behind an older save. */
+  async reconnect(agentId:string, run:()=>Promise<void>):Promise<boolean> {
+    if (this.chains.has(agentId) || this.pending().some(item => item.candidate.agent_id === agentId)) return false;
+    const task = Promise.resolve().then(run);
+    const settled = task.catch(()=>{});
+    this.chains.set(agentId, settled);
+    try { await task; return true; }
+    finally { if (this.chains.get(agentId) === settled) this.chains.delete(agentId); }
+  }
   handle(kind: 'create' | 'apply', intent: Intent): Promise<ConfigurationResult> {
     const key = String(intent.agent?.agent_id ?? intent.operation_id);
     const task = (this.chains.get(key) ?? Promise.resolve()).then(() => this.perform(kind, intent));
@@ -55,7 +65,10 @@ export class ConfigurationOperations {
       try {
         if (agentConfigurationFingerprint(intent.agent) !== intent.candidate_fingerprint) return reject('invalid_agent_config', 'Candidate fingerprint does not match');
         if (kind === 'apply' && !intent.expected_previous_fingerprint || kind === 'create' && intent.expected_previous_fingerprint != null) return reject('invalid_agent_config', 'Invalid expected previous fingerprint');
+        if (intent.authorization_deadline !== undefined && Date.now() >= intent.authorization_deadline)
+          return reject('runtime_verification_expired','Verification expired. Verify again.');
         const candidate = await this.options.resolve(canonicalAgentConfiguration(intent.agent), kind === 'create');
+        await this.options.verify?.(candidate,intent);
         receipt = { kind, intent: { ...intent, agent: canonicalAgentConfiguration(intent.agent) }, candidate, status: 'pending' };
         this.save(receipt);
       } catch (error) { const failure = error as {error_code?: string; blocks?: unknown[]}; return {...reject(failure.error_code ?? 'invalid_agent_config', String(error)), ...(failure.blocks ? {blocks: capabilityBlock.array().parse(failure.blocks)} : {})}; }

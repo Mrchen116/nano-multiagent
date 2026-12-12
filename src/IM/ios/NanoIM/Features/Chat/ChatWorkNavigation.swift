@@ -9,6 +9,12 @@ final class ChatWorkNavigation {
         let canManage: Bool
     }
 
+    enum FailureDestination: Hashable {
+        case settings(String)
+        case work(String)
+    }
+
+    var failureDestination: FailureDestination?
     var activity: Contact?
     var destination: Destination?
 
@@ -52,6 +58,16 @@ struct ChatWorkDestinations: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(navigation)
+            .navigationDestination(item: $navigation.failureDestination) { target in
+                switch target {
+                case .settings(let id):
+                    AgentConfigView(client: store.client, agentID: id, personal: store.agentContacts[id]?.role == "personal")
+                case .work(let id):
+                    AgentWorkView(client: store.client, agentID: id, canManage: true, onOpenChat: openChat,
+                                  displayName: store.agentContacts[id]?.display_name)
+                }
+            }
             .navigationDestination(item: $navigation.destination) { target in
                 AgentMessageWorkView(client: store.client, agentID: target.agentID, messageID: target.messageID,
                                      canManage: target.canManage, onOpenChat: openChat)

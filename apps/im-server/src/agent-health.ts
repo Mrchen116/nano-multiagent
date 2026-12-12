@@ -57,6 +57,9 @@ export function upsertAgentHealth(
 ): { changed: boolean; record: AgentHealthRecord } {
   const previous = readAgentHealth(db, input.agent_id);
   const timestamp = input.occurred_at?.trim() || now();
+  if (previous && input.occurred_at && Date.parse(timestamp) < Date.parse(previous.updated_at)) {
+    return { changed: false, record: previous };
+  }
   if (input.state === 'healthy') {
     const wasDegraded = previous?.state === 'degraded';
     const nextEpoch = (previous?.health_epoch ?? 0) + (wasDegraded ? 1 : 0);
@@ -157,6 +160,7 @@ export function projectFailureNoticeForViewer<T>(db: DatabaseSync, notice: T, vi
     failure_category: record.failure_category ?? 'execution_failed',
     failed_at: record.failed_at,
     retry_state: record.retry_state ?? 'failed',
+    ...(record.retry_interrupted === true ? {retry_interrupted: true} : {}),
     ...(typeof record.retry_count === 'number' ? { retry_count: record.retry_count } : {}),
     can_retry: isOwner,
   };

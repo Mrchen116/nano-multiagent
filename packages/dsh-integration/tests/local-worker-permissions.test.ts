@@ -125,7 +125,12 @@ it('returns original Claude input once, forwards AskUserQuestion, and invalidate
       ask('exit','Read',{file_path:'/last'});
       emit({type:'control_cancel_request',request_id:'cancel'});
     }
-    if(m.type==='control_response' && m.response.request_id==='write') process.stdin.destroy();
+    // Responses are asynchronous. Only the final permission should still be pending at exit.
+    if(m.type==='control_response') {
+      const seen = globalThis.seen ??= new Set();
+      seen.add(m.response.request_id);
+      if(['write','wrong','question','cancel'].every(id => seen.has(id))) process.stdin.destroy();
+    }
     `,
     'saved',
     approve,

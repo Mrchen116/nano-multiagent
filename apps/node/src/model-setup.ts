@@ -31,7 +31,7 @@ interface PublicError {
   failed_model?: string;
   dependencies?: { agent_id: string; display_name: string }[];
 }
-interface Operation { id: string; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
+interface Operation { id: string; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
 interface CatalogEntry { provider: string; display_name?: string; models: { id: string; name?: string; contextWindow?: number; maxTokens?: number; inputModalities?: string[]; reasoning?: ModelDefinition['reasoning'] }[] }
 export interface DiscoveredModel { id: string; name?: string; context_window?: number; max_tokens?: number; input?: ('text' | 'image')[] }
 export type SetupRequest = NodeParams<'node.setup.request'>;
@@ -117,6 +117,16 @@ export class ModelSetup {
   private committing = false;
   private catalogError = false;
   private restored?: () => void;
+  private confirmation?: () => void;
+  private verified?: {id:string; revision:string; models:string[]; expires:number};
+  /** Consume the matching setup check once during the same onboarding flow. */
+  consumeVerification(id:string, model:string): boolean {
+    const checked = this.verified;
+    if (!checked || checked.id !== id || checked.revision !== this.configuration.modelRevision ||
+        checked.expires <= Date.now() || !checked.models.includes(model)) return false;
+    this.verified = undefined;
+    return true;
+  }
   private readonly unsubscribe: () => void;
   constructor(
     private readonly configuration: NodeConfiguration,
@@ -153,13 +163,23 @@ export class ModelSetup {
     try {
       if (input.action === 'refresh_cli') {
         mainRuntimesSnapshot = await this.mainRuntimes?.refresh();
+      } else if (input.action === 'confirm_save') {
+        if (!this.confirmation || this.operation?.id !== input.operation_id ||
+            (this.operation.phase === 'unverified' && input.allow_unverified !== true)) {
+          throw new ModelSetupError('conflict', 'The verification is no longer valid. Verify again.');
+        }
+        this.operation.phase = 'applying';
+        this.confirmation();
+        this.confirmation = undefined;
       } else if (input.action === 'cancel') {
-        if (!this.committing) this.abort?.abort();
-        if (this.pending && !this.committing) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+        if (!this.committing && (!input.operation_id || input.operation_id === this.operation?.id)) {
+          this.abort?.abort();
+          if (this.pending) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+        }
       } else if (input.action === 'discover') {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
         discoveredModels = await this.discover(input);
-      } else if (['save', 'remove', 'login'].includes(input.action)) {
+      } else if (['save', 'verify_save', 'remove', 'login'].includes(input.action)) {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
         this.start(input, catalog);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
@@ -326,8 +346,9 @@ export class ModelSetup {
     const names = new Set(providers.flatMap(item => item.models.map(model => model.name)));
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
     this.configuration.assertModelUpdate(next, input.revision!);
-    const operation: Operation = { id: randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
+    const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.operation = operation;
+    this.verified = undefined;
     this.abort = new AbortController();
     this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.abort = undefined; this.committing = false; });
   }
@@ -348,6 +369,23 @@ export class ModelSetup {
       }
     }
   }
+  private async awaitConfirmation(operation:Operation, signal:AbortSignal):Promise<void> {
+    signal.throwIfAborted();
+    let cancel!: () => void;
+    const ready = new Promise<void>((resolve,reject) => {
+      this.confirmation = resolve;
+      cancel = () => reject(signal.reason);
+    });
+    operation.phase = operation.unverified ? 'unverified' : 'verified';
+    signal.addEventListener('abort', cancel, {once:true});
+    const timer = setTimeout(() => this.abort?.abort(), 90_000);
+    try { await ready; }
+    finally {
+      clearTimeout(timer);
+      this.confirmation = undefined;
+      signal.removeEventListener('abort',cancel);
+    }
+  }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     try {
@@ -362,16 +400,21 @@ export class ModelSetup {
         const credential = await this.runtime.request('model.setup.credential', { provider: provider.name }) as Credential;
         const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
+        const saving = input.action === 'save' || input.action === 'verify_save';
+        if (saving && previous && !input.api_key?.trim() && (previous.api_key || storedKey || previous.credential_stored) &&
+            (previous.base_url ? new URL(previous.base_url).origin : '') !== (provider.base_url ? new URL(provider.base_url).origin : '')) {
+          invalid('Enter an API key for the new address. The previous key cannot be sent to a different origin.');
+        }
         const realKey = input.api_key?.trim() || previous?.api_key || storedKey || undefined;
-        if (input.action === 'save' && provider.protocol === 'google-generative-ai' && !realKey) {
+        if (saving && provider.protocol === 'google-generative-ai' && !realKey) {
           invalid('Enter an API key for Gemini API');
         }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
-        if (input.action === 'save') {
+        if (saving) {
           if (realKey) { provider.credential_stored = true; delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv; }
           else if (!provider.native) { provider.credential_stored = false; }
         }
-        if (input.action === 'save') {
+        if (saving) {
           if (credential.preserve) invalid('This service uses subscription authorization');
           // A blank key keeps the existing local record or the provider's native environment credential.
           const profile = { ...profiles[provider.name] as Record<string, unknown> };
@@ -381,10 +424,16 @@ export class ModelSetup {
             providers: { [provider.name]: profile },
             models: provider.models.map(model => model.id ?? model.name),
             api_key: key,
-          }, signal);
+          }, signal).catch(error => {
+            if (input.action !== 'verify_save' || !(error instanceof ModelSetupError) ||
+                !['verification_timeout','verifier_prepare_timeout'].includes(error.code)) throw error;
+            operation.unverified = true;
+            operation.error = publicError(error);
+          });
           if (probeResult && typeof probeResult === 'object' && 'resolved_models' in probeResult) {
             this.applyResolvedNativeReasoning(provider, probeResult.resolved_models);
           }
+          if (input.action === 'verify_save') await this.awaitConfirmation(operation,signal);
         }
         signal.throwIfAborted();
         await this.configuration.persistModels(next, input.revision, {
@@ -392,7 +441,7 @@ export class ModelSetup {
             signal.throwIfAborted();
             this.committing = true;
             this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
-            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(input.action === 'save' && key ? { api_key: key } : {}) });
+            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -408,7 +457,11 @@ export class ModelSetup {
       }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});
-      this.operation = { id: operation.id, state: 'succeeded' };
+      if (!operation.unverified && (input.action === 'verify_save' || input.action === 'login')) {
+        this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
+          models:provider.models.filter(m => !loginTested || m.id === input.model).map(m => m.name)};
+      }
+      this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
     } catch (error) {
       if (loginTested) await this.runtime.request('model.setup.finish', { commit: false }).catch(() => {});
       this.operation = signal.aborted ? { id: operation.id, state: 'cancelled' } : { id: operation.id, state: 'failed', error: publicError(error), message: publicError(error).message };

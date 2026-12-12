@@ -250,6 +250,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     const mainRuntime = b.main_runtime ?? 'dsh';
     let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
+      runtime_verification: b.runtime_verification,
       main_runtime: mainRuntime,
       owner_id: owner,
       display_name: b.display_name,

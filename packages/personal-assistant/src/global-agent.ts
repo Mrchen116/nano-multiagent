@@ -71,6 +71,7 @@ export class GlobalAgent {
   private backgroundTimer?: ReturnType<typeof setTimeout>;
   private backgroundDrain?: Promise<void>;
   private stopped = false;
+  private readonly recoveryHolds = new Set<string>();
   private readonly waking = new Map<string, Promise<void>>();
   private readonly drains = new Map<string, Promise<void>>();
   private readonly dirty = new Set<string>();
@@ -88,6 +89,7 @@ export class GlobalAgent {
   };
   private receiptKick?: ReturnType<typeof setImmediate>;
   private receiptCatchUp = true;
+  private healthPending = false;
   private readonly receiptReadCalls: { sessionId: string; callId: string }[] = [];
   private readonly agentRecoveries = new Map<string, Promise<void>>();
   private readonly agentRetry = new Map<string, ReturnType<typeof setTimeout>>();
@@ -130,7 +132,7 @@ export class GlobalAgent {
       const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean };
       const binding = options.store.bindingForSession(data.rootSessionId ?? data.sessionId);
       const config = options.agents.find(agent => agent.agentId === binding?.agentId && agent.mode === 'global');
-      if (!binding || !config) return;
+      if (!binding || !config || binding.conversationId.startsWith('history:')) return;
       const childId = method === 'session.work.changed' ? data.childId : data.workChild && data.sessionId !== binding.sessionId ? data.sessionId : undefined;
       if (childId) {
         const targets = this.childTargets.get(binding.sessionId) ?? new Set<string>();
@@ -170,7 +172,7 @@ export class GlobalAgent {
   }
   /** Submit a durable non-interrupting steer wake for pending immediate_wake external events. */
   async wakeExternalEvents(config: AgentConfiguration): Promise<void> {
-    if (!this.eventInbox || this.stopped || !this.options.store.lifecycle.allowed(config.agentId)) return;
+    if (!this.eventInbox || this.stopped || this.recoveryHolds.has(config.agentId) || !this.options.store.lifecycle.allowed(config.agentId)) return;
     const pending = this.eventInbox.pendingWakeEvents(config.agentId);
     if (!pending.length) return;
     const latest = pending[pending.length - 1]!;
@@ -205,6 +207,32 @@ export class GlobalAgent {
       this.eventInbox.advanceWakeWatermark(config.agentId, latest.seq);
     }
   }
+  /** Pause new Inbox delivery while the active root is being drained. Incoming relays still persist. */
+  async holdRecovery(agentId: string): Promise<void> {
+    this.recoveryHolds.add(agentId);
+    const active = this.waking.get(agentId);
+    if (!active) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([active, new Promise<never>((_,reject) => {
+        timer = setTimeout(() => reject(new Error('Inbox delivery still pending')), 2000);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  /** After the runtime has stopped this root and removed queued wakes, settle its durable turns first. */
+  async settleRecovery(agentId: string): Promise<void> {
+    const binding = this.options.store.bindingFor(agentId, 'global:' + agentId);
+    if (!binding) return;
+    await this.reconcileRoot(binding);
+    this.options.inbox.requeueUndispatched(agentId,binding.sessionId);
+    this.scheduleReceipts();
+  }
+  /** Resume pending input against the binding and configuration now in effect. */
+  releaseRecovery(agentId: string): void {
+    if (!this.recoveryHolds.delete(agentId)) return;
+    this.recoverForAgent(agentId).catch(this.options.onError);
+  }
+
   /** Require each affected root to reconcile durable input before its next wake. */
   runtimeUnavailable(agentIds: readonly string[]): void {
     const cut = Symbol('runtime outage');
@@ -259,6 +287,7 @@ export class GlobalAgent {
     const { runtime } = this.options; const binding = this.binding(config);
     const { conversationId: _, ...runtimeBinding } = binding;
     await runtime.request('session.ensure', { ...runtimeBinding, ownerRef: this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId) });
+    if (this.options.store.taskContextRetired(binding.sessionId)) throw new Error('retired_main_session');
     this.append(binding, 'registered', {
       type: 'session_registered',
       payload: {
@@ -279,6 +308,8 @@ export class GlobalAgent {
     newRuntime: import('@nano/product-contracts').MainAgentRuntime,
     newRuntimeDisplayName?: string,
   ): void {
+    this.coldRoots.delete(oldBinding.sessionId);
+    this.updateWorkPending(oldBinding.sessionId);
     this.append(oldBinding, `retired:${newBinding.sessionId}`, {
       type: 'session_registered',
       payload: {
@@ -306,9 +337,17 @@ export class GlobalAgent {
     return this.personal.external(config,await this.main(config),delivery);
   }
   heartbeatBinding(config: AgentConfiguration): Promise<SessionBinding> { return this.main(config); }
-  async receive(input: RelayInput): Promise<void> {
+  private admitInput(input: RelayInput): RelayInput {
+    if (input.metadata.retry_notice_message_id) {
+      // A human retry belongs to its own lifecycle, even after disable/enable.
+      this.options.store.lifecycle.assert(input.agent_id,input.lifecycle_revision ?? 1);
+      return input;
+    }
     const prior=this.options.inbox.input(input.agent_id,input.message.id);
-    input=this.options.store.admitInput(prior?{...input,lifecycle_revision:prior.lifecycle_revision??1}:input);
+    return this.options.store.admitInput(prior?{...input,lifecycle_revision:prior.lifecycle_revision??1}:input);
+  }
+  async receive(input: RelayInput): Promise<void> {
+    input=this.admitInput(input);
     return this.options.store.lifecycle.run(input.agent_id,input.lifecycle_revision,()=>this.receiveAdmitted(input));
   }
   private delegatedTargetOf(input: RelayInput): string | undefined {
@@ -358,20 +397,24 @@ export class GlobalAgent {
     const saved = structuredClone(input);
     const isRetryRelay = typeof saved.metadata.retry_notice_message_id === 'string' && saved.metadata.retry_notice_message_id.length > 0;
     if (isRetryRelay && !control) {
-      const { hadClassifiedPrior } = this.options.inbox.admitRetry(saved, true, { personal: Boolean(config.personal) });
+      const { hadClassifiedPrior, duplicate } = this.options.inbox.admitRetry(saved, true, { personal: Boolean(config.personal) });
       this.scheduleReceipts();
+      if (duplicate || this.recoveryHolds.has(config.agentId)) return;
       if (config.personal && !hadClassifiedPrior) {
         saved.metadata.personal_unclassified = true;
         await this.ingest(saved);
         return;
       }
-      const binding = await this.main(config);
-      await this.wake(config, binding);
+      try {
+        const binding = await this.main(config);
+        await this.wake(config, binding);
+      } catch (error) { this.scheduleAgentRecovery(config.agentId); throw error; }
       return;
     }
     if (config.personal) saved.metadata.personal_unclassified = true;
     this.options.inbox.acceptRelay(saved,!control && !config.personal && needsAttention(input,config),control,chatDelivery(input,config,this.options.ownerId)==='high');
     this.scheduleReceipts();
+    if (this.recoveryHolds.has(config.agentId)) return;
     const key = `${input.agent_id}:${input.message.id}`;
     const active = this.accepting.get(key); if (active) return active;
     if (control && !this.options.inbox.pendingControls().some(item=>item.agent_id===input.agent_id && item.message.id===input.message.id)) return;
@@ -389,7 +432,10 @@ export class GlobalAgent {
     if(this.authorityEpoch!==epoch) {this.authorities.clear();this.authorityEpoch=epoch;}
     const key=`${binding.agentId}:${binding.sessionId}`;
     if (this.authorities.has(key)) return Promise.resolve();
-    return this.options.relay.request('agent.session.ensure',{node_id:this.options.nodeId,agent_id:binding.agentId,session_id:binding.sessionId})
+    const predecessors = this.options.inbox.runtimePredecessors(binding.sessionId);
+    const runtime = this.options.agents.find(agent => agent.agentId === binding.agentId)?.mainRuntime ?? 'dsh';
+    return this.options.relay.request('agent.session.ensure',{node_id:this.options.nodeId,agent_id:binding.agentId,session_id:binding.sessionId,main_runtime:runtime,
+      ...(predecessors.length ? {supersedes_session_ids:predecessors} : {})})
       .then(()=>{if(this.authorityEpoch===epoch)this.authorities.add(key);});
   }
   /** Schedule badge projection and delivery without making execution wait for either. */
@@ -417,7 +463,10 @@ export class GlobalAgent {
   }
   private drainReceiptQueue(channel: 'im' | 'feishu'): Promise<void> {
     const queue = this.receiptQueues[channel];
-    if (queue.task) return queue.task;
+    if (queue.task) {
+      if (channel === 'im') this.healthPending = true;
+      return queue.task;
+    }
     const task = (async () => {
       if (channel === 'im' && this.options.relay.ready !== false) {
         for (const report of this.options.inbox.pendingHealthReports()) {
@@ -471,13 +520,18 @@ export class GlobalAgent {
         queue.timer.unref();
         queue.backoff = Math.min(30000, queue.backoff * 2);
       }
-    })().finally(() => { queue.task = undefined; });
+    })().finally(() => {
+      queue.task = undefined;
+      if (channel === 'im' && this.healthPending) {
+        this.healthPending = false;
+        this.scheduleReceipts();
+      }
+    });
     queue.task = task;
     return task;
   }
   private async ingest(input: RelayInput, deferWake = false): Promise<void> {
-    const prior=this.options.inbox.input(input.agent_id,input.message.id);
-    input=this.options.store.admitInput(prior?{...input,lifecycle_revision:prior.lifecycle_revision??1}:input);
+    input=this.admitInput(input);
     return this.options.store.lifecycle.run(input.agent_id,input.lifecycle_revision,()=>this.ingestAdmitted(input,deferWake));
   }
   /** Cancel outstanding team inputs and return per-session native projections for the new scope. */
@@ -734,7 +788,7 @@ export class GlobalAgent {
     }
   }
   private wake(config: AgentConfiguration, binding: SessionBinding): Promise<void> {
-    if (this.stopped || !this.options.store.lifecycle.allowed(config.agentId)) return Promise.resolve();
+    if (this.stopped || this.recoveryHolds.has(config.agentId) || !this.options.store.lifecycle.allowed(config.agentId)) return Promise.resolve();
     if(this.options.store.lifecycle.current()?.agentId!==config.agentId)return this.options.store.lifecycle.run(config.agentId,undefined,()=>this.wake(config,binding));
     const active = this.waking.get(config.agentId);
     if (active) return active;
@@ -749,7 +803,7 @@ export class GlobalAgent {
       }
       let watermark: number | undefined;
       // Drain inputs received while submit is in flight; they must not wait for idle.
-      while ((watermark = this.options.inbox.wakePending(config.agentId)) !== undefined) {
+      while (!this.recoveryHolds.has(config.agentId) && !this.options.store.taskContextRetired(binding.sessionId) && (watermark = this.options.inbox.wakePending(config.agentId)) !== undefined) {
         const inputId = `inbox-wake:${config.agentId}:${watermark}`;
         // Native steering wakes idle sessions and queues busy ones at the next step,
         // without aborting their current model request or tool execution.
@@ -773,6 +827,7 @@ export class GlobalAgent {
   }
   private async submitWake(config: AgentConfiguration,binding: SessionBinding,inputId: string,watermark?:number) {
     await this.checkInbox(config,binding);
+    if(this.recoveryHolds.has(config.agentId) || this.options.store.taskContextRetired(binding.sessionId))return {accepted:false};
     if(watermark!==undefined && this.options.inbox.wakePending(config.agentId)!==watermark)return {accepted:false};
     const summary=this.options.inbox.notification(config.agentId,binding.sessionId,inputId,
       snapshot=>this.renderNotice(config,snapshot),!!config.personal,this.options.store.ownerTimezone,watermark);
@@ -830,7 +885,7 @@ export class GlobalAgent {
     if (this.eventInbox && this.eventInbox.pendingWakeEvents(config.agentId).length > 0) {
       await this.wakeExternalEvents(config);
     }
-    if(this.options.inbox.unreadAttention(config.agentId)===undefined)return;
+    if(isExternalCliMainRuntime(config) || this.options.inbox.unreadAttention(config.agentId)===undefined)return;
     const watermark=this.options.inbox.admittedWake(config.agentId);
     if(!watermark)return;
     const original=`inbox-wake:${config.agentId}:${watermark}`;let inputId=original;
@@ -848,7 +903,7 @@ export class GlobalAgent {
     clearTimeout(this.backgroundTimer); this.backgroundTimer = undefined;
     if (this.stopped || this.backgroundDrain) return;
     const eligible=this.options.agents.filter(agent=>agent.mode==='global' && this.options.store.lifecycle.allowed(agent.agentId)
-      && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
+      && !this.recoveryHolds.has(agent.agentId) && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
     const deadlines=eligible.flatMap(agent=>{
       const batch=this.options.inbox.background(agent.agentId);
       const reviewDue=agent.personal?this.options.inbox.reviews.nextDueAt(agent.agentId):undefined;
@@ -872,7 +927,7 @@ export class GlobalAgent {
     if (this.stopped) return;
     if (this.backgroundDrain) { await this.backgroundDrain; return; }
     const eligible=this.options.agents.filter(agent=>agent.mode==='global' && this.options.store.lifecycle.allowed(agent.agentId)
-      && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
+      && !this.recoveryHolds.has(agent.agentId) && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
     this.backgroundDrain=(async()=>{
       for(const config of eligible) {
         const now = this.clockNow();
@@ -995,7 +1050,7 @@ export class GlobalAgent {
     const active=this.agentRecoveries.get(agentId);
     if(active)return active;
     const config=agents.find(agent=>agent.agentId===agentId);
-    if(this.stopped || !config || !store.lifecycle.allowed(agentId))return Promise.resolve();
+    if(this.stopped || this.recoveryHolds.has(agentId) || !config || !store.lifecycle.allowed(agentId))return Promise.resolve();
     this.scheduleReceipts();
     const task=store.lifecycle.run(agentId,undefined,async()=>{
       const publications=config.personal ? [] : store.bindings(agentId).map(binding=>this.recoverPublications(binding));
@@ -1035,7 +1090,9 @@ export class GlobalAgent {
       (!!config.personal && inbox.reviews.duePending(config.agentId, now)) ||
       !!background && (background.pending || background.dueAt<=this.clockNow()) ||
       store.pendingControls(config.agentId).length>0 || store.lookupInputIds(binding.sessionId).length>0;
-    if(checkpoint && !obligations) {
+    // A cold CLI has no in-memory slot yet. session.ensure closes interrupted turns,
+    // including a read retry whose input is no longer in the unread set.
+    if(checkpoint && !obligations && !(isExternalCliMainRuntime(config) && this.coldRoots.has(binding.sessionId))) {
       const outage=this.coldRoots.get(binding.sessionId);
       const check=await runtime.request('session.work.check',{sessionId:binding.sessionId,afterSeq:checkpoint.throughSeq,
         modelVersion:checkpoint.modelVersion});
@@ -1071,6 +1128,18 @@ export class GlobalAgent {
       this.options.inbox.workPending(id, true);
       await this.controls.recover(binding.agentId);
       await this.reconcileRoot(binding);
+      const config = this.options.agents.find(agent => agent.agentId === binding.agentId);
+      if (outage && config && isExternalCliMainRuntime(config) && this.coldRoots.get(id) === outage) {
+        // CLI queues are in memory. Only a cold, fully projected and idle ledger can
+        // prove the remaining inputs were queued but never started.
+        const probe = await this.options.runtime.request('session.recovery.probe',{
+          sessionId:id, afterSeq:this.options.store.cursor(id), localWork:true,
+        });
+        if (!probe.live && !probe.unseen) {
+          this.options.inbox.requeueUndispatched(binding.agentId,id);
+          this.scheduleReceipts();
+        }
+      }
       if (this.coldRoots.get(id) === outage) {
         this.coldRoots.delete(id);
         this.catchUpChildWork(binding);
@@ -1377,7 +1446,7 @@ export class GlobalAgent {
   }
   private async callAdmitted(call: ProductCall): Promise<unknown> {
     const binding = this.options.store.bindings().find(binding => binding.sessionId === call.rootSessionId);
-    if (!binding || binding.ownerId !== call.ownerId || binding.agentId !== call.agentId || binding.ownerId !== this.options.ownerId) throw new Error('Product identity mismatch');
+    if (!binding || binding.conversationId.startsWith('history:') || binding.ownerId !== call.ownerId || binding.agentId !== call.agentId || binding.ownerId !== this.options.ownerId) throw new Error('Product identity mismatch');
     if ((call.method === 'inbox' || call.method === 'conversations' || call.method === 'read_messages' || call.method === 'search_messages' || call.method === 'threads' || call.method === 'download_attachment' || call.method === 'memory.conversations' || call.method === 'send_message' || call.method === 'events' || call.method === 'propose_event_source' || call.method === 'thread_delegation.bind' || call.method === 'thread_delegation.undelegate') && call.sessionId !== call.rootSessionId) throw new Error('Only the global main Agent may use product conversation tools');
     if (call.method === 'worker.thread.read' || call.method === 'worker.thread.reply' || call.method === 'worker.thread.reply.evidence' || call.method === 'worker.thread.report' || call.method === 'worker.thread.handback') {
       const workerId = typeof call.args.worker_id === 'string' ? call.args.worker_id.trim() : '';
@@ -2150,14 +2219,22 @@ export class GlobalAgent {
       facts.push({...draft,session_id:workerId});
     }
     const positioned: {seq: number; event: WorkDraft}[] = [];
+    const wakeIds = new Set<string>();
     for (const event of events) {
+      if (event.type === 'user/message') {
+        const source = event.data.source as {channel?:string;messageId?:string;coalescedInboxIds?:string[]} | undefined;
+        if (source?.channel === 'inbox' && source.messageId) {
+          for (const id of source.coalescedInboxIds ?? []) wakeIds.add(id);
+          wakeIds.add(source.messageId);
+        }
+      }
       const turn = typeof event.data.turn === 'number' ? event.data.turn : undefined;
       if (!stopped && event.type === 'compaction/end') inbox.clearSeenThreads(binding.sessionId);
       if (!stopped && event.type === 'tool/result') this.commitInboxRead(binding, event);
       const run = result.modelRuns?.find(run => run.attempts.some(attempt => attempt.turn === turn));
-      if (!stopped && event.type === 'turn/end' && (!run || run.state === 'completed')) {
+      if (!stopped && event.type === 'turn/end') {
         const effectiveTurn = run?.turn ?? turn!;
-        const terminal = (run?.terminal ?? event.data.reason) as {
+        const terminal = event.data.reason as {
           kind?: string;
           error?: { message?: string; code?: string };
           message?: string;
@@ -2165,71 +2242,39 @@ export class GlobalAgent {
         } | undefined;
         const terminalKind = terminal?.kind ?? 'failed';
         const isInterrupted = terminalKind === 'cancelled' || terminalKind === 'aborted' || terminalKind === 'interrupted';
+        const occurred_at = new Date(event.time ?? this.clockNow()).toISOString();
+        let failure: Record<string, unknown> | undefined;
         if (terminalKind === 'completed') {
-          inbox.saveHealthReport(binding.agentId, {
-            state: 'healthy',
-            occurred_at: new Date(event.time ?? this.clockNow()).toISOString(),
-          });
-          this.scheduleReceipts();
-          for (const entry of inbox.completedInputs(binding.sessionId, effectiveTurn)) {
-            await this.receipt(entry.input, 'completed');
-            inbox.confirmReceipt(entry.seq, 'completed');
-          }
+          inbox.saveHealthReport(binding.agentId, {state:'healthy', occurred_at});
         } else if (isInterrupted) {
-          for (const entry of inbox.completedInputs(binding.sessionId, effectiveTurn)) {
-            await this.receipt(entry.input, 'failed', { error_code: terminalKind });
-            inbox.confirmReceipt(entry.seq, 'failed');
-          }
+          failure = {error_code:terminalKind, occurred_at};
         } else {
           const lastAttempt = run?.attempts.at(-1);
           const agentConfig = this.options.agents.find(a => a.agentId === binding.agentId);
-          const rawCode = lastAttempt?.error?.code ?? terminal?.error?.code ?? terminal?.code;
-          const rawMessage = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
-          const rawModel = lastAttempt?.route?.model ?? agentConfig?.model;
-          const classified = classifyAgentFailure({ code: rawCode, message: rawMessage, model: rawModel });
-          const occurredAt = new Date(event.time ?? this.clockNow()).toISOString();
-          const turnIdStr = effectiveTurn !== undefined ? String(effectiveTurn) : undefined;
-          inbox.saveHealthReport(binding.agentId, {
-            state: 'degraded',
+          const code = lastAttempt?.error?.code ?? terminal?.error?.code ?? terminal?.code;
+          const message = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
+          const model = lastAttempt?.route?.model ?? agentConfig?.model;
+          const classified = classifyAgentFailure({ code, message, model, mainRuntime:agentConfig?.mainRuntime });
+          const details = {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
-            ...(turnIdStr ? { turn_id: turnIdStr } : {}),
+            ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
             ...(classified.detail ? { detail: classified.detail } : {}),
-            occurred_at: occurredAt,
-          });
-          this.scheduleReceipts();
-          const failureMeta: Record<string, unknown> = {
-            failure_category: classified.category,
-            ...(classified.model ? { failed_model: classified.model } : {}),
-            ...(turnIdStr ? { turn_id: turnIdStr } : {}),
-            ...(classified.detail ? { detail: classified.detail } : {}),
-            ...(rawCode ? { error_code: rawCode } : {}),
+            occurred_at,
           };
-          const completed = inbox.completedInputs(binding.sessionId, effectiveTurn);
-          if (completed.length) {
-            for (const entry of completed) {
-              // receipt persists the Web outbox intent even while the relay is offline.
-              await this.receipt(entry.input, 'failed', failureMeta);
-              inbox.confirmReceipt(entry.seq, 'failed');
-            }
-          } else if (turnIdStr) {
-            const wakeMsg = events.find(
-              ev =>
-                ev.type === 'user/message'
-                && (ev.data.turn === undefined || ev.data.turn === effectiveTurn)
-                && (ev.data.source as { channel?: unknown; messageId?: unknown } | undefined)?.channel === 'inbox'
-                && typeof (ev.data.source as { messageId?: unknown }).messageId === 'string',
-            );
-            const notificationInputId = wakeMsg
-              ? String((wakeMsg.data.source as { messageId: string }).messageId)
-              : undefined;
-            if (notificationInputId) {
-              for (const entry of inbox.unconsumedInputsForWake(binding.sessionId, notificationInputId, turnIdStr)) {
-                await this.receipt(entry.input, 'failed', failureMeta);
-              }
-            }
-          }
+          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details});
+          failure = {...details, ...(code ? {error_code:code} : {})};
         }
+        const status = failure ? 'failed' : 'completed';
+        for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
+          await this.receipt(entry.input,status,failure ?? {occurred_at});
+          inbox.confirmReceipt(entry.seq,status);
+        }
+        // CLI queues can merge several notices, and native user/message has no turn field.
+        // Acknowledged reads and the as-yet unread dispatches are independent obligations.
+        for (const inputId of wakeIds) inbox.settleWake(binding.sessionId,inputId,failure);
+        wakeIds.clear();
+        this.scheduleReceipts();
       }
       const projected = projectWorkEvent(binding.sessionId, event, events);
       if (projected) {
@@ -3296,7 +3341,7 @@ export class GlobalAgent {
       node_id: this.options.nodeId,
       relay_task_id: input.relay_task_id,
       delivery_status: status,
-      ...(status === 'failed' && meta ? meta : {}),
+      ...((status === 'failed' || status === 'completed') && meta ? meta : {}),
     });
   }
   async stop(): Promise<void> {

@@ -960,6 +960,7 @@ export class Gateway {
       if (p.delivery_status === 'read') return ack({relay_task_id:p.relay_task_id});
       if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
+      const occurredAt = typeof p.occurred_at === 'string' ? p.occurred_at : undefined;
       const isInterruptedReceipt =
         p.delivery_status === 'failed'
         && (p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted');
@@ -985,11 +986,11 @@ export class Gateway {
               .run(JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
             db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
               .run(ts, retryNoticeRow.notice_message_id);
-            const hr = upsertAgentHealth(db, { agent_id: String(targetAgent.agent_id), state: 'healthy', occurred_at: ts });
+            const hr = upsertAgentHealth(db, { agent_id: String(targetAgent.agent_id), state: 'healthy', occurred_at: occurredAt });
             if (hr.changed) healthBroadcast = hr.record;
           } else if (isInterruptedReceipt) {
             // /stop during a retry turn must NOT degrade agent_health or overwrite the original failure cause.
-            const nextNotice = { ...existingNotice, retry_state: 'failed' };
+            const nextNotice = { ...existingNotice, retry_state: 'failed', retry_interrupted: true };
             db.prepare('UPDATE messages SET system_notice_json=? WHERE id=?')
               .run(JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
             db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
@@ -1004,16 +1005,16 @@ export class Gateway {
             const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
             const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
             const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
-            const hr = upsertAgentHealth(db, {
+            const hr = p.error_code === 'retry_not_read' ? undefined : upsertAgentHealth(db, {
               agent_id: String(targetAgent.agent_id),
               state: 'degraded',
               failure_category: category,
               failed_model: failedModel,
               turn_id: turnId,
               detail,
-              occurred_at: ts,
+              occurred_at: occurredAt,
             });
-            healthBroadcast = hr.record;
+            if (hr?.changed) healthBroadcast = hr.record;
             const nextNotice = {
               ...existingNotice,
               failure_category: category,
@@ -1088,7 +1089,7 @@ export class Gateway {
             failed_model: failedModel,
             turn_id: turnId,
             detail,
-            occurred_at: ts,
+            occurred_at: occurredAt,
           });
           if (hr.changed) healthRecord = hr.record;
           const existing = one(db, 'SELECT * FROM agent_failure_notices WHERE relay_task_id=?', p.relay_task_id);
@@ -1150,7 +1151,7 @@ export class Gateway {
               ts,
             );
             if (
-              notifyAgentId
+              notifyAgentId && hr.record.state === 'degraded'
               && recordBounceIfAllowed(db, {
                 conversationId: String(relay.conversation_id),
                 failedAgentId: String(targetAgent.agent_id),
@@ -1226,8 +1227,20 @@ export class Gateway {
     if (type === 'agent.session.ensure') {
       const agent=this.requireAgent(c,String(p.agent_id));
       if(agent.work_mode!=='global' || typeof p.session_id!=='string' || !p.session_id)fail(400,'invalid_scope');
-      const runtime = (agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
-      this.work.register(agent.agent_id,p.session_id,c.node_id,{scope:'global_main',title:agent.display_name,runtime});
+      // The profile commit may still be waiting for this very node's apply response.
+      const runtime = (p.main_runtime ?? agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      const predecessors = p.supersedes_session_ids;
+      const registration = {scope:'global_main' as const,title:agent.display_name,runtime};
+      if (predecessors?.length) {
+        // WorkSync may be behind by several runtime switches, even back to the same runtime.
+        transaction(db, () => {
+          db.prepare(`UPDATE agent_work_sessions
+            SET payload=json_remove(json_set(payload,'$.retired',json('true'),'$.retired_reason','runtime_switch'),'$.historical_only')
+            WHERE root_agent_id=? AND node_id=? AND scope='global_main' AND session_id IN (SELECT value FROM json_each(?))`)
+            .run(agent.agent_id, c.node_id, JSON.stringify(predecessors));
+          this.work.register(agent.agent_id,p.session_id,c.node_id,{...registration,supersedes_session_id:predecessors[0]});
+        });
+      } else this.work.register(agent.agent_id,p.session_id,c.node_id,registration);
       return ack({session_id:p.session_id});
     }
     if (type === 'agent.message.status') {

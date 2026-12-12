@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createServer } from '../src/server.js';
+import { AgentLifecycles } from '../src/agent-lifecycle.js';
 import { one } from '../src/context.js';
 import { contactPage } from '../src/contacts.js';
 import { Work } from '../src/work.js';
@@ -207,6 +208,18 @@ describe('feat-926: Agent health projections, group unavailability, turn dedupe,
     const afterStopNotice = app.im.messaging.message(String(noticeRow.notice_message_id)).system_notice as Record<string, unknown>;
     expect(afterStopNotice.failure_category).toBe('model_unavailable');
     expect(afterStopNotice.retry_state).toBe('failed');
+    expect(afterStopNotice.retry_interrupted).toBe(true);
+    const retried = app.im.messaging.retryFailedProcessing(ownerUser, 'c_shared', String(noticeRow.notice_message_id));
+    expect(retried.system_notice).not.toHaveProperty('retry_interrupted');
+    const active = one(db, 'SELECT active_retry_relay_id FROM agent_failure_notices WHERE notice_message_id=?', noticeRow.notice_message_id)!;
+    new AgentLifecycles(app.im).change('ag1', 'u_o1', {enabled:false, request_id:'disable', expected_revision:1});
+    const view = () => app.im.messaging.records.senderView(app.im.messaging.message(String(noticeRow.notice_message_id)), 'u_o1').system_notice;
+    expect(view()).toMatchObject({retry_state:'failed', retry_interrupted:true});
+    expect(one(db, 'SELECT active_retry_relay_id FROM agent_failure_notices WHERE notice_message_id=?', noticeRow.notice_message_id)?.active_retry_relay_id).toBeNull();
+    await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+      node_id:'n1', relay_task_id:active.active_retry_relay_id, delivery_status:'completed',
+    });
+    expect(view()).toMatchObject({retry_state:'failed', retry_interrupted:true});
 
     await app.close();
   });

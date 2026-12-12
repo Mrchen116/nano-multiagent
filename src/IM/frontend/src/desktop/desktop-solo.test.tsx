@@ -113,6 +113,7 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
 
     let modelConfigured = false;
     const createdPaPayloads: Record<string, unknown>[] = [];
+    const probes: unknown[] = [];
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -214,6 +215,10 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
           },
         });
       }
+      if (url === "/im/v1/nodes/node-solo-1/runtime-verification" && init?.method === "POST") {
+        probes.push(JSON.parse(String(init.body)));
+        return Response.json({ status: "verified", ticket: "solo-probe" });
+      }
       if (url === "/im/v1/nodes/node-solo-1/setup") {
         return Response.json({
           revision: "1",
@@ -283,8 +288,11 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
     expect(screen.queryByText("协作范围")).toBeNull();
     expect(screen.queryByRole("button", { name: "团队公开" })).toBeNull();
 
+    expect(probes).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "创建个人助手" }));
     await waitFor(() => expect(createdPaPayloads).toHaveLength(1));
+    expect(probes).toEqual([expect.objectContaining({ action: "verify", main_runtime: "dsh" })]);
+    expect(createdPaPayloads[0]?.runtime_verification).toEqual({ ticket: "solo-probe" });
     expect(createdPaPayloads[0]?.collaboration_scope).toBe("owner_only");
   });
 });

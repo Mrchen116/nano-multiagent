@@ -1410,7 +1410,7 @@
       "skillsUnknown": "已发现技能尚未确认",
       "inheritedUnknown": "跟随节点，当前值暂时无法获取",
       "inheritedLastKnown": "跟随节点 · 上次确认值",
-      "conflict": "设置已在其他位置更改。放弃草稿可载入最新版本。",
+      "conflict": "设置已在别处更新，你的修改尚未保存。",
       "catalogUnavailable": "当前已不可用：{{names}}。请调整后保存。",
       "featureUnknown": "状态未确认"
     },
@@ -1588,39 +1588,33 @@
       "agentProjectRestrictedNotice": "该助手仅面向同项目私密群成员开放，当前无法继续发送消息",
       "agentHealth": {
         "degradedLabel": "运行异常",
-        "ownerSummary": "{{agent}} 当前{{reason}}",
-        "ownerMetaModel": "模型：{{model}}",
-        "ownerMetaFailures": "已连续失败 {{count}} 次",
-        "peerSummary": "{{agent}} 当前响应异常（{{reason}}），请联系管理员处理",
         "switchModel": "切换模型",
-        "switchEngine": "切换引擎 / 检查配置",
-        "cliAuthGuidance": "请在电脑终端重新登录后重试，或前往切换主运行引擎",
-        "cliRateLimitedGuidance": "已暂停后台定时巡检，可稍后重试或切换主运行引擎",
+        "switchEngine": "切换引擎",
+        "cliAuthGuidance": "请在电脑上重新登录后重试",
+        "cliRateLimitedGuidance": "已达到用量上限，后台巡检已暂停，请稍后重试",
         "openWork": "查看工作记录",
         "category": {
           "model_unavailable": "模型服务暂时不可用",
-          "auth_failed": "模型鉴权失败",
+          "auth_failed": "模型服务未能验证身份",
           "rate_limited": "模型请求频率受限",
-          "cli_auth_required": "本机 CLI 登录已失效",
-          "cli_rate_limited": "本机 CLI 触发订阅限流",
+          "cli_auth_required": "需要重新登录",
+          "cli_rate_limited": "已达到用量上限",
           "context_overflow": "对话上下文超出上限",
-          "network_error": "模型网络连接异常",
-          "execution_failed": "处理时发生内部异常"
+          "network_error": "暂时无法连接模型服务",
+          "execution_failed": "暂时没能完成这次请求"
         }
       },
       "failureNotice": {
-        "preview": "{{agent}} 未能完成处理：{{reason}}",
-        "title": "{{agent}} 未能完成处理",
-        "reason": "原因：{{reason}}",
-        "recovered": "{{agent}} 已重新处理完成",
-        "retry": "重试处理",
+        "preview": "{{agent}} · {{reason}}",
+        "retry": "重试",
         "retrying": "正在重试…",
         "retryDone": "已重新处理",
+        "interrupted": "重试已中断，请先查看工作记录，避免重复操作。",
         "retryFailed": "重试请求失败，请稍后再试",
         "detailsToggle": "查看技术详情",
         "modelLabel": "模型",
         "turnLabel": "回合",
-        "detailLabel": "错误摘要"
+        "more": "更多操作"
       },
       "systemNotice": {
         "direct": {

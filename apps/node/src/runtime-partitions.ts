@@ -27,6 +27,7 @@ interface Options {
   onError(error: unknown): void;
   allowed?(agentId: string): boolean;
   retired?(agentId: string): boolean;
+  recovering?(agentId:string):boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
   /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
   lazyOrdinaryDsh?: () => boolean;
@@ -397,6 +398,7 @@ export class RuntimePartitions {
   private async route(method: string, params: unknown, decode: (raw: unknown) => unknown): Promise<unknown> {
     const value = object(params);
     const owner=this.agentId(value);
+    if (owner && method === 'session.submit' && this.options.recovering?.(owner)) throw new Error('Agent is reconnecting');
     if (owner && this.options.retired?.(owner)) throw new Error('agent_deletion_requested');
     if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) throw new Error('Collection operations require a scoped runtime port');
     if (method === 'update.prepare') {

@@ -91,6 +91,9 @@ export async function acknowledged<T>(promise: Promise<T>, action: string, timeo
 }
 
 export interface CliProcessOptions {
+  signal?: AbortSignal;
+  onActivity?: () => void;
+  onSpawn?: (process: CliProcess) => void;
   env?: Record<string, string | undefined>;
   onStdoutLine?: (line: string) => Error | undefined;
   onCleanup?: () => Promise<void>;
@@ -109,11 +112,12 @@ export class CliProcess {
   private stderr = '';
   private nonJsonStdout = '';
   private failure?: Error;
-  private closing = false;
+  private closing?: Promise<void>;
   onMessage: (value: any) => void = () => {};
   onExit: (error: Error) => void = () => {};
 
   constructor(runtime: string, args: string[], cwd: string, private readonly options?: CliProcessOptions) {
+    options?.signal?.throwIfAborted();
     const env = nativeCliEnvironment();
     for (const [key, value] of Object.entries(options?.env ?? {})) {
       if (value === undefined) delete env[key];
@@ -135,6 +139,7 @@ export class CliProcess {
     });
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     lines.on('line', (line) => {
+      if (this.ended) return;
       const lineError = options?.onStdoutLine?.(line);
       if (lineError) {
         this.fail(new Error(redact(lineError.message)));
@@ -143,7 +148,9 @@ export class CliProcess {
       }
       if (!line.trim()) return;
       try {
-        this.onMessage(JSON.parse(line));
+        const message = JSON.parse(line);
+        options?.onActivity?.();
+        this.onMessage(message);
       } catch (error) {
         if (options?.ignoreNonJsonStdout) {
           this.nonJsonStdout = `${this.nonJsonStdout}${this.nonJsonStdout ? '\n' : ''}${line}`.slice(-1024);
@@ -158,8 +165,32 @@ export class CliProcess {
       this.closed.resolve();
       void this.runCleanup();
     });
-    this.child.stdin.on('error', () => {}); // Write callbacks and close carry the concrete failure to pending callers.
+    // A transport can disappear while its process (or a descendant holding the pipe) stays alive.
+    const disconnect = (error?: Error) => {
+      if (this.ended) return;
+      const detail = error?.message || this.stderr.trim() || this.nonJsonStdout.trim();
+      this.fail(new Error(redact(`${runtime} disconnected${detail ? `: ${detail}` : ''}`)));
+      void this.close().catch(() => {});
+    };
+    this.child.stdin.on('error', disconnect);
+    this.child.stdout.on('error', disconnect);
+    // Preserve the normal exit code when stdout ends just before the OS exit event.
+    this.child.stdout.once('end', () => setTimeout(disconnect, 100).unref());
+    this.child.once('exit', (code, signal) => {
+      setImmediate(() => {
+        if (this.ended) return;
+        const detail = this.stderr.trim() || this.nonJsonStdout.trim();
+        this.fail(new Error(redact(`${runtime} exited (${signal ?? code})${detail ? `: ${detail}` : ''}`)));
+      });
+    });
+    const abort = () => {
+      this.fail(new Error('CLI operation aborted'));
+      void this.close().catch(() => {});
+    };
+    options?.signal?.addEventListener('abort', abort, { once: true });
+    options?.onSpawn?.(this);
     this.child.once('close', (code, signal) => {
+      options?.signal?.removeEventListener('abort', abort);
       const diag = this.stderr.trim() || this.nonJsonStdout.trim();
       const message = `${runtime} exited (${signal ?? code})${diag ? `: ${diag}` : ''}`;
       this.fail(new Error(redact(message)));
@@ -169,7 +200,7 @@ export class CliProcess {
   }
 
   get ended() {
-    return this.closing || !!this.failure;
+    return !!this.closing || !!this.failure;
   }
 
   get recentStderr(): string {
@@ -188,7 +219,10 @@ export class CliProcess {
     this.failure = error;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    if (!this.closing) this.onExit(error);
+    if (!this.closing) {
+      this.options?.onActivity?.();
+      this.onExit(error);
+    }
   }
 
   async write(value: unknown) {
@@ -229,7 +263,7 @@ export class CliProcess {
 
   resolve(id: string | number, result: unknown, error?: string | { code?: number; message?: string }) {
     const pending = this.pending.get(id);
-    if (error !== undefined) {
+    if (error != null) {
       const redact = (text: string) => (this.options?.redact ? this.options.redact(text) : text);
       const err =
         typeof error === 'string'
@@ -242,12 +276,28 @@ export class CliProcess {
     } else pending?.resolve(result);
   }
 
-  async close() {
-    if (!this.closing) {
-      this.closing = true;
-      const pid = this.child.pid;
-      if (pid && this.child.exitCode === null && this.child.signalCode === null)
+  /** Share the result of forced teardown between an aborted handshake and its caller. */
+  close(): Promise<void> {
+    return this.closing ??= acknowledged(this.terminate(), 'CLI process to close', 5_500);
+  }
+
+  private async terminate() {
+    const pid = this.child.pid;
+    if (pid && this.child.exitCode === null && this.child.signalCode === null) {
+      try {
         await terminateRuntimeTree(pid);
+      } catch (error) {
+        // Darwin can return EPERM when a group includes an already exited helper.
+        // Require both the child's close event and confirmation that the group is gone.
+        if (process.platform !== 'darwin' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        await this.closed.promise;
+        try {
+          process.kill(-pid, 0);
+          throw error;
+        } catch (check) {
+          if ((check as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      }
     }
     await this.closed.promise;
     await this.runCleanup();

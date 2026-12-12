@@ -238,7 +238,7 @@ extension Dictionary: IMHTTPBody where Key == String, Value: IMHTTPDictionaryVal
     static var imRequests: Set<IMNativeOperation> {
         switch Value.self {
         case is Bool.Type: return [.chatUpdateConversation]
-        case is JSONValue.Type: return [.eventsUpdate, .channelsCreate, .channelsEdit, .chatCreateConversation, .chatUpdateConversation, .controlAgentPreview, .controlConfigure, .controlCreate, .controlManagePlugins, .controlNodePreview, .controlSaveRole, .personalCreate, .personalPolicy, .tasksApply, .tasksCreate, .tasksDelete]
+        case is JSONValue.Type: return [.eventsUpdate, .channelsCreate, .channelsEdit, .chatCreateConversation, .chatUpdateConversation, .controlAgentPreview, .controlConfigure, .controlCreate, .controlManagePlugins, .controlNodePreview, .controlSaveRole, .controlVerifyRuntime, .controlReconnect, .personalCreate, .personalPolicy, .tasksApply, .tasksCreate, .tasksDelete]
         case is String.Type: return [.eventsRetry, .eventsCancel, .channelsReconnect, .channelsRetryRemoval, .chatDiscardInteractionBackground, .chatForkConversation, .chatMarkConversationRead, .nodeUpdateBegin, .nodeUpdateCancel, .personalDecide, .personalRename, .settingsRetryDeletion, .settingsRetryLifecycle, .settingsTimezone]
         case is [String].Type: return [.chatRelayReceipts]
         default: return []

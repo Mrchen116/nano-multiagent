@@ -1,5 +1,23 @@
 import SwiftUI
 
+extension AgentWorkerPolicy {
+    /// Include the selected models, since two policies can enable the same engines but allow different models.
+    func reviewSummary(catalog: [WorkerRuntimeCatalogItem]?) -> String {
+        allowed_runtimes.map { runtime in
+            let entry = catalog?.first { $0.runtime == runtime }
+            func modelName(_ id: String) -> String { entry?.models.first { $0.id == id }?.display_name ?? id }
+            var parts = [WorkerRuntimeOrder.displayName(runtime, catalog: catalog)]
+            if runtime == default_runtime { parts.append(L("首选", "Preferred")) }
+            if let policy = runtime_models?[runtime] {
+                if let model = policy.default_model { parts.append(L("默认模型 ", "Default model ") + modelName(model)) }
+                if let effort = policy.reasoning_effort { parts.append(L("推理强度 ", "Effort ") + reasoningLevelLabel(effort)) }
+                if let allowed = policy.allowed_models { parts.append(L("允许的模型 ", "Allowed models ") + allowed.map(modelName).joined(separator: ", ")) }
+            }
+            return parts.joined(separator: " · ")
+        }.joined(separator: "\n")
+    }
+}
+
 /// Progressive-disclosure summary row for Global/PA background execution engines & models (feat-845).
 struct AgentWorkerPolicySection: View {
     @Binding var draft: AgentDraft

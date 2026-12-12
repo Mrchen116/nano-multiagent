@@ -1,0 +1,307 @@
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
+import { CliMainRuntime, HostEventLedger, verifyCliReply } from '../src/index.js';
+
+const waitFor = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 5000 });
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+function fixture(runtime: ExternalCliMainRuntime = 'acp:lab') {
+  const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
+  const executableOverride = join(root, 'cli.mjs');
+  copyFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), executableOverride);
+  chmodSync(executableOverride, 0o755);
+  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: executableOverride, args: [], env: {} };
+  const cfg: AgentConfiguration = {
+    agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
+    mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime,
+  };
+  let now = 100;
+  const rt = new CliMainRuntime({
+    agents: [cfg], acpWorkers: [acpLaunch], executableOverrides: { [runtime]: executableOverride }, now: () => now,
+  });
+  cleanups.push(async () => {
+    await rt.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const mode = (value: string) => writeFileSync(join(root, 'mode'), value);
+  const wire = () => readFileSync(join(root, 'wire'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+  const submit = (inputId: string, channel = 'inbox') => rt.request('session.submit', {
+    sessionId: 's', inputId, source: { channel }, content: [{ type: 'text', text: inputId }],
+  });
+  const observe = async () => (await rt.request('session.observe', { sessionId: 's' }) as { events: any[] }).events;
+  const start = async () => {
+    await rt.start();
+    await rt.request('session.ensure', { ...cfg, sessionId: 's', ownerId: 'owner', cwd: cfg.workspace });
+  };
+  const verify = (signal = AbortSignal.timeout(3000)) => verifyCliReply({
+    runtime, acpLaunch, executableOverride, runtimeEnv: { CODEX_HOME: root }, model: cfg.model, reasoningEffort: 'low',
+  }, signal);
+  return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
+}
+
+it('leaves the root running when recovery would interrupt scheduled work', async () => {
+  const f=fixture();
+  f.mode('silent');
+  await f.start();
+  await f.submit('task','schedule');
+  await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
+  await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
+  expect(f.rt.getSessionState('s')).toBe('running');
+});
+
+it('protects a turn containing both an Inbox wake and a scheduled followup', async () => {
+  const f = fixture();
+  f.mode('tool');
+  await f.start();
+  await f.submit('first');
+  const prompts = () => f.wire().filter(m => m.method === 'session/prompt');
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  await f.submit('next');
+  await f.submit('background', 'schedule');
+  f.mode('silent');
+  await waitFor(() => expect(prompts()).toHaveLength(2));
+  expect(JSON.stringify(prompts()[1])).toContain('background');
+  await expect(f.rt.recoverAgent('a', false)).rejects.toMatchObject({ code: 'agent_busy' });
+  expect(f.rt.getSessionState('s')).toBe('running');
+});
+
+const engines = ['codex', 'claude', 'antigravity', 'acp:lab'] as const;
+describe.each(engines)('%s main engine', runtime => {
+  it('does not replay a crashed turn or reuse its process, even on immediate followup', async () => {
+    const f = fixture(runtime);
+    f.mode('crash');
+    await f.start();
+    await f.submit('first');
+    await f.rt.drainAgent('a');
+    f.mode('ok');
+    await f.submit('second');
+    await f.rt.drainAgent('a');
+    const events = await f.observe();
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['error', 'completed']);
+    expect(f.wire().filter(m => m.type === 'user' || ['turn/start', 'session/prompt'].includes(m.method))).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+  });
+
+  it('requires real reply text, passing the candidate in a disposable session', async () => {
+    const f = fixture(runtime);
+    f.mode('empty');
+    await expect(f.verify()).rejects.toThrow(/empty/i);
+    f.mode('ok');
+    await f.verify();
+    const wire = f.wire();
+    if (runtime === 'codex') {
+      expect(wire.find(m => m.method === 'thread/start')?.params).toMatchObject({
+        ephemeral: true, sandbox: 'read-only', config: {mcp_servers: {external: {enabled: false}}},
+      });
+    }
+    expect(JSON.stringify(wire)).toContain('candidate');
+    expect(JSON.stringify(wire)).toContain('READY');
+    expect(JSON.stringify(wire)).not.toMatch(/nano-host|nano-runtime-context|ROLE.md|MEMORY.md/);
+    for (const launch of wire.filter(m => m.pid)) expect(existsSync(launch.cwd)).toBe(false);
+  });
+});
+
+it('declines a Codex probe before launching if global instructions would reach the provider', async () => {
+  const f = fixture('codex');
+  writeFileSync(join(f.root, 'AGENTS.md'), 'PRIVATE');
+  await expect(f.verify()).rejects.toMatchObject({ code: 'unsupported' });
+  expect(existsSync(join(f.root, 'wire'))).toBe(false);
+});
+
+describe('Global ACP recovery', () => {
+  it('reaps a probe that times out before initialize without touching the main turn', async () => {
+    const f = fixture();
+    f.mode('silent');
+    await f.start();
+    await f.submit('first');
+    await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+    f.mode('handshake');
+    const ctrl = new AbortController();
+    const verification = f.verify(ctrl.signal);
+    await waitFor(() => expect(f.wire().filter(m => m.method === 'initialize')).toHaveLength(2));
+    ctrl.abort(new DOMException('Timed out', 'TimeoutError'));
+    await expect(verification).rejects.toMatchObject({ name: 'TimeoutError' });
+    const starts = f.wire().filter(m => m.pid);
+    expect(starts).toHaveLength(2);
+    expect(existsSync(starts[1].cwd)).toBe(false);
+    expect(() => process.kill(starts[1].pid, 0)).toThrow();
+    expect(f.rt.getSessionState('s')).toBe('running');
+    expect(() => process.kill(starts[0].pid, 0)).not.toThrow();
+  });
+
+  it.each(['idle-exit', 'disconnect'])('recovers from %s on the next input', async mode => {
+    const f = fixture();
+    f.mode(mode);
+    await f.start();
+    await f.submit('first');
+    await f.rt.drainAgent('a');
+    const pid = f.wire()[0].pid;
+    await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    f.mode('ok');
+    await f.submit('second');
+    await f.rt.drainAgent('a');
+    expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');
+  });
+
+  it('observes activity during a long tool without leaking thoughts or requiring output', async () => {
+    const f = fixture();
+    f.mode('tool');
+    await f.start();
+    await f.submit('first');
+    await waitFor(async () => expect((await f.observe()).some(e => e.type === 'tool/call')).toBe(true));
+    const before = f.rt.getLastActivityAt('s')!;
+    f.advance();
+    await waitFor(() => expect(f.rt.getLastActivityAt('s')).toBeGreaterThan(before));
+    expect(f.rt.getSessionState('s')).toBe('running');
+    f.mode('ok');
+    await f.rt.drainAgent('a');
+    const events = await f.observe();
+    expect(events.map(e => e.type)).toContain('tool/result');
+    expect(events.at(-1)?.data.reason.kind).toBe('completed');
+    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+  });
+
+  it('revokes pending approvals and forcibly reaps a CLI ignoring cancel', async () => {
+    const f = fixture();
+    f.mode('permission');
+    const approvals: string[] = [];
+    f.rt.onNotification((method, params) => {
+      if (method === 'approval.request') approvals.push((params as { requestId: string }).requestId);
+    });
+    await f.start();
+    await f.submit('first');
+    await waitFor(() => expect(approvals).toHaveLength(1));
+    f.advance();
+    expect(f.rt.getSessionState('s')).toBe('running');
+    await f.rt.recoverAgent('a', false);
+    f.rt.releaseRecovery('a');
+    expect(() => process.kill(f.wire()[0].pid, 0)).toThrow();
+    await expect(f.rt.request('approval.answer', { requestId: approvals[0], decision: 'allowed-once' })).rejects.toThrow(/unknown approval/i);
+    expect((await f.observe()).at(-1)?.data.reason.kind).toBe('cancelled');
+  });
+
+  it('blocks migration of an active delegated worker and preserves it on reconnect', async () => {
+    const f = fixture();
+    f.mode('silent');
+    await f.start();
+    await f.submit('first');
+    await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+    const host = f.wire().find(m => m.method === 'session/new').params.mcpServers[0];
+    const response = await new Promise<string>((resolve, reject) => {
+      const socket = connect(host.args.at(-1));
+      socket.on('error', reject);
+      socket.once('data', data => resolve(data.toString()));
+      socket.write(JSON.stringify({
+        key: host.env[0].value, op: 'call_tool', tool: 'delegate_worker', args: { prompt: 'background' },
+      }) + '\n');
+    });
+    expect(response).toContain('worker_id');
+    const worker = f.wire().filter(m => m.pid)[1];
+    await expect(f.rt.recoverAgent('a', true)).rejects.toMatchObject({ code: 'agent_busy' });
+    await f.rt.recoverAgent('a', false);
+    f.rt.releaseRecovery('a');
+    expect(() => process.kill(worker.pid, 0)).not.toThrow();
+    expect(() => process.kill(f.wire()[0].pid, 0)).toThrow();
+  });
+
+  it('settles only started turns once on cold ensure and withdraws unstarted Inbox notifications', async () => {
+    const f = fixture();
+    const ledger = new HostEventLedger(f.cfg.agentHome!);
+    try {
+      ledger.appendEvent('s', 1, 'turn/start', { turn: 1 });
+      ledger.upsertModelRun('s', { turn: 1, sessionId: 's', id: 'turn-1', state: 'running', attempts: [] });
+      const queued = ledger.appendEvent('s', 2, 'agent/inbox/spliced', { inserted: [{ source: { channel: 'inbox' } }] });
+      ledger.recordInput({ inputId: 'queued', sessionId: 's', turn: 2, seq: queued.seq, content: [] });
+      await f.start();
+      await f.start();
+      expect(ledger.listModelRuns('s')[0]).toMatchObject({ state: 'completed', terminal: { kind: 'interrupted' } });
+      expect(ledger.lookupInput('s', 'queued').accepted).toBe(false);
+      expect((await f.observe()).filter(e => e.type === 'turn/end').map(e => e.data.turn)).toEqual([1]);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it('loads a resumable ACP session for a new model, then clears sticky overrides on reset to default', async () => {
+    const f = fixture();
+    f.mode('restore');
+    await f.start();
+    await f.submit('first');
+    await f.rt.drainAgent('a');
+    for (const model of ['replacement', '']) {
+      await f.rt.recoverAgent('a', false);
+      await f.rt.request('configuration.apply', { ...f.cfg, model, revision: model || 'default' });
+      f.rt.releaseRecovery('a');
+      await f.submit(model || 'default');
+      await f.rt.drainAgent('a');
+    }
+    const wire = f.wire();
+    expect(wire.map(m => m.method).filter(m => ['session/new', 'session/resume', 'session/load'].includes(m)))
+      .toEqual(['session/new', 'session/resume', 'session/load', 'session/new']);
+    expect(wire.filter(m => m.method === 'session/set_config_option').map(m => m.params.value))
+      .toEqual(['candidate', 'replacement']);
+    expect((await f.observe()).filter(e => e.type === 'turn/end').map(e => e.data.reason.kind))
+      .toEqual(['completed', 'completed', 'completed']);
+  });
+
+  it('cancels during startup and lets the next turn complete', async () => {
+    const f = fixture();
+    f.mode('handshake');
+    await f.start();
+    await f.submit('first');
+    await waitFor(() => expect(f.wire().some(m => m.method === 'initialize')).toBe(true));
+    await f.rt.recoverAgent('a', false);
+    f.rt.releaseRecovery('a');
+    f.mode('ok');
+    await f.submit('second');
+    await f.rt.drainAgent('a');
+    expect((await f.observe()).filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['cancelled', 'completed']);
+  });
+
+  it('fences late completion and only delegates queued Inbox wakes back to PA', async () => {
+    const f = fixture();
+    f.mode('late');
+    await f.start();
+    await f.submit('first');
+    await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+    f.advance();
+    await f.submit('next-inbox');
+    await f.submit('next-schedule', 'schedule');
+    await expect(f.rt.recoverAgent('a', true)).rejects.toMatchObject({ code: 'agent_busy' });
+    expect(f.rt.getSessionState('s')).toBe('running');
+    await f.rt.recoverAgent('a', false);
+    expect(f.wire().some(m => m.method === 'session/cancel')).toBe(true);
+    f.mode('ok');
+    await f.rt.request('configuration.apply', { ...f.cfg, revision: 'two', model: 'new-model' });
+    expect(f.wire().filter(m => m.method === 'session/prompt')).toHaveLength(1);
+    f.rt.releaseRecovery('a');
+    await f.rt.drainAgent('a');
+    const events = await f.observe();
+    await expect(f.rt.request('session.lookup', { sessionId: 's', inputId: 'next-inbox' })).resolves.toMatchObject({ accepted: false });
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['cancelled', 'completed']);
+    expect(events.filter(e => e.type === 'user/message').map(e => e.data.id)).toEqual(['first', 'next-schedule']);
+    expect(events.some(e => e.data.kind === 'session_rehydrated')).toBe(true);
+    expect(JSON.stringify(events)).not.toContain('STALE');
+    expect(f.wire().some(m => m.params?.value === 'new-model')).toBe(true);
+  });
+
+  it('distinguishes model rejection, denied tool permissions and user cancellation', async () => {
+    const f = fixture();
+    f.mode('reject');
+    await expect(f.verify()).rejects.toThrow('model unavailable');
+    f.mode('permission');
+    const ctrl = new AbortController();
+    const probe = f.verify(ctrl.signal);
+    await waitFor(() => expect(f.wire().some(m => m.result?.outcome?.optionId === 'no')).toBe(true));
+    ctrl.abort();
+    await expect(probe).rejects.toThrow(/abort/i);
+    expect(existsSync(f.wire().findLast(m => m.pid).cwd)).toBe(false);
+  });
+});

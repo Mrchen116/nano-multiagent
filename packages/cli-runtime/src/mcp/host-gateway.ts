@@ -687,21 +687,24 @@ export class HostMcpGateway {
     signal: AbortSignal,
   ): Promise<{ isError?: boolean; content: Array<Record<string, unknown>> }> {
     const turn = this.options.getActiveTurn();
+    if (!turn) return { isError: true, content: [{ type: 'text', text: 'No active CLI turn.' }] };
     this.options.onToolTrace?.({ phase: 'start', callId, tool: toolName, args });
 
     try {
       await this.gate.enforce(toolName, args, turn, signal);
-      const rawResult = await this.executeToolBody(toolName, args, callId, signal);
+      signal.throwIfAborted();
+      if (this.options.getActiveTurn() !== turn) throw new Error('CLI turn ended while awaiting approval.');
+      const rawResult = await this.executeToolBody(toolName, args, callId, signal, turn);
       const scrubbed = this.options.redaction.redactJson(rawResult).value;
       const content = normalizeToolContent(scrubbed);
       const isError =
         Boolean(scrubbed && typeof scrubbed === 'object' && (scrubbed as { isError?: boolean }).isError);
-      this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError });
+      if (this.options.getActiveTurn() === turn) this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError });
       return { ...(isError ? { isError: true } : {}), content };
     } catch (error) {
       const msg = this.options.redaction.redactText(error instanceof Error ? error.message : String(error));
       const content = [{ type: 'text', text: msg }];
-      this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError: true });
+      if (this.options.getActiveTurn() === turn) this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError: true });
       return { isError: true, content };
     }
   }
@@ -711,12 +714,13 @@ export class HostMcpGateway {
     args: Record<string, unknown>,
     callId: string,
     signal: AbortSignal,
+    turn: ActiveTurnContext,
   ): Promise<unknown> {
     if (DIRECT_PRODUCT_CALL_TOOLS.has(toolName as ProductCallMethod)) {
       const result = await this.options.onProductCall(toolName as ProductCallMethod, args, callId, signal);
       if (toolName === 'inbox' || toolName === 'read_messages') {
-        const turn = this.options.getActiveTurn();
-        if (turn) harvestTurnAuthorityFromMessages(result, turn);
+        // The next turn cannot inherit authority from a late inbox read.
+        if (this.options.getActiveTurn() === turn) harvestTurnAuthorityFromMessages(result, turn);
       }
       return result;
     }

@@ -15,9 +15,44 @@ struct AgentContractsTests {
         #expect(usage.days(values: usage.heatmap_data, since: nil).isEmpty)
     }
 
+    @Test func processingNoticeFollowsOriginalRetryAndViewerPermission() {
+        var fields: [String: JSONValue] = ["agent_display_name": .string("June"), "failure_category": .string("execution_failed"),
+                                           "failed_model": .string("private"), "can_retry": .bool(false)]
+        func state() -> ProcessingNoticePresentation { .init(notice: .object(fields)) }
+        #expect(!state().showActions)
+        #expect(state().text(showName: false) == L("暂时没能完成这次请求", "Couldn’t complete this request right now"))
+        #expect(state().text(showName: true) == "June · " + state().text(showName: false))
+        fields["can_retry"] = .bool(true)
+        fields["retry_interrupted"] = .bool(true)
+        #expect(state().canRetry)
+        #expect(state().text(showName: false) == L("重试已中断，请先查看工作记录，避免重复操作。", "Retry interrupted. Check the work records first to avoid repeating actions."))
+        fields["retry_state"] = .string("retrying")
+        #expect(!state().canRetry && state().showActions)
+        #expect(state().text(showName: false) == L("正在重试…", "Retrying…"))
+        fields["retry_state"] = .string("recovered")
+        #expect(!state().showActions)
+        #expect(state().text(showName: false) == L("已重新处理", "Reprocessed"))
+    }
+
+    @Test func reviewDistinguishesWorkerModelOverridesForSameEngines() {
+        var policy = AgentWorkerPolicy(allowed_runtimes: ["acp:lab", "codex"], default_runtime: "acp:lab")
+        let inherited = policy.reviewSummary(catalog: nil)
+        policy.runtime_models = ["acp:lab": .init(default_model: "fast", allowed_models: ["fast", "pro"], reasoning_effort: "high")]
+        let configured = policy.reviewSummary(catalog: nil)
+        #expect(configured != inherited)
+        #expect(configured.contains("fast, pro"))
+        #expect(configured.contains(reasoningLevelLabel("high")))
+        #expect(configured.contains("lab · " + L("首选", "Preferred")))
+    }
+
     @Test func offlineSettingsResponseDoesNotStartVersionConflictRecovery() {
         let offline = APIError(status: 409, detail: "The Agent computer is offline", code: "agent_node_offline")
         #expect(!isAgentStateConflict(offline))
+        for code in ["agent_busy", "runtime_verification_expired", "runtime_verification_failed"] {
+            #expect(!isAgentStateConflict(APIError(status: 409, detail: "Switch declined", code: code)))
+        }
+        #expect(isAgentStateConflict(APIError(status: 409, detail: "Updated elsewhere", code: "profile_version_conflict")))
+        #expect(isAgentStateConflict(APIError(status: 409, detail: "Updated elsewhere", code: "channel_revision_conflict")))
         #expect(isAgentStateConflict(APIError(status: 409, detail: "profile_version conflict")))
         #expect(!isAgentStateConflict(APIError(status: 503, detail: "Pending", code: "config_apply_pending")))
     }

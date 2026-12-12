@@ -8,7 +8,7 @@ import { i18n } from "../../../i18n";
 import { applyAgentStatusEvent } from "../../settings/agents/agent-status-ws-consumer";
 import type { Conversation, Message } from "../chat-types";
 import { formatSystemNotice } from "../system-notice";
-import { AgentHealthBanner, AgentProcessingFailedNotice } from "./agent-health-ui";
+import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { Avatar, ConversationAvatar, agentPresenceStatus } from "./avatar";
 
 describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
@@ -52,75 +52,6 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     expect(pairView.container.querySelector(".chat-avatar-status")).toBeNull();
   });
 
-  it("renders AgentHealthBanner with owner diagnostics & links vs strictly desensitized peer view", () => {
-    const ownerRender = render(
-      <MemoryRouter>
-        <AgentHealthBanner
-          agents={[
-            {
-              agent_id: "pa",
-              display_name: "Personal Agent",
-              status: "online",
-              isOwner: true,
-              health: {
-                state: "degraded",
-                failure_category: "model_unavailable",
-                failed_model: "claude-opus-5-5",
-                consecutive_failures: 3,
-              },
-            },
-            {
-              agent_id: "offline-agent",
-              display_name: "Offline Agent",
-              status: "offline",
-              isOwner: true,
-              health: { state: "degraded", failure_category: "auth_failed" },
-            },
-          ]}
-        />
-      </MemoryRouter>,
-    );
-
-    const banner = ownerRender.getByTestId("agent-health-banner-pa");
-    expect(banner).toHaveTextContent("Personal Agent");
-    expect(banner).toHaveTextContent("claude-opus-5-5");
-    expect(banner).toHaveTextContent("3");
-    expect(within(banner).getByRole("link", { name: i18n.t("chat.messagePane.agentHealth.switchModel") })).toHaveAttribute(
-      "href",
-      "/settings/agents/pa",
-    );
-    expect(within(banner).getByRole("link", { name: i18n.t("chat.messagePane.agentHealth.openWork") })).toHaveAttribute(
-      "href",
-      "/settings/agents/pa?view=work",
-    );
-    // Offline agent must not display degraded banner
-    expect(ownerRender.queryByTestId("agent-health-banner-offline-agent")).toBeNull();
-    ownerRender.unmount();
-
-    const peerRender = render(
-      <MemoryRouter>
-        <AgentHealthBanner
-          agents={[
-            {
-              agent_id: "pa",
-              display_name: "Personal Agent",
-              status: "online",
-              isOwner: false,
-              health: {
-                state: "degraded",
-                failure_category: "model_unavailable",
-              },
-            },
-          ]}
-        />
-      </MemoryRouter>,
-    );
-    const peerBanner = peerRender.getByTestId("agent-health-banner-pa");
-    expect(peerBanner).toHaveTextContent("Personal Agent");
-    expect(peerBanner).not.toHaveTextContent("claude-opus-5-5");
-    expect(within(peerBanner).queryByRole("link")).toBeNull();
-  });
-
   it("renders AgentProcessingFailedNotice for owner retry & details, recovered state, and desensitized peer view", async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn().mockResolvedValue(undefined);
@@ -161,13 +92,27 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
 
     const card = screen.getByTestId("agent-failure-notice-m_notice_1");
     expect(card).toHaveTextContent("Personal Agent");
-    expect(card).toHaveTextContent("claude-opus-5-5");
-    expect(card).toHaveTextContent("2793");
+    expect(card).not.toHaveTextContent("claude-opus-5-5");
+    expect(screen.queryByRole("link")).toBeNull();
+    const more = screen.getByRole("button", {name: i18n.t("chat.messagePane.failureNotice.more")});
+    await user.click(more);
+    expect(screen.getByRole("link", {name: i18n.t("chat.messagePane.agentHealth.openWork")})).toHaveAttribute("href", "/settings/agents/pa?view=work");
+    await user.click(screen.getByText(i18n.t("chat.messagePane.failureNotice.detailsToggle")));
+    expect(screen.getByText(/claude-opus-5-5/)).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    expect(screen.queryByText(/claude-opus-5-5/)).toBeNull();
     const retryBtn = within(card).getByRole("button", { name: i18n.t("chat.messagePane.failureNotice.retry") });
     await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledWith("m_notice_1");
 
-    // Recovered state omits retry button and Switch model while keeping View work link
+    rerender(<MemoryRouter>
+      <AgentProcessingFailedNotice isDirectChat message={{...baseMsg,system_notice:{...baseMsg.system_notice!,retry_state:"retrying"}}} onRetryProcessing={onRetry}/>
+    </MemoryRouter>);
+    expect(card).toHaveTextContent(i18n.t("chat.messagePane.failureNotice.retrying"));
+    expect(card).not.toHaveTextContent("Personal Agent");
+    expect(within(card).queryByRole("button", {name:i18n.t("chat.messagePane.failureNotice.retry")})).toBeNull();
+
     rerender(
       <MemoryRouter>
         <AgentProcessingFailedNotice
@@ -181,12 +126,14 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     );
     const recoveredCard = screen.getByTestId("agent-failure-notice-m_notice_1");
     expect(recoveredCard).toHaveAttribute("data-retry-state", "recovered");
-    expect(within(recoveredCard).queryByRole("button")).toBeNull();
-    expect(within(recoveredCard).queryByRole("link", { name: i18n.t("chat.messagePane.agentHealth.switchModel") })).toBeNull();
-    expect(within(recoveredCard).getByRole("link", { name: i18n.t("chat.messagePane.agentHealth.openWork") })).toHaveAttribute(
-      "href",
-      "/settings/agents/pa?view=work",
-    );
+    expect(recoveredCard).toHaveTextContent(i18n.t("chat.messagePane.failureNotice.retryDone"));
+    expect(within(recoveredCard).queryByRole("button", {name:i18n.t("chat.messagePane.failureNotice.retry")})).toBeNull();
+
+    rerender(<MemoryRouter>
+      <AgentProcessingFailedNotice message={{...baseMsg,system_notice:{...baseMsg.system_notice!,retry_state:"failed",retry_interrupted:true}}} onRetryProcessing={onRetry}/>
+    </MemoryRouter>);
+    expect(recoveredCard).toHaveTextContent(i18n.t("chat.messagePane.failureNotice.interrupted"));
+    expect(within(recoveredCard).getByRole("button", {name:i18n.t("chat.messagePane.failureNotice.retry")})).toBeEnabled();
 
     // Non-owner view (server-stripped) shows no tech details, no retry button, no links
     rerender(
@@ -275,7 +222,11 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
       },
       true,
     );
-    expect(text).toContain("Personal Agent");
+    expect(text).not.toContain("Personal Agent");
+    expect(text).toBe(i18n.t("chat.messagePane.agentHealth.category.model_unavailable"));
+    expect(formatSystemNotice(i18n.t.bind(i18n), {
+      kind: "agent_processing_failed", agent_display_name:"Personal Agent", retry_state:"recovered",
+    }, false)).toBe("Personal Agent · " + i18n.t("chat.messagePane.failureNotice.retryDone"));
     expect(text).not.toContain("claude-opus-5-5");
   });
 });

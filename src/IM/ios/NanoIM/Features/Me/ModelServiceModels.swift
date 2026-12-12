@@ -236,6 +236,8 @@ struct ModelServiceOperation: Decodable, Sendable, Equatable {
     let state: String
     let message: String?
     let error: ModelServiceSetupError?
+    var phase: String? = nil
+    var unverified: Bool? = nil
     var running: Bool { state == "waiting" || state == "testing" }
 }
 
@@ -250,8 +252,10 @@ struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
 }
 
 struct ModelServiceSetupInput: Encodable, Sendable {
-    enum Action: String, Encodable, Sendable { case status, save, remove, discover }
+    enum Action: String, Encodable, Sendable { case status, verify_save, confirm_save, cancel, remove, discover }
     var action: Action
+    var operation_id: String?
+    var allow_unverified: Bool?
     var revision: String?
     var provider: String?
     var source: String?
@@ -261,7 +265,7 @@ struct ModelServiceSetupInput: Encodable, Sendable {
     var models: [ModelServiceModel]?
     var api_key: String?
     private enum CodingKeys: String, CodingKey {
-        case action, revision, provider, source, display_name, base_url, models, api_key
+        case action, operation_id, allow_unverified, revision, provider, source, display_name, base_url, models, api_key
         case protocolName = "protocol"
     }
 }
@@ -368,7 +372,7 @@ struct ModelServiceDraft: Equatable {
         let trimmedKey = api_key.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = base_url.trimmingCharacters(in: .whitespacesAndNewlines)
         let isCustom = source == "custom"
-        return ModelServiceSetupInput(action: .save, revision: revision, provider: provider, source: source,
+        return ModelServiceSetupInput(action: .verify_save, operation_id: UUID().uuidString, revision: revision, provider: provider, source: source,
             display_name: display_name.trimmingCharacters(in: .whitespacesAndNewlines), protocolName: protocolName,
             base_url: trimmedURL.isEmpty ? nil : trimmedURL,
             models: models.map { model in
@@ -410,6 +414,12 @@ extension IMClient {
     var discoverError: String?
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
+    private var verificationDraft: ModelServiceDraft?
+    private(set) var verifiedSetupID: String?
+    private(set) var savingUnverified = false
+    var verifying: Bool { trackedAction == .verify_save && trackedID != nil }
+    var applying: Bool { trackedAction == .confirm_save }
+    var canContinue: Bool { verifying && status?.operation?.phase == "unverified" && status?.operation?.id == trackedID && !conflict }
 
     init(client: IMClient, nodeID: String) { self.client = client; self.nodeID = nodeID }
     var dirty: Bool { draft != originalDraft }
@@ -419,7 +429,7 @@ extension IMClient {
         guard let draft else { return false }
         return needsReview || error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
     }
-    var canWrite: Bool { status != nil && readError == nil && !busy && !reading && !pending }
+    var canWrite: Bool { !discovering && status != nil && readError == nil && !busy && !reading && !pending }
     var catalog: [ModelServiceCatalog] { (status?.catalog ?? []).filter { $0.provider != "openai-codex" } }
     var availableCatalog: [ModelServiceCatalog] {
         catalog.filter { item in !(status?.services.contains { $0.provider == item.provider } ?? false) }
@@ -433,6 +443,7 @@ extension IMClient {
     }
 
     func closeEditor() {
+        cancelVerification()
         draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil
         discoveredModels = nil; discoverError = nil
     }
@@ -444,15 +455,17 @@ extension IMClient {
 
     func load(compare: Bool = false) async {
         guard !reading, !busy else { return }
+        let requestedID = trackedID
         reading = true
         defer { reading = false }
         do {
             let result = try await client.modelServices(nodeID: nodeID)
             try Task.checkCancellation()
+            guard requestedID == trackedID else { return }
             status = result; readError = nil
             if compare { comparison = result }
             if uncertainSubmission && result.operation?.running != true { uncertainSubmission = false }
-            receive(result)
+            await receive(result)
         } catch is CancellationError {} catch {
             readError = settingsError(error)
             if draft != nil { needsReview = true }
@@ -503,7 +516,29 @@ extension IMClient {
     func save() async {
         guard let draft, canWrite, !conflict else { return }
         if let message = draft.validationError { error = .init(code: "invalid", message: message); return }
-        await submit(draft.payload)
+        let input = draft.payload
+        trackedID = input.operation_id; trackedAction = input.action; verificationDraft = draft
+        savingUnverified = false; verifiedSetupID = nil
+        await submit(input)
+    }
+
+    func confirmSave(allow: Bool) async {
+        guard verifying, let id = trackedID, status?.operation?.id == id, status?.operation?.running == true,
+              status?.operation?.phase == (allow ? "unverified" : "verified"),
+              draft != nil, draft == verificationDraft, !conflict else { return }
+        trackedAction = .confirm_save; verificationDraft = nil; savingUnverified = allow
+        await submit(.init(action: .confirm_save, operation_id: id, allow_unverified: allow ? true : nil))
+    }
+
+    func cancelVerification() {
+        guard verifying, let id = trackedID else { return }
+        trackedID = nil; trackedAction = nil; verificationDraft = nil
+        busy = false; stoppedWaiting = false
+        notice = L("已取消验证，未保存修改。","Verification cancelled. Changes were not saved.")
+        Task {
+            let _ = try? await client.modelServices(nodeID: nodeID, input: .init(action: .cancel, operation_id: id))
+            if trackedID == nil && status?.operation?.id == id { await load() }
+        }
     }
 
     func remove(_ service: ModelService, revision: String) async {
@@ -513,50 +548,58 @@ extension IMClient {
 
     private func submit(_ input: ModelServiceSetupInput) async {
         busy = true; error = nil; notice = nil; comparison = nil; discoverError = nil
-        defer { busy = false }
+        defer { if trackedID == nil || trackedID == input.operation_id || input.action == .remove { busy = false } }
         do {
             let result = try await client.modelServices(nodeID: nodeID, input: input)
-            // Keep the accepted operation identity even if the view leaves during the request.
+            guard input.operation_id == trackedID else { return }
             status = result; readError = nil
             if let issue = result.error {
+                trackedID = nil; trackedAction = nil; verificationDraft = nil
                 error = issue
                 if issue.code == "conflict" { needsReview = true }
                 return
             }
-            guard let operation = result.operation else {
+            guard let operation = result.operation, input.operation_id == nil || operation.id == input.operation_id else {
+                trackedID = nil; trackedAction = nil; verificationDraft = nil
                 uncertainSubmission = true; needsReview = true
                 notice = L("节点尚未确认结果。请重读状态，草稿已保留。", "The node has not confirmed the result. Reload status; your draft is preserved.")
                 return
             }
             trackedID = operation.id; trackedAction = input.action; stoppedWaiting = false
-            receive(result)
+            await receive(result)
         } catch {
+            guard input.operation_id == trackedID else { return }
+            trackedID = nil; trackedAction = nil; verificationDraft = nil
             uncertainSubmission = true; needsReview = true
             readError = settingsError(error)
         }
     }
 
-    private func receive(_ result: ModelServiceSetupStatus) {
+    private func receive(_ result: ModelServiceSetupStatus) async {
         guard let trackedID, let operation = result.operation else { return }
         if operation.id != trackedID {
             // The node keeps only the latest operation, so the old result cannot be fetched again.
-            self.trackedID = nil; trackedAction = nil; stoppedWaiting = false
+            self.trackedID = nil; trackedAction = nil; verificationDraft = nil; stoppedWaiting = false
             needsReview = true; comparison = nil
             notice = L("节点已开始后续操作，无法再确认本次结果。草稿已保留，请读取最新配置并核对后继续。", "The node has moved on to another operation, so this result can no longer be confirmed. Your draft is preserved; read and review the latest configuration before continuing.")
             return
         }
-        guard !operation.running else { return }
+        if operation.running {
+            if verifying && operation.phase == "verified" { await confirmSave(allow: false) }
+            return
+        }
         switch operation.state {
         case "succeeded":
+            if applying && operation.unverified != true { verifiedSetupID = operation.id }
             closeEditor(); error = nil
-            notice = trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("连接验证成功，已保存。可在助手配置中选择模型。", "Connection verified and saved. Choose the model in assistant settings.")
+            notice = operation.unverified == true ? L("已保存，尚未验证能否回复。","Saved without verifying replies.") : trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("连接验证成功，已保存。可在助手配置中选择模型。", "Connection verified and saved. Choose the model in assistant settings.")
         case "failed":
             error = operation.error ?? .init(code: "connection_failed", message: L("连接验证失败，请检查地址、模型和密钥后重试。", "Connection verification failed. Check the URL, models and key, then retry."))
         case "cancelled":
             notice = L("节点已取消操作。草稿已保留，未保存修改。", "The node cancelled the operation. Your draft is preserved; changes were not saved.")
         default: return
         }
-        self.trackedID = nil; trackedAction = nil; stoppedWaiting = false
+        self.trackedID = nil; trackedAction = nil; verificationDraft = nil; stoppedWaiting = false
     }
 
     func stopWaiting() {

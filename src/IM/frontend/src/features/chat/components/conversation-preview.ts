@@ -5,7 +5,7 @@ import { mentionNameMap, plainPreviewText } from './mention-parser';
 
 /** Use the same message summary for pinned and ordinary conversations. */
 export function conversationPreview(conversation: Conversation, t: TFunction): string {
-  const notice = formatSystemNotice(t, conversation.last_message_system_notice, conversation.type === 'direct');
+  const notice = formatSystemNotice(t, conversation.last_message_system_notice, conversation.type === 'direct' && conversation.direct_kind !== 'agent-agent');
   if (notice) return notice;
   const content = conversation.last_message_card
     ? [t('chat.toast.card'), conversation.last_message_card.title].filter(Boolean).join(' · ')

@@ -1,3 +1,4 @@
+import {runtimeVerification} from './node-rpc.js';
 import { z } from 'zod';
 import { PERSONAL_COLLABORATION_SCOPES } from './collaboration.js';
 import { imJsonOperation } from './im-json-operation.js';
@@ -17,6 +18,7 @@ export const personalState = z.object({
   creation: z.object({ request_key: z.string(), collaboration_scope: scope.optional(), main_runtime: workerRuntimeSchema.optional() }).nullish(),
 });
 const createBody = z.object({
+  runtime_verification:runtimeVerification.optional(),
   request_key: z.string(), node_id: z.string(), display_name: z.string(), confirm_binding_id: z.string().optional(),
   avatar_variant: z.number().optional(), collaboration_scope: scope.optional(),
   main_runtime: workerRuntimeSchema.optional(),

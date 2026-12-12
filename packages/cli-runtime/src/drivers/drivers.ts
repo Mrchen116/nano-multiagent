@@ -28,6 +28,13 @@ import { isNativeSubagentToolName } from './auth-probe.js';
 export type CliEndState = 'completed' | 'failed' | 'interrupted';
 export interface CliWorkerOptions {
   runtime: Exclude<WorkerRuntime, 'dsh'>;
+  signal?: AbortSignal;
+  /** Observe protocol activity without forwarding content (including reasoning). */
+  onActivity?: () => void;
+  /** Let the owner confirm termination even before protocol initialization returns a driver. */
+  onSpawn?: (process: CliProcess) => void;
+  /** Use restricted native settings and suppress synthetic success summaries for a disposable reply probe. */
+  verification?: boolean;
   acpLaunch?: ResolvedAcpWorkerLaunchConfig;
   redact?: (text: string) => string;
   cwd: string;
@@ -188,7 +195,7 @@ function actionTarget(input: Record<string, unknown> = {}) {
 
 async function codex(options: CliWorkerOptions, executable: string) {
   const proc = new CliProcess(executable, ['app-server', '--listen', 'stdio://'], options.cwd, {
-    env: options.runtimeEnv,
+    env: options.runtimeEnv, signal: options.signal, onActivity: options.onActivity, onSpawn: options.onSpawn,
   });
   const events = new TurnEvents(options);
   let threadId = options.sessionId;
@@ -219,7 +226,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
   proc.onMessage = ({ id, method, params, result, error }) => {
     if (!method) {
       if (inputRequest?.rpcId === id && !error) acceptInput(result.turn?.id ?? result.turnId);
-      proc.resolve(id, result, error?.message);
+      proc.resolve(id, result, error);
       return;
     }
     if (id !== undefined) {
@@ -395,12 +402,12 @@ async function codex(options: CliWorkerOptions, executable: string) {
           : null;
       if (turn.id !== events.active) return;
       for (const item of turn.items ?? []) codexItem(events.details, item, true);
-      const state = turn.status === 'completed' || turn.status === 'interrupted' ? turn.status : 'failed';
+      const state = !turn.error && (turn.status === 'completed' || turn.status === 'interrupted') ? turn.status : 'failed';
       events.end(
         turn.id,
         state,
         turn.error?.message ??
-          (turn.items?.findLast(finalMessage)?.text || finalText || `Codex turn ${state}`),
+          (turn.items?.findLast(finalMessage)?.text || finalText || (options.verification ? '' : `Codex turn ${state}`)),
         tokenCount(tokens) ? tokens : null,
       );
       finalText = '';
@@ -414,14 +421,31 @@ async function codex(options: CliWorkerOptions, executable: string) {
       capabilities: { experimentalApi: true },
     });
     await proc.write({ method: 'initialized' });
+    // Codex merges MCP tables, so an empty table would still launch user-configured servers.
+    const disabledServers: Record<string, { enabled: false }> = Object.create(null);
+    if (options.verification) {
+      const { config } = await request<{ config: { mcp_servers?: object } }>('config/read', {
+        includeLayers: false, cwd: options.cwd,
+      }).catch(error => {
+        if (error.code === -32601) throw Object.assign(new Error('Cannot disable local MCP servers'), { code: 'unsupported' });
+        throw error;
+      });
+      for (const name of Object.keys(config.mcp_servers ?? {})) disabledServers[name] = { enabled: false };
+    }
     const common = {
       cwd: options.cwd,
       ...(options.model ? { model: options.model } : {}),
       developerInstructions: options.instructions,
-      sandbox: 'workspace-write',
-      approvalPolicy: 'on-request',
-      approvalsReviewer: 'auto_review',
-      config: Object.fromEntries(
+      sandbox: options.verification ? 'read-only' : 'workspace-write',
+      approvalPolicy: options.verification ? 'never' : 'on-request',
+      ...(options.verification ? { ephemeral: true, allowProviderModelFallback: false, baseInstructions: options.instructions } : { approvalsReviewer: 'auto_review' }),
+      config: options.verification ? {
+        mcp_servers: disabledServers, web_search: 'disabled', project_doc_max_bytes: 0, 'skills.include_instructions': false,
+        'features.memories': false, 'features.plugins': false, 'features.skip_host_skill_discovery': true,
+        'features.apps': false, 'features.hooks': false, 'features.shell_tool': false,
+        'features.multi_agent': false, 'features.multi_agent_v2': false, 'features.goals': false,
+        'features.view_image': false, 'features.image_generation': false,
+      } : Object.fromEntries(
         hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread, options.hostMcp).map(
           ({ server, launch, tools, approveAll }) => [
             `mcp_servers.${server}`,
@@ -448,6 +472,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
     throw error;
   }
   return {
+    get ended() { return proc.ended; },
     sessionId: threadId,
     async send(text: string): Promise<string | void> {
       const input = [{ type: 'text', text, text_elements: [] }];
@@ -528,10 +553,13 @@ async function claude(options: CliWorkerOptions, executable: string) {
     ...(options.streamPartial ? ['--include-partial-messages'] : []),
     '--replay-user-messages',
     '--permission-mode',
-    'auto',
+    options.verification ? 'dontAsk' : 'auto',
+    ...(options.verification ? ['--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'] : []),
     '--permission-prompt-tool',
     'stdio',
-    usePromptFile ? '--append-system-prompt-file' : '--append-system-prompt',
+    options.verification
+      ? (usePromptFile ? '--system-prompt-file' : '--system-prompt')
+      : (usePromptFile ? '--append-system-prompt-file' : '--append-system-prompt'),
     prompt,
     ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []),
     ...(includeDisallowed && disallowedTools.length ? ['--disallowedTools', ...disallowedTools] : []),
@@ -550,7 +578,9 @@ async function claude(options: CliWorkerOptions, executable: string) {
     // Keep MCP credentials out of argv and long/free-form text out of Windows batch command lines.
     if (directory) await writeFile(config, payload, {mode: 0o600});
     if (usePromptFile && directory) await writeFile(prompt, options.instructions, {mode: 0o600});
-    proc = new CliProcess(executable, args, options.cwd, {env: options.runtimeEnv, onCleanup: cleanup});
+    proc = new CliProcess(executable, args, options.cwd, {
+      env: options.runtimeEnv, signal: options.signal, onActivity: options.onActivity, onSpawn: options.onSpawn, onCleanup: cleanup,
+    });
   } catch (error) {
     await cleanup?.();
     throw error;
@@ -718,8 +748,8 @@ async function claude(options: CliWorkerOptions, executable: string) {
     lastResultId = message.uuid;
     events.permissions.stop();
     const tokens = claudeResultTokens(message.usage);
-    const state = message.subtype === 'success' && !message.is_error ? 'completed' : 'failed';
-    const text = (message.errors ?? []).join('\n') || message.result || `Claude turn ${message.subtype}`;
+    const state = message.subtype === 'success' && !message.is_error && !message.errors?.length ? 'completed' : 'failed';
+    const text = (message.errors ?? []).join('\n') || message.result || (options.verification ? '' : `Claude turn ${message.subtype}`);
     if (state === 'completed' && message.result)
       events.details.finalMessage(`result:${message.uuid ?? events.active}`, message.result);
     for (const denial of message.permission_denials ?? []) {
@@ -752,7 +782,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
   };
   try {
     await control('initialize');
-    await control('set_permission_mode', { mode: 'auto' });
+    if (!options.verification) await control('set_permission_mode', { mode: 'auto' });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     await proc.close();
@@ -762,6 +792,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
     throw error;
   }
   return {
+    get ended() { return proc.ended; },
     sessionId,
     async send(text: string): Promise<string | void> {
       const uuid = randomUUID();
@@ -811,10 +842,10 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
   return runAcpV1Worker({
     options,
     executable,
-    args: ['acp', '--process-per-session'],
+    args: ['acp', '--process-per-session', ...(options.verification ? ['--include-default-customizations=false', '--sandbox'] : [])],
     displayName: 'Antigravity',
     isAntigravity: true,
-    mode: 'auto',
+    mode: options.verification ? null : 'auto',
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,

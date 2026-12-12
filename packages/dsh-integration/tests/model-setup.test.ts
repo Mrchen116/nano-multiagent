@@ -12,11 +12,13 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('configures a real empty DSH through settings and credentials, probes native HTTP and restores routes after failure and cold restart', async () => {
   const calls: { url?: string; authorization?: string }[] = [];
+  let hang = false;
   let transientCalls = 0;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     calls.push({ url: req.url, authorization: req.headers.authorization });
+    if (hang) return;
     if (body.model === 'transient' && ++transientCalls === 1) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({error:{message:'temporary unavailable'}})); return; }
     if (body.model === 'failure') { res.writeHead(401, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'sensitive-upstream-body', type: 'authentication_error' } })); return; }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -42,6 +44,9 @@ it('configures a real empty DSH through settings and credentials, probes native 
     expect(await client!.rpc.request('update.prepare', { operationId: 'model-transaction' })).toEqual({ ready: false });
     await client!.rpc.request('model.setup.finish', { commit: true });
     expect(calls.at(-1)).toEqual({ url: '/v1/chat/completions', authorization: 'Bearer local-fixture-secret' });
+    const beforeVerification = calls.length;
+    expect(await client!.rpc.request('model.setup.verify', {operationId:'probe',deadlineAt:Date.now()+5000,provider:'nano-fixture',model:'test'})).toEqual({});
+    expect(calls.slice(beforeVerification)).toEqual([{url:'/v1/chat/completions',authorization:'Bearer local-fixture-secret'}]);
     const saved = await client!.rpc.request('model.setup.credential', {provider: 'nano-fixture'});
     expect(saved).toEqual({record: {kind: 'api-key', key: 'local-fixture-secret'}});
     await client!.rpc.request('model.setup.stage', {id: 'edit', providers, provider: 'nano-fixture', api_key: 'rotated-fixture-secret'});
@@ -66,6 +71,23 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await submitOwnerText(client!, binding.sessionId, 'message', 'Reply READY');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: 'message' }) as { terminal?: unknown }).terminal).toBeTruthy();
     expect(calls.at(-1)?.authorization).toBe('Bearer local-fixture-secret');
+    hang = true;
+    const started = calls.length;
+    await submitOwnerText(client!, binding.sessionId, 'stalled', 'Reply when available');
+    await expect.poll(() => calls.length).toBeGreaterThan(started);
+    const handoff = {...binding,recover:true,deadlineAt:Date.now()+4000};
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()-1})).toMatchObject({busy:true});
+    expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
+    expect(await client!.rpc.request('session.handoff.snapshot',handoff)).toMatchObject({busy:false});
+    expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'idle'});
+    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'background',mode:'followup',
+      source:{kind:'system',channel:'schedule',actorId:binding.agentId,messageId:'background'},
+      content:[{type:'text',text:'A long scheduled operation'}]});
+    await expect.poll(() => calls.length).toBeGreaterThan(started+1);
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()+5000})).toMatchObject({busy:true});
+    expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
+    await client!.rpc.request('session.cancel',{sessionId:binding.sessionId});
+    hang = false;
     await client!.rpc.request('model.setup.stage', {id: 'edit-commit', providers, provider: 'nano-fixture', api_key: 'rotated-fixture-secret'});
     await client!.rpc.request('model.setup.finish', {commit: true});
     await submitOwnerText(client!, binding.sessionId, 'after-edit', 'Reply READY again');

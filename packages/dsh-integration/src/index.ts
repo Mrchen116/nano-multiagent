@@ -315,9 +315,9 @@ export default class NanoRuntime {
         ? self.peer.request('host.schedule.command', { agentId, sessionId, action: 'edit', args }) as Promise<ScheduleOutput<'edit'>>
         : self.cron.editAtLogicalClock(agentId, sessionId, args, signal),
     });
-    const activeSubagents = new Set<string>();
+    const activeSubagents = new Map<string,string>();
     let wakeSubagentIdle: (() => void) | undefined;
-    ctx.on('subagent/start', ({ runId }) => { activeSubagents.add(runId); });
+    ctx.on('subagent/start', ({ runId, id, parentSessionId }) => { activeSubagents.set(runId,parentSessionId ?? id); });
     ctx.on('subagent/end', ({ runId }) => { activeSubagents.delete(runId); wakeSubagentIdle?.(); });
     let ownerPluginLimit: Promise<void> | undefined;
     const beforeOwnerPlugin = inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1'
@@ -1091,7 +1091,16 @@ export default class NanoRuntime {
         for (const [key, enabled] of Object.entries(next.features ?? {})) if (!enabled) restricted[key] = false;
         await (await configuration).setFeatures(next.agentId, restricted);
 
-        await (await configuration).whenIdle(next.agentId);
+        const changingModel = previous.mode === 'global' && (previous.provider !== next.provider || previous.model !== next.model);
+        if (changingModel) {
+          // A child could have started after prepare. Keep the durable operation pending.
+          let timer:NodeJS.Timeout|undefined;
+          try {
+            await Promise.race([scopes.whenIdle(next.agentId),new Promise<never>((_,reject) => {
+              timer=setTimeout(()=>reject(new RpcError(-32003,'Agent is busy')),5000);
+            })]);
+          } finally { clearTimeout(timer); }
+        } else await scopes.whenIdle(next.agentId);
         await (await models).changed(next);
         await (await configuration).setConfiguration(next);
       }
@@ -1110,19 +1119,55 @@ export default class NanoRuntime {
       throw new RpcError(-32602, 'Use configuration.prepare and configuration.apply with a complete candidate');
     });
     handle('session.handoff.snapshot', async value => {
-      const { sessionId, maxBytes = 7_500 } = value as { agentId: string; sessionId: string; maxBytes?: number };
+      const {agentId, sessionId, maxBytes = 7_500, recover, deadlineAt} = value as {
+        agentId:string; sessionId:string; maxBytes?:number; recover?:boolean; deadlineAt?:number;
+      };
+      const busy = {busy:true,busyReason:'active_session',summary:''};
       const live = ctx.agents.get(SessionId(sessionId));
+      if (recover && (!deadlineAt || Date.now() >= deadlineAt || this.bindings.get(sessionId)?.agentId !== agentId)) return busy;
       const wf = await workflow;
-      const runs = live ? await wf.read(live).catch(() => []) : [];
+      const runs = live ? await wf.read(live) : [];
       const activeRuns = runs.filter(run => ['running', 'paused', 'waiting'].includes(String((run as { status?: string }).status ?? '')));
-      if (activeSubagents.size > 0 || activeRuns.length > 0) {
+      const activeChild = [...activeSubagents.values()].some(id => this.ownerOf(id) === agentId)
+        || (await configuration).busyOutsideRoot(agentId,sessionId)
+        || (await workers.listRecords(sessionId)).some(row => row.state === 'running' || row.state === 'starting');
+      if (activeChild || activeRuns.length > 0) {
         return {
           busy: true,
           busyReason: activeRuns.length > 0 ? 'active_dsh_workflow' : 'active_dsh_subagent',
           summary: '',
         };
       }
-      if (live && live.status === 'running') {
+      if (live && recover && deadlineAt) {
+        const policy = await models;
+        // A scheduled or proactive root can be running even when all child sessions are idle.
+        const history = live.session.snapshotEvents();
+        const lastEnd = history.findLast(event => event.type === 'turn/end')?.seq ?? -1;
+        const inputs = history.filter(event => event.type === 'user/message').filter(event => event.seq > lastEnd);
+        if (live.status === 'running' && (!inputs.length || inputs.some(({data: {source}}) =>
+          !isHumanSource(source) && !(source.kind === 'nano-system' && source.channel === 'inbox')))) return busy;
+        const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
+        if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
+            disabled(sessionId) || Date.now() >= deadlineAt) return busy;
+        // Hold only the requested root. The host re-notifies the unconsumed Inbox batch.
+        for (const message of queued) live.inbox.remove(message.id);
+        policy.fallback.interrupt(live);
+        if (live.status === 'running') live.cancel({kind:'user'},{keepInbox:true});
+        let timer:NodeJS.Timeout|undefined;
+        try {
+          const idle = await Promise.race([live.whenIdle().then(()=>true),new Promise<boolean>(resolve=>{
+            timer=setTimeout(()=>resolve(false),Math.max(0,deadlineAt-Date.now()));
+          })]);
+          if (!idle) {
+            // Handoff was refused. Restore only the still-unexecuted notices on this root.
+            for (const message of queued) live.steer(message);
+            await this.flush(live);
+            return busy;
+          }
+          await this.flush(live);
+        } finally { clearTimeout(timer); }
+      } else if (live && live.status === 'running') {
+        if ((await configuration).forAgent(live)?.mode === 'global') return busy;
         await live.whenIdle();
       }
       let events: ReadonlyArray<{ type: string; data?: Record<string, unknown> }> = [];
@@ -1140,6 +1185,8 @@ export default class NanoRuntime {
       for (const ev of events) {
         const data = (ev.data ?? {}) as Record<string, unknown>;
         if (ev.type === 'user/message') {
+          const source=data.source as {kind?:string;channel?:string}|undefined;
+          if (source?.channel==='inbox' || !['user','nano-human'].includes(source?.kind ?? '')) continue;
           const content = Array.isArray(data.content) ? data.content : [];
           const txt = content
             .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
@@ -2018,12 +2065,16 @@ export default class NanoRuntime {
       if (input.mode === 'followup') agent.followup(message);
       else if (input.mode === 'steer') {
         if (message.source.kind === 'nano-system' && message.source.channel === 'inbox') {
-          // Only pending notices are redundant; keep the newest durable wake ID
-          // so recovery still tracks the latest admitted Inbox watermark.
-          for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep])
-            if (pending.source.kind === 'nano-system' && pending.source.channel === 'inbox') agent.inbox.remove(pending.id);
-        }
-        agent.steer(message);
+          // Keep one summary for the model, but transfer every replaced wake's receipt ownership.
+          const coalescedInboxIds:string[] = [];
+          for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+            if (pending.source.kind !== 'nano-system' || pending.source.channel !== 'inbox') continue;
+            const prior = pending.source as {coalescedInboxIds?:string[]};
+            coalescedInboxIds.push(...(prior.coalescedInboxIds ?? []),pending.id);
+            agent.inbox.remove(pending.id);
+          }
+          agent.steer(coalescedInboxIds.length ? freezeMessage({...message,source:{...message.source,coalescedInboxIds}}) : message);
+        } else agent.steer(message);
       }
       else if (input.mode === 'inject') agent.inject(message);
       else throw new RpcError(-32602, 'Invalid input mode');

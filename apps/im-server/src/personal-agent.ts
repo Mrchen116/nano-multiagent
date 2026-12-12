@@ -1,4 +1,5 @@
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
+import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
@@ -618,6 +619,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
     const requestedMainRuntime: MainAgentRuntime = isMainAgentRuntime(input.main_runtime) ? input.main_runtime : 'dsh';
+    const proof = runtimeVerification.optional().safeParse(input.runtime_verification);
+    if (!proof.success) fail(422,'invalid runtime verification');
     const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
     const requestedReasoningEffort = typeof input.reasoning_effort === 'string' && input.reasoning_effort.trim() ? input.reasoning_effort.trim() : null;
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
@@ -724,7 +727,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
         try {
-          await ops.create(candidate,u.owner_id,b.node_id);
+          await ops.create({...candidate,runtime_verification:proof.data},u.owner_id,b.node_id);
         } catch(error) {
           discardUncommittedBinding(b,u.owner_id);
           throw error;

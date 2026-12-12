@@ -522,6 +522,9 @@ struct AgentCreateView: View {
     @State private var pending = false
     @State private var created: AgentConfig?
     @State private var confirmWorkspace = false
+    @State private var runtimeCheck = RuntimeCheck()
+    @State private var workspaceConfirmed = false
+    private var candidate: RuntimeCandidate { .init(node: selectedNode, draft: draft) }
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
@@ -536,7 +539,7 @@ struct AgentCreateView: View {
         if isExternalCli { return activeCliEntry?.ready_for_main == true }
         return capabilities?.models.isEmpty == false || !readyCliRuntimes.isEmpty
     }
-    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var canCreate: Bool { !runtimeCheck.busy && !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
@@ -875,6 +878,18 @@ struct AgentCreateView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if created == nil && !pending && draft.work_mode == "global" && capabilities != nil {
+                RuntimeFeedback(client: client, check: runtimeCheck, intent: .create, target: candidate.label(mainRuntimes, defaultModel: capabilities?.platform_default_model)) {
+                    Task { await create(confirmed: workspaceConfirmed, allow: true) }
+                }.padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+            }
+        }
+        .onChange(of: draft) { runtimeCheck.cancel(client) }
+        .onChange(of: selectedVariant) { runtimeCheck.cancel(client) }
+        .onChange(of: customWorkspace) { runtimeCheck.cancel(client) }
+        .onChange(of: selectedNode) { runtimeCheck.cancel(client) }
+        .onDisappear { runtimeCheck.cancel(client) }
         .capabilityToast($capabilityToast)
         .disabled(busy)
         .navigationTitle(L("新建助手", "New assistant")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
@@ -1189,17 +1204,24 @@ struct AgentCreateView: View {
             if !Task.isCancelled, requested == selectedNode { catalogError = agentError(error) }
         }
     }
-    private func create(confirmed: Bool) async {
+    private func create(confirmed: Bool, allow: Bool = false) async {
+        guard canCreate else { return }
         let trimmedID = draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedID.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil else { error = L("Agent ID 仅允许小写字母、数字、下划线和短横线。", "Agent ID accepts lowercase letters, digits, underscores, and hyphens only."); return }
-        draft.agent_id = trimmedID
+        var submitted = draft
+        submitted.agent_id = trimmedID
         if customWorkspace {
-            draft.workspace_root = draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines)
+            submitted.workspace_root = draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        busy = true; error = nil; defer { busy = false }
+        error = nil; workspaceConfirmed = confirmed
+        var payload = submitted.payload(creating: true, customWorkspace: customWorkspace, confirmed: confirmed, capabilities: capabilities)
+        payload["avatar_variant"] = .number(Double(selectedVariant))
+        if draft.work_mode == "global" {
+            guard let receipt = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return }
+            payload["runtime_verification"] = receipt
+        }
+        busy = true; defer { busy = false; runtimeCheck.finish() }
         do {
-            var payload = draft.payload(creating: true, customWorkspace: customWorkspace, confirmed: confirmed, capabilities: capabilities)
-            payload["avatar_variant"] = .number(Double(selectedVariant))
             created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload)
         }
         catch {
@@ -1211,7 +1233,7 @@ struct AgentCreateView: View {
     }
     private func reconcile() async {
         busy = true; defer { busy = false }
-        do { let value: AgentConfig = try await client.get(agentPath(draft.agent_id) + "/config"); created = value; pending = false; error = nil }
+        do { let value: AgentConfig = try await client.get(agentPath(draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines)) + "/config"); created = value; pending = false; error = nil }
         catch { self.error = agentError(error) }
     }
     private func loadPreview() async {
@@ -1283,7 +1305,7 @@ struct AgentTextSheet: View {
 /// Distinguish a saved-state conflict from a node availability precondition.
 func isAgentStateConflict(_ error: Error) -> Bool {
     guard let failure = error as? APIError else { return false }
-    return failure.status == 409 && failure.code != "agent_node_offline"
+    return failure.status == 409 && [nil, "profile_version_conflict", "channel_revision_conflict"].contains(failure.code)
 }
 
 func agentError(_ error: Error) -> String {

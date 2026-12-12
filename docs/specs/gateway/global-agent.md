@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-932
+> 对齐: feat-939
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -666,3 +666,17 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **WHEN** 该外部 CLI 主 Agent 在对话或后台唤醒中遭遇鉴权失败或限流失败
 - **THEN** 宿主按各 CLI 结构化错误规则（含认证失效时复测零 Token 认证探针）准确归类为 `cli_auth_required` 或 `cli_rate_limited`（附经 `sanitizeFailureDetail` 脱敏的诊断摘要），复用既有 `agent.health.report` 通道上报至 IM，呈现橙黄运行异常态、明确修复建议与一键切换主运行引擎入口
 - **AND** 异常态期间宿主自动暂停该 Agent 的 Heartbeat 与 Proactive 周期后台唤醒以避免循环报错消耗配额，待用户重新登录、配额恢复、重试成功或切换至可用引擎后自动恢复健康态与正常调度
+
+### Requirement: Global 和个人助手可隔离恢复当前主引擎
+
+#### Scenario: 外部 CLI 失联与长时间无输出
+- **WHEN** Codex、Claude Code、Antigravity 或自定义 ACP v1 启动超时、断开或退出
+- **THEN** 失效连接不再复用，在途工作按事实终结，后续唤醒优先恢复原会话，明确丢失或不支持恢复时重建并在工作记录说明。已送出且结果不明的操作不自动重放。模型轮次安静、等待审批或长工具本身均不触发强杀。
+
+#### Scenario: 显式重连、切换模型或主引擎
+- **WHEN** 管理者主动恢复 Global 或个人助手的主执行
+- **THEN** 宿主只对目标根会话作有界等待与中断，确认安全后才放行后续输入，保留工作记录、记忆和未处理消息。不能安全交接时明确失败，保护共享进程、后台任务及工作流。内置网络恢复、备用模型和跨引擎摘要交接约定不变。
+
+#### Scenario: 实际候选验证
+- **WHEN** 为 Global 或个人助手验证主引擎
+- **THEN** 节点用目标账号、网络和模型独立请求最小真实文本回复。外部引擎使用临时会话，自定义 ACP 必须提交 prompt。不得携带聊天、记忆和工作资料或产生正式工作，拒绝工具授权并在结束时回收。验证不等待旧主轮，不能作为原任务回复。

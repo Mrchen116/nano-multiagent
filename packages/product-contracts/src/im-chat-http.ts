@@ -26,7 +26,7 @@ const notice = z.object({
   source_message_id:string.optional(),relay_task_id:string.optional(),
   failure_category:agentFailureCategorySchema.optional(),
   failed_model:text,turn_id:text,failed_at:string.optional(),
-  retry_state:agentRetryStateSchema.optional(),retry_count:number.int().nonnegative().optional(),
+  retry_state:agentRetryStateSchema.optional(),retry_interrupted:bool.optional(),retry_count:number.int().nonnegative().optional(),
   detail:text,can_retry:bool.optional(),notify_agent_id:text,
 });
 const visibility = z.enum(['public','private']);

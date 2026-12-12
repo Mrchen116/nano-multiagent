@@ -8,6 +8,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
+  verify: vi.fn(),
+  reconnect: vi.fn(),
   getAgentDetailStateMock: vi.fn(),
   isMobileMock: vi.fn(() => false),
   updateAgentConfigMock: vi.fn(),
@@ -55,6 +57,8 @@ vi.mock("../../../hooks/use-is-mobile", () => ({
 vi.mock("./im-agent-config-api", async () => ({
   ...await vi.importActual<typeof import("./im-agent-config-api")>("./im-agent-config-api"),
   getAgentCapabilityUsage: vi.fn().mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] }),
+  verifyRuntime: apiMocks.verify,
+  reconnectRuntime: apiMocks.reconnect,
   getAgentDetailState: apiMocks.getAgentDetailStateMock,
   updateAgentConfig: apiMocks.updateAgentConfigMock,
   getAgentRole: apiMocks.getAgentRoleMock,
@@ -72,6 +76,7 @@ vi.mock("./im-agent-config-api", async () => ({
   updateAgentChannel: apiMocks.updateAgentChannelMock
 }));
 
+import { AgentConfigRequestError } from "./im-agent-config-api";
 import { AgentDetailPage } from "./agent-detail-page";
 import { setLanguage } from "../../../i18n";
 import { agentSummary, confirmedSettingsRead, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
@@ -107,6 +112,8 @@ afterEach(() => {
 
 // Default listAgentSummaries/listNodes so the desktop rail (R12-bis-1) doesn't break tests.
 beforeEach(() => {
+  apiMocks.verify.mockReset().mockResolvedValue({status:"verified",ticket:"ok"});
+  apiMocks.reconnect.mockReset();
   apiMocks.isMobileMock.mockReturnValue(false);
   apiMocks.listAgentChannelsMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([]);
@@ -704,6 +711,78 @@ describe("agent behavior settings", () => {
     expect(scope).toHaveValue("owner_only");
     expect(within(scope).getAllByRole("option").map(option => option.getAttribute("value"))).toEqual(["team", "owner_only"]);
     expect(screen.getByRole("button", { name: /Preview stable system prompt/i })).toBeDisabled();
+  });
+
+  it("checks the saved engine before reconnecting and ignores late replies after cancellation", async ({ onTestFinished }) => {
+    const original = useAuthStore.getState().user;
+    useAuthStore.setState({user: {id: "owner-1"} as never});
+    onTestFinished(() => act(() => useAuthStore.setState({user: original})));
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global"}});
+    let resolve!: (value: unknown) => void;
+    apiMocks.verify.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Reconnect" }));
+    expect(apiMocks.verify).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel verification" }));
+    expect(apiMocks.verify).toHaveBeenLastCalledWith("node-1", {action:"cancel", verification_id:apiMocks.verify.mock.calls[0][1].verification_id});
+    await act(async () => resolve({status:"verified", ticket:"stale"}));
+    expect(apiMocks.reconnect).not.toHaveBeenCalled();
+    apiMocks.verify.mockResolvedValueOnce({status:"failed",code:"model_not_found"});
+    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    expect(await screen.findByText(/Model not found/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Reconnect anyway/i)).toBeNull();
+    apiMocks.verify.mockResolvedValueOnce({status:"timeout",ticket:"slow"});
+    apiMocks.reconnect.mockResolvedValueOnce({ok:true});
+    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    await user.click(await screen.findByRole("button", {name:"Reconnect anyway"}));
+    await waitFor(() => expect(apiMocks.reconnect).toHaveBeenCalledWith("agent-core-1", {ticket:"slow",allow_unverified:true}));
+  });
+
+  it("keeps the ACP draft through a failed probe and a declined switch until the node confirms", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    const runtime = {runtime:"acp:office",display_name:"Office",ready_for_main:true,enabled:true,models:[{id:"chat"}]};
+    const config = {...state.config,work_mode:"global",main_runtime:"dsh"};
+    const capabilities = {...state.capabilities,main_runtimes:[runtime],platform_default_model:"old"};
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state,config,capabilities});
+    apiMocks.verify.mockResolvedValueOnce({status:"failed",code:"empty_response"});
+    apiMocks.updateAgentConfigMock.mockRejectedValueOnce(new AgentConfigRequestError({
+      detail:"busy",code:"agent_busy",method:"PATCH",path:"/config",status:409,
+    })).mockRejectedValueOnce(new AgentConfigRequestError({
+      detail:"profile_version conflict",method:"PATCH",path:"/config",status:409,
+    })).mockImplementationOnce(async () => {
+      const next = {...config,main_runtime:"acp:office",profile_version:2};
+      apiMocks.getAgentDetailStateMock.mockResolvedValue({...state,config:next,capabilities});
+      return next;
+    });
+    renderDetailPage();
+    const selector = await screen.findByTestId("main-runtime-select");
+    await user.selectOptions(selector, "acp:office");
+    expect(apiMocks.verify).not.toHaveBeenCalled();
+    async function save() {
+      await user.click(screen.getByRole("button",{name:/Save Agent/i}));
+      await user.click(await screen.findByRole("button",{name:"Confirm switch and save"}));
+    }
+    await save();
+    expect(await screen.findByText(/No reply from the model/i)).toBeInTheDocument();
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+    expect(selector).toHaveValue("acp:office");
+    await user.click(screen.getByRole("button",{name:"Verify again and save"}));
+    expect((await screen.findAllByText(/still using Built-in API · old/i)).length).toBeGreaterThan(0);
+    expect(selector).toHaveValue("acp:office");
+    await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
+    await save();
+    expect(await screen.findByText(/review the latest settings/i)).toBeVisible();
+    expect(screen.queryByText(/still using Built-in API/i)).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
+    await save();
+    expect(await screen.findByText(/Switched to Office/i)).toBeInTheDocument();
+    expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1",expect.objectContaining({
+      runtime_verification:{ticket:"ok"},main_runtime:"acp:office",
+    }));
   });
 
   it("defaults Intelligent UI on and saves an explicit off choice", async () => {

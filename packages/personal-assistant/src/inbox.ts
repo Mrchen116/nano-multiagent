@@ -78,7 +78,8 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS publications(id TEXT PRIMARY KEY,target TEXT,body TEXT,state TEXT,result TEXT);
       CREATE TABLE IF NOT EXISTS inbox_seen_threads(session_id TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(session_id,target));
       CREATE TABLE IF NOT EXISTS agent_health_outbox(agent_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at INTEGER NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS inbox_failure_reported(seq INTEGER NOT NULL,turn_id TEXT NOT NULL,PRIMARY KEY(seq,turn_id));
+      CREATE TABLE IF NOT EXISTS inbox_dispatches(seq INTEGER PRIMARY KEY,session_id TEXT NOT NULL,input_id TEXT NOT NULL,relay_id TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS inbox_dispatches_session ON inbox_dispatches(session_id,input_id);
     `);
     const relayReceiptColumns = (this.db.prepare('PRAGMA table_info(relay_receipts)').all() as {name:string}[]).map(c => c.name);
     if (!relayReceiptColumns.includes('read_pending'))
@@ -249,6 +250,7 @@ export class InboxStore {
   cancelAgent(agentId: string, sessionIds: string[] = []): void {
     writeTransaction(this.db, () => {
       this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL WHERE agent_id=?').run(agentId);
+      this.db.prepare('DELETE FROM inbox_dispatches WHERE seq IN (SELECT seq FROM inbox WHERE agent_id=?)').run(agentId);
       this.admitWake(agentId,this.watermark(agentId));
       this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=?').run(agentId);
@@ -295,7 +297,7 @@ export class InboxStore {
       this.db.prepare(`DELETE FROM read_content WHERE (session_id,call_id) IN (SELECT session_id,call_id FROM reads WHERE ${ownedRead})`).run(agentId);
       this.db.prepare(`DELETE FROM reads WHERE ${ownedRead}`).run(agentId);
       this.db.prepare(`DELETE FROM query_reads WHERE ${ownedQueryRead}`).run(agentId);
-      for (const table of ['imported_parts', 'fragments', 'ingestions', 'receipts', 'inbox_failure_reported']) {
+      for (const table of ['imported_parts', 'fragments', 'ingestions', 'receipts', 'inbox_dispatches']) {
         this.db.prepare(`DELETE FROM ${table} WHERE seq IN (SELECT seq FROM inbox WHERE agent_id=?)`).run(agentId);
       }
       this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=?").run(agentId);
@@ -405,12 +407,15 @@ export class InboxStore {
     input: RelayInput,
     attention = true,
     options?: { personal?: boolean },
-  ): { hadClassifiedPrior: boolean } {
+  ): { hadClassifiedPrior: boolean; duplicate?: boolean } {
     if (this.deletedAgent(input.agent_id) || this.skipped(input)) return { hadClassifiedPrior: false };
     const coreIdentity = (value: RelayInput) => sortedJsonAscii({
       agent: value.agent_id, target: value.conversation_id, id: value.message.id,
       sender_type: value.message.sender_type, content: value.message.content,
     });
+    // Re-delivery requests the durable outcome; it cannot reset a newer attempt.
+    if (this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=? AND agent_id=? AND message_id=?')
+      .run(input.relay_task_id,input.agent_id,input.message.id).changes) return {hadClassifiedPrior:false, duplicate:true};
     let hadClassifiedPrior = false;
     writeTransaction(this.db, () => {
       const previous = this.db.prepare('SELECT seq, payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as { seq: number; payload: string } | undefined;
@@ -438,26 +443,21 @@ export class InboxStore {
         },
       };
       const effectiveAttention = needsPersonalClassification ? 0 : Number(attention);
-      let seq: number;
+      // A fresh seq also prevents a previous read, notice or delayed delivery from
+      // referring to a new relay through the same mutable Inbox row.
+      const seq = this.nextScheduleId();
       if (previous) {
-        seq = previous.seq;
-        // Clear prior consumption, read fragments, ingestions, receipts, and cached read snapshots for this seq.
-        this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=?,consumed=0 WHERE seq=?')
-          .run(inputTarget(mergedInput), JSON.stringify(mergedInput), effectiveAttention, seq);
-        this.db.prepare('DELETE FROM fragments WHERE seq=?').run(seq);
-        this.db.prepare('DELETE FROM ingestions WHERE seq=?').run(seq);
-        this.db.prepare('DELETE FROM receipts WHERE seq=?').run(seq);
-        this.db.prepare('DELETE FROM inbox_failure_reported WHERE seq=?').run(seq);
-        this.db.prepare("DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(seq);
-        this.db.prepare("DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(seq);
+        const old = previous.seq;
+        this.db.prepare('UPDATE inbox SET seq=?,target=?,payload=?,attention=?,consumed=0 WHERE seq=?')
+          .run(seq,inputTarget(mergedInput),JSON.stringify(mergedInput),effectiveAttention,old);
+        this.db.prepare('UPDATE imported_parts SET seq=? WHERE seq=?').run(seq,old);
+        for (const table of ['fragments','ingestions','receipts','inbox_dispatches','inbox_schedule'])
+          this.db.prepare(`DELETE FROM ${table} WHERE seq=?`).run(old);
+        this.db.prepare("DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(old);
+        this.db.prepare("DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(old);
         this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=? AND EXISTS(SELECT 1 FROM json_each(json_extract(data,'$.fragments')) f WHERE json_extract(f.value,'$.seq')=?)")
-          .run(input.agent_id, seq);
-        this.db.prepare('DELETE FROM inbox_schedule WHERE seq=?').run(seq);
+          .run(input.agent_id,old);
       } else {
-        seq = (this.db.prepare(`SELECT max(
-          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
-          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
-          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_seq`).get() as { next_seq: number }).next_seq;
         this.db.prepare('INSERT INTO inbox(seq,agent_id,target,message_id,payload,attention,consumed) VALUES(?,?,?,?,?,?,0)')
           .run(seq, input.agent_id, inputTarget(mergedInput), input.message.id, JSON.stringify(mergedInput), effectiveAttention);
       }
@@ -467,12 +467,8 @@ export class InboxStore {
         this.db.prepare("UPDATE inbox SET review_state='pending' WHERE seq=?").run(seq);
       } else {
         this.db.prepare("UPDATE inbox SET review_state='admitted' WHERE seq=? AND review_state IS NULL").run(seq);
-        const nextOrd = (this.db.prepare(`SELECT max(
-          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
-          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
-          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_ord`).get() as { next_ord: number }).next_ord;
         this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
-          .run(seq, input.agent_id, nextOrd, 0);
+          .run(seq, input.agent_id, seq, 0);
       }
       // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
       this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
@@ -516,7 +512,8 @@ export class InboxStore {
     if (this.deletedAgent(agentId)) return;
     this.db.prepare(`
       INSERT INTO agent_health_outbox(agent_id,payload,updated_at,confirmed) VALUES(?,?,?,0)
-      ON CONFLICT(agent_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,confirmed=0
+      ON CONFLICT(agent_id) DO UPDATE SET payload=excluded.payload,updated_at=max(updated_at+1,excluded.updated_at),confirmed=0
+        WHERE coalesce(json_extract(excluded.payload,'$.occurred_at')>=json_extract(agent_health_outbox.payload,'$.occurred_at'),1)
     `).run(agentId, JSON.stringify(payload), this.clockNow());
   }
   /** Read unconfirmed Agent health reports queued for IM delivery. */
@@ -533,21 +530,56 @@ export class InboxStore {
   confirmHealthReport(agentId: string, updatedAt: number): void {
     this.db.prepare('UPDATE agent_health_outbox SET confirmed=1 WHERE agent_id=? AND updated_at=?').run(agentId, updatedAt);
   }
-  /** Resolve unread Inbox inputs bound to an inbox wake notification when a turn fails before inbox(read). */
-  unconsumedInputsForWake(sessionId: string, notificationInputId: string, turnId: string): { seq: number; input: RelayInput }[] {
-    return writeTransaction(this.db, () => {
-      const notice = this.db.prepare('SELECT seqs FROM inbox_notifications WHERE session_id=? AND input_id=?')
-        .get(sessionId, notificationInputId) as { seqs: string } | undefined;
-      if (!notice) return [];
-      const rows = this.db.prepare(`
-        SELECT i.seq, i.payload FROM inbox i
-        LEFT JOIN inbox_failure_reported r ON r.seq=i.seq AND r.turn_id=?
-        WHERE i.seq IN (SELECT value FROM json_each(?)) AND i.consumed=0 AND r.seq IS NULL
-      `).all(turnId, notice.seqs) as { seq: number; payload: string }[];
-      for (const row of rows) {
-        this.db.prepare('INSERT OR IGNORE INTO inbox_failure_reported(seq,turn_id) VALUES(?,?)').run(row.seq, turnId);
+  private nextScheduleId(): number {
+    return Number(this.db.prepare(`SELECT max(
+      coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
+      coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
+      coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_id`).get()!.next_id);
+  }
+  /** Read only the dispatch batch, independent of the full unread snapshot shown to the model. */
+  unconsumedInputsForWake(session: string, inputId: string): RelayInput[] {
+    return this.db.prepare(`SELECT i.payload FROM inbox_dispatches d JOIN inbox i USING(seq)
+      WHERE d.session_id=? AND d.input_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')`)
+      .all(session,inputId).map(row => JSON.parse(String(row.payload)) as RelayInput);
+  }
+  /** Commit a wake outcome together with the outbox intent so a crash cannot lose an unread retry. */
+  settleWake(session: string, inputId: string, failure?: Record<string,unknown>): void {
+    writeTransaction(this.db, () => {
+      for (const input of this.unconsumedInputsForWake(session,inputId)) {
+        if (!failure && !input.metadata.retry_notice_message_id) continue;
+        this.settleRelay(input, 'failed', failure ?? {error_code:'retry_not_read',failure_category:'execution_failed',detail:'本次重试未读取原消息。'});
+        // Retire the attempt without creating read evidence. The original remains in chat
+        // and a new human retry will receive its own unread row.
+        if (input.metadata.retry_notice_message_id) {
+          this.db.prepare('UPDATE inbox SET consumed=1 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
+        }
       }
-      return rows.map(row => ({ seq: row.seq, input: JSON.parse(row.payload) as RelayInput }));
+      this.db.prepare('DELETE FROM inbox_dispatches WHERE session_id=? AND input_id=?').run(session,inputId);
+    });
+  }
+  /** Requeue only outstanding batches after the runtime has released its queue and projected all turns. */
+  requeueUndispatched(agentId: string, session: string): void {
+    writeTransaction(this.db, () => {
+      // Before per-attempt dispatches existed a retry could already be in flight at
+      // upgrade. With the root stopped, do not guess success or replay unknown work.
+      const lost = this.db.prepare(`SELECT i.seq,i.payload FROM inbox_schedule s JOIN inbox i USING(seq)
+        JOIN relay_receipts r ON r.id=json_extract(i.payload,'$.relay_task_id')
+        WHERE s.agent_id=? AND s.notified=1 AND i.consumed=0 AND r.status IN ('accepted','sent')
+          AND json_extract(i.payload,'$.metadata.retry_notice_message_id') IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM inbox_dispatches d WHERE d.seq=s.seq)`).all(agentId);
+      for (const row of lost) {
+        this.settleRelay(JSON.parse(String(row.payload)), 'failed', {error_code:'interrupted'});
+        this.db.prepare('UPDATE inbox SET consumed=1 WHERE seq=?').run(row.seq);
+      }
+      const rows = this.db.prepare(`SELECT s.seq FROM inbox_dispatches d JOIN inbox_schedule s USING(seq) JOIN inbox i USING(seq)
+        WHERE d.session_id=? AND s.agent_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')
+        ORDER BY s.ord`).all(session,agentId);
+      let next = this.nextScheduleId();
+      for (const {seq} of rows) {
+        this.db.prepare('UPDATE inbox_schedule SET ord=?,notified=0,due_at=0 WHERE seq=?').run(next++,seq);
+      }
+      this.db.prepare('DELETE FROM inbox_dispatches WHERE session_id=?').run(session);
+      this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
     });
   }
   /** Derive read badges from durable ingestions, outside the Inbox read transaction.
@@ -585,13 +617,20 @@ export class InboxStore {
     writeTransaction(this.db, () => {
       this.db.prepare('INSERT INTO inbox_notifications(session_id,input_id,agent_id,seqs,summary) VALUES(?,?,?,?,?)')
         .run(sessionId,inputId,agentId,JSON.stringify(seqs),summary);
-      if(watermark!==undefined)this.db.prepare('INSERT OR REPLACE INTO inbox_batch VALUES(?,?)').run(agentId,watermark);
+      if (watermark !== undefined) {
+        this.db.prepare(`INSERT INTO inbox_dispatches(seq,session_id,input_id,relay_id)
+          SELECT i.seq,?,?,json_extract(i.payload,'$.relay_task_id') FROM inbox i JOIN inbox_schedule s USING(seq)
+          WHERE s.agent_id=? AND s.notified=0 AND s.ord<=? AND i.seq IN (SELECT value FROM json_each(?))`)
+          .run(sessionId,inputId,agentId,watermark,JSON.stringify(seqs));
+        this.db.prepare('INSERT OR REPLACE INTO inbox_batch VALUES(?,?)').run(agentId,watermark);
+      }
     });
     return summary;
   }
   /** Discard a snapshot only after the runtime proves it was not admitted. */
   discardNotification(sessionId: string, inputId: string): void {
-    this.db.prepare('DELETE FROM inbox_notifications WHERE session_id=? AND input_id=? AND delivered=0').run(sessionId,inputId);
+    if (this.db.prepare('DELETE FROM inbox_notifications WHERE session_id=? AND input_id=? AND delivered=0').run(sessionId,inputId).changes)
+      this.db.prepare('DELETE FROM inbox_dispatches WHERE session_id=? AND input_id=?').run(sessionId,inputId);
   }
   /** Project durable model-response evidence onto the notification's frozen inputs. */
   deliverNotifications(agentId: string, sessionId: string, inputIds: string[]): void {
@@ -630,7 +669,7 @@ export class InboxStore {
         .run(status, metaJson, input.relay_task_id, status);
       return;
     }
-    this.db.prepare("UPDATE relay_receipts SET status=?,confirmed=0,meta=COALESCE(?,meta) WHERE agent_id=? AND message_id=? AND status NOT IN ('completed','failed','skipped') AND (? != 'accepted' OR status='accepted')")
+    this.db.prepare("UPDATE relay_receipts SET status=?,confirmed=0,meta=COALESCE(?,meta) WHERE agent_id=? AND message_id=? AND json_extract(input,'$.metadata.retry_notice_message_id') IS NULL AND status NOT IN ('completed','failed','skipped') AND (? != 'accepted' OR status='accepted')")
       .run(status, metaJson, input.agent_id, input.message.id, status);
   }
   /** Settle any recorded Web relay receipts for a message settled asynchronously in batch review. */
@@ -764,6 +803,7 @@ export class InboxStore {
     }
     this.db.prepare(`INSERT INTO metadata(key,value) SELECT 'inbox_sequence',max(seq) FROM inbox WHERE agent_id=? AND (target=? OR target LIKE ?) HAVING count(*)>0
       ON CONFLICT(key) DO UPDATE SET value=max(CAST(metadata.value AS INTEGER),CAST(excluded.value AS INTEGER))`).run(agent,base,prefix);
+    this.db.prepare('DELETE FROM inbox_dispatches WHERE seq IN (SELECT seq FROM inbox WHERE agent_id=? AND (target=? OR target LIKE ?))').run(agent,base,prefix);
     this.db.prepare('DELETE FROM inbox_schedule WHERE seq IN (SELECT seq FROM inbox WHERE agent_id=? AND (target=? OR target LIKE ?))').run(agent,base,prefix);
     this.db.prepare('DELETE FROM inbox WHERE agent_id=? AND (target=? OR target LIKE ?)').run(agent,base,prefix);
     this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=? AND (json_extract(data,'$.target')=? OR json_extract(data,'$.target') LIKE ?)").run(agent,base,prefix);
@@ -920,7 +960,7 @@ export class InboxStore {
   }
   admitWake(agent:string,watermark:number,session?:string,inputId?:string):void {
     const notice=session && inputId ? this.db.prepare('SELECT seqs FROM inbox_notifications WHERE session_id=? AND input_id=?').get(session,inputId) : undefined;
-    if(notice)this.db.prepare('UPDATE inbox_schedule SET notified=1 WHERE agent_id=? AND seq IN (SELECT value FROM json_each(?))').run(agent,notice.seqs);
+    if(notice)this.db.prepare('UPDATE inbox_schedule SET notified=1 WHERE agent_id=? AND ord<=? AND seq IN (SELECT value FROM json_each(?))').run(agent,watermark,notice.seqs);
     else this.db.prepare('UPDATE inbox_schedule SET notified=1 WHERE agent_id=? AND ord<=?').run(agent,watermark);
     this.db.prepare('INSERT INTO wakes VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET watermark=max(watermark,excluded.watermark)').run(agent,watermark);
     this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=? AND watermark=?').run(agent,watermark);
@@ -1422,6 +1462,18 @@ export class InboxStore {
     if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id)) return;
     const seq = (this.db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM journal').get() as { seq: number }).seq;
     this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, JSON.stringify({ ...event, seq }));
+  }
+  /** Follow explicit main-session switches. A journal ACK alone does not prove the center made a session current. */
+  runtimePredecessors(sessionId: string): string[] {
+    const result: string[] = [];
+    const registration = this.db.prepare("SELECT json_extract(event,'$.payload.supersedes_session_id') predecessor FROM journal WHERE event_id=?");
+    for (let id = sessionId; ; ) {
+      const row = registration.get(id + ':registered');
+      if (typeof row?.predecessor !== 'string') break;
+      result.push(row.predecessor);
+      id = row.predecessor;
+    }
+    return result;
   }
   journal(after: number, limit = 100): WorkJournalEvent[] { return (this.db.prepare('SELECT event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after,limit) as { event: string }[]).map(row => decodeWorkEvent(JSON.parse(row.event)).event); }
   get journalSeq(): number {return Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as {seq:number}).seq);}
