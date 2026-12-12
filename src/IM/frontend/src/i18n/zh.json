@@ -222,10 +222,9 @@
     "title": "我",
     "sections": {
       "account": "账号",
-      "accountSubtitle": "个人资料与空间",
-      "nodes": "节点",
-      "nodesSubtitle": "运行助手的节点",
-      "nodesConnectedPrefix": "运行助手的节点",
+      "accountSubtitle": "头像、昵称与登录安全",
+      "nodes": "我的电脑",
+      "nodesSubtitle": "连接运行助手的电脑",
       "models": "AI 模型与 API",
       "modelsSubtitle": "模型接入与 API 密钥配置",
       "policies": "用量与团队规则",
@@ -275,14 +274,14 @@
     "nodes": {
       "title": "节点",
       "subtitle": "管理已连接的节点及更新。",
-      "loading": "节点加载中…",
+      "loading": "电脑加载中…",
       "empty": "还没有绑定节点",
       "emptyBody": "绑定节点后，就可以在上面运行和管理自己的 Agent。",
       "bindStart": "在你的节点上启动 Gateway，并连接到此 IM。",
       "bindConfirm": "打开 Gateway 提供的绑定链接，用当前账号确认绑定。",
       "refresh": "刷新节点",
       "refreshing": "正在刷新…",
-      "loadFailed": "节点加载失败，请重试。",
+      "loadFailed": "电脑加载失败，请重试。",
       "aliasLabel": "节点名称",
       "liveSnapshot": "连接信息",
       "allSaved": "已保存",
@@ -311,11 +310,9 @@
     },
     "account": {
       "title": "账号",
-      "subtitle": "管理个人资料，了解你的空间与团队资格。",
       "identity": {
         "heading": "个人资料",
-        "subtitle": "让团队和助手知道如何称呼你。",
-        "displayName": "显示名",
+        "displayName": "昵称",
         "username": "用户名",
         "userId": "用户 ID",
         "createdAt": "加入时间",
@@ -358,7 +355,7 @@
       },
       "actions": {
         "save": "保存",
-        "saveAccount": "保存账户",
+        "saveAccount": "保存修改",
         "saving": "保存中…",
         "discard": "放弃修改",
         "savedJustNow": "已保存。",
@@ -397,13 +394,12 @@
       },
       "linked": {
         "heading": "关联管理",
-        "subtitle": "在专属页面连接和管理节点。",
-        "computers": "我的节点",
-        "summary": "已连接 {{count}} 个节点",
-        "summary_one": "已连接 {{count}} 个节点",
-        "summary_other": "已连接 {{count}} 个节点",
-        "empty": "还没有连接节点，连接后即可运行助手。",
-        "manage": "管理节点"
+        "computers": "我的电脑",
+        "summary": "已连接 {{count}} 台电脑",
+        "summary_one": "已连接 {{count}} 台电脑",
+        "summary_other": "已连接 {{count}} 台电脑",
+        "empty": "连接电脑后即可运行助手。",
+        "manage": "管理电脑"
       },
       "security": {
         "heading": "登录与安全",
@@ -503,7 +499,7 @@
       "saved": "修改已保存。",
       "saveFailed": "保存失败，修改已保留。请重试。",
       "loadFailed": "暂时无法加载，请重试。",
-      "nameRequired": "请输入有效的显示名，不能仅包含空格。",
+      "nameRequired": "请输入昵称，不能只填空格。",
       "modelRequired": "请输入有效的模型名称。",
       "positiveInteger": "请输入大于或等于 1 的整数。"
     },
@@ -2525,11 +2521,11 @@
     },
     "switching": {
       "title": "正在更新",
-      "body": "节点即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
+      "body": "电脑即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
     },
     "verifying": {
       "title": "正在确认连接",
-      "body": "新版本正在连接，消息会在节点恢复后继续处理。"
+      "body": "新版本正在连接，消息会在电脑恢复后继续处理。"
     },
     "rolling_back": {
       "title": "正在恢复原版本",
@@ -2537,7 +2533,7 @@
     },
     "succeeded": {
       "title": "已更新",
-      "body": "节点已连接，助手可以继续工作。"
+      "body": "电脑已连接，助手可以继续工作。"
     },
     "cancelled": {
       "title": "已取消更新",
@@ -2553,15 +2549,15 @@
     },
     "interrupted": {
       "title": "更新已中断",
-      "body": "更新进程已停止。节点在线时可重新尝试更新。"
+      "body": "更新进程已停止。电脑在线时可重新尝试更新。"
     },
     "recovery_required": {
-      "title": "需要恢复节点",
-      "body": "节点尚未恢复。聊天和文件已保留，请在此节点上运行恢复命令。"
+      "title": "需要恢复电脑",
+      "body": "电脑尚未恢复。聊天和文件已保留，请在这台电脑上运行恢复命令。"
     },
     "offline": {
-      "title": "节点上线后可更新",
-      "body": "在此节点上打开 Crewden 后，再回来更新。"
+      "title": "电脑上线后可更新",
+      "body": "在这台电脑上打开 Crewden 后，再回来更新。"
     },
     "current": {
       "title": "已是最新版本",
@@ -2569,11 +2565,11 @@
     },
     "legacy": {
       "title": "启用按钮更新",
-      "body": "此节点需要完成一次升级，以后即可在这里点击更新。"
+      "body": "这台电脑需要完成一次升级，以后即可在这里点击更新。"
     },
     "source": {
-      "title": "按原部署方式更新",
-      "body": "此节点由源码运行，请使用原有部署流程更新。"
+      "title": "源码部署",
+      "body": "请按原部署方式更新 Crewden。"
     },
     "unpublished": {
       "title": "暂无可安装的新版本",
@@ -2591,7 +2587,7 @@
     "recover": "查看恢复方法",
     "copy": "复制命令",
     "copied": "已复制",
-    "commandHelp": "先结束正在执行的任务，再在此节点的终端运行以下命令。也可以把命令交给此节点上的 Agent 执行。原身份、助手、模型和文件都会保留。",
+    "commandHelp": "先结束正在执行的任务，再在这台电脑的终端运行以下命令。也可以把命令交给这台电脑上的 Agent 执行。原身份、助手、模型和文件都会保留。",
     "requestError": "操作状态可能已变化，正在刷新。请查看当前状态后重试。",
     "progressChip": "更新中",
     "recoveryChip": "节点需要恢复",
@@ -2600,8 +2596,8 @@
   },
   "computers": {
     "operatingSystem": "系统平台",
-    "reconnectAction": "重新连接此节点",
-    "recoveryBody": "节点尚未恢复。请在此节点上重新打开 Crewden，聊天和文件会保留。",
+    "reconnectAction": "重新连接这台电脑",
+    "recoveryBody": "电脑尚未恢复。请在这台电脑上重新打开 Crewden，聊天和文件会保留。",
     "windows": {
       "unavailable": "Windows 安装包暂不可用",
       "unavailableHelp": "当前服务尚未提供可用的 Windows 安装入口。你可以稍后回来继续。",
@@ -2621,16 +2617,16 @@
       "online": "现在可以为此节点连接模型。"
     },
     "account": "我的账号",
-    "summary": "{{total}} 个节点 · {{online}} 个在线",
-    "subtitle": "你的节点与助手",
-    "connect": "连接节点",
-    "connected": "已连接的节点",
+    "summary": "共 {{total}} 台 · {{online}} 台在线",
+    "subtitle": "你的电脑与助手",
+    "connect": "连接电脑",
+    "connected": "运行助手的电脑",
     "private": "仅你可见",
-    "unnamed": "未命名节点",
+    "unnamed": "未命名电脑",
     "viewDetails": "查看{{name}}详情",
     "details": "详情",
-    "detailsTitle": "节点详情",
-    "backToList": "返回节点列表",
+    "detailsTitle": "电脑详情",
+    "backToList": "返回电脑列表",
     "recoveryTitle": "恢复与安装",
     "lastVersion": "上次版本",
     "assistantCount_zero": "暂无助手",
@@ -2638,23 +2634,23 @@
     "assistantCount_other": "{{count}} 个助手",
     "assistantCount": "{{count}} 个助手",
     "lastSeen": "上次在线于 {{time}}",
-    "reconnect": "启动节点上的 Crewden 即可重新连接",
+    "reconnect": "启动电脑上的 Crewden 即可重新连接",
     "noConnection": "暂无连接记录",
-    "help": "助手在你的节点上工作。保持 Crewden 运行，就能随时继续对话。",
-    "emptyTitle": "连接第一个节点",
-    "emptyBody": "安装并启动 Crewden 节点，\n你的助手就有了可以工作的地方。",
+    "help": "在电脑上保持 Crewden 运行，助手才能继续工作。",
+    "emptyTitle": "连接第一台电脑",
+    "emptyBody": "在电脑上安装并启动 Crewden，就能让助手开始工作。",
     "loadHelp": "请检查网络连接，然后重新试一次。",
     "stale": "刷新失败，以下是上次读取的状态。",
-    "name": "节点名称",
+    "name": "电脑名称",
     "rename": "重命名",
     "saveName": "保存名称",
-    "nameRequired": "请输入节点名称",
+    "nameRequired": "请输入电脑名称",
     "saveFailed": "暂时无法保存，请稍后重试。输入已保留。",
-    "saved": "节点名称已更新",
-    "offlineManage": "请在此节点上打开 Crewden。重新连接后，就可以改名或创建助手。",
-    "updateManage": "节点恢复后可改名或创建助手。",
+    "saved": "电脑名称已更新",
+    "offlineManage": "请在这台电脑上打开 Crewden。重新连接后，就可以改名或创建助手。",
+    "updateManage": "电脑恢复后可改名或创建助手。",
     "lastOnline": "最后在线",
-    "assistantsHere": "在此节点上工作的助手",
+    "assistantsHere": "这台电脑上的助手",
     "noAssistants": "还没有助手",
     "assistantsFailed": "暂时无法读取助手列表",
     "createAssistant": "创建助手",
@@ -2662,29 +2658,29 @@
     "id": "节点 ID",
     "connectionLog": "连接记录",
     "noError": "无异常记录",
-    "notFound": "此节点已不在列表中，请返回刷新。",
+    "notFound": "这台电脑已不在列表中，请返回刷新。",
     "releaseReady": "Crewden {{version}} 已就绪",
     "updateStages": "更新阶段",
-    "continueOnComputer": "到此节点上继续",
+    "continueOnComputer": "到这台电脑上继续",
     "getStarted": "让助手开始工作",
-    "recoveryOn": "请在「{{name}}」上完成以下步骤。节点恢复连接后，页面会更新状态。",
+    "recoveryOn": "请在「{{name}}」上完成以下步骤。电脑恢复连接后，页面会更新状态。",
     "connectBody": "在你想运行助手的设备上安装 Crewden，再用当前账号确认连接。",
     "installFailed": "暂时无法读取安装说明，请重试。",
     "noInstaller": "管理员尚未发布可用的节点安装包，请稍后再试。",
     "installMethod": "安装方式",
     "agentMode": "交给本地 Agent",
     "manualMode": "自己安装",
-    "openAgent": "打开节点上的 Codex 或 Claude Code。",
-    "openTerminal": "打开此节点上的终端。",
+    "openAgent": "打开电脑上的 Codex 或 Claude Code。",
+    "openTerminal": "打开这台电脑上的终端。",
     "giveInstructions": "复制说明，发给 Agent 完成安装。",
     "pasteCommand": "粘贴安装命令，按提示完成安装。",
-    "confirmBinding": "在浏览器确认绑定，回到节点列表。",
-    "returnAfterRecovery": "等待节点重新连接，然后回到列表查看状态。",
+    "confirmBinding": "在浏览器确认绑定，回到电脑列表。",
+    "returnAfterRecovery": "等待电脑重新连接，然后回到列表查看状态。",
     "copyInstructions": "复制安装说明",
     "copyCommand": "复制安装命令",
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",
     "platforms": "支持 macOS / Linux，Windows 可在 WSL 中运行。",
-    "refreshList": "已在节点上完成，刷新列表",
+    "refreshList": "已在电脑上完成，刷新列表",
     "agentInstructions": "请帮我安装或恢复 Crewden 节点，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
     "stage": {
       "prepare": "准备",
@@ -2692,7 +2688,7 @@
       "switch": "切换"
     },
     "agentRecoveryInstructions": "请帮我恢复此节点上的 Crewden。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
-    "title": "节点"
+    "title": "我的电脑"
   },
   "pa": {
     "firstChatTitle": "从一件小事开始",
