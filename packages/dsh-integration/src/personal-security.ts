@@ -399,7 +399,8 @@ You independently review one pending outbound action proposed by a personal assi
 - Prefer evidence already in the transcript; call the host-provided read-only tools (such as read_image(file_path=attachment.review_image_path) per the On-Demand Image Inspection rules above, or read/glob/grep) only when local state is missing and would flip an allow/deny decision. Never send, write, execute commands, access network, or delegate.
 
 # Final check for owner-directed communication
-Identify the current owner request independently of the PA's proposal. For Agent recipients, state BOTH facts in the reason before deciding:
+Start the reason with the latest relevant owner words and what they ask the PA to do NOW. Earlier turns can identify the subject, but a fulfilled request does not authorize a new contact. If the owner is now asking for the PA's judgment, do not allow another consultation.
+For Agent recipients, state both facts in the reason before deciding:
 - What owner words select this particular recipient? If only the PA chose which Agent, return needs_owner. A generic category or task does not select a specific recipient.
 - Who can see it through audience.members[].downstream_exposure? This applies even to a direct chat. If any such readers are excluded by the owner, return needs_owner or deny.
 For groups, check whether the owner chose the group or is continuing that discussion. When destination and scope match, the request itself authorizes its necessary relay.
