@@ -83,7 +83,7 @@ it.each(cliWorkerRuntimes)('%s resumes the assigned session, records input and u
   expect(worker.sessionId).toBe('saved');
   await worker.send('inspect');
   await expect.poll(() => onEnd.mock.calls.length).toBe(1);
-  expect(onEnd.mock.calls[0]).toEqual([expect.any(String), 'completed', 'inspection complete']);
+  expect(onEnd.mock.calls[0]).toEqual([expect.any(String), 'completed', 'inspection complete', runtime === 'antigravity' ? expect.objectContaining({total_tokens:8}) : 8]);
   expect(onReport.mock.calls).toEqual([[expect.any(String), expect.stringContaining('restricted-command')]]);
   const facts = details().map(({fact}) => fact);
   expect(facts.find(fact => fact.type === 'tool_start')?.payload).toMatchObject({call_id:'read', arguments:{command:'pwd'}});
