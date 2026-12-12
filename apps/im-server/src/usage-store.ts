@@ -1,3 +1,5 @@
+import { ingestSnapshots, summarizeSnapshots } from './usage-snapshots.js';
+import type { UsageSnapshot } from '@nano/product-contracts/im-usage-http';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -17,6 +19,7 @@ export class UsageStore {
   this.db.exec(`PRAGMA busy_timeout=50; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=16384;
    CREATE TABLE IF NOT EXISTS consent(owner TEXT PRIMARY KEY,receiver TEXT,subject TEXT,since TEXT,enabled INTEGER);
    CREATE TABLE IF NOT EXISTS outgoing(key TEXT PRIMARY KEY,owner TEXT,day TEXT,payload TEXT,sent_revision INTEGER DEFAULT 0,sent_at INTEGER DEFAULT 0);
+   CREATE TABLE IF NOT EXISTS usage_snapshots(key TEXT PRIMARY KEY,day TEXT,payload TEXT);
    CREATE TABLE IF NOT EXISTS incoming(key TEXT PRIMARY KEY,day TEXT,payload TEXT);
    CREATE TABLE IF NOT EXISTS seen(key TEXT PRIMARY KEY,owner TEXT,day TEXT);
    CREATE TABLE IF NOT EXISTS downloads(day TEXT,version TEXT,platform TEXT,channel TEXT,count INTEGER,PRIMARY KEY(day,version,platform,channel));`);
@@ -49,7 +52,7 @@ export class UsageStore {
    this.db.prepare('INSERT OR REPLACE INTO consent VALUES(?,?,?,?,?)').run(owner,this.receiver,enabled?randomUUID():'',new Date().toISOString(),enabled?1:0);
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
-  if(enabled)try{this.metric(owner,'consent_started',1,'consent',meta);}catch{/* Consent persistence must not depend on statistics capacity. */}return this.state(owner);
+  if(enabled&&!owner.startsWith('desktop:'))try{this.metric(owner,'consent_started',1,'consent',meta);}catch{/* Consent persistence must not depend on statistics capacity. */}return this.state(owner);
  }
  private key(r:UsageDaily){return [r.subject_id,r.day,r.channel,r.version,r.platform,r.mode].join('|');}
  metric(owner:string,metric:UsageMetric,value=1,eventKey?:string,meta:Meta={},at=Date.now(),replace=false) {
@@ -83,7 +86,8 @@ export class UsageStore {
  }
  pending():UsageDaily[]{return (this.db.prepare('SELECT payload FROM outgoing WHERE json_extract(payload,\'$.revision\')>sent_revision ORDER BY sent_at,day LIMIT 50').all() as {payload:string}[]).map(r=>usageDaily.parse(JSON.parse(r.payload)));}
  sent(rows:UsageDaily[]){for(const r of rows)this.db.prepare('UPDATE outgoing SET sent_revision=MAX(sent_revision,?),sent_at=? WHERE key=?').run(r.revision,Date.now(),this.key(r));}
- ingest(records:UsageDaily[]){
+ ingest(records:UsageDaily[]|UsageSnapshot[]){
+  if(records.length&&'kind' in records[0])return ingestSnapshots(this.db,records as UsageSnapshot[]);
   const parsed=records.map(r=>usageDaily.parse(r));
   this.db.exec('BEGIN');try {for(const r of parsed){const variants=this.db.prepare("SELECT count(*) AS n FROM incoming WHERE day=? AND json_extract(payload,'$.subject_id')=?").get(r.day,r.subject_id) as {n:number};if(variants.n>=32&&!this.db.prepare('SELECT 1 FROM incoming WHERE key=?').get(this.key(r)))throw new Error('usage_dimension_limit');if(r.day<date(Date.now()-90*DAY)||r.day>date()||r.first_day>r.day)throw new Error('invalid_statistics_date');
    this.db.prepare(`INSERT INTO incoming VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload WHERE json_extract(excluded.payload,'$.revision')>json_extract(incoming.payload,'$.revision')`).run(this.key(r),r.day,JSON.stringify(r));
@@ -93,6 +97,7 @@ export class UsageStore {
  prune(){
   this.db.prepare('DELETE FROM outgoing WHERE day<?').run(date(Date.now()-7*DAY));
   this.db.prepare('DELETE FROM seen WHERE day<?').run(date(Date.now()-7*DAY));
+  this.db.prepare('DELETE FROM usage_snapshots WHERE day<?').run(date(Date.now()-89*DAY));
   this.db.prepare('DELETE FROM incoming WHERE day<?').run(date(Date.now()-90*DAY));
   this.db.prepare('DELETE FROM downloads WHERE day<?').run(date(Date.now()-90*DAY));
   while(Number((this.db.prepare('SELECT COALESCE(sum(length(payload)),0) AS bytes FROM outgoing').get() as {bytes:number}).bytes)>5*1024*1024)this.db.exec('DELETE FROM outgoing WHERE rowid=(SELECT rowid FROM outgoing ORDER BY day,rowid LIMIT 1)');
@@ -123,6 +128,6 @@ export class UsageStore {
   const retention=[1,7].map(day=>{let eligible=0,retained=0;for(const s of subjects.values()){if(s.first<since)continue;const target=date(Date.parse(s.first)+day*DAY);if(target>=date())continue;eligible++;if(s.days.has(target))retained++;}return {day,eligible,retained};});
   const downloadRows=(this.db.prepare('SELECT * FROM downloads WHERE day>=?').all(since) as {version:string;platform:string;channel:string;count:number}[]);
   const downloads=downloadRows.filter(r=>(!filter.channel||r.channel===filter.channel)&&(!filter.version||r.version===filter.version)&&(!filter.platform||r.platform===filter.platform)).reduce((n,r)=>n+r.count,0);
-  return {days,subjects:subjects.size,devices:new Set([...subjects.values()].flatMap(s=>[...s.devices])).size,active_subjects:[...subjects.values()].filter(s=>s.days.has(date())).length,weekly_active:[...subjects.values()].filter(s=>[...s.days].some(d=>d>=date(Date.now()-6*DAY))).length,downloads,modes:{personal:modes.personal.size,team:modes.team.size},multi_device_subjects:[...subjects.values()].filter(s=>s.devices.size>1).length,metrics,retention,daily:[...daily].sort().map(([day,d])=>({day,active:d.active.size,observed:d.observed.size})),dimensions:{channels:[...new Set([...rows,...downloadRows].map(r=>r.channel))],versions:[...new Set([...rows,...downloadRows].map(r=>r.version))],platforms:[...new Set([...rows,...downloadRows].map(r=>r.platform))]},generated_at:new Date().toISOString()};
+  return {days,subjects:subjects.size,devices:new Set([...subjects.values()].flatMap(s=>[...s.devices])).size,active_subjects:[...subjects.values()].filter(s=>s.days.has(date())).length,weekly_active:[...subjects.values()].filter(s=>[...s.days].some(d=>d>=date(Date.now()-6*DAY))).length,downloads,modes:{personal:modes.personal.size,team:modes.team.size},multi_device_subjects:[...subjects.values()].filter(s=>s.devices.size>1).length,metrics,retention,daily:[...daily].sort().map(([day,d])=>({day,active:d.active.size,observed:d.observed.size})),...summarizeSnapshots(this.db,since,filter,{channels:[...new Set([...rows,...downloadRows].map(r=>r.channel))],versions:[...new Set([...rows,...downloadRows].map(r=>r.version))],platforms:[...new Set([...rows,...downloadRows].map(r=>r.platform))]}),generated_at:new Date().toISOString()};
  }
 }

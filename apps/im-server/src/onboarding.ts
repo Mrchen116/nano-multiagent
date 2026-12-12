@@ -102,9 +102,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     }
     const connection = ctx.gateway.nodes.get(nodeId);
     if (['save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
-    const usageBefore=ctx.usage?.state(user.owner_id);
+    const usageBefore=ctx.usage?.factState(user.owner_id);
     const result = await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
-    const usageState=ctx.usage?.state(user.owner_id);
+    const usageState=ctx.usage?.factState(user.owner_id);
     const operation=result.operation;
     if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation&&['save','login'].includes(input.action)&&operation?.id){
       if(usageSetups.size>=128)usageSetups.delete(usageSetups.keys().next().value!);

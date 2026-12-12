@@ -19,7 +19,7 @@ const label = z.string().max(80).regex(/^[a-zA-Z0-9._-]+$/);
 export const usageConsent = z.object({
   enabled:z.boolean(), available:z.boolean(), receiver:z.string(), policy_version:z.literal(usagePolicyVersion),
   retention_days:z.literal(90), scope:z.literal('current_server_account'), generation:z.string(),
-  suspended:z.boolean(),
+  suspended:z.boolean(), team_enabled:z.boolean().optional(), team_suspended:z.boolean().optional(),
 }).strict();
 export const usageActivity = z.object({
   kind:z.enum(['active','model_ready','assistant_ready','feedback_helpful','feedback_problem']),
@@ -30,20 +30,38 @@ export const usageDaily = z.object({
   revision:z.number().int().positive(), channel:label, version:label, platform:usagePlatform,
   mode:z.enum(['personal','team']), devices:count, client_ids:z.array(z.uuid()).max(64), active_buckets:z.array(z.number().int().min(0).max(1439)).max(1440).default([]), metrics:z.partialRecord(z.enum(usageMetricNames),count),
 }).strict();
+const installation = z.object({
+  current:count, cumulative:count, active_7d:count, uses_local:z.boolean(), switches:total,
+  active_minutes:total, feedback_helpful:total, feedback_problem:total, model_ready:total, assistant_ready:total,
+}).strict();
+const team = z.object({
+  members:count, pending:count, new_members:count, invites:count, invite_joins:count,
+  agents:count, nodes:count, dau:count, wau:count, initial:count, peak:count,
+}).strict();
+const snapshot = {id:z.uuid(), day:z.iso.date(), revision:z.number().int().positive(), channel:label};
+export const usageSnapshot = z.discriminatedUnion('kind',[
+  installation.extend({...snapshot,kind:z.literal('installation'),platform:usagePlatform,version:label,
+    active_minutes:count.max(1440), switches:count, feedback_helpful:count, feedback_problem:count, model_ready:count, assistant_ready:count}),
+  team.extend({...snapshot,kind:z.literal('team')}),
+]);
+export type UsageSnapshot = z.infer<typeof usageSnapshot>;
 export const usageSummary = z.object({
   days:z.number(), subjects:total, devices:total, active_subjects:total, weekly_active:total,
   downloads:total, modes:z.object({personal:total,team:total}), multi_device_subjects:total, metrics:z.partialRecord(z.enum(usageMetricNames),total),
   retention:z.array(z.object({day:z.number(),eligible:total,retained:total})),
   daily:z.array(z.object({day:z.string(),active:total,observed:total})),
   dimensions:z.object({channels:z.array(z.string()),versions:z.array(z.string()),platforms:z.array(z.string())}),
-  generated_at:z.string(),
+  generated_at:z.string(), installations:z.array(installation).optional(), teams:z.array(team).optional(),
 }).strict();
 const ok=z.object({status:z.literal('ok')}).strict();
 export const usageHttp = {
   consent:imJsonOperation('/im/v1/usage/consent','GET',usageConsent),
-  setConsent:imJsonOperation('/im/v1/usage/consent','PATCH',usageConsent,z.object({enabled:z.boolean(),receiver:z.string().max(2048),policy_version:z.literal(usagePolicyVersion)}).strict()),
+  setConsent:imJsonOperation('/im/v1/usage/consent','PATCH',usageConsent,z.object({scope:z.literal('team').optional(),enabled:z.boolean(),receiver:z.string().max(2048),policy_version:z.literal(usagePolicyVersion)}).strict()),
   activity:imJsonOperation('/im/v1/usage/activity','POST',ok,usageActivity),
-  ingest:imJsonOperation('/im/v1/usage/ingest','POST',ok,z.object({schema_version:z.literal(1),records:z.array(usageDaily).min(1).max(50)}).strict()),
+  ingest:imJsonOperation('/im/v1/usage/ingest','POST',ok,z.discriminatedUnion('schema_version',[
+    z.object({schema_version:z.literal(1),records:z.array(usageDaily).min(1).max(50)}).strict(),
+    z.object({schema_version:z.literal(2),records:z.array(usageSnapshot).min(1).max(50)}).strict(),
+  ])),
   summary:imJsonOperation('/im/v1/usage/summary','GET',usageSummary),
 };
 export type UsageConsent = z.infer<typeof usageConsent>;

@@ -1,15 +1,25 @@
+import { TeamUsage } from './usage-team.js';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { parentPort, workerData } from 'node:worker_threads';
 import { UsageStore } from './usage-store.js';
 import { usageHttp, type UsageDaily } from '@nano/product-contracts/im-usage-http';
 
 const port=parentPort!;
-const config=workerData as {path:string;receiver:string;channel:string;token:string;mode:'personal'|'team'};
+const config=workerData as {source:string;path:string;receiver:string;channel:string;token:string;mode:'personal'|'team'};
 let store:UsageStore;
+let team:TeamUsage;
+let teamFlight:AbortController|undefined;
+let nextTeam=0;
+const desktopPrefix='desktop:';
+let desktop:string|undefined;
+
 let inFlight:{controller:AbortController; subjects:Set<string>}|undefined;
 let retryAt=0,failures=0;
 let suspended=new Set<string>();
-try {store=new UsageStore(config.path,config.receiver,config.channel,config.mode);port.postMessage({ready:store.states()});}
+try {store=new UsageStore(config.path,config.receiver,config.channel,config.mode);team=new TeamUsage(store,config.source);
+ const states=store.states();
+ for(const s of states)if(s.owner.startsWith(desktopPrefix))suspended.add(s.generation);
+ port.postMessage({ready:states.filter(s=>!s.owner.startsWith(desktopPrefix))});}
 catch {port.postMessage({failed:true});throw new Error('usage_storage_unavailable');}
 const withdrawn = new Error('usage_withdrawn');
 function suspend(owner:string) {
@@ -17,6 +27,35 @@ function suspend(owner:string) {
  if(!subject)return;
  suspended.add(subject);
  if(inFlight?.subjects.has(subject))inFlight.controller.abort(withdrawn);
+}
+// Only the managed child's pipe can reactivate a persisted desktop grant.
+function setDesktop(id:string|undefined){
+ const next=id?desktopPrefix+id:undefined;
+ desktop=undefined;
+ for(const s of store.states()){
+  if(!s.owner.startsWith(desktopPrefix)||s.owner===next)continue;
+  suspend(s.owner);
+  store.revoke(s.owner);
+ }
+ if(!next)return;
+ const grant=store.consent(next,true);
+ desktop=next;
+ suspended.delete(grant.generation);
+ return grant;
+}
+async function flushTeam(){
+ if(teamFlight||!config.receiver||Date.now()<nextTeam)return;
+ nextTeam=Date.now()+300_000;
+ const controller=new AbortController();
+ teamFlight=controller;
+ const timeout=setTimeout(()=>controller.abort(),3000);
+ try{
+  const row=team.sample();if(!row)return;
+  const request=usageHttp.ingest.request({body:{schema_version:2,records:[row]}});
+  const response=await fetchImHttp(config.receiver,{...request.init,headers:{...request.init.headers,authorization:`Bearer ${config.token}`},redirect:'error',signal:controller.signal});
+  await response.body?.cancel();
+ }catch{/* The next sample replaces this snapshot. */}
+ finally{clearTimeout(timeout);teamFlight=undefined;}
 }
 async function flush(){
  if(inFlight||!config.receiver||Date.now()<retryAt)return;
@@ -34,19 +73,33 @@ async function flush(){
  }catch {if (controller.signal.reason === withdrawn) return; failures++;retryAt=Date.now()+Math.min(3_600_000,30_000*2**Math.min(failures,7))*(0.8+Math.random()*0.4);}
  finally{clearTimeout(timeout);inFlight=undefined;}
 }
-const timer=setInterval(()=>{try{store.prune();void flush();}catch{/* Statistics must never become a business dependency. */}},30_000);timer.unref();
+const timer=setInterval(()=>{try{store.prune();void flush();void flushTeam();}catch{/* Statistics must never become a business dependency. */}},30_000);timer.unref();
 port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
  try {
   let value:unknown;
   switch(op){
-   case 'suspend':suspend(args[0]);break;
-   case 'revoke':suspend(args[0]);store.revoke(args[0]);break;
+   case 'desktop':value=setDesktop(args[0]);break;
+   case 'teamState':value=team.state(args[0]);break;
+   case 'teamSuspend':team.suspend();teamFlight?.abort();break;
+   case 'teamConsent':
+    value=team.consent(args[0],args[1]);
+    if(args[1]){nextTeam=0;void flushTeam();}
+    break;
+   case 'suspend':suspend(args[0]);team.forget(args[0]);break;
+   case 'revoke':suspend(args[0]);store.revoke(args[0]);team.forget(args[0]);break;
    case 'state':value=store.state(args[0]);break;
    case 'consent':
     if(!args[1])suspend(args[0]);
     value=store.consent(args[0],args[1],args[2]);if(args[1])suspended.delete(store.state(args[0]).generation);break;
-   case 'activity':if(!suspended.has(store.state(args[0]).generation))store.activity(args[0],args[1],args[2]);break;
-   case 'metric':if(!suspended.has(store.state(args[0]).generation))store.metric(args[0],args[1],args[2],args[3],args[4],args[5],args[6]);break;
+   case 'activity':{
+    const grant=store.state(args[0]);
+    if(grant.enabled&&grant.generation===args[1].generation&&!suspended.has(grant.generation)){
+     store.activity(args[0],args[1],args[2]);
+     if(args[1].kind==='active')team.active(args[0]);
+    }
+    break;
+   }
+   case 'metric':if((!args[0].startsWith(desktopPrefix)||args[0]===desktop)&&!suspended.has(store.state(args[0]).generation))store.metric(args[0],args[1],args[2],args[3],args[4],args[5],args[6]);break;
    case 'ingest':store.ingest(args[0]);break;
    case 'summary':value=store.summary(args[0],args[1]);break;
    case 'download':store.download(args[0],args[1]);break;

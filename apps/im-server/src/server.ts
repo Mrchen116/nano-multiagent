@@ -330,7 +330,13 @@ export async function createServer(options: ServerOptions = {}) {
     token: process.env.IM_USAGE_TOKEN, acceptToken: process.env.IM_USAGE_ACCEPT_TOKEN,
     allowPrivateHttp: process.env.IM_USAGE_ALLOW_PRIVATE_HTTP === '1',
   };
-  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite', owner => ownerAccount(db,owner)?.membership_status === 'active');
+  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite', owner => ownerAccount(db,owner)?.membership_status === 'active',
+    () => {
+      const id=ctx.identity.soloOwnerId();
+      if(!id)return;
+      const user=db.prepare('SELECT owner_id FROM users WHERE id=? AND membership_status=\'active\'').get(id);
+      return user?String(user.owner_id):undefined;
+    },dbPath);
   ctx.usageFacts = new UsageFacts(ctx);
   registerUsage(app, ctx, ctx.usage);
   app.addHook('onClose', async () => { ctx.usage?.close(); });

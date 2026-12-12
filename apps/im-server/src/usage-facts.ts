@@ -19,8 +19,8 @@ export class UsageFacts {
  constructor(private ctx:ImContext){}
  private agent(id:string){return one(this.ctx.db,'SELECT owner_id,node_id,work_mode,main_runtime,default_model,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
  private meta(a:Row):Meta{return usageNodeMeta(this.ctx,a.node_id);}
- private grant(owner:string,at:number):Grant|undefined {return this.ctx.usage?.accepts(owner,at)?{owner,generation:this.ctx.usage.state(owner).generation}:undefined;}
- private valid(g:Grant|undefined){return !!g&&this.ctx.usage?.state(g.owner).enabled&&this.ctx.usage.state(g.owner).generation===g.generation;}
+ private grant(owner:string,at:number):Grant|undefined {return this.ctx.usage?.accepts(owner,at)?{owner,generation:this.ctx.usage.factState(owner).generation}:undefined;}
+ private valid(g:Grant|undefined){return !!g&&this.ctx.usage?.factState(g.owner).enabled&&this.ctx.usage.factState(g.owner).generation===g.generation;}
  private emit(owner:string,metric:UsageMetric,key:string,value=1,at=Date.now(),meta:Meta={}) {this.ctx.usage?.metric(owner,metric,value,key,meta,at);}
  private initiator(messageId:unknown,conversation?:string):Grant|undefined {
   if(typeof messageId!=='string')return;
@@ -49,7 +49,7 @@ export class UsageFacts {
   if(metric==='runs_completed'&&this.valid(start.initiator))this.emit(start.initiator!.owner,'first_success','first_success',1,at,start.meta);
   this.starts.delete(key);
  }
- snapshot(id:string,created=false,createdAt=Date.now()){try{const a=this.agent(id);if(!a||!this.ctx.usage?.state(a.owner_id).enabled)return;
+ snapshot(id:string,created=false,createdAt=Date.now()){try{const a=this.agent(id);if(!a||!this.ctx.usage?.factState(a.owner_id).enabled)return;
   const rows=all(this.ctx.db,'SELECT EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS personal FROM agent_profiles p WHERE owner_id=? AND is_stale=0',a.owner_id),meta=this.meta(a);
   this.ctx.usage.metric(a.owner_id,'agents_current',rows.filter(r=>!r.personal).length,undefined,meta,Date.now(),true);
   this.ctx.usage.metric(a.owner_id,'pa_current',rows.filter(r=>r.personal).length,undefined,meta,Date.now(),true);

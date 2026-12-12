@@ -162,3 +162,88 @@ it('does not create a consent record when the team suspends a nonparticipant',as
   expect(db.prepare('SELECT 1 FROM consent WHERE owner=?').get(member.user.owner_id)).toBeUndefined();
  }finally{db.close();}
 });
+
+it('keeps installation counters separate, rejects identifiers and merges late retries by UTC day',async()=>{
+ const {app,headers}=await fixture();
+ const row={kind:'installation',id:randomUUID(),day:new Date().toISOString().slice(0,10),revision:2,channel:'preview',version:'1',platform:'macos',current:2,cumulative:3,active_7d:2,uses_local:true,switches:2,active_minutes:5,feedback_helpful:0,feedback_problem:0,assistant_ready:1,model_ready:1};
+ const send=(records:unknown[])=>app.inject({url:'/im/v1/usage/ingest',method:'POST',headers:{authorization:'Bearer test-write'},payload:{schema_version:2,records}});
+ expect((await send([{...row,address:'https://private.test'}])).statusCode).toBe(422);
+ expect((await send([row,row,{...row,revision:1,current:9},{...row,current:1,day:new Date(Date.now()-86400000).toISOString().slice(0,10)}])).statusCode).toBe(200);
+ const result=(await app.inject({url:'/im/v1/usage/summary',headers})).json();
+ expect(result.subjects).toBe(0);
+ expect(result.installations).toEqual([expect.objectContaining({current:2,cumulative:3,active_minutes:10,switches:4})]);
+ expect(JSON.stringify(result)).not.toContain(row.id);
+});
+
+it('requires separate owner consent and sends only team totals to the configured receiver',async()=>{
+ const batches:any[]=[];
+ const sink=createHttpServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;
+  batches.push(JSON.parse(body));res.end('{}');});
+ await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));
+ closers.push(()=>new Promise<void>(resolve=>sink.close(()=>resolve())));
+ const receiver='http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest';
+ const {app,headers,owner}=await fixture(receiver);
+ const patch=(enabled:boolean,auth=headers)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers:auth,payload:{scope:'team',enabled,receiver,policy_version:'1'}});
+ const response=await patch(true);
+ expect(response.statusCode,response.body).toBe(200);
+ expect(response.json()).toMatchObject({enabled:false,team_enabled:true});
+ await expect.poll(()=>batches.length).toBe(1);
+ expect(batches[0].records[0]).toMatchObject({kind:'team',initial:1,members:1,dau:0,wau:0});
+ const member=await registerActiveUser(app.im.identity,'newcomer','test-password','Sensitive');
+ expect((await patch(false,{authorization:'Bearer '+member.access_token})).statusCode).toBe(403);
+ const u=app.im.usage!;
+ const grant=await u.consent(owner,true);
+ u.activity(owner,{kind:'active',generation:grant.generation,client_id:randomUUID(),platform:'web',version:'test'},'team');
+ await patch(true);
+ await expect.poll(()=>batches.length).toBe(2);
+ const second=batches[1].records[0];
+ expect(second).toMatchObject({members:2,invites:1,invite_joins:1,new_members:1,dau:1,wau:1,peak:2,initial:1});
+ expect(JSON.stringify(second)).not.toContain(owner);
+ expect(JSON.stringify(second)).not.toContain(member.user.owner_id);
+ for(const payload of batches)expect((await app.inject({url:'/im/v1/usage/ingest',method:'POST',headers:{authorization:'Bearer test-write'},payload})).statusCode).toBe(200);
+ const summary=(await app.inject({url:'/im/v1/usage/summary?platform=windows',headers})).json();
+ expect(summary.teams).toEqual([expect.objectContaining({members:2,peak:2,initial:1})]);
+ expect((await patch(false)).json()).toMatchObject({enabled:true,team_enabled:false});
+});
+
+it('freezes desktop grants across solo restarts until the host confirms and preserves independent account consent',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'usage-solo-'));
+ const dbPath=join(dir,'solo.sqlite'),secret='aa'.repeat(32);
+ const sent:string[]=[];
+ const sink=createHttpServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;
+  sent.push(...JSON.parse(body).records.map((r:any)=>r.subject_id));res.end('{}');});
+ await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));
+ const receiverUrl='http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest';
+ const start=()=>createServer({dbPath,soloMode:true,soloBootstrapSecret:secret,publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write'}});
+ let app=await start();
+ closers.push(async()=>{await app.close();await new Promise<void>(resolve=>sink.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});});
+ const bootstrap=await app.inject({method:'POST',url:'/im/v1/auth/solo-bootstrap',headers:{'x-crewden-solo-bootstrap':secret},payload:{}});
+ const owner=bootstrap.json().user.owner_id;
+ const id=randomUUID();
+ let u=app.im.usage!;
+ await u.setDesktop(id);
+ const first=u.factState(owner);
+ expect(first.enabled).toBe(true);
+ expect(u.state(owner).enabled).toBe(false);
+ expect(u.factState('nonowner').enabled).toBe(false);
+ u.metric(owner,'agents_created');
+ await (u as any).request('state',[owner]);
+ await app.close();
+ app=await start();u=app.im.usage!;
+ await (u as any).request('flush',[]);
+ expect(sent).toEqual([]);
+ await u.setDesktop(id);
+ expect(u.factState(owner).generation).toBe(first.generation);
+ await u.setDesktop();
+ expect(u.factState(owner).enabled).toBe(false);
+ await (u as any).request('flush',[]);
+ expect(sent).toEqual([]);
+ await u.setDesktop(randomUUID());
+ expect(u.factState(owner).generation).not.toBe(first.generation);
+ const account=await u.consent(owner,true);
+ expect(u.factState(owner).generation).toBe(account.generation);
+ await u.setDesktop();
+ expect(u.state(owner).enabled).toBe(true);
+ await (u as any).request('flush',[]);
+ expect(sent).toEqual([account.generation]);
+});
