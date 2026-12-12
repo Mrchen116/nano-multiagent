@@ -130,7 +130,11 @@ it('uses one line for the latest request and ignores stale pending and unrelated
  expect(directAgentStatus([old], 'me', true)).toBe('offline');
  expect(directAgentStatus([old, latest], 'me', true)).toBe('accepted');
  expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBe('accepted');
- expect(directAgentStatus([old, latest, reply], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, latest, reply], 'me', false)).toBe('accepted');
+ const thinking = {...latest, agent_handling:'thinking' as const};
+ expect(directAgentStatus([old, thinking, reply], 'me', false)).toBe('thinking');
+ expect(directAgentStatus([thinking], 'me', true)).toBe('accepted');
+ expect(directAgentStatus([latest, {...reply, reply_to:{message_id:'new'} as Message['reply_to']}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, agent_handling:undefined}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, delivery_status:'failed'}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old], 'other', false)).toBeUndefined();

@@ -245,6 +245,7 @@ export class MessageRecords {
         LEFT JOIN agent_work_turns t USING(session_id,turn_id)
         WHERE r.message_id=? AND c.type='direct' AND c.external_source IS NULL
           AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+          AND COALESCE(d.replied,0)=0
           AND json_extract(r.payload_json,'$.agent_id')=?
       `).get(next.id, receipts[0]!.recipient.id);
       if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {

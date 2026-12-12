@@ -471,7 +471,7 @@ CREATE TABLE IF NOT EXISTS agent_work_turns (
 -- A committed Inbox read links a direct message to its actual turn, even across reconnects.
 CREATE TABLE IF NOT EXISTS direct_message_turns (
  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
- session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+ session_id TEXT NOT NULL, turn_id TEXT NOT NULL, replied INTEGER NOT NULL DEFAULT 0,
  FOREIGN KEY(session_id,turn_id) REFERENCES agent_work_turns(session_id,turn_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS direct_message_turns_execution ON direct_message_turns(session_id,turn_id);
 -- An empty session key holds the Agent's total across all its main sessions.

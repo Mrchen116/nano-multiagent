@@ -150,14 +150,14 @@ struct ConversationView: View {
               message.delivery_status != "failed", let status = message.agent_handling else { return nil }
         for item in items[(index + 1)...] {
             if let reply = item.message, reply.sender_type == "agent",
-               reply.reply_to == nil || reply.reply_to?.message_id == message.id { return nil }
+               reply.reply_to?.message_id == message.id { return nil }
         }
         switch status {
         case "waiting" where store.agentContacts[agentID]?.status == "offline":
             return L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect.")
         case "waiting": return L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…")
-        case "accepted": return L("已接收", "Received")
-        case "thinking": return L("正在思考…", "Thinking…")
+        case "thinking" where store.agentContacts[agentID]?.status != "offline": return L("正在思考…", "Thinking…")
+        case "accepted", "thinking": return L("消息已接收，等待处理…", "Message received. Waiting for processing…")
         default: return nil
         }
     }

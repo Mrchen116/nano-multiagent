@@ -11,7 +11,7 @@
 - IM 的 MessageRecords.senderView 在本人消息逐人回执投影处返回可选 agent_handling。仅对内部私聊的单个 Agent 收件人查询本条有效投递。传输写入仍等待，节点 accepted 或后续 sent 确认已接收。read 和消息气泡的 completed 都不足以证明正在处理。
 - GlobalAgent.commitInboxRead 已提供 inbox_read_committed。WorkRecords.append 在原事务中只关联完整来源、同会话、同消息、同目标 Agent 的未终结投递。direct_message_turns 按消息主键关联实际轮次，复用运行状态，避免翻查历史 Work 或暴露工作内容。轮次变更后 Work.append 按会话合并发送已有的 message.receipts_changed 刷新通知。
 - 仅运行中的对应轮次显示思考，等待审批时只说明已接收。终态、失败、取消、无对应投递时省略投影。消息或 Work 删除级联删除关联。启动时幂等建表，无一次性迁移，旧消息不回填。
-- Web 的 ChatWorkspacePage 将本人最新主时间线消息交给 directAgentStatus。原 PA 协作区复用头像和状态槽，保留其他提醒。原生 ConversationView 使用相同判定和本端头像。未接单时只按联系人明确离线切换文案。无引用的后续 Agent 消息按本轮回复处理，有引用时匹配本条。客户端离线、查看历史定位窗口时隐藏动态状态。
+- Web 的 ChatWorkspacePage 将本人最新主时间线消息交给 directAgentStatus。原 PA 协作区复用头像和状态槽，保留其他提醒。原生 ConversationView 使用相同判定和本端头像。未接单时只按联系人明确离线切换文案。明确引用匹配本条即可收起。无引用回复由服务端使用 message_sent 匹配同会话同轮次的实际发布，不让上一轮的迟到回复覆盖新消息。已接收后节点断开时保留接收提示，不再宣称仍在思考。客户端离线、查看历史定位窗口时隐藏动态状态。
 - 不增加计时或额外订阅。重复 WebSocket 回显保留发送者专属投影。没有处理证据时不显示思考。回滚按版本撤回本次改动，无需删表。
 
 ## 五端对齐矩阵
@@ -32,7 +32,7 @@
 
 ## 验证定位
 
-- apps/im-server/tests/e2e/relay-recovery.test.ts 覆盖传输、接收、送达、已读、错误来源、部分读取和精确处理轮次结束。
+- apps/im-server/tests/e2e/relay-recovery.test.ts 覆盖传输、接收、送达、已读、错误来源、部分读取和精确处理轮次结束、同轮发布。
 - personal-agent.test.tsx 覆盖旧 pending、引用回复、失败与隐私提示。隔离 IM 用合成账号登录同一 Web 构建，控制节点回执、Work 和回复。实测边界见 review.md。
 
 ## Canonical 文档影响

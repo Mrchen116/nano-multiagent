@@ -406,6 +406,15 @@ export class WorkRecords {
             `).run(e.session_id,e.turn_id,ref.message_id,ref.conversation_id,e.root_agent_id);
             if (linked.changes) changedChats.add(ref.conversation_id);
           }
+        } else if (e.turn_id && e.type === 'message_sent' && typeof e.payload.message_id === 'string') {
+          // A late, unquoted reply to an earlier turn must not dismiss newer input.
+          const reply = one(this.db, `SELECT conversation_id, json_extract(reply_to_json,'$.message_id') AS quoted
+            FROM messages WHERE id=? AND sender_type='agent' AND thread_root_id IS NULL`, e.payload.message_id);
+          if (reply && this.db.prepare(`
+            UPDATE direct_message_turns SET replied=1 WHERE session_id=? AND turn_id=? AND replied=0
+              AND message_id=COALESCE(?,message_id)
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=direct_message_turns.message_id AND m.conversation_id=?)
+          `).run(e.session_id,e.turn_id,reply.quoted,reply.conversation_id).changes) changedChats.add(reply.conversation_id);
         } else if (e.turn_id && ['turn_end','run_completed','run_failed','run_cancelled','permission_request','permission_resolved'].includes(e.type)) {
           for (const row of all(this.db, `SELECT m.conversation_id FROM direct_message_turns d
             JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`, e.session_id, e.turn_id))

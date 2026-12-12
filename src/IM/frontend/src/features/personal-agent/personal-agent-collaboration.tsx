@@ -2,13 +2,12 @@ import { Avatar, agentAvatarId } from "../chat/components/avatar";
 import { PersonalAgentIncidents } from './personal-agent-incidents';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import type { PersonalAgentState } from './personal-agent-api';
-import './personal-agent.css';
-
 import type { Message } from '../chat/chat-types';
+import './personal-agent.css';
 
 const labels = {
   waiting: ['消息已发出，等待对方接收…', 'Message sent. Waiting for the recipient…'],
-  accepted: ['已接收', 'Received'],
+  accepted: ['消息已接收，等待处理…', 'Message received. Waiting for processing…'],
   thinking: ['正在思考…', 'Thinking…'],
   offline: ['对方暂时离线，上线后将收到消息', 'Currently offline. Your message will arrive when they reconnect.'],
 };
@@ -19,13 +18,14 @@ export function directAgentStatus(messages: Message[], selfId: string, offline: 
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.thread_root_message_id) continue;
-    if (message.sender_type === 'agent') {
-      if (!message.reply_to) return;
+    if (message.sender_type === 'agent' && message.reply_to) {
       quoted.add(message.reply_to.message_id);
     }
     if (message.sender_type === 'user') {
       if (message.sender_user_id !== selfId || message.delivery_status === 'failed' || quoted.has(message.id)) return;
-      return offline && message.agent_handling === 'waiting' ? 'offline' : message.agent_handling;
+      if (offline && message.agent_handling === 'waiting') return 'offline';
+      if (offline && message.agent_handling === 'thinking') return 'accepted';
+      return message.agent_handling;
     }
   }
 }
