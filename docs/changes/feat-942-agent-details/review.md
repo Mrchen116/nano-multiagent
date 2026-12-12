@@ -117,3 +117,6 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 ### M8 角色与两类引擎的说明
 - f0d42e90e..71622071f。change-code-review（m2code）Approved。普通助手外部引擎权限说明区分外部工具与聊天中由 Crewden 执行的高风险操作，中英文措辞复核关闭。PA 原风险说明与单线程不显示后台的限制保持不变。/tmp/942-m9red、/tmp/942-m9final 4 文件 70 项通过，类型检查通过。最后仅调英文语序，重建通过，见 /tmp/942-m9build3。
 - frontend-experience-review 与 product-journey-review（m2ux）对首版说明 Approved，53662 实测窄屏角色、对话和分派示例及展开收起。55715 实测 1280/390。之后为避免手机末行孤字缩短分派示例，调整浏览器断言后按最终版 390 复验，展开与收起各一处说明，无横向溢出。证据 /tmp/942-m9checked 和 feat942/m9/checked-390-*.png。不提交创建，不涉及引擎切换或权限行为。
+
+### M8 选择后台引擎与角色留空
+- change-code-review（m2code）复核 8288f78ea..5f29a5590 Approved。global-mode.ts 的派工指引支持复杂任务示例，未测量用户实际 Token 占比，也未承诺套餐抵扣。5526cb43a 仅缩短中文主引擎提示以适配窄屏。最终 4 文件 70 项通过、构建通过（/tmp/942-m10final、/tmp/942-m10build-final）。55715 Chromium 1280/390 新建页检查角色约定、两处引擎提示及展开和收起，截图 feat942/m10/final-*。未提交创建或变更引擎与计费。
