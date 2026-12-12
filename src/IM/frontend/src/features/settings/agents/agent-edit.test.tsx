@@ -150,11 +150,13 @@ it("loads settings and saves edited profile, allowlists and the explicit model e
   await user.selectOptions(screen.getByLabelText("Approval strategy"), "codex");
   await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
   fireEvent.change(input, {target: {value: "Core Planner X"}});
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
   await user.click(screen.getByRole("button", {name: /^playwright$/i}));
   await user.click(screen.getByRole("button", {name: /^plan$/i}));
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name: /^bash$/i}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  await user.click(screen.getByRole("button", {name: "Config"}));
   await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"));
   expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
@@ -176,6 +178,7 @@ it.each([{disabled: []}, {disabled: ["hidden-disabled-skill"]}])("distinguishes 
   config.skills = disabled; config.skills_selection_mode = "explicit_denylist";
   open();
   await screen.findByLabelText("Display Name");
+  await userEvent.click(screen.getByRole("button", {name: "Capabilities"}));
   expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent(/State unconfirmed/i);
   for (const name of disabled) expect(screen.getByRole("button", {name})).toBeDisabled();
   settingsRead = async () => json({...settings(), live_capabilities: {...capabilities, skills: []}});
@@ -322,20 +325,28 @@ it("retains missing catalog selections and requires explicit correction before s
   config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-disabled-skill"]; config.skills_selection_mode = "explicit_denylist";
   const user = userEvent.setup(); open();
   fireEvent.change(await screen.findByLabelText("Display Name"), {target: {value: "Kept draft"}});
+  expect(screen.getByText(/No longer available/i)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   expect(screen.getByRole("button", {name: "retired-tool"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getAllByText(/No longer available/i)).toHaveLength(2);
+  expect(screen.getByText(/No longer available/i)).toBeInTheDocument();
   expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  await user.click(screen.getByRole("button", {name: "Config"}));
   await user.selectOptions(screen.getByLabelText("Default Model"), "codex_oauth:gpt-5.5");
   await user.click(screen.getByRole("button", {name: /Fallbacks.*1/i}));
   await user.click(screen.getByRole("button", {name: /^Remove$/i}));
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
+  await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name: "retired-tool"}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(patches()).toHaveLength(1));
   expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: ["retired-disabled-skill"], skills_selection_mode: "explicit_denylist", tool_allowlist: [], model_fallbacks: []});
 });
 
-it("keeps independently captured heartbeat and prompt bodies after online read failures", async () => {
+it.each([
+  {view: "Automation", label: /View scheduled checklist/i, content: "Remember weekly review"},
+  {view: "Config", label: /Preview stable system prompt/i, content: "Confirmed stable prompt"},
+])("keeps the captured $view preview after an online read failure", async ({view, label, content}) => {
   config.features = {heartbeat: true};
   let fail = false;
   const original = fetchMock.getMockImplementation()!;
@@ -348,19 +359,20 @@ it("keeps independently captured heartbeat and prompt bodies after online read f
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await user.click(screen.getByRole("button", {name: /Preview stable system prompt/i}));
-  expect(await screen.findByText("Remember weekly review")).toBeInTheDocument();
-  expect(await screen.findByText("Confirmed stable prompt")).toBeInTheDocument();
+  if (view === "Automation") await user.click(screen.getByRole("button", {name:view}));
+  const button = screen.getByRole("button", {name:label});
+  await user.click(button);
+  expect(await screen.findByText(content)).toBeInTheDocument();
   await presence("offline");
-  await waitFor(() => expect(screen.getAllByText(/Last confirmed/i).length).toBeGreaterThanOrEqual(2));
+  expect(await screen.findByText(/Last confirmed/i)).toBeInTheDocument();
   fail = true; await presence("online");
-  await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await waitFor(() => expect(screen.getAllByText(/Refresh failed/i).length).toBeGreaterThanOrEqual(2));
-  expect(screen.getByText("Remember weekly review")).toBeInTheDocument();
-  expect(screen.getByText("Confirmed stable prompt")).toBeInTheDocument();
+  if (view === "Automation") {
+    await waitFor(() => expect(screen.getByTestId("cron-enabled-toggle")).toBeEnabled());
+    await user.click(button);
+    await user.click(button);
+  }
+  expect(await screen.findByText(/Refresh failed/i)).toBeInTheDocument();
+  expect(screen.getByText(content)).toBeInTheDocument();
   expect(screen.queryByText(/Node is offline/i)).not.toBeInTheDocument();
 });
 
@@ -372,6 +384,7 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
   await user.click(screen.getByRole("button", {name: /View skill activity/i}));
   expect(await screen.findByText("No skill usage yet")).toBeInTheDocument();
   fail = true; await presence("online");
@@ -661,4 +674,34 @@ it("keeps signature help behind a hoverable, keyboard and click disclosure", asy
   expect(screen.getByLabelText("Signature")).toHaveValue("");
   expect(help).toHaveAttribute("aria-expanded","false");
   expect(patches()).toHaveLength(0);
+});
+
+it("saves one shared role, skill and heartbeat draft from Automation", async () => {
+  const user = userEvent.setup();
+  config = {...config, owner_id:"user-1", work_mode:"global", features:{heartbeat:true}, heartbeat:{every:"1h"}};
+  open();
+  const editor = await screen.findByRole("textbox", {name:"Role agreement"});
+  await waitFor(() => expect(editor).toBeEnabled());
+  fireEvent.change(editor, {target:{value:"Summarize project updates."}});
+  await user.click(screen.getByRole("button", {name:"Capabilities"}));
+  await user.click(screen.getByRole("button", {name:"playwright"}));
+  await user.click(screen.getByRole("button", {name:"Automation"}));
+  const every = document.querySelector<HTMLInputElement>("#heartbeat-every")!;
+  expect(every).toHaveValue(1);
+  fireEvent.change(every, {target:{value:"2"}});
+  await user.click(screen.getByRole("button", {name:"Config"}));
+  expect(screen.getByRole("textbox", {name:"Role agreement"})).toHaveValue("Summarize project updates.");
+  await user.click(screen.getByRole("button", {name:"Capabilities"}));
+  expect(screen.getByRole("button", {name:"playwright"})).toHaveAttribute("aria-pressed","false");
+  await user.click(screen.getByRole("button", {name:"Automation"}));
+  expect(document.querySelector("#heartbeat-every")).toHaveValue(2);
+  expect(roleWrites()).toHaveLength(0);
+  expect(patches()).toHaveLength(0);
+  const saveButton = screen.getByRole("button", {name:"Save Agent"});
+  await waitFor(() => expect(saveButton).toBeEnabled());
+  await user.click(saveButton);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(roleWrites()).toHaveLength(1);
+  expect(JSON.parse(roleWrites()[0][1].body)).toMatchObject({content:"Summarize project updates."});
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({skills:["plan","playwright"], heartbeat:{every:"2h"}});
 });

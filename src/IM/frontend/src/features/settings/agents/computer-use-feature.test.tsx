@@ -146,7 +146,7 @@ describe("computer_use feature UI", () => {
   it("hides nano-computer-use and pairing card when off, and shows pairing card outside the 2-col features grid when enabled", async () => {
     const user = userEvent.setup();
     const router = createMemoryRouter([{ path: "/settings/agents/:agentId", element: <AgentDetailPage /> }], {
-      initialEntries: ["/settings/agents/agent-cu-1?view=config"],
+      initialEntries: ["/settings/agents/agent-cu-1?view=abilities"],
     });
     render(withDataRouter(createTestQueryClient(), router));
 
@@ -176,7 +176,7 @@ describe("computer_use feature UI", () => {
       skills_selection_mode: "explicit_denylist",
     };
     const router = createMemoryRouter([{ path: "/settings/agents/:agentId", element: <AgentDetailPage /> }], {
-      initialEntries: ["/settings/agents/agent-cu-1?view=config"],
+      initialEntries: ["/settings/agents/agent-cu-1?view=abilities"],
     });
     render(withDataRouter(createTestQueryClient(), router));
 

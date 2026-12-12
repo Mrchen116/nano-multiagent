@@ -175,7 +175,7 @@ function renderAgentConfig({ personal }: { personal: boolean }) {
   const client = createTestQueryClient({ queries: { gcTime: 0 } });
   const router = createMemoryRouter(
     [{ path: "/settings/agents/:agentId", element: <AgentDetailPage personal={personal} /> }],
-    { initialEntries: ["/settings/agents/pa-1?view=config"] },
+    { initialEntries: ["/settings/agents/pa-1?view=abilities"] },
   );
   return render(withDataRouter(client, router));
 }

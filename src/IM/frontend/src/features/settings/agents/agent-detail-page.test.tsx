@@ -146,6 +146,7 @@ describe("agent detail page", () => {
     });
     renderDetailPage();
     await userEvent.click(await screen.findByRole("button",{name:"Overview"}));
+    await userEvent.click(screen.getByText("Technical details"));
     expect(screen.getByText(expected!)).toBeVisible();
   });
 
@@ -303,17 +304,19 @@ describe("agent detail page", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
     expect(screen.getByRole("button", { name: "概览" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "配置" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "通道" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "会话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "设置" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "外部连接" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "对话" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "概览" }));
     expect(screen.getByRole("region", { name: "概览" })).toHaveTextContent("agent-core-1");
     expect(screen.getByRole("button", { name: "编辑设置" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "通道" }));
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("button", { name: "外部连接" }));
     expect(screen.getByRole("heading", { name: "外部通道" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "会话" }));
+    await user.click(screen.getByRole("button", { name: "对话" }));
     expect(screen.getByRole("heading", { name: /相关聊天/ })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "技能" }));
+    await user.click(screen.getByRole("button", { name: "能力" }));
+    await user.click(screen.getByRole("button", { name: "使用统计" }));
 
     expect(apiMocks.getAgentSkillsUsageMock).toHaveBeenCalledWith("agent-core-1");
     expect(await screen.findByRole("heading", { name: "全部 Skill" })).toBeInTheDocument();
@@ -340,7 +343,7 @@ describe("agent detail page", () => {
     expect(screen.getByText("批量复盘")).toBeInTheDocument();
   });
 
-  it("opens skill statistics from the Access card entry in the real config flow", async () => {
+  it("opens skill statistics from the Access card in Capabilities", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
       ...makeDashboardDetailState(),
@@ -355,13 +358,14 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /View skill activity/i }));
 
     expect(apiMocks.getAgentSkillsUsageMock).toHaveBeenCalledWith("agent-core-1");
     expect(await screen.findByTestId("agent-skills-usage-panel")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Skill activity" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("shows agent heatmap, health funnel, and lifecycle timeline views", async () => {
@@ -374,7 +378,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     await screen.findByText("deploy-check");
 
     await user.click(screen.getByRole("button", { name: "Agent activity" }));
@@ -425,7 +430,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     expect(await screen.findByText("No skill usage yet")).toBeInTheDocument();
   });
 
@@ -439,7 +445,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     expect(await screen.findByText(/Refresh failed/i)).toBeInTheDocument();
     expect(screen.queryByText(/Gateway offline/i)).not.toBeInTheDocument();
   });
@@ -489,7 +496,7 @@ describe("agent detail page", () => {
     expect(await screen.findByRole("heading", { name: "Core Planner" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Identity" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Instructions & behavior" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Capabilities" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", {name:"Capabilities"})).toBeNull();
     expect(screen.getByRole("heading", { name: "Workspace & Runtime" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Open chat/i })).toBeInTheDocument();
 
@@ -713,11 +720,13 @@ describe("agent behavior settings", () => {
     });
 
     renderDetailPage(undefined, true);
+    await userEvent.click(await screen.findByRole("button",{name:"Capabilities"}));
     const toggle = await screen.findByRole("checkbox", { name: /Dreaming/i });
     expect(toggle).toBeDisabled();
     expect(toggle).toBePartiallyChecked();
-    expect(screen.queryByLabelText("Signature")).toBeNull();
     expect(toggle).toHaveAccessibleDescription(/State unconfirmed/);
+    await userEvent.click(screen.getByRole("button",{name:"Config"}));
+    expect(screen.queryByLabelText("Signature")).toBeNull();
     const scope = screen.getByRole("combobox", { name: "Collaboration scope" });
     expect(scope).toBeDisabled();
     expect(scope).toHaveValue("owner_only");
@@ -735,6 +744,7 @@ describe("agent behavior settings", () => {
       return config;
     });
     renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const toggle = await screen.findByRole("checkbox", {name: /Intelligent UI/i});
     expect(toggle).toBeChecked();
     await user.click(toggle);
@@ -756,6 +766,7 @@ describe("agent behavior settings", () => {
       return config;
     });
     renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const toggle = await screen.findByRole("checkbox",{name:/Dreaming/i});
     expect(toggle).toBeChecked();
     expect(screen.getByText(/When off, existing memories remain readable/i)).toBeInTheDocument();
@@ -911,6 +922,7 @@ describe("agent prompt preview", () => {
       return config;
     });
     const page = renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const shared = await screen.findByRole("button", { name: "shared-skill" });
     expect(shared).toHaveAttribute("aria-pressed", "false");
     expect(shared).toHaveClass("bg-[oklch(0.96_0.005_240)]");
@@ -924,6 +936,7 @@ describe("agent prompt preview", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "workspace-skill" })).toHaveAttribute("aria-pressed", "false"));
     page.unmount();
     renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     expect(await screen.findByRole("button", { name: "shared-skill" })).toHaveClass("bg-[oklch(0.96_0.005_240)]");
     expect(screen.getByRole("button", { name: "workspace-skill" })).toHaveAttribute("aria-pressed", "false");
   });
@@ -1024,6 +1037,7 @@ describe("feature tool linkage with an empty allowlist", () => {
     renderDetailPage(queryClient);
     await screen.findByRole("heading", { name: "Cron Agent" });
 
+    await user.click(screen.getByRole("button", { name: "Automation" }));
     const cronCheckbox = document.querySelector<HTMLInputElement>(
       '[data-feature-key="cron_scheduling"]'
     );
@@ -1085,6 +1099,7 @@ describe("feature tool linkage with an empty allowlist", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "HB Agent" });
 
+    await user.click(screen.getByRole("button", { name: "Automation" }));
     const hbCheckbox = document.querySelector<HTMLInputElement>(
       '[data-feature-key="heartbeat"]'
     );
@@ -1154,6 +1169,7 @@ describe("explicit empty tool allowlist", () => {
 
     renderDetailPage(queryClient);
     await screen.findByRole("heading", { name: "Core Planner" });
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
 
     await waitFor(() => {
