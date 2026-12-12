@@ -343,6 +343,8 @@ struct AgentProfileView: View {
     @State private var error: String?
     @State private var openingChat = false
     @State private var refreshedContact: Contact?
+    @State private var awaitingVisibility = false
+    @State private var contactRevision = 0
     @State private var statusError: String?
     @State private var deleted = false
     @Environment(\.scenePhase) private var scenePhase
@@ -422,14 +424,40 @@ struct AgentProfileView: View {
         }.buttonStyle(.plain).background(NanoTheme.surface)
             .navigationTitle(L("助手详情", "Assistant profile")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
             .onAppear { if deleted { dismiss() } }
-            .task(id: scenePhase) {
+            .opacity(awaitingVisibility ? 0 : 1)
+            .disabled(awaitingVisibility)
+            .accessibilityHidden(awaitingVisibility)
+            .overlay { if awaitingVisibility { ProgressView() } }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+                guard note.object as? IMClient === client else { return }
+                if let delta = note.contactDelta {
+                    if delta.removed_user_ids.contains(contact.id) {
+                        awaitingVisibility = true
+                        dismiss()
+                    } else if let replacement = delta.upserts.first(where: { $0.id == contact.id }) {
+                        refreshedContact = replacement
+                        awaitingVisibility = false
+                    } else { return }
+                } else {
+                    awaitingVisibility = true
+                }
+                contactRevision += 1
+            }
+            .task(id: [String(scenePhase == .active), String(contactRevision)]) {
                 guard scenePhase == .active else { return }
+                if contactRevision != 0 {
+                    do { try await Task.sleep(for: awaitingVisibility ? .milliseconds(250) : .seconds(3)) } catch { return }
+                }
                 repeat {
+                    let owner = contactRevision
                     do {
                         let current = try await client.contact(userID: contact.user_id)
                         try Task.checkCancellation()
+                        guard owner == contactRevision else { return }
                         refreshedContact = current; statusError = nil
+                        awaitingVisibility = false
                     } catch let failure as APIError where [403, 404].contains(failure.status) {
+                        guard !Task.isCancelled, owner == contactRevision else { return }
                         dismiss()
                         return
                     } catch is CancellationError { return } catch { statusError = L("状态更新失败，显示最后已知信息。", "Status update failed. Showing last known information.") }

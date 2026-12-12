@@ -38,6 +38,14 @@ it('delivers admission counts only to administrators and keeps waiting applicant
     await request(owner.access_token, 'PUT', '/im/v1/team/settings', { name: 'Admission checked' });
     await expect.poll(() => memberEvents.some(e => e.event_type === 'team.settings_changed' && e.data?.name === 'Admission checked')).toBe(true);
     expect(memberEvents.some(e => e.event_type === 'team.join_requests_changed')).toBe(false);
+    memberEvents.length = 0;
+    const direct = (await request(owner.access_token, 'POST', '/im/v1/company/invites', { max_uses: 1 })).json();
+    const joined = await app.inject({ method: 'POST', url: '/im/v1/auth/register',
+      payload: { username: 'invited', password: 'password-123', invite_code: direct.code } });
+    expect(joined.statusCode).toBe(201);
+    await expect.poll(() => memberEvents.some(e => e.event_type === 'contacts.changed')).toBe(true);
+    const directory = await request(member.access_token, 'GET', '/im/v1/contacts');
+    expect(directory.json().items).toContainEqual(expect.objectContaining({ user_id: joined.json().user.id }));
     const invite = (await request(owner.access_token, 'POST', '/im/v1/company/invites', { max_uses: 1 })).json();
     expect((await request(applicant.access_token, 'POST', '/im/v1/team/redeem-invite', { code: invite.code })).statusCode).toBe(200);
     expect((await request(applicant.access_token, 'POST', '/im/v1/auth/ws-ticket', {})).statusCode).toBe(200);

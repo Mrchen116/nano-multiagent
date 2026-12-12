@@ -5,17 +5,18 @@ import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { Avatar, agentAvatarId } from "./avatar";
 
-interface AgentRow {
+type AgentRow = {
   agent_id: string;
   display_name: string;
   username?: string;
   description?: string;
   node_name?: string | null;
-  status?: "online" | "degraded" | "offline";
-  kind?: "human" | "agent";
   owner_id?: string;
   collaboration_scope?: "team" | "project" | "owner_only";
-}
+} & (
+  | { kind?: "agent"; status: "online" | "degraded" | "offline" }
+  | { kind: "human"; status?: "online" | "offline" }
+);
 
 export interface NewGroupModalProps {
   agents: AgentRow[];

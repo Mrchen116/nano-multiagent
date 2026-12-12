@@ -9,7 +9,7 @@ export interface BannerAgentHealth {
   agent_id: string;
   display_name: string;
   status: "online" | "offline";
-  health?: AgentHealthSummary | null;
+  health: AgentHealthSummary | null;
   isOwner: boolean;
 }
 

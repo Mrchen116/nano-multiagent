@@ -8,6 +8,7 @@ import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
+import { useAuthStore } from "../auth/auth-store";
 import { listContacts } from "../chat/contacts-api";
 import {
   getTaskFocus,
@@ -128,9 +129,10 @@ export function TaskFocusDesk({
     if (writableChats.length > 0) setTargetChatId(writableChats[0]!.id);
   }, [writableChats, targetChatId, conversationFilter]);
 
+  const viewerId = useAuthStore(s => s.user?.id);
   const contactsQuery = useQuery({
-    queryKey: ["task-assignee-contacts"],
-    queryFn: () => listContacts(),
+    queryKey: ["contacts", viewerId],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
     enabled: scope === "assignee",
   });
 
