@@ -26,7 +26,6 @@ _LEGACY_UNMIGRATED_SUITES = frozenset(
         "agent_coordination",
         "intelligent-ui",
         "memory",
-        "pa_disclosure_review",
         "spec_design_alignment",
     }
 )
