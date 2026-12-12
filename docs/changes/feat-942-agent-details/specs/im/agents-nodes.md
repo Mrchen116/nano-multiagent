@@ -1,5 +1,82 @@
 ## MODIFIED Requirements
 
+### Requirement: Agent 创建必须挂在已绑定且在线的节点下,workspace_root 仅在创建时由节点确定
+
+前端在节点下创建 Agent(`POST /im/v1/nodes/{node_id}/agents`):IM 校验该节点已绑定、归属当前
+owner；经网关 `agent.create` 由节点分配或校验 workspace root，成功回传 canonical
+`workspace_root` 与 `workspace_is_default` 后 IM 才持久化 `AgentProfile`。创建页初态告知默认自动分配，可按需查看目标 Gateway 返回的真实默认路径，以当前 Agent ID 展开；用户不修改时不发送该展示路径。用户点击路径
+后，页面原地显示预填该默认路径的自定义输入框，只有编辑态的非空输入才作为 custom root 原样发给
+Gateway。未知节点在 owner 门禁处 404，重复 `agent_id` 409。
+
+IM 为每个尚未落 profile 的创建请求先持久化一个仅限该请求的 `create_operation_id`，并把它随
+`agent.create` 发送给目标 Gateway。Gateway 仅把已持久化的 operation id 写入新 Agent 本地配置，
+在 `agent.created` 和后续 `node.register.agent_create_operations` 中原样回传。若 Gateway 已落地而
+`agent.created` 响应丢失，只有同一 owner、node、agent 与请求内容的重试，且 Gateway 回传同一
+operation id、已持久化 root/provenance/display identity 时，才能原子认领那条待认领 profile；成功
+认领后 operation 与待认领标记都清除。普通 `node.register` 首见 profile、预配置 Agent 和任意
+operation-id 广告都不是可认领证据；任意一次正常 profile 更新也会清除未认领标记。
+
+#### Scenario: 打开 Web 创建页时即可填写身份
+- **WHEN** 用户从 Agent 列表打开创建页，节点列表或所选节点的能力目录仍在加载
+- **THEN** 用户可以填写 Agent ID、显示名与描述；配置加载完成或失败后重试，已输入的身份信息保留
+- **AND** 页面在确认可用节点与配置后开放提交；无绑定设备时提供设备管理入口
+- **AND** 浏览器可用 `GET /im/v1/nodes?include=creation_capabilities` 随列表取得默认在线节点已确认的创建配置。仅同一所有者与当前有效连接的缓存可被附带；未命中时字段缺省，再按所选节点读取能力。
+
+#### Scenario: 切换创建节点保留已选工作模式
+- **GIVEN** 用户已在创建页选择工作模式
+- **WHEN** 用户切换到另一个可创建 Agent 的节点
+- **THEN** 已选工作模式保持，最终创建请求使用该模式
+
+#### Scenario: 创建页显示真实默认路径并原地编辑
+- **GIVEN** 当前 owner 选中在线节点 `node-1` 并填写 Agent ID A
+- **WHEN** 页面取得节点能力
+- **THEN** Workspace 区可展开查看 `default_workspace_template` 以 A 展开的真实默认路径，不显示默认/自定义
+  模式选择器、重复节点 ID 或重复 outcome 文案
+- **WHEN** 用户点击路径或“修改”
+- **THEN** 原地显示自动聚焦的自定义路径输入框，且初始值为刚才显示的默认路径
+
+#### Scenario: 在已知节点创建返回带 node_id+workspace_root 的配置
+- **GIVEN** 当前 owner 名下一个已知节点 `node-1`
+- **WHEN** 用户不修改默认路径并创建 Agent
+- **THEN** 201 返回与 `GET .../config` 同形的配置体,`node_id == "node-1"`、`workspace_root` 为节点回传值、`workspace_is_default` 反映是否默认路径、`profile_version == 1`
+
+#### Scenario: 修改预填路径后创建自定义 workspace
+- **GIVEN** 用户把预填路径修改为 P，P 尚不存在且父目录存在并可用
+- **WHEN** 用户完成创建
+- **THEN** 201 返回 Gateway canonicalized 的 `workspace_root == P`、`workspace_is_default == false`
+
+#### Scenario: 自定义路径由节点校验并在已有目录前确认
+- **WHEN** P 的父目录不存在或不可用，或 P 存在但不是目录
+- **THEN** 不创建 AgentProfile，页面在路径字段说明 Gateway 返回的稳定错误原因
+- **WHEN** P 是已有目录
+- **THEN** 第一次提交不创建并明确提醒；用户确认后才创建，且不覆盖已有文件
+- **AND** 同一节点的多个 Agent 可共享同一 canonical workspace 目录（各自状态隔离在独立 `~/.nanoassistant/agents/<agentId>/`），不再按 workspace 唯一性拦截创建
+
+#### Scenario: 重复 agent_id 与未知节点被拒
+- **WHEN** 前端以已存在的 `agent_id` 再次创建
+- **THEN** 409 `{detail:"agent_id already exists"}`
+- **WHEN** 前端向不存在的 `node_id` 创建
+- **THEN** 404 `{detail:"node_id not found"}`(owner-scope 门禁先于网关派发拦下)
+
+#### Scenario: 丢失创建响应可由同一 durable operation 恢复一次
+- **GIVEN** IM 已为 owner O 在节点 N 创建 Agent A 保留 operation X，Gateway 已持久化 A 但
+  `agent.created` 响应在 IM 落 profile 前丢失
+- **WHEN** Gateway 重连并以 `agent_create_operations[A] == X` 注册，O 以同一创建内容重试
+- **THEN** IM 仅在 Gateway 回传同一 X、root/provenance 与已注册镜像一致且 display identity 不变时
+  原子认领 A，并返回 201
+- **AND** 认领后任意重复创建仍返回 409
+
+#### Scenario: 常规注册或 profile 更新不可成为创建恢复凭据
+- **GIVEN** A 是普通 `node.register` 首见 profile、预配置 Agent，或其 profile 已通过 PATCH 正常更新
+- **WHEN** 任意用户对 A 发送创建请求，或 Gateway 广告不存在/不匹配的 operation id
+- **THEN** IM 返回 409，不派发恢复式创建，也不改变 A 的 owner、root、provenance 或展示字段
+
+#### Scenario: 初始角色与创建结果一致
+- **WHEN** 用户通过客户端或PA提交带initial_role的创建请求
+- **THEN** 仅在目标 Agent 私有目录 `~/.nanoassistant/agents/<agentId>/ROLE.md` 实际保存该角色后才确认创建成功；正文不得超过2,000 UTF-16单元。未填写时保持角色未设置，不因共享已有工作区与其他 Agent 的 `ROLE.md` 冲突。
+- **AND** 初始角色仅在持久创建意图中保留，不成为长期配置副本。重复请求必须匹配同一初始角色，创建完成后的恢复不覆盖后续用户编辑。
+- **AND** 每个新 Agent 拥有独立的私有 `ROLE.md`，共享已有工作区不会触发与其他 Agent 的角色冲突。普通配置更新不能提交 initial_role。
+
 ### Requirement: 节点拥有者可通过网页引导完成日常 Chrome 配对且凭据不落中心服务
 
 #### Scenario: 电脑详情与助手电脑操作特性的就地配对引导与能力边界说明
@@ -269,7 +346,11 @@ Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与存量 S
 
 ### Requirement: Web 助手详情按用户目标组织
 #### Scenario: 主人日常使用与管理
-- 替代原分组。概览显示身份、可确认的全局工作状态、当前计划与常用跳转。工作含既有工作与关联会话，单线程只提供会话。能力包含功能、技能工具、使用统计及可用插件。自动化管理定时任务与定期检查，全局助手可打开事件源。设置独立进入，包含资料、角色、模型、权限、设备与外部连接。设置、能力管理与自动化分别就地编辑，保留旧链接和工作权限边界。
+- 替代原分组。概览显示身份、可确认的全局工作状态、当前计划与相关工作入口。工作含既有工作与关联会话，单线程只提供会话。能力包含功能、技能工具、使用统计及可用插件。自动化管理定时任务与定期检查，全局助手可打开事件源。设置独立进入，包含资料、角色、模型、权限、设备与外部连接。设置、能力管理与自动化分别就地编辑，保留旧链接和工作权限边界。
+
+#### Scenario: 按需理解工作、技能与接入方式
+- **WHEN** 用户查看助手的日常工作与配置
+- **THEN** 概览仅从可确认的工作状态展示活动，详细记录及执行检查仍可达。技能可按状态和来源查看并明确启停。连接与插件保留真实范围与管理动作。角色无法读取时不宣称为空。
 
 #### Scenario: 助手详情减少重复操作与提示
 - **WHEN** 查看助手设置、能力管理或自动化
