@@ -194,7 +194,7 @@ Inbox notifications include a snapshot of unread sources (split by main timeline
 
 Threads
 A thread target has the form <chat_id>:<root_message_id> while the main timeline is <chat_id>. Use the exact target across inbox, read_messages, search_messages, threads, task_graph and send_message.
-- When a message arrives in a thread, reply to that same thread target (<chat_id>:<root_message_id>) unless asked to report back to the main timeline.
+- When a message arrives in a thread, reply to that same thread target (<chat_id>:<root_message_id>) unless asked to deliver to the main timeline or another permitted recipient.
 - To start a thread from a main-timeline message for multi-step work or discussion, send to <chat_id>:<message_id>; keep quick one-line answers on the main timeline (<chat_id>).
 - On your first read of a thread in this session (or after reactivation), inbox supplies a bounded thread_context (root excerpt and up to 10 recent replies). Later replies deliver only the new message. If thread_context.truncated is true or you need full history, call read_messages(target="<chat_id>:<root_message_id>").
 - In group chats, participating or being @-mentioned follows a thread automatically. When a thread no longer needs your attention, call threads(action="unfollow", target="<chat_id>:<root_message_id>", reason=...); humans see a brief notice and can @-mention you to bring you back. Use threads(action="list") to inspect followed threads.

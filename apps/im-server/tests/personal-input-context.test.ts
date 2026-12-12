@@ -100,3 +100,28 @@ it('builds compact batch timeline context, caps interleaved context at 20, dedup
   });
   expect(revoked).toEqual({ source_allowed: false });
 });
+
+it('attributes a disputed claim to the reviewing PA, never to the person quoting it', async () => {
+  const {ctx, db, service, principal, args} = personalFixture();
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const proposal = service.actions.prepare(principal, {...args, request_key:'relay', conversation_id:'peer',
+    representation:'self', content:'Please send your recommendation to my owner.'});
+  const verdict = service.actions.review(principal, {...args, proposal_ref:proposal.proposal_ref,
+    payload_digest:proposal.payload_digest, evidence_digest:proposal.evidence_digest, verdict:{decision:'allow'}});
+  const sent = service.actions.commit(principal, {...args, proposal_ref:proposal.proposal_ref, verdict_ref:verdict.verdict_ref});
+  const reply = ctx.messaging.insertMessage('peer','u2','user','I want to verify that request first.', [], null,
+    'completed', {reply_to:ctx.messaging.replyReference('peer',sent.message_id)});
+  const reviewFor = {assistant:{id:'a1'}, owner:{id:'u1',name:'u1'}};
+  const evidence = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  expect(evidence.review_for).toMatchObject(reviewFor);
+  expect(evidence.previous.at(-1)).toMatchObject({id:sent.message_id,
+    sender:{id:'a1',type:'agent',is_owner:false,represents:reviewFor.owner}});
+  expect(evidence.current.reply_to.message_id).toBe(sent.message_id);
+  expect(evidence.current.sender).not.toHaveProperty('represents');
+  const batch = await service.handle(principal, 'pa.input.context', {...args, conversation_id:'peer',source_message_ids:[reply.id]});
+  expect(batch.review_for).toMatchObject(reviewFor);
+  expect(batch.previous.at(-1).sender).toEqual(evidence.previous.at(-1).sender);
+  db.prepare("UPDATE pa_delegated_messages SET authorized_by='u2' WHERE message_id=?").run(sent.message_id);
+  const changed = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  expect(changed.previous.at(-1).sender).not.toHaveProperty('represents');
+});

@@ -62,7 +62,7 @@ export interface RelayInput {
   message: {
     id: string;
     content: string;
-    reply_to?: import('./chat.js').ChatReplyReference;
+    reply_to?: import('./chat.js').RelayReply;
     interactive?: import('./interactive.js').MessageInteractive;
     interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;
@@ -72,7 +72,7 @@ export interface RelayInput {
     system_notice?: ({kind:string} & Record<string, unknown>)|null;
     created_at?: string;
     timezone?: string | null;
-    sender?: {display_name?: string};
+    sender?: {display_name?: string; represents?: import('./chat.js').PaPrincipal};
     attachments: { url: string; content_type?: string | null; file_name?: string | null }[];
     task_cards?: import('./task-graphs.js').TaskCardRef[];
   };

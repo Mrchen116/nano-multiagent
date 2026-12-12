@@ -1,3 +1,4 @@
+import { agentMessageSources } from './pa-principal.js';
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
 import {
@@ -1039,6 +1040,7 @@ export class Messaging {
     const members = this.members(c.id);
     const participants = members.map(u => this.actor(u));
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
+    const nodeMessage = agentMessageSources(this.db, m);
     for (const a of agents) {
       if (excluded.has(a.agent_id)) continue;
       if (isFailureBounce) {
@@ -1063,8 +1065,8 @@ export class Messaging {
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
       const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
-        ? { ...m, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
-        : m;
+        ? { ...nodeMessage, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
+        : nodeMessage;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
         message:relayMessagePayload,sender:m.sender,participants,metadata:{
           conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,

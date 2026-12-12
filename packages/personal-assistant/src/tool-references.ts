@@ -470,10 +470,17 @@ export class ToolReferences {
     return cursor(out);
   }
 
+  /** Return the same addressable user reference in live messages, quotes and history. */
+  principalRef(agent: string, principal: unknown) {
+    if (!principal || typeof principal !== 'object' || !('id' in principal) || typeof principal.id !== 'string') return;
+    return { ...principal, id: this.userRef(agent, principal.id) };
+  }
+
   private projectSender(agent: string, sender: unknown): unknown {
     if (!sender || typeof sender !== 'object' || Array.isArray(sender)) return sender;
     const obj = { ...sender as ObjectValue };
     if (typeof obj.id === 'string') obj.id = this.userRef(agent, obj.id);
+    if (obj.represents) obj.represents = this.principalRef(agent, obj.represents);
     if (typeof obj.source_id === 'string') obj.source_id = this.senderSourceRef(agent, obj.source_id);
     return obj;
   }
@@ -583,12 +590,14 @@ export class ToolReferences {
     const rawRoot = typeof ctx.root_message_id === 'string' ? ctx.root_message_id : undefined;
     if ('target' in ctx) ctx.target = this.targetRef(agent, ctx.target, { root: rawRoot });
     if (rawRoot !== undefined) ctx.root_message_id = this.messageRef(agent, rawRoot);
+    if (ctx.root_represents) ctx.root_represents = this.principalRef(agent, ctx.root_represents);
     if (typeof ctx.root_excerpt === 'string') ctx.root_excerpt = this.projectMentions(agent, ctx.root_excerpt);
     if (Array.isArray(ctx.earlier_replies)) {
       ctx.earlier_replies = ctx.earlier_replies.map(item => {
         if (!item || typeof item !== 'object') return item;
         const entry = { ...item as ObjectValue };
         if (typeof entry.id === 'string') entry.id = this.messageRef(agent, entry.id);
+        if (entry.represents) entry.represents = this.principalRef(agent, entry.represents);
         if (typeof entry.excerpt === 'string') entry.excerpt = this.projectMentions(agent, entry.excerpt);
         return entry;
       });
@@ -680,6 +689,7 @@ export class ToolReferences {
             ...item,
             ...('target' in item ? { target: this.targetRef(agent, item.target, { base: rawParent, root: rawRoot }) } : {}),
             ...('parent_target' in item ? { parent_target: this.targetRef(agent, item.parent_target) } : {}),
+            ...(item.root_represents ? {root_represents:this.principalRef(agent,item.root_represents)} : {}),
             ...(rawRoot !== undefined ? { root_message_id: this.messageRef(agent, rawRoot) } : {}),
           };
         });

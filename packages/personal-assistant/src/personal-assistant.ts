@@ -102,7 +102,7 @@ export class PersonalAssistant {
     for (const key of ['owner_direct', 'owner_internal', 'addressed_to_owner', 'addressed_to_agent'] as const) {
       if (typeof source[key] === 'boolean') input.metadata[key] = source[key];
     }
-    for (const key of ['thread_root_message_id','thread_root_sender','thread_root_excerpt','thread_earlier','thread_history_truncated','thread_follow_reactivated']) {
+    for (const key of ['thread_root_message_id','thread_root_sender','thread_root_represents','thread_root_excerpt','thread_earlier','thread_history_truncated','thread_follow_reactivated']) {
       if (key in source) input.metadata[key] = source[key];
     }
     if('provider_source_time' in source)input.metadata.provider_source_time=source.provider_source_time;
@@ -360,12 +360,13 @@ export class PersonalAssistant {
     const evidence = Array.isArray(context.timeline)
       ? context
       : {
+          review_for: context.review_for,
           conversation: { id: conversationId, type: active[0]!.input.metadata.conversation_type ?? 'group', delivery: 'participant', channel: active[0]!.input.metadata.channel ?? 'web' },
           previous: Array.isArray(context.previous) ? context.previous : [],
           timeline: active.map(entry => ({
             id: entry.input.message.id,
             needs_decision: true,
-            sender: { id: entry.input.message.sender_user_id, type: entry.input.message.sender_type, is_owner: false },
+            sender: { id: entry.input.message.sender_user_id, type: entry.input.message.sender_type, is_owner: false, represents: entry.input.message.sender?.represents },
             ...(entry.input.metadata.personal_actor_risk ? { actor_risk: entry.input.metadata.personal_actor_risk } : {}),
             content: entry.input.message.content,
             created_at: entry.input.message.created_at ?? null,

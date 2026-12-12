@@ -582,3 +582,16 @@ it('surfaces PA owner_can_read and conversation_url from live info override or a
     expect(dmPage).not.toHaveProperty('conversation_url');
   } finally { store.close(); }
 });
+
+it('keeps a PA as the speaker and carries its principal separately', () => {
+  const store = new InboxStore(':memory:');
+  const message = input('pa-self', 'Please reply to my owner');
+  const represents = {id:'principal', name:'Sam'};
+  message.message.sender_type = 'agent';
+  message.message.sender = {display_name:'Assistant', represents};
+  try {
+    store.receive(message, true);
+    const page = store.read('alice','main','read',{target:'group-a'});
+    expect(page).toMatchObject({messages:[{sender:{name:'Assistant',type:'agent',represents}}]});
+  } finally {store.close();}
+});

@@ -215,6 +215,7 @@ function formatMessagePageLine(row: Row, index: number, scopePrefix: string, fou
     const senderBits = [
       sender?.name ? String(sender.name) : undefined,
       sender?.id ? `id=${sender.id}` : undefined,
+      sender?.represents ? `represents=${JSON.stringify(sender.represents)}` : undefined,
       typeof sender?.is_owner === 'boolean' ? `is_owner=${sender.is_owner}` : undefined,
       paAgentId ? `pa_agent_id=${paAgentId}` : undefined,
       msg.id ? `msg=${msg.id}` : undefined,

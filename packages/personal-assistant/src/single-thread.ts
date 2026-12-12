@@ -31,13 +31,14 @@ function threadEnvelope(
   threadTarget: string,
   shortMessageId: string,
   current: string,
+  rootSender: string,
   earlier: { id: string; sender: string; excerpt: string }[],
   truncated: boolean,
   reactivated: boolean,
 ): string {
   const sender = input.metadata.sender_display_name ?? input.message.sender_user_id;
   const lines = [
-    `Thread ${JSON.stringify(threadTarget)} started by ${input.metadata.thread_root_sender ?? 'unknown'}. Reply inside this thread with send_message(target=${JSON.stringify(threadTarget)}) (or let your final reply go to this thread). Do not also post it on the main timeline.`,
+    `Thread ${JSON.stringify(threadTarget)} started by ${rootSender}. Reply inside this thread with send_message(target=${JSON.stringify(threadTarget)}) (or let your final reply go to this thread). Do not also post it on the main timeline.`,
     ...(reactivated ? ['Note: You had unfollowed this thread; a mention or quote reactivated your follow.'] : []),
     `Root: ${input.metadata.thread_root_excerpt}`,
   ];
@@ -495,6 +496,10 @@ export class SingleThread {
     const shortChat = refs.conversationRef(binding.agentId, input.conversation_id);
     const shortMsgId = refs.messageRef(binding.agentId, input.message.id);
     const humanText = withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    const attribution = (value: unknown) => {
+      const principal = refs.principalRef(binding.agentId, value);
+      return principal ? ' (PA represents ' + JSON.stringify(principal) + ')' : '';
+    };
     const threadRoot = typeof input.metadata.thread_root_message_id === 'string' ? input.metadata.thread_root_message_id : undefined;
     let threadText: string | undefined;
     let renderedThreadRoot: string | undefined;
@@ -505,13 +510,14 @@ export class SingleThread {
       const reactivated = input.metadata.thread_follow_reactivated === true;
       const firstSight = !seen?.has(threadRoot) || reactivated;
       if (firstSight && typeof input.metadata.thread_root_excerpt === 'string') {
-        const earlierRaw = Array.isArray(input.metadata.thread_earlier) ? input.metadata.thread_earlier as {id?: string; sender?: string; excerpt?: string}[] : [];
+        const earlierRaw = Array.isArray(input.metadata.thread_earlier) ? input.metadata.thread_earlier as {id?: string; sender?: string; represents?: unknown; excerpt?: string}[] : [];
         const earlier = earlierRaw.map(item => ({
           id: item.id ? refs.messageRef(binding.agentId, item.id) : '',
-          sender: item.sender ?? '',
+          sender: (item.sender ?? '') + attribution(item.represents),
           excerpt: item.excerpt ?? '',
         }));
-        threadText = threadEnvelope(input, threadTarget, shortMsgId, humanText, earlier, input.metadata.thread_history_truncated === true, reactivated);
+        const rootSender = String(input.metadata.thread_root_sender ?? 'unknown') + attribution(input.metadata.thread_root_represents);
+        threadText = threadEnvelope(input, threadTarget, shortMsgId, humanText, rootSender, earlier, input.metadata.thread_history_truncated === true, reactivated);
         renderedThreadRoot = threadRoot;
       } else {
         const sender = input.metadata.sender_display_name ?? input.message.sender_user_id;
@@ -537,12 +543,17 @@ export class SingleThread {
     if (includeRoster && input.metadata.conversation_type === 'group' && input.participants?.length) {
       content.push({type: 'text', text: `Current group roster (application metadata). You are Agent ${binding.agentId}. To address a member use their exact mention tag:\n${input.participants.map(member => { const shortUser = refs.userRef(binding.agentId, member.user_id); return JSON.stringify({type: member.type, id: member.type === 'user' ? shortUser : member.id, name: member.display_name, mention: `<mention type="user" target_id="${shortUser}"/>`}); }).join('\n')}`});
     }
+    if (input.message.sender?.represents) {
+      const speaker = {name: input.message.sender.display_name, type: input.message.sender_type,
+        represents: refs.principalRef(binding.agentId, input.message.sender.represents)};
+      content.push({type:'text', text:'\nMessage sender: ' + JSON.stringify(speaker) + '\n'});
+    }
     if (input.message.reply_to) {
       const original = input.message.reply_to;
       const quote = projectChatReplyContext(original);
       const shortQuoteId = refs.messageRef(binding.agentId, quote.message_id);
       const name = quote.sender.name.replace(/[\r\n]+/g, ' ');
-      const lines = [`Quoted earlier message from ${name} (${quote.sender.type}), IM message ID ${shortQuoteId}:`];
+      const lines = [`Quoted earlier message from ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
       if (quote.text) lines.push(...quote.text.split(/\r\n?|\n/).map(line => `> ${line}`));
       if (quote.interactive) lines.push('[Interactive UI content from the quoted message]', JSON.stringify(quote.interactive));
       if (quote.attachment_names) lines.push(`> Attachments: ${quote.attachment_names.join(', ').replace(/[\r\n]+/g, ' ')}`);
