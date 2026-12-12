@@ -1,8 +1,8 @@
 import type { AgentHealthSummary } from "@nano/product-contracts";
-import type { Contact } from "./contacts-api";
+import type { Contact, listPeople } from "./contacts-api";
 import { contactUpdates } from "./contact-updates";
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { listConversations } from "./chat-api";
 import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avatar-blob-store";
@@ -14,6 +14,8 @@ import { getChatCacheGeneration, removeConversationFromCache, saveConversationsC
 import type { Conversation } from "./chat-types";
 import { retireChatReadCache } from "./chat-read-cache";
 import { forgetInteractionBackground } from "./interaction-background";
+
+type PeoplePages = InfiniteData<Awaited<ReturnType<typeof listPeople>>>;
 
 /** Membership changes also invalidate chats while the user is viewing settings. */
 export function useMembershipCache() {
@@ -90,11 +92,24 @@ export function useMembershipCache() {
         if (!owner || typeof agent_id !== "string" || (status !== "online" && status !== "offline")) return;
         const patch = health === null || (health && typeof health === "object" && "state" in health)
           ? { health: health as AgentHealthSummary | null } : {};
-        // The directory is also used outside Chat. Presence never grants access to a new row.
+        const update = <T extends Contact>(row: T): T =>
+          row.agent_id === agent_id ? { ...row, status, ...patch } : row;
+        // Presence only changes visible rows, including those in paged search results.
         const cache = client.getQueryCache();
-        for (const query of cache.findAll({ queryKey: ["contacts", owner] })) {
-          const applyStatus = () => client.setQueryData<Contact[]>(query.queryKey, rows => rows?.map(row =>
-            row.agent_id === agent_id ? { ...row, status, ...patch } : row));
+        const directories = cache.findAll({ predicate: ({queryKey}) =>
+          queryKey[1] === owner && (queryKey[0] === "contacts" || queryKey[0] === "people-directory") });
+        for (const query of directories) {
+          const applyStatus = () => client.setQueryData<Contact[] | PeoplePages>(query.queryKey, data => {
+            if (!data) return;
+            if (Array.isArray(data)) return data.map(update);
+            return {
+              ...data,
+              pages: data.pages.map(page => ({
+                ...page,
+                items: page.items.map(row => ({ ...row, agents: row.agents.map(update) })),
+              })),
+            };
+          });
           const pending = query.state.fetchStatus !== "idle" ? query.promise : undefined;
           applyStatus();
           // An older directory snapshot can land after the live event, including on first load.

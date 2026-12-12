@@ -7,7 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import type { UserStreamSubscriber } from "../../realtime/user-stream/user-stream-runtime";
+import { useMembershipCache } from "../chat/use-membership-cache";
 import { PeopleDirectoryPage } from "./people-directory-page";
+
+let stream: UserStreamSubscriber;
+vi.mock("../../realtime/user-stream", () => ({
+  subscribeUserStream(subscriber: UserStreamSubscriber) {
+    stream = subscriber;
+    return () => {};
+  },
+}));
+
+function LivePeople() {
+  useMembershipCache();
+  return <PeopleDirectoryPage />;
+}
 
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -19,7 +34,7 @@ function renderPeoplePage() {
     withMemoryRouter(
       client,
       <Routes>
-        <Route path="/people" element={<PeopleDirectoryPage />} />
+        <Route path="/people" element={<LivePeople />} />
         <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
         <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
         <Route path="/settings/company" element={<div>Company Admin</div>} />
@@ -121,6 +136,47 @@ describe("PeopleDirectoryPage", () => {
         participants: [{ type: "user", id: "u-self" }, { type: "agent", id: "lin-pa" }]
       }
     ]);
+  });
+
+  it("applies live presence to a late second page and search without fetching again", async () => {
+    const user = userEvent.setup();
+    const person = {user_id:"lin", kind:"human", display_name:"Lin", username:"lin"};
+    const agent = {kind:"agent", user_id:"planner-user", agent_id:"planner", display_name:"Planner", status:"online"};
+    const result = {items:[{person, agents:[agent]}], next_cursor:null};
+    let finish!: (response: Response) => void;
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const params = new URL(String(input), "http://im.test").searchParams;
+      if (params.has("cursor")) return new Promise<Response>(resolve => { finish = resolve; });
+      if (params.get("q")) return jsonResponse(result);
+      return jsonResponse({
+        items:[{person:{...person, user_id:"first", display_name:"First"}, agents:[]}],
+        next_cursor:"first",
+      });
+    });
+    vi.stubGlobal("fetch", read);
+    const presence = (patch: Record<string, unknown>) => act(() => stream.onEvent({
+      eventType:"agent.status_changed", payload:{agent_id:"planner", ...patch},
+    }));
+    renderPeoplePage();
+    await user.click(await screen.findByRole("button", {name:"Load more"}));
+    expect(finish).toBeDefined();
+    presence({status:"online", health:{state:"degraded"}});
+    await act(async () => finish(jsonResponse(result)));
+    await screen.findByRole("link", {name:/Planner/});
+    const chip = () => within(screen.getByRole("link", {name:/Planner/}));
+    expect(await chip().findByLabelText("degraded")).toBeVisible();
+    presence({status:"offline"});
+    expect(await chip().findByLabelText("offline")).toBeVisible();
+    presence({status:"online"});
+    expect(await chip().findByLabelText("degraded")).toBeVisible();
+    presence({status:"online", health:null});
+    expect(await chip().findByLabelText("online")).toBeVisible();
+    expect(screen.getByTestId("person-row-first")).toBeVisible();
+    await user.type(screen.getByRole("searchbox"), "P");
+    expect(await screen.findByText("Planner")).toBeVisible();
+    presence({status:"online", health:{state:"degraded"}});
+    expect(await chip().findByLabelText("degraded")).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
