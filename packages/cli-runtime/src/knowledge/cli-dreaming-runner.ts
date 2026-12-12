@@ -18,6 +18,8 @@ import {
   type ResolvedAcpWorkerLaunchConfig,
 } from '@nano/product-contracts';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
+import type { HostEventLedger } from '../ledger/event-ledger.js';
+import type { DreamingReferences, DreamingRequest } from '../ledger/dreaming-sources.js';
 import { createNodeDocumentFileSystem } from './atomic-write.js';
 import { consolidationPrompt, extractionPromptForRole } from './dreaming-prompts.js';
 import {
@@ -32,12 +34,11 @@ const FORBIDDEN_STAGE_FILES = new Set([
 ]);
 
 export interface CliDreamingRunnerOptions {
-  /** Resolve `<agentHome>` for a given `agentId`. */
-  resolveAgentHome: (agentId: string) => string;
   /** Retrieve current `AgentConfiguration` for `agentId`. */
   getConfig: (agentId: string) => AgentConfiguration | undefined;
-  /** Read recent conversation text to extract from (e.g. from `HostEventLedger`). */
-  readRecentTranscript: (agentId: string) => string;
+  /** Runtime-owned state. The runner must not reopen or close the formal document owner. */
+  getMemoryContext: (agentId: string) => Promise<{ ledger: HostEventLedger; documents: MemoryDocuments } | undefined>;
+  references: DreamingReferences;
   /** Optional check: skip dreaming while agent is paused/degraded/disabled. */
   isAgentPaused?: (agentId: string) => boolean;
   /** Optional executable overrides per CLI runtime (for tests). */
@@ -66,6 +67,8 @@ export interface CliDreamingRunResult {
   status: 'completed' | 'skipped' | 'conflict' | 'failed';
   changedPaths: string[];
   repairTurnsUsed: number;
+  more?: boolean;
+  requestPending?: boolean;
   issues?: Array<{ path: string; reason: string }>;
   reason?: string;
 }
@@ -204,36 +207,49 @@ export class CliDreamingRunner {
       return { runId: `skip-${dayKey}`, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'already_ran_cycle' };
     }
     const res = await this.run(agentId);
-    if (res.status === 'completed') {
+    if (res.status === 'completed' && !res.more) {
       this.lastRunCycle.set(agentId, dayKey);
     }
     return res;
   }
 
   /** Execute one sandboxed 2-stage (`extract` -> `consolidate`) Dreaming pass for `agentId`. */
-  run(agentId: string, opts?: { transcriptOverride?: string }): Promise<CliDreamingRunResult> {
-    const existing = this.inFlight.get(agentId);
-    if (existing) return existing;
-    const task = this.execute(agentId, opts).finally(() => {
-      if (this.inFlight.get(agentId) === task) this.inFlight.delete(agentId);
-    });
+  run(agentId: string, request?: DreamingRequest): Promise<CliDreamingRunResult> {
+    const runId = `dream-${randomUUID().slice(0, 12)}`;
+    if (this.busy(agentId)) {
+      return Promise.resolve({ runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'busy' });
+    }
+    const task = this.execute(agentId, runId, request).finally(() => this.inFlight.delete(agentId));
     this.inFlight.set(agentId, task);
     return task;
   }
 
-  private async execute(agentId: string, opts?: { transcriptOverride?: string }): Promise<CliDreamingRunResult> {
-    const runId = `dream-${randomUUID().slice(0, 12)}`;
+  private async execute(agentId: string, runId: string, request?: DreamingRequest): Promise<CliDreamingRunResult> {
+    const changedPaths: string[] = [];
+    const skip = (reason: string): CliDreamingRunResult =>
+      ({ runId, agentId, status: 'skipped', changedPaths, repairTurnsUsed: 0, reason });
     const cfg = this.options.getConfig(agentId);
-    if (!cfg || !cfg.mainRuntime || cfg.mainRuntime === 'dsh') {
-      return { runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'not_external_cli' };
-    }
-    if (this.options.isAgentPaused?.(agentId)) {
-      return { runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'agent_paused' };
-    }
-    const transcript = (opts?.transcriptOverride ?? this.options.readRecentTranscript(agentId)).trim();
-    if (!transcript) {
-      return { runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'no_new_transcript' };
-    }
+    if (!cfg || !cfg.mainRuntime || cfg.mainRuntime === 'dsh') return skip('not_external_cli');
+    if (cfg.knowledge?.enabled === false || cfg.knowledge?.memoryMode === 'legacy') return skip('document_memory_disabled');
+    if (!request && cfg.features?.dreaming === false) return skip('automatic_disabled');
+    if (this.options.isAgentPaused?.(agentId)) return skip('agent_paused');
+    const context = await this.options.getMemoryContext(agentId);
+    if (!context) return skip('agent_unavailable');
+    const { documents: formalDocs, ledger } = context;
+    const policy = await formalDocs.status();
+    if (cfg.personal && (policy.sourcesPending || !policy.sources)) return skip('sources_pending');
+    const generation = cfg.personal ? policy.generation : undefined;
+    const batch = ledger.dreamingBatch(agentId, this.options.references, cfg.personal ? policy.sources : undefined, request);
+    if (batch.reason === 'invalid_request_ref') return { ...skip(batch.reason), status: 'failed' };
+    if (batch.reason) return skip(batch.reason);
+    const canPublish = async () => {
+      const current = this.options.getConfig(agentId);
+      if (!current || current.mainRuntime !== cfg.mainRuntime || current.knowledge?.enabled === false ||
+          current.knowledge?.memoryMode === 'legacy' || (!request && current.features?.dreaming === false) ||
+          this.options.isAgentPaused?.(agentId) || request?.signal?.aborted) return false;
+      const status = await formalDocs.status();
+      return generation === undefined || (!status.sourcesPending && status.generation === generation);
+    };
 
     const runtime = cfg.mainRuntime;
     const acpLaunch = isCustomAcpWorkerRuntime(runtime)
@@ -250,8 +266,7 @@ export class CliDreamingRunner {
       };
     }
     const role = roleForConfig(cfg);
-    const agentHome = this.options.resolveAgentHome(agentId);
-    const formalDocs = await MemoryDocuments.open(agentHome, role, this.docFs);
+    const agentHome = formalDocs.agentHome;
     const stageRoot = mkdtempSync(join(tmpdir(), 'nano-cli-dream-'));
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
@@ -266,6 +281,7 @@ export class CliDreamingRunner {
       copyMemoryToStage(join(agentHome, 'memory'), stageMemoryDir);
       mkdirSync(stageRolloutsDir, { recursive: true });
 
+      if (!await canPublish()) return skip('sources_changed');
       // Stage 1: Extract rollout summary (stateless, zero business tools).
       const extractOutcome = await runStatelessCliTurn({
         runtime,
@@ -280,7 +296,7 @@ export class CliDreamingRunner {
           'Return ONLY the JSON object with `rollout_summary` and `rollout_slug`.',
           '',
           '<recent-transcript>',
-          transcript,
+          batch.transcript,
           '</recent-transcript>',
         ].join('\n'),
         executableOverride: this.options.executableOverrides?.[runtime],
@@ -310,7 +326,9 @@ export class CliDreamingRunner {
         // Accept raw markdown if model returned prose instead of strict JSON wrapper.
       }
       if (!rolloutSummary) {
-        return { runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'nothing_to_retain' };
+        if (!await canPublish()) return skip('sources_changed');
+        ledger.confirmDreamingBatch(batch.keys);
+        return { ...skip('nothing_to_retain'), more: batch.more, requestPending: batch.requestPending };
       }
 
       const rolloutPath = join(stageRolloutsDir, `${rolloutSlug}.md`);
@@ -440,7 +458,7 @@ export class CliDreamingRunner {
       // Atomically write back validated changed/added/deleted pages through formal MemoryDocuments.
       const resolvedRootSessionId = this.options.resolveRootSessionId?.(agentId) || `global:${agentId}`;
       const stagedFiles = listStageMarkdownFiles(stageMemoryDir);
-      const changedPaths: string[] = [];
+      if (!await canPublish()) return skip('sources_changed');
       const facts: Record<string, unknown>[] = [];
       for (const [relPath, content] of stagedFiles) {
         if (FORBIDDEN_STAGE_FILES.has(relPath)) continue;
@@ -452,7 +470,7 @@ export class CliDreamingRunner {
           path: relPath,
           beforeHash,
           content,
-        });
+        }, generation, request?.signal);
         if (!receipt.saved) {
           return {
             runId,
@@ -485,7 +503,7 @@ export class CliDreamingRunner {
           operationId: `${runId}:delete:${relPath}`,
           path: relPath,
           beforeHash,
-        });
+        }, generation, request?.signal);
         if (!receipt.saved) {
           return {
             runId,
@@ -512,6 +530,8 @@ export class CliDreamingRunner {
 
       // Deterministically refresh host-managed `_index.md` without LLM tokens.
       await formalDocs.syncMemoryIndex();
+      if (!await canPublish()) return { ...skip('sources_changed'), status: 'conflict', repairTurnsUsed };
+      ledger.confirmDreamingBatch(batch.keys);
 
       const review = {
         id: runId,
@@ -535,10 +555,14 @@ export class CliDreamingRunner {
         agentId,
         status: 'completed',
         changedPaths,
+        more: batch.more,
+        requestPending: batch.requestPending,
         repairTurnsUsed,
       };
+    } catch (error) {
+      return { runId, agentId, status: 'failed', changedPaths, repairTurnsUsed: 0,
+        reason: error instanceof Error ? error.message : String(error) };
     } finally {
-      await formalDocs.close().catch(() => {});
       rmSync(stageRoot, { recursive: true, force: true });
     }
   }
