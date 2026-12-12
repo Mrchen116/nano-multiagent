@@ -204,3 +204,15 @@ it.each([
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);
 });
+
+it("refreshes reader-specific mention previews on directory changes without a membership event", async () => {
+  const {client} = fixture();
+  client.setQueryData(key, [{id:"shared",last_message_preview:"@Eve"}]);
+  list.mockResolvedValue([{id:"shared",last_message_preview:"@unknown"}]);
+  await act(async () => {
+    subscriber.onEvent({eventType:"contacts.changed",payload:{}});
+    subscriber.onEvent({eventType:"contacts.changed",payload:{}});
+  });
+  await waitFor(() => expect(client.getQueryData(key)).toEqual([{id:"shared",last_message_preview:"@unknown"}]));
+  expect(list).toHaveBeenCalledTimes(1);
+});

@@ -206,6 +206,7 @@ export function ConversationSidebar({
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [distillMode, filter, searchActive, searchMessages]);
 
+  const directory = useMentionDirectory();
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -227,7 +228,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -249,7 +250,6 @@ export function ConversationSidebar({
       .finally(() => { if (!signal?.aborted) setSearchLoading(false); });
   };
 
-  const directory = useMentionDirectory();
   const previews = useMemo(() => new Map(searchConversations.map(c =>
     [c.id, conversationPreview(c, t, directory)]
   )), [searchConversations, t, directory]);

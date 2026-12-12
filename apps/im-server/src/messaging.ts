@@ -95,6 +95,13 @@ function mentionDirectory(db: ImContext['db'], viewerId: string, items: {content
   if (isHumanAccount(db, viewer)) return mentionContactNames(db, viewer, ids);
 }
 
+function readableConversation(db: ImContext['db'], id: string, userId: string) {
+  const c = one(db, "SELECT * FROM conversations WHERE id=?", id);
+  const access = c && conversationRowAccess(db, c, userId);
+  if (!c || !access) fail(404, "conversation_id not found");
+  return {c, access};
+}
+
 function findSnippetMatch(text: string, terms: readonly string[]): { index: number; length: number } | null {
   const lower = text.toLowerCase();
   for (const candidate of terms) {
@@ -322,9 +329,7 @@ export class Messaging {
   }
 
   private conversationRow(id: string, userId: string, readerId: string) {
-    const c = one(this.db, "SELECT * FROM conversations WHERE id=?", id)!;
-    const access = c && conversationRowAccess(this.db,c,userId);
-    if (!access) fail(404,"conversation_id not found");
+    const {c, access} = readableConversation(this.db, id, userId);
     const members = this.members(id);
     const lastMessage = c.last_message_at ? one(this.db,
       `SELECT m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
@@ -1533,7 +1538,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       const message = s.message(row.id), id = message.conversation_id;
       let chat = conversations.get(id);
       if (!chat) {
-        chat = s.conversation(id, user.id);
+        // Search needs the title and members, not a separately resolved latest-message preview.
+        const {c} = readableConversation(db, id, user.id);
+        const members = s.members(id);
+        chat = {title: conversationName(c, members, user.id), participants: members, participant_ids: members.map(m => m.id)};
         conversations.set(id, chat);
       }
       return {row, message, chat, content: message.content};

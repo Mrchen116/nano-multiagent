@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
-import { afterEach, expect, it } from 'vitest';
+import { StatementSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
 
@@ -36,6 +37,24 @@ it('keeps names private to each reader of the same group without changing the me
     expect(results.messages[0].snippet).toBe(expected);
   }
   expect(ctx.messaging.message(message.id).content).toBe(text);
+});
+
+it('batches names across search hits without rendering the latest preview of every hit chat', async () => {
+  const {db, ctx, get} = setup();
+  ctx.gateway.broadcast = () => {};
+  for (const id of ['first', 'second', 'third']) {
+    db.prepare("INSERT INTO conversations(id,title,created_at) VALUES(?,?,datetime('now'))").run(id,id);
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,'u1')").run(id);
+    ctx.messaging.insertMessage(id, 'u1', 'user', 'Review <mention type="user" target_id="u2"/>');
+  }
+  const calls = vi.spyOn(StatementSync.prototype, 'all');
+  try {
+    const result = (await get('/im/v1/messages/search?q=Review')).json();
+    expect(result.messages.map((m: {snippet: string}) => m.snippet)).toEqual(Array(3).fill('Review @u2'));
+    expect(calls.mock.contexts.filter(stmt => stmt.sourceSQL.includes('u.id IN (SELECT value FROM json_each'))).toHaveLength(1);
+  } finally {
+    calls.mockRestore();
+  }
 });
 
 it('paginates visible contacts without gaps across hidden candidates and keeps Unicode search and detail aligned', async () => {
