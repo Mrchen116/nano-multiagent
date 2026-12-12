@@ -6,7 +6,7 @@ import { useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import { getOnboarding } from '../../onboarding/onboarding-api';
 import type { NodeSettingsProfile } from '../im-settings-api';
-import { computerName, computerVersion, NodeStatus } from './node-display';
+import { computerName, computerVersion, isComputerOnline, NodeStatus } from './node-display';
 import { BrowserPairingSection } from './browser-pairing-section';
 import { NodeRuntimeSettingsSection } from './node-runtime-settings-section';
 import { NodeIcon } from './node-surface';
@@ -26,11 +26,13 @@ export function NodeDetails({ node, pending, error, save, resetError, defaultPai
   const [draft, setDraft] = useState(name);
   const [empty, setEmpty] = useState(false);
   const [saved, setSaved] = useState(false);
-  const canManage = node.status === 'online' && !nodeUpdateSwitching(node.update) && !nodeUpdateNeedsRecovery(node.update);
+  const canManage = isComputerOnline(node);
   const agents = query.data?.agents?.filter(a => a.node_id === node.node_id) ?? [];
   return <>
-    <div className="node-detail-identity"><span className="node-computer-icon"><NodeIcon name="computer"/></span><div><h3>{name}</h3><NodeStatus node={node}/></div></div>
-    {editing ? <form className="node-name-form" onSubmit={event => {
+    <div className="node-detail-identity"><span className="node-computer-icon"><NodeIcon name="computer"/></span><div><h3>{name}</h3><NodeStatus node={node}/></div>
+      {!editing && <button className="node-button text" disabled={!canManage} onClick={() => { setDraft(name); setEditing(true); setEmpty(false); setSaved(false); resetError(); }}>{t('computers.rename')}</button>}
+    </div>
+    {editing && <form className="node-name-form" onSubmit={event => {
       event.preventDefault(); if (!canManage || pending) return;
       if (!draft.trim()) { setEmpty(true); return; }
       void save(draft.trim()).then(() => { setEditing(false); setSaved(true); }).catch(() => { /* Mutation retains the error and the input. */ });
@@ -41,7 +43,7 @@ export function NodeDetails({ node, pending, error, save, resetError, defaultPai
       {(empty || error) && <p id="computer-name-error" className="node-form-error" role="alert">{t(empty ? 'computers.nameRequired' : 'computers.saveFailed')}</p>}
       <div className="node-field-actions"><button className="node-button" type="button" disabled={pending} onClick={() => { setEditing(false); resetError(); }}>{t('common.cancel')}</button>
         <button className="node-button primary" disabled={pending || !canManage}>{t(pending ? 'settings.nodes.saving' : 'computers.saveName')}</button></div>
-    </form> : <div className="node-detail-row"><span>{t('computers.name')}</span><button className="node-button text" disabled={!canManage} onClick={() => { setDraft(name); setEditing(true); setEmpty(false); setSaved(false); resetError(); }}>{t('computers.rename')}</button></div>}
+    </form>}
     {saved && <p className="node-save-success" role="status">{t('computers.saved')}</p>}
     {!canManage && <p className="node-drawer-note">{t(node.status !== 'online' && !nodeUpdateSwitching(node.update) && !nodeUpdateNeedsRecovery(node.update) ? 'computers.offlineManage' : 'computers.updateManage')}</p>}
     <div className="node-detail-row"><span>{t(nodeUpdateNeedsRecovery(node.update) ? 'computers.lastVersion' : 'settings.nodes.version')}</span><span>{computerVersion(node)}</span></div>

@@ -253,9 +253,8 @@ export function AccountPage() {
             ‹ {t("me.title")}
           </Link>
         )}
-        <header className="settings-heading">
+        <header className="settings-heading !mb-4">
           <h1>{t("settings.account.title")}</h1>
-          <p>{t("settings.account.subtitle")}</p>
         </header>
         {profile ? (
           <form
@@ -271,10 +270,9 @@ export function AccountPage() {
               });
             }}
           >
-            <section className="settings-card settings-section">
+            <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
               <header>
                 <h2>{t("settings.account.identity.heading")}</h2>
-                <p>{t("settings.account.identity.subtitle")}</p>
               </header>
               <div className="settings-section-content">
                 <AvatarIdentities
@@ -481,7 +479,7 @@ export function AccountPage() {
         <DesktopHistorySettings />
         <UsageConsentCard />
 
-        <section className="settings-card settings-section">
+        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
           <header>
             <h2>{t("settings.account.spaces.heading")}</h2>
             <p>{t("settings.account.spaces.subtitle")}</p>
@@ -535,10 +533,9 @@ export function AccountPage() {
             )}
           </div>
         </section>
-        <section className="settings-card settings-section">
+        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
           <header>
             <h2>{t("settings.account.linked.heading")}</h2>
-            <p>{t("settings.account.linked.subtitle")}</p>
           </header>
           <div className="settings-section-content">
             <div className="settings-row">

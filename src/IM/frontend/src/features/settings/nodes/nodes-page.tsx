@@ -17,7 +17,7 @@ import { NodeDetails } from './node-details';
 import { NodeConnectGuide } from './node-connect-guide';
 import './nodes-page.css';
 
-import { computerName, computerVersion, lastSeenTime, NodeStatus } from './node-display';
+import { computerName, isComputerOnline, lastSeenTime, NodeStatus } from './node-display';
 
 /** Manage owned computers while preserving update and realtime query ownership. */
 export function NodesPage() {
@@ -92,14 +92,14 @@ export function NodesPage() {
     returnFocus.current = document.activeElement as HTMLElement;
     mutation.reset(); setPanel({ kind, id });
   }
-  const online = nodes.filter(n => n.status === 'online' && !nodeUpdateSwitching(n.update) && !nodeUpdateNeedsRecovery(n.update)).length;
+  const online = nodes.filter(isComputerOnline).length;
   const hasData = query.data !== undefined;
   return <div className="computers-page"><main className="computers-frame">
     {isMobile && <Link className="computers-back" to="/me" data-testid="nodes-page-back"><NodeIcon name="back"/>{t('me.title')}</Link>}
     <header className="computers-heading"><div><h1>{t('computers.title')}</h1><p>{hasData ? t('computers.summary', { count: nodes.length, total: nodes.length, online }) : t('computers.subtitle')}</p></div>
       {isSoloOwnerSession ? (
         <Link className="node-button" to="/settings/remote-access" data-testid="nodes-connect-multidevice">
-          <NodeIcon name="plus"/>{zh ? '连接手机或其他节点' : 'Connect phone or node'}
+          <NodeIcon name="plus"/>{zh ? '连接手机或其他电脑' : 'Connect phone or computer'}
         </Link>
       ) : (
         <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>
@@ -132,7 +132,7 @@ export function NodesPage() {
           return <article className={`computer-card ${offline ? 'offline' : ''}`} key={node.node_id} id={`node-${node.node_id}`}>
             <div className="computer-main"><span className="node-computer-icon"><NodeIcon name="computer"/></span>
               <div className="computer-identity"><h2><button onClick={() => open('detail', node.node_id)}>{name}</button></h2>
-                <div className="computer-metadata"><NodeStatus node={node}/><span>·</span><span>{nodeUpdateNeedsRecovery(node.update) ? t('computers.lastVersion') : 'Nano'} {computerVersion(node)}</span><span>·</span><span>{t('computers.assistantCount', { count: node.agent_count })}</span></div>
+                <div className="computer-metadata"><NodeStatus node={node}/><span>·</span><span>{t('computers.assistantCount', { count: node.agent_count })}</span></div>
               </div><button className="computer-detail-link" aria-label={t('computers.viewDetails', { name })} onClick={() => open('detail', node.node_id)}><span>{t('computers.details')}</span><NodeIcon name="next"/></button>
             </div>
             {node.update && <NodeUpdatePanel nodeId={node.node_id} update={node.update} onInstructions={() => open('recovery', node.node_id)}/>}

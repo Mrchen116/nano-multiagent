@@ -8,6 +8,7 @@ import { Route, Routes } from "react-router-dom";
 import { useAuthStore } from "../auth/auth-store";
 import { I18N_STORAGE_KEY, setLanguage } from "../../i18n";
 import { LoginPage } from "../auth/login-page";
+import { settingsNode } from "../../test/agent-settings-fixtures";
 import { MePage } from "./me-page";
 
 vi.mock("../settings/im-settings-api", () => ({
@@ -21,8 +22,7 @@ function setViewportWidth(width: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-function renderMe() {
-  const queryClient = createTestQueryClient();
+function renderMe(queryClient = createTestQueryClient()) {
   return render(
     withMemoryRouter(
       queryClient,
@@ -59,8 +59,8 @@ describe("MePage", () => {
     expect(screen.queryByText("user-1")).not.toBeInTheDocument();
     expect(screen.getByTestId("me-row-account")).toHaveAttribute("href", "/settings/account");
     expect(screen.getByTestId("me-row-nodes")).toHaveAttribute("href", "/settings/nodes");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("Nodes");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent(/Nodes running your assistants/i);
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("My computers");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent(/Connect a computer to run assistants/i);
     expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveAttribute("href", "/settings/models");
     expect(screen.getByRole("link", { name: /AI Models & API/i })).toHaveTextContent(/AI model providers and API keys/i);
     expect(screen.getByTestId("me-row-policies")).toHaveAttribute("href", "/settings/policies");
@@ -68,6 +68,25 @@ describe("MePage", () => {
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent(/Attachment storage usage and team presets/i);
     expect(screen.getByRole("link", { name: /Team members/i })).toHaveAttribute("href", "/settings/company");
     expect(screen.getByRole("button", { name: /sign out/i })).toBeInTheDocument();
+  });
+
+  it("counts only owned computers that can accept work", async () => {
+    setLanguage("zh");
+    useAuthStore.getState().setSession({
+      access_token: "t",
+      user: { ...SAMPLE_USER, owned_node_ids: ["ready", "recovering"] }
+    });
+    const client = createTestQueryClient();
+    client.setQueryData(["settings", "nodes"], [
+      settingsNode({ node_id: "ready" }),
+      settingsNode({ node_id: "other" }),
+      settingsNode({ node_id: "recovering", update: {
+        installation: "managed", current: null, target: null, available: false, reason: "recovery_required", install_command: "",
+        operation: { id: "op", state: "recovery_required", cancel_requested: false, relay_gated: true, request_id: "r" }
+      } })
+    ]);
+    renderMe(client);
+    expect(await screen.findByText("共 2 台 · 1 台在线")).toBeVisible();
   });
 
   it("gracefully omits @ handle when username is blank without falling back to internal user.id", () => {
@@ -92,8 +111,8 @@ describe("MePage", () => {
     renderMe();
     await userEvent.click(screen.getByRole("button", { name: /^中$/ }));
     expect(screen.getByRole("heading", { name: "我" })).toBeInTheDocument();
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("节点");
-    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("运行助手的节点");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("我的电脑");
+    expect(screen.getByTestId("me-row-nodes")).toHaveTextContent("连接运行助手的电脑");
     expect(screen.getByRole("link", { name: /AI 模型与 API/ })).toHaveTextContent("模型接入与 API 密钥配置");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent("用量与团队规则");
     expect(screen.getByTestId("me-row-policies")).toHaveTextContent("附件存储用量与团队运行预设");

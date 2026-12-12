@@ -118,6 +118,16 @@ afterEach(() => {
 });
 
 describe("account settings", () => {
+  it("uses 昵称 consistently for the Chinese label and validation", async () => {
+    setLanguage("zh");
+    mockAccountApi();
+    render(withMemoryRouter(createTestQueryClient(), <AccountPage />));
+    const input = await screen.findByLabelText("昵称");
+    expect(input).toHaveValue("Alex Chen");
+    await userEvent.clear(input);
+    expect(input).toHaveAccessibleDescription(/请输入昵称/);
+  });
+
   it("summarizes computers without duplicating their management and saves the profile", async () => {
     const user = userEvent.setup();
     mockAccountApi();
@@ -128,7 +138,7 @@ describe("account settings", () => {
     expect(displayName).toHaveValue("Alex Chen");
     expect(screen.queryByLabelText(/default entry node/i)).toBeNull();
     expect(
-      screen.getByRole("link", { name: /manage nodes/i }),
+      screen.getByRole("link", { name: /manage computers/i }),
     ).toHaveAttribute("href", "/settings/nodes");
     expect(
       screen.queryByTestId("account-owned-node-node-app-01"),
@@ -243,7 +253,7 @@ describe("account settings", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/account"] });
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /manage nodes/i }),
+      screen.getByRole("link", { name: /manage computers/i }),
     ).toBeInTheDocument();
     available = true;
     await userEvent.click(screen.getByRole("button", { name: /retry/i }));
