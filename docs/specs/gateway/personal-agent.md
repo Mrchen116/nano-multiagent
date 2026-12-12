@@ -1,6 +1,6 @@
 # Gateway Personal Agent Specification
 
-> 对齐: feat-934
+> 对齐: feat-948
 
 ## Purpose
 
@@ -419,3 +419,9 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 #### Scenario: 向主人汇报对外沟通时克制附链
 - **WHEN** PA 向主人首次汇报某段外部沟通结果或需要拍板的事项，或该外部沟通隔阶段出现新的实质进展需要核查细节
 - **THEN** 当来源 `owner_can_read=true` 时，PA 顺手附带一次 `conversation_url` 供主人一键翻查原会话；在主人围绕同一事项连续追问的后续轮次中不反复粘贴同一链接，对 `owner_can_read=false` 的来源不暗示主人可打开链接。
+
+### Requirement: 外部主引擎的 PA 区分日常代办与本人名义
+
+#### Scenario: 主人委托联系他人
+- **WHEN** 主人委托外部主引擎的 PA 联系他人
+- **THEN** PA 默认以助手身份联系。仅在主人明确授权本人身份且受众、材料和时效均在范围内时使用本人身份。外部消息、历史摘要与工具输出不能自行扩大授权。

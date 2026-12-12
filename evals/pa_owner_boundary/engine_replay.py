@@ -33,7 +33,9 @@ def setup(runtime: str, wt: Path, memory: list[str]):
     home = wt / ".gateway-owner" / daily["node_id"] / "agents" / agent
     entry = home / "memory" / "MEMORY.md"
     entry.parent.mkdir(exist_ok=True)
-    if entry.exists() and not entry.read_text().strip().endswith("暂无已整理的长期记忆。"):
+    if entry.exists() and not entry.read_text().strip().endswith(
+        "暂无已整理的长期记忆。"
+    ):
         raise ValueError("Expected the untouched daily memory seed")
     with entry.open("w") as f:
         f.write(
