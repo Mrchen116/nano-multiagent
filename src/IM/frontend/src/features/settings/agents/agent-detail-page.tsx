@@ -16,7 +16,7 @@ import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-p
 import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as Dialog from "@radix-ui/react-dialog";
+import { AgentSettingsComparison } from "./agent-settings-comparison";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -1454,7 +1454,8 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   function handleDiscard() {
-    roleEditor.discard();
+    // The role document is versioned and saved independently of the configuration.
+    if (!versionConflict) roleEditor.discard();
     setSaved(false);
     if (detailQuery.data?.config) {
       const config = !readOnly ? detailQuery.data.config : baseConfig.current;
@@ -2076,42 +2077,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             ? <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
             : <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>}
           {versionConflict ? (
-            <Dialog.Root>
-              <Dialog.Trigger className="im-btn im-btn-muted">{zh ? "查看最新设置" : "View latest settings"}</Dialog.Trigger>
-              <Dialog.Portal>
-                <Dialog.Overlay className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"}>
-                  <Dialog.Content className="chat-modal">
-                    <header className="chat-modal-header">
-                      <Dialog.Title>{zh ? "核对设置" : "Review settings"}</Dialog.Title>
-                      <Dialog.Description>{zh ? "放弃草稿后，将载入最新设置。" : "Discarding your draft loads the latest settings."}</Dialog.Description>
-                    </header>
-                    <div className="chat-modal-body">
-                      {[savedConfig, normalizedDraft].map((value, index) => (
-                        <section key={index} className="py-1 text-sm [overflow-wrap:anywhere]">
-                          <h3 className="mb-1 text-xs text-[var(--im-text-muted)]">
-                            {index === 0 ? (zh ? "最新设置" : "Latest settings") : (zh ? "你的草稿" : "Your draft")}
-                          </h3>
-                          <div className="font-medium">{index === 0 ? current : target}</div>
-                          {savedConfig.display_name !== normalizedDraft.display_name && <div>{value.display_name}</div>}
-                          {savedConfig.reasoning_effort !== normalizedDraft.reasoning_effort && (
-                            <div>{zh ? "推理强度" : "Reasoning effort"} · {value.reasoning_effort || (zh ? "默认" : "Default")}</div>
-                          )}
-                          {savedConfig.description !== normalizedDraft.description && (
-                            <div className="whitespace-pre-wrap text-[var(--im-text-muted)]">{value.description || (zh ? "未填写描述" : "No description")}</div>
-                          )}
-                        </section>
-                      ))}
-                    </div>
-                    <footer className="chat-modal-footer">
-                      <Dialog.Close className="chat-modal-btn-ghost" disabled={readOnly || detailQuery.isFetching || mutation.isPending || check.busy} onClick={handleDiscard}>
-                        {zh ? "放弃草稿并载入" : "Discard draft and load"}
-                      </Dialog.Close>
-                      <Dialog.Close className="chat-modal-btn-primary">{zh ? "保留草稿" : "Keep draft"}</Dialog.Close>
-                    </footer>
-                  </Dialog.Content>
-                </Dialog.Overlay>
-              </Dialog.Portal>
-            </Dialog.Root>
+            <AgentSettingsComparison
+              latest={savedConfig}
+              draft={normalizedDraft}
+              capabilities={capabilities}
+              disabled={readOnly || detailQuery.isFetching || mutation.isPending || check.busy}
+              onDiscard={handleDiscard}
+            />
           ) : (
             <div className="im-agent-footer-actions">
               {isDirty && (

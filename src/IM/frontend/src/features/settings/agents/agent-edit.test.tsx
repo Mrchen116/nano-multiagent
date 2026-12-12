@@ -225,6 +225,28 @@ it("surfaces a version conflict without replacing the draft or its base version"
   expect(screen.getByLabelText("Profile Version")).toHaveValue("v12");
 });
 
+it("compares conflicting tools and skills without two identical model summaries", async () => {
+  const user = userEvent.setup();
+  save = () => {
+    config = {...config, tool_allowlist:["bash"], skills:["playwright"], profile_version:13};
+    return json({ detail:"profile_version conflict" }, 409);
+  };
+  open();
+  await user.click(await screen.findByTestId("pill-selector-tools-toggle"));
+  await user.click(screen.getByRole("button", {name:/^bash$/i}));
+  await user.click(screen.getByRole("button", {name:/^Save Agent$/}));
+  await user.click(await screen.findByRole("button", {name:"View latest settings"}));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("bash");
+  expect(dialog).toHaveTextContent("read_file");
+  expect(dialog).toHaveTextContent("playwright");
+  expect(dialog).toHaveTextContent("plan");
+  expect(dialog).not.toHaveTextContent("Built-in API");
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", {name:/^bash$/i})).toHaveAttribute("aria-pressed","false");
+  expect(patches()).toHaveLength(1);
+});
+
 it("confirms an accepted pending save without replaying it or losing its paired effort", async () => {
   const user = userEvent.setup();
   config.default_model = "codex_oauth:gpt-5.5"; config.reasoning_effort = "high";
