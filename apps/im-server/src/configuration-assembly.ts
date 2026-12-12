@@ -1,4 +1,4 @@
-import {captureContactChanges} from './contacts.js';
+import {captureContactChanges} from './contact-changes.js';
 import {AgentLifecycles, lifecycle} from './agent-lifecycle.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import type {ImContext} from './context.js';

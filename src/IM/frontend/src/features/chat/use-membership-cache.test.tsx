@@ -191,21 +191,6 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
   expect(client.getQueryState(["contacts", "owner"])?.isInvalidated).toBe(true);
 });
 
-it.each([
-  {eventType:"contacts.changed", payload:{}},
-  {eventType:"conversation.membership_changed", payload:{conversation_id:"project-room"}},
-])("withdraws loaded directory pages and chat candidates after $eventType", async event => {
-  const {client} = fixture();
-  const people = ["people-directory", "owner", ""];
-  const contacts = ["contacts", "owner"];
-  const other = ["people-directory", "someone-else", ""];
-  for (const key of [people, contacts, other]) client.setQueryData(key, ["previously visible"]);
-  await act(async () => { subscriber.onEvent(event); });
-  expect(client.getQueryData(people)).toBeUndefined();
-  expect(client.getQueryData(contacts)).toBeUndefined();
-  expect(client.getQueryData(other)).toEqual(["previously visible"]);
-});
-
 it('keeps additions and revocations local to loaded account directories even during a stale read', async () => {
   const {client}=fixture();
   const mine=['contacts','owner'];
@@ -235,4 +220,19 @@ it('updates preference order and active detail without a membership refresh', ()
   expect(client.getQueryData(key)).toMatchObject([{id:'a',is_muted:true,is_pinned:true},{id:'b'}]);
   expect(client.getQueryData(detail)).toMatchObject({is_muted:true,is_pinned:true});
   expect(list).not.toHaveBeenCalled();
+});
+
+it.each([
+  {eventType:"contacts.changed", payload:{}},
+  {eventType:"conversation.membership_changed", payload:{conversation_id:"project-room"}},
+])("withdraws loaded directory pages and chat candidates after $eventType", async event => {
+  const {client} = fixture();
+  const people = ["people-directory", "owner", ""];
+  const contacts = ["contacts", "owner"];
+  const other = ["people-directory", "someone-else", ""];
+  for (const key of [people, contacts, other]) client.setQueryData(key, ["previously visible"]);
+  await act(async () => { subscriber.onEvent(event); });
+  expect(client.getQueryData(people)).toBeUndefined();
+  expect(client.getQueryData(contacts)).toBeUndefined();
+  expect(client.getQueryData(other)).toEqual(["previously visible"]);
 });

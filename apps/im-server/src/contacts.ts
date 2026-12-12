@@ -1,8 +1,7 @@
-import {randomUUID} from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
-import { all, fail, type ImContext, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
+import { all, fail, type Row } from './context.js';
+import { canAccessSpace, canCollaborateWithAgent, humanUserSql, sharedProjectsByReader } from './identity.js';
 
 const batchSize = 100;
 
@@ -171,19 +170,7 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
   return {items:result.slice(0,50),next_cursor:result.length > 50 ? result[49]!.user_id : null};
 }
 
-const revisions = new WeakMap<DatabaseSync, string>();
-
-/** Return a non-identifying version for detecting changes between sync and resume. */
-export function contactsRevision(db: DatabaseSync): string {
-  if (!revisions.has(db)) revisions.set(db, randomUUID());
-  return revisions.get(db)!;
-}
-
-export function markContactsChanged(db: DatabaseSync): void {
-  revisions.set(db, randomUUID());
-}
-
-type ContactScope = {agentIds: string[]} | {memberId: string} | {nodeId: string};
+export type ContactScope = {agentIds: string[]} | {memberId: string} | {nodeId: string};
 
 function affectedRows(db: DatabaseSync, scope: ContactScope) {
   if ('memberId' in scope) return candidates(db,
@@ -192,16 +179,18 @@ function affectedRows(db: DatabaseSync, scope: ContactScope) {
   return candidates(db, "u.username IN (SELECT 'agent:'||value FROM json_each(?))", [JSON.stringify(scope.agentIds)], -1);
 }
 
-function projectForReaders(db: DatabaseSync, readers: Row[], rows: Row[]) {
+/** Project a limited set of identities for connected accounts using directory policy. */
+export function projectForReaders(db: DatabaseSync, readers: Row[], scope: ContactScope) {
+  const rows = affectedRows(db, scope);
   // Non-owner teammates share a projection unless project membership is involved.
   // Owners must never share privileged health data with another account.
   const ownerIds = new Set(rows.filter(row => row.kind === 'agent').map(row => row.owner_id));
-  const project = rows.some(row => row.collaboration_scope === 'project');
+  const projects = sharedProjectsByReader(db, rows.filter(r => r.collaboration_scope === 'project').map(r => r.user_id), readers.map(r => r.id));
   const common = new Map<string, Map<string,Row>>();
   const result = new Map<string, Map<string,Row>>();
   for (const reader of readers) {
-    const key = reader.membership_status !== 'active' || project || ownerIds.has(reader.owner_id) || rows.some(r => r.user_id === reader.id)
-      ? reader.id : '';
+    const key = reader.membership_status !== 'active' || ownerIds.has(reader.owner_id) || rows.some(r => r.user_id === reader.id)
+      ? 'self:' + reader.id : JSON.stringify(projects.get(reader.id) ?? []);
     let projected = common.get(key);
     if (!projected) {
       projected = new Map(visible(db, reader, rows).map(row => [row.user_id, row]));
@@ -210,47 +199,4 @@ function projectForReaders(db: DatabaseSync, readers: Row[], rows: Row[]) {
     result.set(reader.id, projected);
   }
   return result;
-}
-
-/** Capture only affected contacts before a synchronous write.
- *
- * Args:
- *   ctx: Current IM instance.
- *   scope: Identities whose directory visibility or metadata may change.
- * Returns:
- *   Call immediately after commit to send viewer-specific changes. An ID may be
- *   removed only for someone who could see it before the write.
- */
-export function captureContactChanges(ctx: ImContext, scope: ContactScope): () => void {
-  const db = ctx.db;
-  const online = [...new Set(Array.from(ctx.gateway?.browsers ?? [], b => b.userId))];
-  if (!online.length) return () => markContactsChanged(db);
-  const readers = all(db, `SELECT id, owner_id, username, membership_status, personal_space_enabled
-    FROM users WHERE id IN (SELECT value FROM json_each(?)) AND (membership_status='active' OR personal_space_enabled=1)`,
-    JSON.stringify(online));
-  const before = projectForReaders(db, readers, affectedRows(db, scope));
-  return () => {
-    markContactsChanged(db);
-    const after = projectForReaders(db, readers, affectedRows(db, scope));
-    const batches = new Map<string, {ids: string[]; delta: Row}>();
-    for (const reader of readers) {
-      if ('memberId' in scope && reader.id === scope.memberId) continue;
-      const old = before.get(reader.id)!;
-      const next = after.get(reader.id)!;
-      const removed_user_ids = [...old.keys()].filter(id => !next.has(id));
-      const upserts = [...next.values()].filter(row => JSON.stringify(old.get(row.user_id)) !== JSON.stringify(row));
-      if (!upserts.length && !removed_user_ids.length) continue;
-      const delta = {upserts, removed_user_ids};
-      const key = JSON.stringify(delta);
-      const batch = batches.get(key) ?? {ids: [] as string[], delta};
-      batch.ids.push(reader.id);
-      batches.set(key, batch);
-    }
-    for (const {ids, delta} of batches.values()) {
-      ctx.gateway.broadcast(ids, {op:'event', event_type:'contacts.changed', data:{}, contact_delta:delta});
-    }
-    if ('memberId' in scope && online.includes(scope.memberId)) {
-      ctx.gateway.broadcast([scope.memberId], {op:'event',event_type:'contacts.changed',data:{}});
-    }
-  };
 }

@@ -4,6 +4,11 @@ import type { Contact } from "./contacts-api";
 import type { Conversation } from "./chat-types";
 import { useAuthStore } from "../auth/auth-store";
 
+const profileQueries = [
+  ["chat","conversations"], ["chat","conversation-detail"], ["chat","messages"], ["chat","thread"],
+  ["company","members"], ["task-graphs"], ["personal-agent"],
+] as const;
+
 type Profile = { user_id: string; display_name?: string; avatar_version?: string | null };
 
 function update(items: Contact[], change: ContactDelta | Profile, key: unknown) {
@@ -26,10 +31,13 @@ function update(items: Contact[], change: ContactDelta | Profile, key: unknown) 
 export function contactUpdates(client: QueryClient) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let previews = false;
-  const cancel = () => { clearTimeout(timer); previews = false; };
+  let account: string | undefined;
+  const pending = new Set<readonly string[]>();
+  const cancel = () => { clearTimeout(timer); previews = false; pending.clear(); };
   function apply(change?: ContactDelta | Profile) {
     const owner = useAuthStore.getState().user?.id;
     if (!owner) return;
+    if (owner !== account) { cancel(); account = owner; }
     const contacts = ["contacts", owner];
     const people = ["people-directory", owner];
     for (const q of client.getQueryCache().findAll({queryKey:contacts})) {
@@ -40,7 +48,7 @@ export function contactUpdates(client: QueryClient) {
         q.reset();
         continue;
       }
-      if (q.state.fetchStatus !== "idle") void q.cancel({silent:true});
+      if (q.state.fetchStatus !== "idle") void q.cancel({revert:true});
       client.setQueryData(q.queryKey, update(items, change, q.queryKey[2]));
     }
     for (const q of client.getQueryCache().findAll({queryKey:people})) q.reset();
@@ -53,13 +61,21 @@ export function contactUpdates(client: QueryClient) {
       void client.cancelQueries({queryKey:list, exact:true});
       client.setQueryData(list, chats.map(c => c.last_message_preview?.includes("@") ? {...c,last_message_preview:null} : c));
     }
+    if (change && "user_id" in change) {
+      for (const key of profileQueries) {
+        pending.add(key);
+        void client.invalidateQueries({queryKey:key, refetchType:"none"});
+      }
+    }
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (useAuthStore.getState().user?.id !== owner) return;
       for (const key of [contacts, people]) {
         void client.refetchQueries({queryKey:key, type:"active", predicate:q => q.state.data === undefined});
       }
-      if (previews) void client.invalidateQueries({queryKey:list, exact:true});
+      if (previews) pending.add(profileQueries[0]);
+      for (const key of pending) void client.invalidateQueries({queryKey:key});
+      pending.clear();
       previews = false;
     }, 250);
   }

@@ -1,4 +1,4 @@
-import {captureContactChanges, contactsRevision} from './contacts.js';
+import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';

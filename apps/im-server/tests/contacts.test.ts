@@ -1,7 +1,8 @@
-import {captureContactChanges, contactsRevision} from '../src/contacts.js';
+import {captureContactChanges, contactsRevision} from '../src/contact-changes.js';
 import {Gateway} from '../src/gateway.js';
 import {userEventFrame, userResume, userControl} from '@nano/product-contracts/im-chat-http';
 import Fastify from 'fastify';
+import { StatementSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
@@ -175,4 +176,36 @@ it('keeps preferences private and still broadcasts a combined title and preferen
   broadcast.mockClear();
   expect((await patch({title:'New title',is_muted:false})).statusCode).toBe(200);
   expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.membership_changed','conversation.preference_updated']));
+});
+
+it('keeps ownership and shared-project visibility separate without querying once per reader', () => {
+  const {ctx,db,agent}=setup();
+  ctx.gateway = new Gateway(ctx);
+  agent('design','company:default','o1');
+  db.exec(`INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2'),('chat','design')`);
+  for (const userId of ['u1','u2']) ctx.gateway.browsers.add({userId,ready:true} as never);
+  const insert=db.prepare("INSERT INTO users(id,username,display_name,owner_id,membership_status,created_at,password_hash) VALUES(?,?,?,?,'active','now','fixture')");
+  for(let i=0; i<200; i++) {
+    const id='unrelated-'+i;
+    insert.run(id,id,id,id);
+    ctx.gateway.browsers.add({userId:id,ready:true} as never);
+  }
+  const broadcast=vi.spyOn(ctx.gateway,'broadcast').mockImplementation(() => {});
+  const gets=vi.spyOn(StatementSync.prototype,'get');
+  try {
+    const publish=captureContactChanges(ctx,{agentIds:['design']});
+    db.exec("UPDATE agent_profiles SET collaboration_scope='project' WHERE agent_id='design'");
+    publish();
+    expect(gets.mock.calls.length).toBeLessThan(50);
+  } finally { gets.mockRestore(); }
+  const received=(user:string)=>broadcast.mock.calls.find(([audience])=>audience.includes(user))?.[1]?.contact_delta;
+  expect(received('u2').upserts[0]).toMatchObject({user_id:'design',collaboration_scope:'project'});
+  expect(received('unrelated-1')).toEqual({removed_user_ids:['design'],upserts:[]});
+  broadcast.mockClear();
+  const leave=captureContactChanges(ctx,{agentIds:['design']});
+  db.exec("DELETE FROM conversation_participants WHERE conversation_id='chat' AND user_id='u2'");
+  leave();
+  expect(received('u2')).toEqual({removed_user_ids:['design'],upserts:[]});
+  expect(received('unrelated-1')).toBeUndefined();
+  expect(received('u1')).toBeUndefined();
 });

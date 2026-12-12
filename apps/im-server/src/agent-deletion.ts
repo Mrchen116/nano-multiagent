@@ -1,4 +1,4 @@
-import {captureContactChanges} from './contacts.js';
+import {captureContactChanges} from './contact-changes.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';

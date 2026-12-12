@@ -1,4 +1,4 @@
-import { captureContactChanges } from './contacts.js';
+import { captureContactChanges } from './contact-changes.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';

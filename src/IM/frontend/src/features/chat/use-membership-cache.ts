@@ -105,17 +105,6 @@ export function useMembershipCache() {
           directory.apply({user_id:uid,
             ...(nextName !== undefined ? {display_name:nextName} : {}),
             ...(nextAvatar !== undefined ? {avatar_version:nextAvatar} : {})});
-          for (const prefix of [
-            ["chat", "conversations"],
-            ["chat", "conversation-detail"],
-            ["chat", "messages"],
-            ["chat", "thread"],
-            ["company", "members"],
-            ["task-graphs"],
-            ["personal-agent"],
-          ]) {
-            void client.invalidateQueries({ queryKey: prefix });
-          }
         }
         return;
       }

@@ -1,4 +1,4 @@
-import {markContactsChanged} from './contacts.js';
+import {markContactsChanged} from './contact-changes.js';
 import type { DatabaseSync } from "node:sqlite";
 import { all, one, type ImContext, type Row } from "./context.js";
 import { conversationAccess } from "./conversation-access.js";
