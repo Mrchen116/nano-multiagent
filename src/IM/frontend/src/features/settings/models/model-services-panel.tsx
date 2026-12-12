@@ -106,9 +106,10 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
 }
 
 /** Manage one computer's services while keeping editable drafts independent of polling. */
-export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimaryActionChange, onEditingChange, onConnected, heading, children }: {
+export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, formId, onPrimaryActionChange, onEditingChange, onConnected, heading, children }: {
   node: OnboardingNode;
   initialAdd?: boolean;
+  proxyContainer?: HTMLElement | null;
   formId?: string;
   onPrimaryActionChange?: (action: LiftedModelPrimaryAction | null) => void;
   heading?: string;
@@ -195,14 +196,16 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
       if (cancelled) return;
       if (latest.isSuccess && !latest.data.error) {
         setProxyState(null);
-        setNotice(text('代理已保存，节点已重新连接。请再次测试模型连接。', 'Proxy saved and node reconnected. Test the model connection again.'));
+        setNotice(initialAdd
+          ? text('代理已保存，请再次验证模型连接。', 'Proxy saved. Test the model connection again.')
+          : text('代理已保存，节点已重新连接。请再次测试模型连接。', 'Proxy saved and node reconnected. Test the model connection again.'));
       } else {
         timer = setTimeout(check, 3000);
       }
     }
     void check();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [reconnecting, node.status, refetchStatus]);
+  }, [reconnecting, node.status, refetchStatus, initialAdd]);
   useDesktopUnsavedForm(Boolean(draft || removing));
   useEffect(() => { onEditingChange?.(!!draft || !!removing); }, [draft, removing, onEditingChange]);
   useEffect(() => {
@@ -320,7 +323,9 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
       }),
     });
   }
-  const errorMessage = formatSetupError(error, text);
+  const errorMessage = initialAdd && error?.code === 'network_unreachable'
+    ? text('连不上模型服务。请检查 API 地址，或试试网络代理。', 'Can’t reach the model service. Check the API URL or try a network proxy.')
+    : formatSetupError(error, text);
   const latestService = draft?.provider ? comparison?.services.find(s => s.provider === draft.provider) : undefined;
   const codex = data?.catalog.find(p => p.provider === 'openai-codex');
   const codexConnected = data?.services.some(s => s.provider === 'openai-codex');
@@ -427,7 +432,9 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   const feedback = <>
     {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
     {reconnecting && <div ref={proxyNotice} className="model-notice" role="status">
-      <p>{text('代理已保存，正在等待节点重新连接。模型尚未测试。', 'Proxy saved. Waiting for the node to reconnect. Model not tested yet.')}</p>
+      <p>{initialAdd
+        ? text('代理设置已保存，Crewden 正在重新连接…', 'Proxy settings saved. Crewden is reconnecting…')
+        : text('代理已保存，正在等待节点重新连接。模型尚未测试。', 'Proxy saved. Waiting for the node to reconnect. Model not tested yet.')}</p>
       <button type="button" className="model-link" onClick={() => {
         void cache.invalidateQueries({queryKey:['onboarding', userId]});
         if (node.status === 'online') void refetchStatus({cancelRefetch:false});
@@ -460,6 +467,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   return <div className="model-services">
     {proxyState === 'open' && <ModelProxyDialog
       node={node}
+      container={proxyContainer}
       onClose={() => setProxyState(null)}
       restoreFocus={() => proxyTrigger.current?.focus()}
       onSaved={() => {

@@ -9,7 +9,7 @@ import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
 import { getOnboarding, setupNode, type SetupStatus } from '../../onboarding/onboarding-api';
-import { formatSetupError } from './model-services-panel';
+import { formatSetupError, ModelServicesPanel } from './model-services-panel';
 import { ModelsPage } from './models-page';
 
 vi.mock('../../onboarding/onboarding-api');
@@ -361,4 +361,29 @@ it('keeps other runtime settings, requires explicit restart confirmation and wai
   expect(screen.getByLabelText('API Key')).toHaveValue('');
   expect(screen.getByLabelText('Model ID')).toHaveValue('shared');
   expect(vi.mocked(setupNode).mock.calls.every(([,input])=>input.action==='status')).toBe(true);
+});
+
+
+it('lets a new user enter an address directly and confirms interruption only for running tasks', async () => {
+  setDesktopBootContextForTest({platform:'win32-x64', imOrigin:'https://im.test', contextEpoch:1, workspaceMode:'solo'});
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue({...managed, active_tasks:1});
+  vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[],models:[],default_model:''});
+  const shell = document.createElement('section');
+  document.body.appendChild(shell);
+  const router = createMemoryRouter([{path:'/', element:<ModelServicesPanel initialAdd node={computer} proxyContainer={shell} />}]);
+  const view = render(withDataRouter(createTestQueryClient(), router), {container:shell});
+  await userEvent.click(await screen.findByRole('button', {name:'Configure network proxy'}));
+  const dialog = await within(shell).findByRole('dialog');
+  const address = await within(dialog).findByLabelText('Proxy URL');
+  expect(address).toBeEnabled();
+  expect(dialog).not.toHaveTextContent(/node|restart|CLI tools|NO_PROXY/i);
+  expect(dialog.querySelector('details')).not.toHaveAttribute('open');
+  await userEvent.type(address, 'http://localhost:7890');
+  await userEvent.click(within(dialog).getByRole('button', {name:'Save and return'}));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  await userEvent.click(await within(dialog).findByRole('button', {name:'Confirm restart'}));
+  await waitFor(() => expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
+    proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:true,
+  })));
+  view.unmount();
 });

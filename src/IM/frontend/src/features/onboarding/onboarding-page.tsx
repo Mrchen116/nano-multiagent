@@ -127,6 +127,7 @@ export function OnboardingPage() {
   const [installMethod, setInstallMethod] = useState<'agent' | 'manual'>('manual');
   const [copied, setCopied] = useState(false), [copyError, setCopyError] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false), [linkCopyError, setLinkCopyError] = useState(false);
+  const [setupCard, setSetupCard] = useState<HTMLElement | null>(null);
   const [editingModel, setEditingModel] = useState(false);
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
   const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
@@ -352,12 +353,13 @@ export function OnboardingPage() {
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
+  const modelReady = step === 1 ? step2CanContinue : configured;
   const navSteps = soloMode
     ? [
         {
           label: text('连接模型', 'Connect model'),
           hint: text('本机 CLI 免配或接入 API', 'Local CLI or API service'),
-          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && modelReady),
         },
         {
           label: text('创建个人助手', 'Create personal assistant'),
@@ -374,7 +376,7 @@ export function OnboardingPage() {
         {
           label: text('连接模型', 'Connect model'),
           hint: text('接入你已有的模型服务', 'Use a model service you have'),
-          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && modelReady),
         },
         {
           label: text('创建个人助手', 'Create personal assistant'),
@@ -429,12 +431,12 @@ export function OnboardingPage() {
           </div>
           <div className="onboarding-companion-meta">
             <strong>{name.trim() || text('小助理', 'My assistant')}</strong>
-            <span>{configured ? text('● 模型已就绪', '● Model ready') : text('○ 等待接通模型', '○ Waiting for model')}</span>
+            <span>{modelReady ? text('● 模型已就绪', '● Model ready') : text('○ 等待接通模型', '○ Waiting for model')}</span>
           </div>
         </div>
       )}
       {!soloMode && <p className="onboarding-note">{text('助手在连接的节点上执行任务、保存工作文件。执行时需要保持节点在线。', 'Your assistant runs tasks and saves work files on the connected node. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>}{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{soloMode ? text('先跳过，进入工作台', 'Skip for now, open workspace') : <>{text('稍后继续，返回团队', 'Continue later, open your crew')} <span aria-hidden="true">↗</span></>}</Link></aside>
-        <section className="onboarding-card" aria-live="polite">
+        <section ref={setSetupCard} className="onboarding-card" aria-live="polite">
           {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的团队…', 'Loading your crew…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
           <div className="onboarding-card-body">
           {state.isError && state.data && <div className="onboarding-error" role="status"><p>{text('暂时无法刷新设置进度，已填写的内容会保留。', 'Could not refresh setup progress. Your input is preserved.')}</p><button type="button" className="onboarding-link" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div>}
@@ -722,7 +724,7 @@ export function OnboardingPage() {
                 )}
               </div>
             ) : (
-              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />
+              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd proxyContainer={isDesktopClient() ? setupCard : null} formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />
             )}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>

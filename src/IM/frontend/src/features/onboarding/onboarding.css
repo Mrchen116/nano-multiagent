@@ -941,3 +941,11 @@
 .onboarding-cli-detail { margin: 0; padding: 8px 12px 0; font-size: 12px; line-height: 1.5; color: var(--im-text-muted); overflow-wrap: anywhere; }
 .onboarding-cli-actions { display: flex; justify-content: flex-end; gap: 14px; padding: 8px 12px; margin-top: auto; }
 .onboarding-cli-actions .onboarding-link { font-size: 12px; }
+
+/* Keep the API form mounted while the proxy editor occupies the same step. */
+.onboarding-card:has(> .onboarding-proxy) > :is(.onboarding-card-body, .onboarding-footer) { display: none; }
+.onboarding-proxy { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.onboarding-proxy .model-fields { margin-top: 24px; }
+.onboarding-proxy .model-fields details { margin-top: 18px; }
+.onboarding-proxy .model-fields details[open] summary { margin-bottom: 12px; }
+.onboarding-proxy .model-fields summary { width: fit-content; font-size: 13px; color: var(--im-text-muted); cursor: pointer; }
