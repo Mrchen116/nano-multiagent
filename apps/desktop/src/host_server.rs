@@ -51,6 +51,8 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 
 #[path = "generated_desktop_http.rs"]
 pub(crate) mod desktop_http;
+#[path = "usage.rs"]
+mod usage;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
@@ -123,6 +125,7 @@ pub struct HostSharedState {
     pub seed_status: RwLock<SeedPreparationState>,
     pub solo_status: RwLock<SoloStartupState>,
     pub solo_im: Mutex<Option<ManagedSoloImProcess>>,
+    pub(crate) usage: usage::Usage,
     pub tailscale_served_port: Mutex<Option<u16>>,
     pub solo_transition_lock: tokio::sync::Mutex<()>,
     pub solo_start_cancel: Mutex<Option<watch::Sender<bool>>>,
@@ -667,6 +670,7 @@ pub async fn start_host_server_full(
 
     let state = Arc::new(HostSharedState {
         paths: paths.clone(),
+        usage: usage::Usage::load(&paths, seed_archives_dir.as_deref(), &host_cfg, &sessions, dev_repo_root.as_deref()),
         seed_archives_dir,
         dev_repo_root,
         port,
@@ -739,6 +743,7 @@ pub async fn start_host_server_full(
         spawn_solo_workspace_startup(state.clone());
     }
 
+    state.usage.resume(&state);
     spawn_notification_daemon(state.clone(), session_rx);
     crate::updater::spawn_updater_daemon(state.clone());
 
@@ -1779,6 +1784,7 @@ async fn handle_post_workspaces_manage(
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
                 }
             }
+            state.usage.invalidate(&target_key);
             let _ = write_host_state_snapshot(&state);
             Json(build_workspaces_snapshot(&state).await).into_response()
         }
@@ -3716,6 +3722,7 @@ pub(crate) fn persist_auth_session_from_im(
     updated.by_origin.insert(storage_key.to_string(), entry.clone());
     write_private_json(&state.paths.sessions_path(), &updated)?;
     *sessions = updated;
+    if user["membership_status"] != "active" { state.usage.invalidate(storage_key); }
     if replaces_active {
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
@@ -3762,6 +3769,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
         let _ = state.read_history.lock().unwrap().forget_identity(&HistoryScope::new(storage_key, &old.user_id));
     }
     sessions.by_origin.remove(storage_key);
+    state.usage.invalidate(storage_key);
     let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
     // A late rejection still removes the old service's credentials, but must
     // leave the newly selected service's WebView and pending refresh intact.
@@ -4202,7 +4210,13 @@ async fn handle_im_http_proxy(
                 let mut sessions = state.sessions.write().unwrap();
                 if let Some(entry) = sessions.by_origin.get_mut(&storage_key) {
                     if parsed["id"].as_str() == Some(entry.user_id.as_str()) {
+                        if parsed["membership_status"].as_str().is_some_and(|status| status != "active") {
+                            state.usage.invalidate(&storage_key);
+                        }
                         if let Some(cached) = entry.cached_user.as_mut().and_then(Value::as_object_mut) {
+                            if let Some(status) = parsed.get("membership_status") {
+                                cached.insert("membership_status".to_string(), status.clone());
+                            }
                             cached.insert("team".to_string(), parsed["team"].clone());
                             let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
                         }

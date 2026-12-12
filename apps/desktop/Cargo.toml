@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 axum = { version = "0.7", features = ["ws", "multipart"] }
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+uuid = { version = "1", features = ["v4","serde"] }
 futures-util = "0.3"
 http = "1"
 rand = "0.8"

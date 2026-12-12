@@ -10,6 +10,9 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
+        .route("/desktop/v1/usage/preference", post(usage::choose).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
+        .route("/desktop/v1/usage/event", post(usage::event).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_event_reply))))
         .route("/desktop/ws/read-history", get(handle_history_socket))
         .route("/desktop/v1/read-history/state", get(handle_history_state).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_read_history_state_reply))))
         .route("/desktop/v1/read-history/read", post(handle_history_read).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_read_history_read_reply))))
@@ -59,7 +62,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -123,6 +126,9 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/window-attention"),
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
+    ("GET", "/desktop/v1/usage/preference"),
+    ("POST", "/desktop/v1/usage/preference"),
+    ("POST", "/desktop/v1/usage/event"),
     ("GET", "/desktop/ws/read-history"),
     ("GET", "/desktop/v1/read-history/state"),
     ("POST", "/desktop/v1/read-history/read"),
@@ -271,6 +277,12 @@ pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::P
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
 #[cfg(test)]
+pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference" };
+#[cfg(test)]
+pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference" };
+#[cfg(test)]
+pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
+#[cfg(test)]
 pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
 #[cfg(test)]
 pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
@@ -288,6 +300,7 @@ pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method:
 pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
 #[cfg(test)]
 pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
+pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
 pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
@@ -353,6 +366,19 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_usage_preference_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("receiver").is_some_and(|v| v.is_string())
+        && obj.get("decision").is_some_and(|v| matches!(v.as_str(), Some("undecided" | "accepted" | "declined")))
+        && obj.get("suspended").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_usage_event_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_read_history_state_reply(v: &Value) -> bool {

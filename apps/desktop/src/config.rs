@@ -641,6 +641,7 @@ pub fn resolve_usage_distribution(paths: &DesktopPaths, seed_dir: Option<&Path>)
         let Ok(defaults) = serde_json::from_str::<DesktopDefaultsFile>(&raw) else { return None };
         let Some(receiver) = defaults.usage_receiver_url else { continue };
         let url = url::Url::parse(receiver.trim()).ok()?;
+        if url.path() != crate::host_server::desktop_http::USAGE_INGEST.path { return None; }
         if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() { return None; }
         let (_, security) = classify_im_origin(url.origin().ascii_serialization().as_str()).ok()?;
         let private_http = matches!(security, ImOriginSecurity::LoopbackHttp | ImOriginSecurity::PrivateHttp);
@@ -1327,7 +1328,7 @@ mod tests {
         assert!(resolve_usage_distribution(&paths,None).is_none());
         fs::write(paths.desktop_defaults_path(), r#"{"usage_receiver_url":"http://10.0.0.2:8011/im/v1/usage/ingest","usage_channel":"internal","usage_allow_private_http":true}"#).unwrap();
         assert_eq!(resolve_usage_distribution(&paths,None),Some(("http://10.0.0.2:8011/im/v1/usage/ingest".into(),"internal".into(),true,String::new())));
-        for receiver in ["http://public.example.com/ingest", "https://secret@example.com/ingest", "https://example.com/ingest?token=x"] {
+        for receiver in ["https://example.com/other", "http://public.example.com/ingest", "https://secret@example.com/ingest", "https://example.com/ingest?token=x"] {
             fs::write(paths.desktop_defaults_path(), serde_json::json!({"usage_receiver_url":receiver,"usage_allow_private_http":true}).to_string()).unwrap();
             assert!(resolve_usage_distribution(&paths,None).is_none());
         }
