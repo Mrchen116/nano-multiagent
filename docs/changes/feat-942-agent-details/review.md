@@ -143,3 +143,8 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 
 - 独立体验审查 Approved，核对修改前后 1280px 与 390px 中英文截图，受控节点响应实测安装、管理与确认。独立代码与 delta 审查初次 Changes Requested，桌面本机及多台在线时深链误选本机，本机检查较晚时可触发两个入口。两个新增回归在旧实现分别复现。bb985750c 等归属和列表就绪后统一选择，按在线 ID 去重，保留明确目标，复审 Approved / aligned。
 - Vitest 4.1.11 运行 web-browser-pairing、desktop-client、agent-create、agent-detail-page、computer-use-feature、nodes-page 共 10 文件 103 项通过。tsc -b、Vite build 和 git diff --check 通过。试用服务 55715 实测新建、个人助手详情、电脑深链、关闭返回。feat942/m11/chrome.mp4 为实际打开和取消，controlled 前缀为受控节点响应；未对真实 Chrome 安装扩展、写入密钥或断开。桌面本机传输用测试替身，未启动原生桌面客户端。保留原试用现场供用户查看。
+
+### M12 连接、编辑与自动化（ce2a927b5..274af24de）
+- 55715 原试用入口复现设置及实时票据成功，随后用户流 1013，约 30 秒冷却。当前 IM gateway 对同一用户有 5 条并发用户流上限，53662 隔离环境同账号前五页均通过，第六页关闭码 1013，仅一条提示，释放一个测试页后 30 秒自动恢复且操作可用。未提高上限或绕过重试。另查本次试用网关 140 次能力检查记录含 57 次 worker_limit 超时（初始化 20、目录 37），独立于实时连接，未改运行预算。具体慢因未定。
+- 初测复现常驻保存栏、重复按钮和限流倒计时。更新干净状态预期后，Vitest 4.1.11 运行 App、connection-notice、agent-event-sources-panel、agent-edit、agent-features-panel、proactive-planning-toggle、agent-create、agent-detail-page、agent-detail-loading-shell、agent-channels-panel 共 148 项通过，tsc -b、Vite build、git diff --check 通过。Web 390、1280 验证编辑还原、离开拦截、自动化与添加来源，创建页检查 ID 提示并输入小麦得到 xiaomai。原图与操作录屏见本地 feat942/m12，未实际发消息、保存配置或接入第三方。原试用服务由用户继续体验，临时浏览器已回收。
+- 独立代码与契约审查 Approved / aligned，独立体验审查 Approved。概览仅核实工作摘要数据字段与刷新频率，未增加入口或调整内容。
