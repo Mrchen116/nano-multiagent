@@ -62,7 +62,10 @@ struct NewChatView: View {
                             Picker(L("可见范围", "Visibility"), selection: Binding(get: { visibility.displayed }, set: { visibilityChoice = $0 })) {
                                 Text(L("公开", "Public")).tag("public")
                                 Text(L("私密", "Private")).tag("private")
-                            }.pickerStyle(.menu).tint(NanoTheme.ink).font(.footnote).disabled(visibility.isLocked)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 138)
+                            .disabled(visibility.isLocked)
                         }
                         if visibility.hasPrivateAgent {
                             Text(L("已选私有助手，群聊仅你与名下助手可参与，固定为私密群。", "Groups with a private assistant stay private for you and your own assistants only."))
