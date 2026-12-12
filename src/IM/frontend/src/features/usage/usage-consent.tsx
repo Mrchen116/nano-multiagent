@@ -92,7 +92,7 @@ export function useOnboardingUsage(creating: boolean) {
   const choice = visible && <div className="usage-preference onboarding-usage">
     <label className="usage-choice">
       <input type="checkbox" checked={sharing} onChange={e => setDeclined(e.target.checked ? undefined : key)} />
-      {zh ? '分享使用统计，帮助改进 Crewden' : 'Share usage data to improve Crewden'}
+      {zh ? '帮助改进 Crewden' : 'Help improve Crewden'}
     </label>
     <UsageDetails consent={consent} />
   </div>;

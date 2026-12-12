@@ -92,7 +92,7 @@ function Creation() {
 it('keeps the onboarding selection as a draft until explicit confirmation', async () => {
   pauseUsage(usageScope('usage-user'), false);
   render(withMemoryRouter(createTestQueryClient(), <Creation/>));
-  const choice = await screen.findByRole('checkbox');
+  const choice = await screen.findByRole('checkbox', {name: '帮助改进 Crewden'});
   expect(choice).toBeChecked();
   fireEvent.click(screen.getByText('了解详情'));
   expect(screen.getByText(/stats.example.test/)).toBeVisible();
