@@ -287,3 +287,23 @@ it('renders non-raster attachments as text with short attachment_id and tags ras
     store.close();
   }
 });
+
+it.each([
+ ['completed',undefined,'completed',undefined],
+ ['cancelled',undefined,'cancelled','other'],
+ ['failed',{code:'ECONNRESET'},'failed','network'],
+ ['failed',{status:401},'failed','auth'],
+ ['failed',{code:'429'},'failed','limit'],
+])('preserves actual %s execution outcome separately from message delivery',async(kind,error,outcome,category)=>{
+ const store=new NodeStore(':memory:','owner'),frames:Record<string,unknown>[]=[];
+ store.bind({agentId:'a',sessionId:'usage-main',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
+ store.receive('usage-main',{agent_id:'a',conversation_id:'chat',relay_task_id:'source',idempotency_key:'source',metadata:{conversation_type:'direct'},message:{id:'source',content:'Task',sender_user_id:'owner',sender_type:'user',attachments:[]}});
+ let events:RuntimeEvent[]=[];
+ const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
+  runtime:{async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
+  relay:{async request(_type,payload){frames.push(payload);return {type:'ack',payload:{message_id:'result'}};}}});
+ try{await product.recover();events=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'assistant/message',time:2,data:{turn:1,message:{content:[{type:'text',text:'Partial result'}]}}},{seq:3,type:'turn/end',time:3,data:{turn:1,reason:{kind,error}}}];await product.recover();
+ expect(frames.find(p=>p.kind==='turn_start')).toMatchObject({source_message_id:'source',run_id:expect.any(String)});
+ expect(frames.findLast(p=>p.kind==='message_completed')).toMatchObject({execution_outcome:outcome,...(category?{execution_error:category}:{})});
+ }finally{await product.stop();store.close();}
+});

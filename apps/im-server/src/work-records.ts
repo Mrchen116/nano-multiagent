@@ -1,3 +1,4 @@
+import { workTerminalStatus } from './work-terminal.js';
 import { workExecutionLinks } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
@@ -250,7 +251,7 @@ export class WorkRecords {
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>} {
+  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -263,9 +264,10 @@ export class WorkRecords {
         journal_id: p.journal_id,
         through_seq: through,
         expected_seq: through + 1,
-      }, appliedRoots: new Set(), changedChats: new Set() };
+      }, appliedRoots: new Set(), changedChats: new Set(), appliedEvents: [] };
     const appliedRoots = new Set<string>();
     const changedChats = new Set<string>();
+    const appliedEvents: WorkAppendBatch["events"][number][] = [];
     transaction(this.db, () => {
       for (const [i, e] of p.events.entries()) {
         if (e.seq !== p.from_seq + i) fail(400, "invalid_sequence");
@@ -421,6 +423,7 @@ export class WorkRecords {
             changedChats.add(row.conversation_id);
         }
         appliedRoots.add(e.root_agent_id);
+        if (!historical) appliedEvents.push(e);
         through = e.seq;
       }
       this.db
@@ -429,7 +432,7 @@ export class WorkRecords {
         )
         .run(node, p.journal_id, through);
     });
-    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats };
+    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats, appliedEvents };
   }
   private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string) {
     const p = e.payload,
@@ -512,14 +515,7 @@ export class WorkRecords {
     if (ended) {
       const p = fact.payload;
       Object.assign(turn, {
-        status:
-          p.status ??
-          (["cancelled", "aborted", "interrupted"].includes(p.stop_reason ?? "") ||
-          kind === "run_cancelled"
-            ? "interrupted"
-            : p.completed === false || p.error || kind === "run_failed"
-              ? "failed"
-              : "completed"),
+        status: workTerminalStatus(kind, p),
         finished_at: p.finished_at ?? observedAt,
         elapsed_ms: p.elapsed_ms ?? p.duration_ms,
         error: p.error,

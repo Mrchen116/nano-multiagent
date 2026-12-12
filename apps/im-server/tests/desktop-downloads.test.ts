@@ -11,9 +11,10 @@ let dir: string;
 let root: string;
 let server: Awaited<ReturnType<typeof createServer>>;
 
-async function start(enabled: boolean, releaseBaseUrl?: string) {
+async function start(enabled: boolean, releaseBaseUrl?: string, track = false) {
   server = await createServer({
     dbPath: join(dir, 'im.db'), publicUrl: 'https://im.example.test', nodeReleaseDir: dir,
+    usage: track ? {acceptToken:'test-write'} : undefined,
     frontendDistDir: dir, downloadDir: enabled ? root : undefined, releaseBaseUrl,
   });
   return server.listen({host: '127.0.0.1', port: 0});
@@ -108,4 +109,16 @@ it('uses the running IM trust configuration to preview a staged release before a
   expect((await (await fetch(origin + '/install/' + name)).json()).release_base_url).toBe(trusted + 'v1.2.3/');
   await writeFile(join(dir, dirName, name), JSON.stringify(at(trusted)));
   expect(await (await fetch(preview)).json()).toEqual(at(trusted));
+});
+
+it('counts only initial private installer requests, not metadata or resumed transfers', async () => {
+  const origin = await start(true, undefined, true);
+  await expect.poll(()=>server.im.usage!.summary(30,{}).then(s=>s.downloads)).toBe(0);
+  await fetch(origin+asset,{method:'HEAD'});
+  for(const range of ['bytes=5-', 'bytes=0-4']){
+    const response=await fetch(origin+asset,{headers:{range}});
+    expect(response.status).toBe(206);
+    await response.arrayBuffer();
+  }
+  expect((await server.im.usage!.summary(30,{})).downloads).toBe(1);
 });

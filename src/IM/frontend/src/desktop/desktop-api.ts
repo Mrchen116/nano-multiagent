@@ -357,3 +357,23 @@ export const desktopHistoryApi = {
     hostFetchJson(desktopRequest('readHistoryRead', {generation, conversation_id, root_id}), {cache:'no-store'}),
   write: (input: DesktopHistoryWrite) => hostFetchJson(desktopRequest('readHistoryWrite', input), {cache:'no-store'}),
 };
+
+/** Read the installation preference independently of the current IM. */
+export function getDesktopUsagePreference() {
+  return hostFetchJson(desktopRequest('usagePreference'), {cache:'no-store'});
+}
+
+/** Persist both acceptance and refusal in the host. */
+export function setDesktopUsagePreference(input: Parameters<typeof desktopRequest<'setUsagePreference'>>[1]) {
+  return hostFetchJson(desktopRequest('setUsagePreference', input));
+}
+
+/** Send a fixed activity to the host without refreshing or invalidating the business session. */
+export async function desktopUsageEvent(input: Parameters<typeof desktopRequest<'usageEvent'>>[1]) {
+  const token = useAuthStore.getState().accessToken;
+  if (!token) return;
+  const request = desktopRequest('usageEvent', input);
+  const headers = new Headers(request.init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  await hostFetchJson({...request, init:{...request.init, headers, signal:AbortSignal.timeout(3000)}});
+}

@@ -178,3 +178,36 @@ def test_desktop_shell_protocol_versions() -> None:
     assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 6
     tracked = graph.tracked_release_assets(ROOT)
     assert "apps/im-server/assets/install.sh" in tracked
+
+
+def test_usage_distribution_defaults_require_explicit_safe_receiver() -> None:
+    bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    assert bda.usage_distribution_defaults("", "official", False) == {}
+    assert bda.usage_distribution_defaults(
+        "https://stats.example.test/im/v1/usage/ingest", "internal-beta", False
+    ) == {
+        "usage_receiver_url": "https://stats.example.test/im/v1/usage/ingest",
+        "usage_channel": "internal-beta",
+        "usage_allow_private_http": False,
+    }
+    for address in (
+        "http://example.test/im/v1/usage/ingest",
+        "https://user:secret@example.test/ingest",
+        "https://example.test/ingest?token=x",
+    ):
+        with pytest.raises(ValueError):
+            bda.usage_distribution_defaults(address, "official", True)
+    with pytest.raises(ValueError):
+        bda.usage_distribution_defaults(
+            "http://10.0.0.2:8011/im/v1/usage/ingest", "internal", False
+        )
+    assert (
+        bda.usage_distribution_defaults(
+            "http://10.0.0.2:8011/im/v1/usage/ingest", "internal", True
+        )["usage_allow_private_http"]
+        is True
+    )
+    with pytest.raises(ValueError):
+        bda.usage_distribution_defaults(
+            "https://example.test/ingest", "private team name", False
+        )

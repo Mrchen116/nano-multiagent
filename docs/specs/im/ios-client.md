@@ -1,6 +1,6 @@
 # IM - iOS Client Specification
 
-> 对齐: feat-934
+> 对齐: feat-935
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -606,3 +606,9 @@ Crewden iOS 原生客户端 SHALL 在聊天正文、任务详情（含 `node.lin
 #### Scenario: 邀请链接失效
 - **WHEN** 链接指向的邀请已过期、已用尽或已撤销
 - **THEN** 客户端说明该邀请已失效、需向团队成员索取新链接，不展示可提交的注册表单，也不创建账号
+
+### Requirement: iOS 支持本人使用统计选择
+
+#### Scenario: 原生账号设置与前台活动
+- **WHEN** 用户进入账号设置
+- **THEN** 能看到统计范围、接收方及当前状态并自主开启或关闭；默认关闭，只有有效同意且用户在前台活动时才计活跃，后台不计；遵循 [产品使用统计](usage-telemetry.md)，管理员完整看板可从明确的 Web 入口打开。

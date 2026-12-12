@@ -399,6 +399,17 @@ actor Session {
         )
     }
 
+    /// Optional telemetry cannot refresh credentials, sign a user out, or wait for login.
+    func usageRequest(operation: IMNativeOperation, body: IMHTTPPayload = .none, expectedUserID: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard operation == .usageConsent || operation == .usageActivity || operation == .usageSetConsent, let access, stored?.user.accountEnabled == true, expectedUserID == nil || stored?.user.id == expectedUserID else { throw CancellationError() }
+        let expected = generation
+        var request = try makeRequest(path: operation.template, method: operation.method, body: body,
+                                      operations: [operation], timeout: 3)
+        request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        let frozenRequest = request
+        return try await withRequestTimeout(3) { try await self.tracked(frozenRequest, expected: expected) }
+    }
+
     private func performAuthenticatedRequest(path: String, method: String, body: IMHTTPPayload,
                                              query: [URLQueryItem], idempotencyKey: String?,
                                              operations: Set<IMNativeOperation>?, timeout: TimeInterval?) async throws -> (Data, HTTPURLResponse) {

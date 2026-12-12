@@ -220,7 +220,13 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
   it.each([false, true])("offers chat without binding and only starts this computer on request (connect=%s)", async (connect) => {
     setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
     const connections: unknown[] = [];
+    const choices: unknown[] = [];
+    const receiver = 'https://stats.example/im/v1/usage/ingest';
     globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/usage/preference')) {
+        if (init?.method === 'POST') choices.push(JSON.parse(String(init.body)));
+        return Response.json({available:true,receiver,decision:choices.length?(connect?'accepted':'declined'):'undecided',suspended:false});
+      }
       if (String(input).endsWith("/connect")) {
         connections.push(JSON.parse(String(init?.body)));
         return Response.json({ ok: true, autostart: true, ownership: "managed_online", node_id: "air", node_name: "Air", ready: true });
@@ -233,8 +239,13 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("不会迁移");
     expect(connections).toHaveLength(0);
+    const draft = await within(dialog).findByRole('checkbox', {name:'帮助改进 Crewden'});
+    expect(draft).toBeChecked();
+    if (!connect) await userEvent.click(draft);
+    expect(choices).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: connect ? "聊天并运行自己的助手" : "直接聊天" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(choices).toEqual([{enabled:connect,receiver,context_epoch:1}]);
     expect(connections).toEqual(connect ? [{ confirm_transfer: false }] : []);
   });
 

@@ -61,7 +61,7 @@ interface StreamCommon {
 }
 interface MessageStream extends StreamCommon {message_id: string; delivery_status?: string}
 export interface ChatTurnStart extends StreamCommon {
-  kind: 'turn_start'; agent_id: string; agent_user_id?: string;
+  kind: 'turn_start'; agent_id: string; agent_user_id?: string; source_message_id?: string;
   conversation_id?: string; to_user_id?: string; thread_root_message_id?: string;
   shadow_message_id?: string; idempotency_key?: string;
   background_returns?: unknown[];
@@ -82,7 +82,7 @@ export interface WorkerPermissionRequest extends StreamCommon {
 export type ChatStreamFact = ChatTurnStart | WorkerPermissionRequest
   | (StreamCommon & {kind: 'run_terminal_reconcile'})
   | (MessageStream & {kind: 'message_delta'; delta_text?: string; idempotency_key?: string})
-  | (Omit<MessageStream, 'delivery_status'> & {kind: 'message_completed'; external_reply?: string | null; idempotency_key?: string; resolved_model?: string; delivery_status?: 'completed' | 'failed'; final_content?: string; attachments?: ChatAttachment[]; token_usage?: ChatUsage | null; elapsed_ms?: number | null; kernel_message_id?: string | null; pa_incident_ref?: unknown; external_delivery_status?: string})
+  | (Omit<MessageStream, 'delivery_status'> & {kind: 'message_completed'; execution_outcome?: 'completed'|'failed'|'cancelled'; execution_error?: 'network'|'auth'|'limit'|'other'; external_reply?: string | null; idempotency_key?: string; resolved_model?: string; delivery_status?: 'completed' | 'failed'; final_content?: string; attachments?: ChatAttachment[]; token_usage?: ChatUsage | null; elapsed_ms?: number | null; kernel_message_id?: string | null; pa_incident_ref?: unknown; external_delivery_status?: string})
   | (MessageStream & {kind: 'message_discarded'; reason?: string})
   | (MessageStream & {kind: 'thinking_segment'; text?: string; process_seq?: number})
   | (MessageStream & {kind: 'tool_call_upserted' | 'tool_call_completed'; tool_call: ChatToolCall; process_seq?: number})
@@ -225,3 +225,12 @@ export type ChatEvent =
   | {type: 'event_source.proposal.resolved'; data: {proposal: ChatEventSourceProposal; message_id: string; conversation_id: string}}
   | {type: 'reply_process.upserted'; data: {item: ChatProcessItem}}
   | {type: 'run.heartbeat'; data: {source?: string}};
+
+/** Reduce an existing execution error to a fixed category without retaining its text. */
+export function executionFailureCategory(error:unknown):'network'|'auth'|'limit'|'other' {
+ const e=error as {code?:unknown;status?:unknown;message?:unknown}|undefined;
+ const value=String(e?.code??e?.status??e?.message??(typeof error==='string'?error:'')).toLowerCase();
+ if(/401|403|unauthor|auth|credential|api.key/.test(value))return 'auth';
+ if(/429|quota|rate.limit|credit|insufficient|^limit$/.test(value))return 'limit';
+ if(/timeout|network|econn|fetch.failed|connection|socket|dns/.test(value))return 'network';return 'other';
+}

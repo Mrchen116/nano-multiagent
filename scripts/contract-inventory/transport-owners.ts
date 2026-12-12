@@ -28,6 +28,8 @@ const owners = {
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
   ],
   'host-bridge': [
+    // Private telemetry worker pair; real worker lifecycle/consent/ingest covered by usage-http.test.ts.
+    'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
     'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
