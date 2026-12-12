@@ -444,3 +444,18 @@ Recommendations：无。
 - R24-W1 — Author Resolution 见 8c93efb57。specs/im/agents-nodes.md:25–28 已改为填写助手信息后切换电脑，仍无模式选择器，最终按全局模式创建。与同文 :266–278 和 agent-create-page.tsx:122 一致。closed。
 
 Issues：无。Recommendations：无。
+
+## Round 26
+
+- reviewer: Codex /root/m11design，target: 2e5931e19..411527c48
+- review_mode: delta，mode_reason: 仅主人管理概览和 Compare 前三组，retained_from: Round 25，其他页面与协议未变。
+- started_at: 2026-12-13T07:10:46+09:00，completed_at: 2026-12-13T07:11:15+09:00，duration: 29s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立查看 feat942/m13/after 下 overview-1280、overview-390、active-390、pa-390 原图。页头已含头像、名字和操作，窄屏封面又占约 180 像素，让等待授权与分派排在插画之后。身份行下展示签名，按实际宽度超过两行才允许展开，保留键盘操作，足以指导实施。个人助手无签名也不保留占位。无需新原型。
+- agent-profile-page.tsx:108、137 分流主人与访客，agent-detail-page.tsx:1645–1668、1700 为表单页头及概览挂载点。仅在 overview 下读取已保存的 config.signature，沿用现有可见性，展开操作不提交表单。agent-summary-panels.tsx:133–143 的封面与工作摘要相互独立，移除概览实例即可保留工作与计划，不改 agent-create-page.tsx:657 和访客共用的 AgentCover。delta specs/im/agents-nodes.md:353 与原签名及创建身份规则兼容。
+- 核实 m13/Crewden-Compare.html 前三组为助手概览、等待授权与分派、个人助手。PDF 和交互册均以这三组原改后画面作为新基准，更新封面相关说明并保留第二组模拟数据标注，其余页不变。沿用真实宽窄屏与交互复核，实际长短签名、展开收起、翻页及对照文件一致性留待实施验收。
+
+历史问题已关闭。Issues：无。Recommendations：无。
