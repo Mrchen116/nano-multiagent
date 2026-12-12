@@ -26,8 +26,10 @@ export function AgentSettingsComparison({ latest, draft, capabilities, disabled,
   }
   compare(zh ? "名称" : "Name", c => c.display_name);
   compare(zh ? "描述" : "Description", c => c.description);
-  compare(zh ? "主引擎与模型" : "Engine and model", c =>
-    runtimeLabel(c, capabilities.main_runtimes ?? capabilities.worker_runtimes, capabilities.platform_default_model));
+  compare(zh ? "主引擎与模型" : "Engine and model", c => {
+    const label = runtimeLabel(c, capabilities.main_runtimes ?? capabilities.worker_runtimes, capabilities.platform_default_model);
+    return c.default_model ? label : label + (zh ? "（跟随默认）" : " (Follow default)");
+  });
   compare(zh ? "推理强度" : "Reasoning effort", c => c.reasoning_effort || inherit);
   compare(zh ? "备用模型" : "Fallback models", c => c.model_fallbacks.join(" → "));
   compare(zh ? "操作审批" : "Approval", c => c.approval_mode || inherit);

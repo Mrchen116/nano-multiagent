@@ -225,6 +225,21 @@ it("surfaces a version conflict without replacing the draft or its base version"
   expect(screen.getByLabelText("Profile Version")).toHaveValue("v12");
 });
 
+it("distinguishes a pinned model from following the same default", async () => {
+  const user = userEvent.setup();
+  save = () => {
+    config = {...config, profile_version:13};
+    return json({detail:"profile_version conflict"}, 409);
+  };
+  open();
+  await user.selectOptions(await screen.findByLabelText("Default Model"), "codex_oauth:gpt-5.5");
+  await user.click(screen.getByRole("button", {name:/^Save Agent$/}));
+  await user.click(await screen.findByRole("button", {name:"View latest settings"}));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getAllByText(/gpt-5.5/)).toHaveLength(2);
+  expect(within(dialog).getByText(/Follow default/)).toBeVisible();
+});
+
 it("compares conflicting tools and skills without two identical model summaries", async () => {
   const user = userEvent.setup();
   save = () => {
