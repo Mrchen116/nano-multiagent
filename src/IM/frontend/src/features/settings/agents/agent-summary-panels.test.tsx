@@ -15,8 +15,9 @@ function conversation(id: string, patch: Partial<Conversation> = {}): Conversati
     last_message_preview: null, last_message_at: null, created_at: "2026-10-24T00:00:00Z", ...patch};
 }
 
+const onOpen = vi.fn();
 function mount() {
-  return render(withMemoryRouter(createTestQueryClient(), <AgentSessionsPanel agentId="agent-a" />));
+  return render(withMemoryRouter(createTestQueryClient(), <AgentSessionsPanel agentId="agent-a" onOpen={onOpen} />));
 }
 
 beforeEach(() => {setLanguage("en"); vi.resetAllMocks();});
@@ -30,6 +31,8 @@ it("lists only this Agent's visible conversations, resolves mentions, and search
   ]);
   mount();
   expect(await screen.findByRole("link", {name: /Planning/})).toHaveAttribute("href", "/chat/direct");
+  await userEvent.click(screen.getByRole("link", {name: /Planning/}));
+  expect(onOpen).toHaveBeenCalledWith("/chat/direct");
   expect(screen.getByText("@Planner done")).toBeInTheDocument();
   expect(screen.getByRole("link", {name: /Project channel/})).toBeInTheDocument();
   expect(screen.queryByRole("link", {name: /other|user-collision/})).not.toBeInTheDocument();
