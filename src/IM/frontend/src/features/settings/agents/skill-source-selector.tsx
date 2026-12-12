@@ -1,3 +1,4 @@
+import { useState } from "react";
 import * as Label from "@radix-ui/react-label";
 
 import { useTranslation } from "../../../i18n";
@@ -20,6 +21,7 @@ function skillSourceKey(option: AgentAllowlistOption, workspaceRoot: string): So
 }
 
 interface SkillSourceSelectorProps {
+  searchable?: boolean;
   testId: string;
   label: string;
   selected: string[];
@@ -35,6 +37,7 @@ interface SkillSourceSelectorProps {
 }
 
 export function SkillSourceSelector({
+  searchable = false,
   testId,
   label,
   selected,
@@ -48,14 +51,19 @@ export function SkillSourceSelector({
   onRetry,
   onChange
 }: SkillSourceSelectorProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const [search, setSearch] = useState("");
+  const term = search.trim().toLocaleLowerCase();
+  const visible = term ? options.filter(option =>
+    [option.name, option.description].some(value => value?.toLocaleLowerCase().includes(term))) : options;
   const groups = [
     { key: "workspace" as const, label: t("agents.form.access.skillsLocal") },
     { key: "global" as const, label: t("agents.form.access.skillsGlobal") },
     { key: "compatibility" as const, label: t("agents.form.access.skillsCompatibility") },
   ].map((group) => ({
     ...group,
-    options: options.filter((option) => skillSourceKey(option, workspaceRoot ?? "") === group.key),
+    options: visible.filter((option) => skillSourceKey(option, workspaceRoot ?? "") === group.key),
   })).filter((group) => group.options.length > 0);
 
   const disabled = selected;
@@ -82,6 +90,10 @@ export function SkillSourceSelector({
         </span>
       </div>
       <p className="text-[11px] text-slate-500">{t("agents.form.access.skillsNewDefault")}</p>
+      {searchable && (options.length > 0 || term) && <input className="im-input" type="search"
+        aria-label={zh ? "搜索技能" : "Search skills"} placeholder={zh ? "搜索技能名称或描述" : "Search by skill name or description"}
+        value={search} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+        onChange={event => setSearch(event.target.value)} />}
       {isLoading && options.length === 0 ? (
         <p className="text-sm text-slate-500">...</p>
       ) : errorMessage ? (
@@ -92,7 +104,7 @@ export function SkillSourceSelector({
           ) : null}
         </div>
       ) : groups.length === 0 ? (
-        <p className="text-sm text-slate-500">-</p>
+        <p className="text-sm text-slate-500">{term ? (zh ? "没有匹配的技能" : "No matching skills") : "—"}</p>
       ) : (
         <div data-testid={testId} className="grid gap-3" role="group" aria-label={label}>
           {groups.map((group) => {
@@ -113,7 +125,7 @@ export function SkillSourceSelector({
                     <span className="font-semibold uppercase tracking-[0.08em]">{group.label}</span>
                     <span className="font-mono">{countLabel}/{group.options.length}</span>
                   </div>
-                  <button
+                  {!term && <button
                     type="button"
                     role="checkbox"
                     aria-checked={unknown || partiallySelected ? "mixed" : allSelected}
@@ -136,7 +148,7 @@ export function SkillSourceSelector({
                       {allSelected ? "✓" : partiallySelected ? "−" : ""}
                     </span>
                     <span aria-hidden="true">{actionLabel}</span>
-                  </button>
+                  </button>}
                 </div>
                 <div className="flex flex-wrap gap-[6px]">
                   {group.options.map((opt) => {

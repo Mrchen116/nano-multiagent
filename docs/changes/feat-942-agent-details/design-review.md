@@ -122,3 +122,18 @@ Recommendations：无。
 - R4-W3 由 Round 5 关闭。`design.md:103` 进一步安排独立可写试用栈验证跨页保存，保留 55715 的试用资料。
 
 Issues：无。Recommendations：无。M3 实施与验收按冻结设计执行。
+
+## Round 7
+
+- reviewer: Codex /root/m3design；target: 0e26fe722；previous_design_target: cfa8cf9e7
+- review_mode: delta；mode_reason: 定向确认 corrected-delta 中定时能力开关与已保存计划查询的关系。其他设计结论沿用 Round 6。
+- started_at: 2026-12-13T03:31:30+09:00；completed_at: 2026-12-13T03:32:07+09:00；duration: 37s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 当前产品把 `cron_scheduling` 能力与计划存储分开。`docs/specs/gateway/heartbeat-cron.md:16` 规定定时工具及执行服务由有效工具和已保存安排保障。`packages/dsh-integration/src/index.ts:1009–1022` 仅将 `active` 计划计入关闭前的占用，`packages/dsh-integration/src/capability-state.ts:57–81` 据此保护开关变更。已有暂停计划可以留存，因此关闭开关不足以推出“没有已存计划”。
+- `apps/im-server/src/control-routes.ts:488–514、755–779` 的计划读取根据所有者、绑定与连接取得当前结果或快照，查询不读取定时能力开关。`apps/node/src/main.ts:936–943、1040` 将请求交给该 Agent 的 `schedule.command jobs`，`packages/dsh-integration/src/index.ts:1247–1267` 从计划目录或宿主桥接读实际状态。现有删除操作继续要求在线且当前可信，读取权限与离线保护均有独立边界。
+- `design.md:100、105` 与 `specs/im/agents-nodes.md:52` 规则一致。概览仍按已保存开关选显。主人在自动化无论开关状态均可独立查询 active／paused 安排，开关关闭不生成空结果。保留现行时区、重复规则、暂停、离线快照、重试和取消保护。后续实现验收可用开关已关闭且有已保存暂停计划的隔离场景，核对概览和自动化各自的显示。本轮结论限设计与数据契约。
+
+历史问题沿用 Round 6。Issues：无。Recommendations：无。

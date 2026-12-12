@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ChevronDown,
+  Clock3,
+  Settings,
   ChevronLeft,
   LayoutGrid,
   MessagesSquare,
-  SlidersHorizontal,
+  Blocks,
   Workflow,
   type LucideIcon,
 } from "lucide-react";
@@ -13,6 +14,8 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import "./agent-details.css";
 
 export type AgentDetailSection =
+  | "abilities"
+  | "automation"
   | "work"
   | "overview"
   | "config"
@@ -26,7 +29,8 @@ const icons: Partial<Record<AgentDetailSection | "profile", LucideIcon>> = {
   profile: LayoutGrid,
   work: Workflow,
   sessions: MessagesSquare,
-  config: SlidersHorizontal,
+  abilities: Blocks,
+  automation: Clock3,
 };
 
 /** Shared identity strip. Management actions stay with their existing permission checks. */
@@ -75,89 +79,61 @@ export function AgentIdentity({
   );
 }
 
-/** Work and profile routes have different access to the owner's private tabs. */
-export function AgentNavigation({
-  owner,
-  work,
-  plugins,
-  active,
-  select,
-  management,
-}: {
-  management?: ReactNode;
+type View = AgentDetailSection | "profile";
+
+export function AgentSettingsButton({ active, onClick }: {active: boolean; onClick: () => void}) {
+  const { t, i18n } = useTranslation();
+  const title = i18n.language.startsWith("zh") ? "设置" : t("agents.detail.sections.config");
+  return <button type="button" aria-label={title} title={title} className="agent-settings-button"
+    aria-pressed={active} onClick={onClick}><Settings size={19} /></button>;
+}
+
+/** Keep the original deep links. Only show the tools relevant to the selected area. */
+export function AgentNavigation({ owner, work, plugins, active, select }: {
   owner: boolean;
   work: boolean;
   plugins: boolean;
-  active: AgentDetailSection | "profile";
-  select: (view: AgentDetailSection | "profile") => void;
+  active: View;
+  select: (view: View) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const mobile = useIsMobile();
-  const primary: (AgentDetailSection | "profile")[] = owner ? ["overview"] : ["profile"];
+  const zh = i18n.language.startsWith("zh");
+  const primary: View[] = [owner ? "overview" : "profile"];
   if (work) primary.push("work");
-  if (owner) primary.push("sessions", "config");
-  const extra: AgentDetailSection[] = ["skills", "channels"];
-  if (work) extra.push("events");
-  if (plugins) extra.push("plugins");
-  const menu = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    if (!mobile || !owner) return;
-    const close = (event: Event) => {
-      if (menu.current && !menu.current.contains(event.target as Node)) menu.current.open = false;
-    };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [mobile, owner]);
-  const label = (id: typeof active) => t(id === "profile" ? "agents.publicProfile" : `agents.detail.sections.${id}`);
-  function tab(id: typeof active) {
-    const Icon = icons[id];
-    return (
-      <button
-        key={id}
-        type="button"
-        aria-pressed={active === id}
-        onClick={() => {
-          if (menu.current?.open) {
-            menu.current.open = false;
-            menu.current.querySelector("summary")?.focus();
-          }
-          select(id);
-        }}
-      >
-        {Icon && <Icon size={16} aria-hidden="true" />}
-        {label(id)}
-      </button>
-    );
-  }
-  const current = extra.find((id) => id === active);
-  return (
+  else if (owner) primary.push("sessions");
+  if (owner) primary.push("abilities", "automation");
+  const sections: Partial<Record<View, View[]>> = owner ? {
+    work: work ? ["work","sessions"] : [],
+    abilities: plugins ? ["abilities","skills","plugins"] : ["abilities","skills"],
+    automation: work ? ["automation","events"] : [],
+    config: ["config","channels"],
+  } : {};
+  const parent = (Object.keys(sections) as View[]).find(id => sections[id]?.includes(active)) ?? active;
+  const secondary = sections[parent] ?? [];
+  const labels: Partial<Record<View,string>> = {
+    profile:t("agents.publicProfile"), abilities:zh?"能力":"Capabilities", automation:zh?"自动化":"Automation",
+    sessions:zh?"对话":t("agents.detail.sections.sessions"),
+  };
+  const sublabels: Partial<Record<View,string>> = {
+    work:zh?"工作动态":"Activity", sessions:zh?"关联对话":"Related chats",
+    abilities:zh?"能力管理":"Manage", skills:zh?"使用统计":"Skill activity",
+    automation:zh?"定时与检查":"Schedules & check-ins", events:zh?"事件触发":"Event sources",
+    config:zh?"助手设置":"Agent settings", channels:zh?"外部连接":"Channels",
+  };
+  return <>
     <nav className="agent-tabs" aria-label={t("agents.detail.sections.navLabel")}>
-      {primary.map(tab)}
-      {owner &&
-        (mobile ? (
-          <details
-            ref={menu}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.currentTarget.open = false;
-                event.currentTarget.querySelector("summary")?.focus();
-              }
-            }}
-          >
-            <summary className={current ? "is-current" : ""}>
-              {current ? label(current) : i18n.language.startsWith("zh") ? "更多" : "More"}
-              <ChevronDown size={14} />
-            </summary>
-            <div>
-              {extra.map(tab)}
-              {management}
-            </div>
-          </details>
-        ) : (
-          <div className="agent-extensions">{extra.map(tab)}</div>
-        ))}
+      {primary.map(id => {
+        const Icon = icons[id];
+        return <button key={id} type="button" aria-pressed={parent===id} onClick={() => select(id)}>
+          {Icon && <Icon size={16} aria-hidden="true" />}{labels[id] ?? t(`agents.detail.sections.${id}`)}
+        </button>;
+      })}
     </nav>
-  );
+    {secondary.length > 0 && <nav className="agent-subnav" aria-label={zh?"本页选项":"Section options"}>
+      {secondary.map(id => <button key={id} type="button" aria-pressed={active===id}
+        onClick={() => { if (active!==id) select(id); }}>{sublabels[id] ?? t(`agents.detail.sections.${id}`)}</button>)}
+    </nav>}
+  </>;
 }
 
 export const overviewPath = (id: string) => `/settings/agents/${encodeURIComponent(id)}?view=overview`;
@@ -173,8 +149,7 @@ export function SettingsIndex({ personal }: { personal: boolean }) {
     ["model", zh ? "模型与推理" : "Models"],
     ...(personal ? [["personal", zh ? "聊天访问" : "Chat access"]] : []),
     ["behavior", zh ? "协作与权限" : "Collaboration"],
-    ["features", zh ? "功能" : "Features"],
-    ["access", zh ? "技能与工具" : "Skills & tools"],
+
     ["workspace", zh ? "设备与路径" : "Workspace"],
   ];
   useEffect(() => {

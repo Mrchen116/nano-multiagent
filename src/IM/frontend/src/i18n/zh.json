@@ -1032,12 +1032,12 @@
         }
       },
       "heartbeat": {
-        "title": "Heartbeat",
+        "title": "检查频率与时段",
         "sub": "定期唤醒 agent 并带上你们的对话上下文。",
-        "enabledLabel": "启用 heartbeat",
+        "enabledLabel": "启用定期检查",
         "enabledHelp": "Agent 会定期唤醒，检查 HEARTBEAT.md 中的任务清单。",
-        "everyLabel": "节律",
-        "everyHelp": "agent 多久唤醒一次。",
+        "everyLabel": "检查间隔",
+        "everyHelp": "在活跃时段内，助手按这个间隔检查任务。",
         "activeHoursLabel": "活跃时段（可选）",
         "activeHoursStart": "开始时间",
         "activeHoursEnd": "结束时间",
@@ -1973,12 +1973,12 @@
   },
   "feature": {
     "intelligent_ui": {
-      "label": "Intelligent UI",
-      "help": "引导 Agent 按需使用交互卡片。关闭后不再提供这类指导；消息工具开启时仍可发送卡片。"
+      "label": "交互卡片",
+      "help": "鼓励助手用可操作的卡片回复。关闭后，助手仍可通过消息工具发送卡片。"
     },
     "plugin_management": {
       "label": "插件开发与管理",
-      "help": "允许助手在当前工作区创建、安装、启停插件并只读检查宿主运行时契约。"
+      "help": "允许助手创建、安装、启停插件，并查看当前环境支持的接口。"
     },
     "computer_use": {
       "label": "电脑操作",
@@ -1992,15 +1992,15 @@
     "proactive_planning": {
       "label": "主动筹划",
       "help": "在对话安静后静默记账目标进展，并在凌晨 03:00 Dreaming 整理记忆后筹划备好次日要点、早报交接与「待拍板」提议卡。关闭后停止自动安静记账与夜间筹划唤醒；你手动维护的任务图、明确交办的任务与自行设定的定时提醒照常运行。",
-      "globalHelp": "在各协作会话安静后原位记账任务进展，并在凌晨 03:00 Dreaming 整理记忆后结合 ROLE.md 与活跃目标在原群或 1 对 1 会话面板挂出有界「待拍板」提议卡（常规提议静默挂板不发早安问候，仅对急需备料或职责内时效风险发送工作时段提醒）。关闭后停止自动安静记账与夜间筹划唤醒；明确交办的任务与既有定时安排照常运行。"
+      "globalHelp": "在各协作会话安静后记录进展。凌晨 03:00 按职责和目标整理「待拍板」建议，放回原对话。仅紧急事项在工作时段提醒。关闭后停止自动记录和夜间建议；明确交办的任务与既有定时安排照常运行。"
     },
     "heartbeat": {
-      "label": "定期汇报（Heartbeat）",
-      "help": "定期主动汇报，可设置频率和活跃时段。"
+      "label": "定期检查",
+      "help": "按设定的间隔检查任务清单，没有需要处理的事时保持安静。"
     },
     "cron_scheduling": {
-      "label": "定时任务（Cron）",
-      "help": "到点自动执行计划任务，无需每次手动发起。"
+      "label": "定时任务",
+      "help": "在对话里告诉助手要做什么、什么时候做。"
     },
     "dreaming": {
       "label": "Dreaming · 自动整理记忆",

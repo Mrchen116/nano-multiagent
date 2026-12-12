@@ -120,3 +120,16 @@ it("does not present unconfirmed inherited skill state as enabled", () => {
   expect(screen.getByRole("checkbox")).toHaveAttribute("aria-checked", "mixed");
   expect(screen.getByText("—/1")).toBeInTheDocument();
 });
+
+it("filters skills without changing totals, bulk selection, or hidden choices", async () => {
+  const user = userEvent.setup(), onChange = vi.fn();
+  render(<SkillSourceSelector searchable testId="skills" label="Skills" selected={["local-b"]}
+    selectionMode="explicit_denylist" options={[...options,{name:"pdf",description:"Read documents"}]} onChange={onChange}/>);
+  await user.type(screen.getByRole("searchbox"),"document");
+  expect(screen.getByTestId("skills-mode")).toHaveTextContent(/3 selected/i);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("local-a")).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  await user.click(screen.getByText("pdf"));
+  expect(onChange).toHaveBeenCalledWith(["local-b","pdf"],"explicit_denylist");
+});

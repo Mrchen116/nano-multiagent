@@ -165,6 +165,7 @@ export function AgentOverviewPanel({
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       <AgentCover avatarId={agentAvatarId(config.agent_id)}>
         {personal && <p>{zh ? "今天想让我帮你做点什么？" : "What can I help you with today?"}</p>}
+        {!personal && !config.signature?.trim() && <p>{config.display_name}</p>}
         {!personal && config.signature?.trim() && (
           <p className={config.signature.length > 36 ? "is-long" : undefined}>{config.signature}</p>
         )}

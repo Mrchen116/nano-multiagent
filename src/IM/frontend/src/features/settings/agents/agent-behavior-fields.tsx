@@ -20,7 +20,7 @@ export function AgentFeatureField({
   if (capabilitiesKnown && features.length === 0) return null;
   return (
     <div data-testid="features-section" className="im-agent-field">
-      <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
+      <span className="agent-feature-label text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
       {features.length === 0 ? (
         <p className="im-agent-field-help">{t("agents.settings.featureUnknown")}</p>
       ) : (

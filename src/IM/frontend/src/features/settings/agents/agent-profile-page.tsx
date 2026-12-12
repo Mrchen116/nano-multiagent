@@ -1,9 +1,8 @@
-import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { MessageCircle } from "lucide-react";
-import { AgentIdentity, AgentNavigation, overviewPath } from "./agent-detail-navigation";
+import { AgentIdentity, AgentNavigation, AgentSettingsButton, overviewPath } from "./agent-detail-navigation";
 import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
-import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
+import { AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import "./agent-settings.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -28,7 +27,6 @@ export function AgentProfilePage() {
   const self = useAuthStore(s => s.user?.id);
   const { t, i18n } = useTranslation();
   const l = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
-  const isMobile = useIsMobile();
   const exitRef = useRef<((leave:()=>void)=>void) | null>(null);
   const [hasDraft, setHasDraft] = useState(false);
   function requestExit(leave:()=>void) {
@@ -114,7 +112,6 @@ export function AgentProfilePage() {
   const signature = agent.role !== "personal" && agent.signature?.trim();
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
-  const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} />;
   return <>
     {isOwner && <div hidden={work} style={{display:work ? 'none' : 'contents'}}>
       {(!work || detailsOpened) && <AgentDetailPage exitRef={exitRef} onDirtyChange={setHasDraft} key={agentId} personal={agent.role === "personal"} inactive={work} />}
@@ -128,7 +125,7 @@ export function AgentProfilePage() {
         <AgentIdentity
           avatar={<Avatar id={agent.user_id} size={46} status={agentPresenceStatus(agent.status, agent.health)} />}
           name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>requestExit(()=>navigate("/settings/agents"))}>
-          {!isMobile && management}
+          {isOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
             <button
               type="button"
               className="im-settings-action agent-chat"
@@ -141,7 +138,7 @@ export function AgentProfilePage() {
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
-        <AgentNavigation management={management} owner={isOwner} work={canViewWork} plugins={!isExternalCli}
+        <AgentNavigation owner={isOwner} work={canViewWork} plugins={!isExternalCli}
           active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}/>
         {isOwner && hasDraft && <button type="button" className="agent-draft-note" onClick={()=>setParams({view:"config"})}>{t("agents.detail.unsavedChanges")} →</button>}
       </header>
