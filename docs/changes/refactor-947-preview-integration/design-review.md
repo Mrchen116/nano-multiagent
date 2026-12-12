@@ -42,3 +42,42 @@ Issues Found · 0 CRITICAL / 3 WARNING
 - R1-W1 accepted。接口与数据流区分已知身份写入、异步新身份和仅开关变化，保留全量失效和断线版本，限定有效成员。
 - R1-W2 accepted。Runbook 补隔离 IM、账号、真实 Web 与 Gateway、恢复与失效边界。
 - R1-W3 accepted。G1 补预览原版与候选的同路径双视图录屏。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/preview_design（独立复审）
+- target: 1818055ec，双亲、共同基线及预合并树同 Round 1
+- review_mode: delta
+- mode_reason: 通知路径新增按写入类型选择差量或全量失效的决定，复核它对权限、恢复及验收的影响。用户约束、契约与 M1 边界未变。
+- started_at: 2026-12-13T05:38:35+09:00
+- completed_at: 2026-12-13T05:39:13+09:00
+- duration: 38s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。核对 f6017c0f9 至 1818055ec，设计只改动接口与数据流、G1 和 Runbook。原有合入方向、审计范围、批量查询、组群策略、客户端职责、无额外契约增量及单组里程碑判断继续适用。
+- 复审沿预合并树核对服务端接收人、联系人版本、客户端对差量和失效的分流、非主人共享助手入口及录屏计划。以下关闭的是设计缺口，运行结果由 M1 独立验证。
+
+### 历史问题闭环
+
+- **R1-W1 · closed**。Author Resolution 区分已知身份、异步新增与邀请开关。design.md §接口与数据流 现在要求按有效成员投递，已知成员在事务前后比较，注册与 OAuth 新同事以及邀请开关使用无数据的目录失效，另行保留管理员通知。预合并树 gateway.ts:480–482 能处理同步到订阅间的版本变化，use-membership-cache.ts:118–135 区分差量与失效并在后者重取本人状态，ChatStore.swift:1457–1464 也会重读。该方案可覆盖没有联系人行差异的邀请开关，普通成员无需获得管理事件。
+- **R1-W2 · closed**。Author Resolution 补充独立 SQLite、临时端口、真实 IM 与候选 Web、启动脚本留存、就绪及回收条件。agent-health.ts:189–210 按协作资格选择接收人，gateway.ts:211–245 提供在线健康及离线事件，agent-profile-page.tsx:115 挂载非主人可见的宽屏侧栏。Alex 查看 Chris 的共享助手可同时检验投影与实时更新。Runbook 明确旧请求、换号、团队订阅和合并交界的调用与最终 UI 复验。该范围包括冲突的 model-service-editor.tsx 目录转手填与显式改值。model-services-panel.tsx:366、504 另行提供代理入口，代理保存由独立弹窗负责，未变部分可沿用旧证据。
+- **R1-W3 · closed**。Author Resolution 在 G1 指定原预览版与最终候选采用同一 Chromium 1366×820 视口。Runbook 指定列表和宽屏详情各连续观察异常、恢复及离线，全程不手动刷新，能够形成短对照。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+R2 无新增问题，保留全部审查结论。
