@@ -220,7 +220,8 @@ it("keeps unsaved configuration while live status changes offline and online", a
     act(() => applyAgentStatusEvent(queryClient, {
       eventType: "agent.status_changed", payload: { agent_id: "agent-two", status },
     }));
-    await waitFor(() => expect(container.querySelector(".im-agent-panel-node")?.classList.contains("online")).toBe(status === "online"));
+    await waitFor(() => expect(Boolean(container.querySelector(".im-agent-panel-node.online"))).toBe(status === "online"));
+    if (status === "offline") expect(screen.getByTestId("settings-availability")).toHaveTextContent(/offline/i);
     expect(input).toHaveValue("Unsaved name");
   }
 });

@@ -88,6 +88,7 @@ describe("AgentEventSourcesPanel & EventSourceProposalCard", () => {
     );
     await waitFor(() => expect(screen.getByTestId("event-sources-empty")).toBeInTheDocument());
 
+    expect(screen.getAllByRole("button")).toHaveLength(2);
     fireEvent.click(screen.getByTestId("event-sources-add-btn"));
     fireEvent.click(screen.getByTestId("event-source-type-webhook"));
     fireEvent.click(screen.getByTestId("event-source-modal-submit"));

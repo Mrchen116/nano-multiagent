@@ -834,7 +834,7 @@ describe("agent behavior settings", () => {
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       await act(async () => finishRole({content: "Edited role", version: "v2"}));
       await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(screen.getByRole("button", {name: "Save Agent"})).toBeDisabled());
+      await waitFor(() => expect(screen.queryByRole("button", {name: "Save Agent"})).toBeNull());
       await user.click(screen.getByRole("button", {name: "My assistant"}));
       expect(view.router.state.location).toMatchObject({pathname: "/settings/agents/my-pa", search: "?view=overview"});
     } finally { view.unmount(); useAuthStore.setState({user: originalUser}); }

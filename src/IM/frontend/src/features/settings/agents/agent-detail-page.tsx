@@ -452,7 +452,11 @@ function ScheduleIcon() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4" /><path d="M7 3v4M17 3v4M3 11h18M8 15h3M8 18h6" /></svg>;
 }
 
-export function CronCard({ agentId, operationReadOnly }: {agentId: string; operationReadOnly: boolean}) {
+export function CronCard({ agentId, operationReadOnly, arrange }: {
+  agentId: string;
+  operationReadOnly: boolean;
+  arrange?: { enabled: boolean; pending: boolean; openChat(): void };
+}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const jobsQuery = useQuery({
@@ -489,6 +493,13 @@ export function CronCard({ agentId, operationReadOnly }: {agentId: string; opera
             <div className="im-plans-empty">
               <span className="im-plan-icon"><ScheduleIcon /></span>
               <span>{t("agents.form.cron.noJobs")}</span>
+              {arrange && jobsQuery.data.source === "current" && !operationReadOnly && (
+                arrange.enabled ? (
+                  <button type="button" className="im-settings-action" disabled={arrange.pending} onClick={arrange.openChat}>
+                    {i18n.language.startsWith("zh") ? "让助手安排" : "Schedule in chat"}
+                  </button>
+                ) : <span>{i18n.language.startsWith("zh") ? "开启并保存「定时任务」后，可在聊天中安排。" : "Enable and save Scheduled tasks to schedule in chat."}</span>
+              )}
             </div>
           )}
           {jobs.length > 0 && (
@@ -1566,6 +1577,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     footerStatusClass = "im-agent-footer-status dirty";
     footerStatusText = t("agents.detail.unsavedChanges");
   }
+  const showSaveBar = editing && protectedEdit;
   const saveBlocked = saving || applyPending || !isDirty
     || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
@@ -1640,7 +1652,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />}
           name={detailQuery.data!.config.display_name || agentId}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
-          device={displayedNodeName} status={displayedNodeStatus} onBack={()=>navigate("/settings/agents")}>
+          device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
@@ -1668,11 +1680,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
       </header>
 
-      {settingsReason && (editing || settingsReason!=="refreshingEditable") && <div className="im-settings-availability" role="status" data-testid="settings-availability">
+      {!settings.streamReady ? <>
+        {editing && <SettingsReadNotice read={detailQuery.data?.display} showError={false} />}
+        {confirmationPending && <p className="im-agent-field-help">{t("agents.settings.pending")}</p>}
+      </> : settingsReason && (editing || settings.connectionReadOnly || confirmationPending) && <div className="im-settings-availability" role="status" data-testid="settings-availability">
         <p className="text-sm text-slate-600">{t(`agents.settings.${settingsReason}`)}</p>
-        <SettingsReadNotice read={detailQuery.data?.display} />
+        <SettingsReadNotice read={detailQuery.data?.display} showError={false} />
         {confirmationPending && settingsReason !== "pending" && <p className="im-agent-field-help">{t("agents.settings.pending")}</p>}
-        <button type="button" className="im-settings-action" disabled={detailQuery.isFetching} onClick={() => void queryClient.invalidateQueries({queryKey: ["settings", "agents", agentId]})}>{t("agents.settings.retry")}</button>
+        {!detailQuery.isFetching && <button type="button" className="im-settings-action" onClick={() => void queryClient.invalidateQueries({queryKey: ["settings", "agents", agentId]})}>{t("agents.settings.retry")}</button>}
       </div>}
       <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : editing ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
@@ -1705,7 +1720,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         <section className="im-agent-card" tabIndex={-1} data-group="identity">
           <div>
             <h3 className="im-agent-card-title">{zh?"基本资料":t("agents.form.identity.title")}</h3>
-            <p className="im-settings-section-meta">{tr("工作模式")}：{personal ? t("pa.label") : draft.work_mode === "global" ? tr("全局模式") : zh?"独立对话":tr("单 Thread")} · {tr("创建后固定")}</p>
+            {draft.work_mode === "single_thread" && <p className="im-settings-section-meta">{zh ? "独立对话" : t("agents.threadMode")}</p>}
           </div>
           <div className="im-agent-card-grid-2" data-testid="agent-identity-row1">
             <div className="im-agent-field">
@@ -1933,7 +1948,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         </section>
 
             </> : <>
-              <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
+              <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly}
+                arrange={{enabled: Boolean(effectiveFeatures.cron_scheduling && detailQuery.data?.config.features?.cron_scheduling),
+                  pending: saving || openDirectChatMutation.isPending, openChat}} />
               <section className="im-agent-card">
                 <h3 className="im-agent-card-title">{zh ? "主动工作" : "Proactive work"}</h3>
           {featureControls(true)}
@@ -1995,7 +2012,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         )}
       </div>
 
-      {editing ? (
+      {editing && !showSaveBar && !errorMessage && (saved || footerStatusClass.endsWith(" error")) && (
+        <p role="status" className={footerStatusClass}>{footerStatusText}</p>
+      )}
+      {showSaveBar ? (
         <footer
           className="im-agent-footer im-agent-detail-footer"
           aria-live="polite"

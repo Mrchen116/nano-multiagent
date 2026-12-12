@@ -40,6 +40,7 @@ export function AgentIdentity({
   badge,
   device,
   status,
+  showStatus = true,
   children,
   onBack,
 }: {
@@ -48,6 +49,7 @@ export function AgentIdentity({
   badge?: ReactNode;
   device?: string | null;
   status?: string | null;
+  showStatus?: boolean;
   children: ReactNode;
   onBack: () => void;
 }) {
@@ -71,7 +73,7 @@ export function AgentIdentity({
         </div>
         <div className="agent-device" title={device ?? undefined}>
           {device && <span>{device}</span>}
-          <span className={`im-agent-panel-node ${state}`}>{t(`agents.redesign.${state}`)}</span>
+          {showStatus && <span className={`im-agent-panel-node ${state}`}>{t(`agents.redesign.${state}`)}</span>}
         </div>
       </div>
       <div className="agent-actions">{children}</div>

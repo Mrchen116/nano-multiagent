@@ -87,5 +87,5 @@ export function useAgentSettingsState(agentId: string) {
   const reason = nodeState === "offline" ? "offline" : nodeState !== "online" ? "unknown"
     : query.isFetching ? (readOnly ? "refreshing" : "refreshingEditable") : query.data?.pendingOperation ? "pending"
     : readOnly ? "failed" : query.isError || !data?.ready ? 'failedEditable' : null;
-  return {query: {...query, data, isLoading: query.isLoading && saved.isLoading}, nodeState, connectionReadOnly, readOnly, reason};
+  return {streamReady, query: {...query, data, isLoading: query.isLoading && saved.isLoading}, nodeState, connectionReadOnly, readOnly, reason};
 }

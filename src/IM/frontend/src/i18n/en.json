@@ -591,20 +591,19 @@
       }
     },
     "eventSources": {
-      "title": "External event sources",
-      "subtitle": "Connect Gmail, generic Webhooks, or local listener scripts so your assistant quietly gathers updates and wakes promptly on urgent events.",
-      "chatAssist": "Ask assistant in chat",
-      "addButton": "+ Add event source",
-      "addFirstButton": "+ Add first event source",
-      "offlineBanner": "This device is offline or read-only. You can inspect configured sources and recent events; reconnect to add, edit, or restart sources.",
+      "title": "When updates arrive",
+      "subtitle": "Let your assistant follow emails or app notifications and act when needed.",
+      "chatAssist": "Ask my assistant to set up",
+      "addButton": "Add source",
+      "offlineBanner": "View only until the computer reconnects.",
       "oauthSuccess": "Gmail authorization succeeded. Your node is starting incremental sync.",
       "oauthError": "Gmail authorization did not complete{{reason}}. Please try again.",
       "dismiss": "Dismiss",
       "loading": "Loading event sources…",
       "loadError": "Unable to load event sources: {{error}}",
       "retry": "Retry",
-      "emptyTitle": "No external event sources yet",
-      "emptyDesc": "Connect a personal Gmail inbox, create a Webhook URL for iOS Shortcuts or external automation, or ask your assistant in chat to build and register a local SDK listener.",
+      "emptyTitle": "No sources yet",
+      "emptyDesc": "For example, ask your assistant to flag important emails.",
       "type": {
         "gmail": "Gmail",
         "gmailDesc": "Built-in source · OAuth & incremental sync",
@@ -2485,11 +2484,11 @@
     "rejectedHint": "Your application was declined. Ask a team member for an invitation."
   },
   "realtime": {
-    "reconnecting": "Connection interrupted. Retrying in {{seconds}}s.",
-    "cooldown": "Real-time updates are busy. Retrying automatically in {{seconds}}s.",
+    "agentReadOnly": "Agent settings are temporarily read-only.",
+    "reconnecting": "Reconnecting to live updates.",
+    "cooldown": "Live updates are busy. We’ll retry shortly.",
     "retrying": "Reconnecting…",
-    "offlineCached": "Offline — viewing cached chats. Reconnecting in {{seconds}}s.",
-    "offlineRetrying": "Offline — trying to reconnect…",
+    "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",
     "signInAgain": "Sign in again"
   },

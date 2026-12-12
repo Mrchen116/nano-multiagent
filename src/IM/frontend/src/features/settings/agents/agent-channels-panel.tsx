@@ -1222,7 +1222,7 @@ export function AgentChannelsPanel({
           }}>{t("agents.retry")}</button>
         </section>
       ) : null}
-      {nodeStatus === "offline" && resources.length > 0 ? (
+      {!readOnly && nodeStatus === "offline" && resources.length > 0 ? (
         <section className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--im-border)] py-2 text-xs text-slate-600" role="status">
           <strong>{t("agents.channels.offline.title")}</strong>
           <span>{t("agents.channels.offline.detail")}</span>

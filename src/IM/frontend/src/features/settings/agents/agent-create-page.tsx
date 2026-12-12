@@ -685,7 +685,7 @@ export function AgentCreatePage() {
                   aria-invalid={Boolean(shouldShowError("agent_id"))}
                   aria-describedby="agent-id-help"
                   placeholder={automaticId.current && !draft.display_name.trim()
-                    ? (zh ? "根据显示名自动生成" : "Generated from the display name")
+                    ? (zh ? "根据名字自动生成" : "Generated from the name")
                     : (zh ? "请输入 ID" : "Enter an ID")}
                   onBlur={() => markTouched("agent_id")}
                   onChange={event => {

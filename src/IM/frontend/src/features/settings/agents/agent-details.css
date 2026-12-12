@@ -241,3 +241,7 @@
 .agent-collection .im-settings-feature .im-feature-checkbox:indeterminate::after { left:9px; }
 .agent-collection .im-settings-feature .im-feature-checkbox:disabled { opacity:.55; cursor:default; }
 .agent-collection [data-pill-name] { max-width:100%; overflow-wrap:anywhere; }
+
+.agent-home .im-plans-empty { flex-wrap: wrap; }
+.agent-home .im-plans-empty .im-settings-action { margin-left: auto; color: var(--im-accent); }
+.agent-home > .im-agent-field-help, .agent-home > .im-agent-footer-status { margin: 0; padding: 6px var(--gutter); }

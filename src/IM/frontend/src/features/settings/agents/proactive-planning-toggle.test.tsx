@@ -220,7 +220,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await userEvent.unhover(help);
     expect(screen.getByText(/早报/)).toBeVisible();
     expect(proactiveCheckbox).toBeChecked();
-    expect(screen.getByRole("button", {name:"保存修改"})).toBeDisabled();
+    expect(screen.queryByRole("button", {name:"保存修改"})).toBeNull();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByText(/03:00/)).toBeNull();
 
@@ -312,13 +312,13 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     expect(createCalls[0]!.payload.features).not.toHaveProperty("proactive_planning");
   });
 
-  it("locks proactive_planning checkbox and Save button read-only when the owning node is offline", async () => {
+  it("locks proactive_planning and hides clean save actions when the owning node is offline", async () => {
     mockNodeStatus = "offline";
     renderAgentConfig({ personal: false });
 
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     expect(proactiveCheckbox).toBeDisabled();
-    expect(screen.getByRole("button", { name: "保存修改" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull();
     expect(screen.getByTestId("settings-availability")).toHaveTextContent("节点离线 · 只读");
   });
 });

@@ -591,20 +591,19 @@
       }
     },
     "eventSources": {
-      "title": "外部事件源",
-      "subtitle": "接入 Gmail、通用 Webhook 或本机监听程序，让助手在空闲时静默沉淀信息，紧急事项及时唤醒。",
-      "chatAssist": "去聊天让助手帮我接入",
-      "addButton": "+ 添加事件源",
-      "addFirstButton": "+ 添加第一个事件源",
-      "offlineBanner": "当前设备离线或处于只读状态，仅支持查看事件源与最近记录；设备恢复在线后可新增、编辑或重启事件源。",
+      "title": "当有新消息时",
+      "subtitle": "让助手关注邮件或应用通知，在需要时帮你处理。",
+      "chatAssist": "让助手帮我设置",
+      "addButton": "添加来源",
+      "offlineBanner": "当前只能查看，电脑恢复连接后可修改。",
       "oauthSuccess": "Gmail 授权已完成，节点正在启动增量监听。",
       "oauthError": "Gmail 授权未完成{{reason}}，请稍后重试。",
       "dismiss": "知道了",
       "loading": "正在加载外部事件源…",
       "loadError": "无法加载外部事件源：{{error}}",
       "retry": "重试",
-      "emptyTitle": "尚未配置外部事件源",
-      "emptyDesc": "你可以接入个人 Gmail 邮箱、创建专属 Webhook 地址供手机快捷指令推送，或在聊天中让助手帮你编写并注册本机 SDK 监听脚本。",
+      "emptyTitle": "还没有添加来源",
+      "emptyDesc": "比如，收到重要邮件时，让助手提醒你。",
       "type": {
         "gmail": "Gmail 邮箱",
         "gmailDesc": "内置官方源 · 授权接入与增量监听",
@@ -2464,11 +2463,11 @@
     "rejectedHint": "管理员未批准你的加入申请。请向团队成员索取邀请链接。"
   },
   "realtime": {
-    "reconnecting": "网络连接不稳定，将在 {{seconds}} 秒后自动重试。",
-    "cooldown": "实时更新暂时繁忙，将在 {{seconds}} 秒后自动重试。",
+    "agentReadOnly": "助手设置暂时只读。",
+    "reconnecting": "正在恢复实时更新。",
+    "cooldown": "实时更新繁忙，稍后自动重试。",
     "retrying": "正在恢复连接…",
-    "offlineCached": "当前离线，正在浏览本地缓存；将在 {{seconds}} 秒后自动重连。",
-    "offlineRetrying": "当前离线，正在尝试恢复连接…",
+    "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
     "signInAgain": "重新登录"
   },

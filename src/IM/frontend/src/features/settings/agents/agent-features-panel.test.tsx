@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
   listNodes: vi.fn(),
   listAgents: vi.fn(),
   navigate: vi.fn(),
+  createConversation: vi.fn(),
   updateAgentConfig: vi.fn(),
 }));
 
@@ -25,7 +26,7 @@ vi.mock("react-router-dom", async () => {
 });
 
 vi.mock("../../chat/chat-api", () => ({
-  createConversation: vi.fn(),
+  createConversation: apiMocks.createConversation,
   listAgents: apiMocks.listAgents,
 }));
 
@@ -146,6 +147,20 @@ describe("agent feature settings", () => {
     expect(document.querySelector<HTMLInputElement>("#heartbeat-every")).toHaveValue(1);
   });
 
+  it("offers scheduling in chat for an enabled empty schedule", async () => {
+    const user = userEvent.setup();
+    const state = agentState(CRON);
+    state.config.features = {cron_scheduling:true};
+    state.config.tool_allowlist = ["cron"];
+    apiMocks.getAgentDetailState.mockResolvedValue(state);
+    renderDetail("automation");
+    const schedule = await screen.findByRole("button", {name:"Schedule in chat"});
+    expect(screen.queryByRole("button", {name:"Save Agent"})).toBeNull();
+    apiMocks.createConversation.mockResolvedValueOnce({id:"calendar-chat"});
+    await user.click(schedule);
+    await waitFor(() => expect(apiMocks.navigate).toHaveBeenCalledWith("/chat/calendar-chat"));
+  });
+
   it("keeps unsaved scheduling changes out of overview and the list out of config", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailState.mockResolvedValue(agentState(CRON));
@@ -162,6 +177,7 @@ describe("agent feature settings", () => {
     );
 
     expect(screen.getByTestId("cron-jobs-list")).toBeVisible();
+    expect(screen.queryByRole("button", {name:"Schedule in chat"})).toBeNull();
     await user.click(screen.getByRole("button", {name: "Overview"}));
     expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
     await user.click(screen.getByRole("button", {name: "Leave without saving"}));
@@ -220,7 +236,7 @@ it("guides plugin-provided tools to Plugins via toast and purifies legacy fixed/
   apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({ ...state.config, ...payload }));
   renderDetail();
   await screen.findByRole("heading", { name: "Settings Agent" });
-  expect(screen.getByRole("button", { name: /^Save Agent$/i })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /^Save Agent$/i })).toBeNull();
   expect(screen.queryByText(/No longer available/i)).toBeNull();
 
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
@@ -325,7 +341,7 @@ it("ignores a late capability check after leaving and reopening the page", async
   await userEvent.click(screen.getByRole("button", {name:"Capabilities"}));
   await act(async()=>finish({checked_at:"now",active_tasks:0,active_schedules:0,busy:[]}));
   expect(toggle()).toBeChecked();
-  expect(screen.getByRole("button",{name:"Save Agent"})).toBeDisabled();
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
 });
 
 it("extends one overlay on repeated attempts and fades it after two seconds", async () => {

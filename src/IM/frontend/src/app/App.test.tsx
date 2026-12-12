@@ -65,7 +65,7 @@ describe("App shell", () => {
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "cooldown", retryAt: Date.now() + 30000 });
     });
-    expect(screen.getByRole("status")).toHaveTextContent("30");
+    expect(screen.getByRole("status")).not.toHaveTextContent(/\d+/);
     expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "reconnecting", retryAt: Date.now() + 8000 });

@@ -12,7 +12,7 @@ import type {UserStreamSubscriber} from "../../../realtime/user-stream";
 import type {AgentConfig, AgentRoleDocument} from "./im-agent-config-api";
 
 const stream = vi.hoisted(() => ({subscribers: new Set<UserStreamSubscriber>()}));
-vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: (subscriber: UserStreamSubscriber) => {
+vi.mock("../../../realtime/user-stream", () => ({retryUserStreamNow: vi.fn(), subscribeUserStream: (subscriber: UserStreamSubscriber) => {
   stream.subscribers.add(subscriber); return () => stream.subscribers.delete(subscriber);
 }}));
 const fetchMock = vi.fn();
@@ -88,6 +88,18 @@ beforeEach(() => {
   });
 });
 afterEach(() => {vi.useRealTimers(); fetchMock.mockReset(); stream.subscribers.clear();});
+
+it("only shows save actions for edits and hides them again when restored", async () => {
+  open();
+  const input = await screen.findByLabelText("Display Name", {}, {timeout: 5000});
+  await waitFor(() => expect(input).toBeEnabled());
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
+  expect(screen.queryByText(/fixed after creation/i)).toBeNull();
+  fireEvent.change(input,{target:{value:"Edited name"}});
+  expect(screen.getByRole("button",{name:"Save Agent"})).toBeVisible();
+  fireEvent.change(input,{target:{value:"Core Planner"}});
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
+});
 
 it("shows an editable saved draft during inspection and retains edits after confirmation", async () => {
   let finish!: (value: Response) => void;
@@ -170,7 +182,7 @@ it.each([403,404])('locks a saved draft when confirmation reports access loss (%
   await waitFor(()=>expect(input).toBeEnabled());
   await act(async()=>finish(json({detail:'Resource not accessible'},status)));
   await waitFor(()=>expect(input).toBeDisabled());
-  expect(screen.getByRole('button',{name:/^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole('button',{name:/^Save Agent$/})).toBeNull();
 });
 
 it("saves profile and capabilities separately against the latest saved version", async () => {
@@ -178,7 +190,7 @@ it("saves profile and capabilities separately against the latest saved version",
   const input = await screen.findByLabelText("Display Name");
   expect(screen.getByLabelText("Workspace Root")).toHaveValue(config.workspace_root);
   expect(screen.queryByRole("option", {name: /Follow node/})).toBeNull();
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(screen.queryByLabelText("Approval strategy")).toBeNull();
   await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
   fireEvent.change(input, {target: {value: "Core Planner X"}});
@@ -205,7 +217,7 @@ it("keeps saved settings readable and blocks editing when live capabilities are 
   expect(await screen.findByLabelText("Display Name")).toBeDisabled();
   expect(screen.getByLabelText("Default Model")).toHaveValue(config.default_model);
   expect(screen.getByLabelText("Reasoning effort")).toHaveValue("high");
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(screen.queryByText(/no longer accepts|Remove unavailable/i)).not.toBeInTheDocument();
   expect(patches()).toHaveLength(0);
 });
@@ -324,7 +336,9 @@ it("discards a late response from the previous connection and waits for stream r
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
   await act(async () => {for (const s of stream.subscribers) s.onConnectionStatus?.({kind: "reconnecting", retryAt: Date.now() + 1000});});
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeDisabled());
-  expect(screen.getByTestId("settings-availability")).toHaveTextContent(/Connection unconfirmed/i);
+  expect(screen.queryByTestId("settings-availability")).toBeNull();
+  expect(screen.getByTestId("connection-notice")).toHaveTextContent(/settings are temporarily read-only/i);
+  expect(screen.queryByText(/Connection unconfirmed/i)).toBeNull();
   await act(async () => {for (const s of stream.subscribers) s.onConnectionStatus?.(null);});
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
   expect(patches()).toHaveLength(0);
@@ -347,7 +361,7 @@ it("shows an accepted pending operation after reopening offline", async () => {
   online = false; pending = true; open();
   await screen.findByLabelText("Display Name");
   expect(screen.getByTestId("settings-availability")).toHaveTextContent(/waiting for.*confirm|awaiting.*confirm/i);
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(patches()).toHaveLength(0);
 });
 
@@ -449,8 +463,8 @@ it("blocks an oversized role draft until it fits the save limit", async () => {
   config.owner_id = "user-1";
   open();
   const editor = await screen.findByRole("textbox", {name: "Role agreement"});
-  const save = screen.getByRole("button", {name: "Save Agent"});
   fireEvent.change(editor, {target: {value: "💡".repeat(1000) + "x"}});
+  const save = screen.getByRole("button", {name: "Save Agent"});
   expect(editor).toHaveAttribute("aria-invalid", "true");
   expect(save).toBeDisabled();
   expect(roleWrites()).toHaveLength(0);
@@ -625,10 +639,11 @@ it("keeps legacy text private on unrelated edits and only publishes a signature 
   fireEvent.click(screen.getByText("Use as signature"));
   expect(input).toHaveValue(config.description);
   fireEvent.change(input, {target: {value: "🧁".repeat(81)}});
-  expect(button).toBeDisabled();
+  const nextSave = screen.getByRole("button", {name: "Save Agent"});
+  expect(nextSave).toBeDisabled();
   fireEvent.change(input, {target: {value: "My new signature"}});
-  await waitFor(() => expect(button).toBeEnabled());
-  fireEvent.click(button);
+  await waitFor(() => expect(nextSave).toBeEnabled());
+  fireEvent.click(nextSave);
   await waitFor(() => expect(patches()).toHaveLength(2));
   expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "manual", description: "My new signature"});
 });
@@ -657,8 +672,9 @@ it("keeps a manual draft during AI refresh and can clear, then resume generation
   fireEvent.click(screen.getByText("Generate with AI"));
   expect(patches()).toHaveLength(1);
   expect(screen.getByText(/Save to turn on AI/)).toBeVisible();
-  await waitFor(() => expect(button).toBeEnabled());
-  fireEvent.click(button);
+  const nextSave = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(nextSave).toBeEnabled());
+  fireEvent.click(nextSave);
   expect(await screen.findByText(/Generating signature/)).toBeVisible();
   expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "auto"});
 });
@@ -763,7 +779,7 @@ it("treats cleared active hours like an untouched schedule without a cadence", a
   fireEvent.change(start, {target:{value:"08:00"}});
   expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled();
   fireEvent.change(start, {target:{value:""}});
-  expect(screen.getByRole("button", {name:"Save Agent"})).toBeDisabled();
+  expect(screen.queryByRole("button", {name:"Save Agent"})).toBeNull();
   await userEvent.click(screen.getByRole("button", {name:"Overview"}));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
