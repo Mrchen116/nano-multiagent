@@ -155,3 +155,9 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 产物在本地 feat942/M13，Crewden-Compare.html 内嵌全部截图，验证切换、放大、窄屏和 92 个图片位置载入。Crewden-Compare.pdf 验证 46 页及横竖尺寸，Crewden-Walkthrough.mp4 自看工作入口、技能查找、插件和外部连接。Web 窄屏不等于原生 iOS。保留原试用服务和工作树供用户验收，已关闭本轮自动化浏览器。
 - 先复现概览跳转区、分派标题缺失和创建路径显示，再验证工作切换、技能依赖、路径提交及原有编辑和恢复保护。刷新本地 product-contracts 产物后前端 tsc -b、Vite 7.3.6 构建、git diff --check 通过。Vitest 4.1.11 复跑 agents、account、models、nodes、people、me、user-menu、task-focus-desk、conversation-sidebar 和 chat-workspace.integration，54 文件 584 项通过。任务与聊天其余专项另测，未跑全仓。
 - 独立体验复核 Approved。独立代码和契约审查发现创建测试需先展开技能、路径预填触发动作与 delta 不符，dc20e0ad5 修订，原失败文件 4 项及上述测试集全绿，复审 Approved / aligned。尚未归档、推送或合入。
+
+### M14 主人概览（2e5931e19..0de7261fd）
+
+- 首测复现签名仍在大封面与个人助手重复头像。Vitest 4.1.11 共 6 文件 126 项通过，tsc -b、Vite build、diff --check 通过。独立代码与体验复核 Approved / aligned。
+- 实测 1280 和 390 宽度的已保存签名、空闲、个人助手与模拟授权及分派，320 宽度受控长签名 Enter 展开、空格收起，切到工作签名消失，新建页插画保留。仅调整展示，不改变操作流程。保留试用服务与工作树供用户查看。
+- 同名替换 feat942/M13/Crewden-Compare.pdf 和交互 HTML，M14 留存旧版和新截图。原 46 页逐页以相同参数渲染比较，仅第 1–6 页变化，第 7–46 页一致。交互册 24 组、92 个图片位置均通过加载及切换检查。
