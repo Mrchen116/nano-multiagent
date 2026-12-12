@@ -1,3 +1,4 @@
+import { Camera } from "lucide-react";
 import { UsageConsentCard } from '../../usage/usage-consent';
 import { Avatar, AvatarIdentities } from "../../chat/components/avatar";
 import { evictUserAvatarBlobs } from "../../chat/components/avatar-blob-store";
@@ -240,6 +241,7 @@ export function AccountPage() {
       ? profile.avatar_version
       : authUser?.avatar_version ?? null;
   const hasCustomAvatar = Boolean(effectiveAvatarVersion);
+  const avatarAction = t(hasCustomAvatar ? "settings.account.avatar.change" : "settings.account.avatar.upload");
 
   return (
     <section className="settings-surface im-account-page">
@@ -290,15 +292,19 @@ export function AccountPage() {
                   <div className="settings-identity account-identity-editor">
                     <button
                       type="button"
+                      ref={uploadButtonRef}
                       className="account-avatar-trigger"
                       data-testid="account-avatar-trigger"
-                      aria-label={t("settings.account.avatar.changeTrigger")}
-                      title={t("settings.account.avatar.changeTrigger")}
+                      aria-label={avatarAction}
+                      title={avatarAction}
                       disabled={avatarBusy}
                       onClick={openFilePicker}
                     >
                       <span data-testid="account-avatar">
                         <Avatar id={profileUserId} size={56} />
+                      </span>
+                      <span className="account-avatar-camera" aria-hidden="true">
+                        <Camera size={13} />
                       </span>
                     </button>
                     <div className="account-identity-meta">
@@ -307,30 +313,16 @@ export function AccountPage() {
                         {authUser?.team?.name || `@${profile.username}`}
                       </span>
                     </div>
-                    <div className="account-avatar-actions">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        hidden
-                        data-testid="account-avatar-file-input"
-                        onChange={(event) => void handleFileChange(event)}
-                      />
-                      <button
-                        ref={uploadButtonRef}
-                        type="button"
-                        className="im-btn im-btn-muted"
-                        data-testid="account-avatar-upload-btn"
-                        disabled={avatarBusy}
-                        onClick={openFilePicker}
-                      >
-                        {t(
-                          hasCustomAvatar
-                            ? "settings.account.avatar.change"
-                            : "settings.account.avatar.upload",
-                        )}
-                      </button>
-                      {hasCustomAvatar && (
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      hidden
+                      data-testid="account-avatar-file-input"
+                      onChange={(event) => void handleFileChange(event)}
+                    />
+                    {hasCustomAvatar && (
+                      <div className="account-avatar-actions">
                         <button
                           type="button"
                           className="im-btn im-btn-danger-ghost"
@@ -343,8 +335,8 @@ export function AccountPage() {
                         >
                           {t("settings.account.avatar.remove")}
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </AvatarIdentities>
                 {avatarFeedback && (

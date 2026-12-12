@@ -353,6 +353,9 @@ describe("account settings", () => {
       await user.clear(field);
       await user.type(field, "Draft Name Kept");
 
+      const trigger = screen.getByTestId("account-avatar-trigger");
+      expect(trigger).toHaveAccessibleName("Upload photo");
+      expect(screen.queryByTestId("account-avatar-upload-btn")).toBeNull();
       const fileInput = screen.getByTestId("account-avatar-file-input") as HTMLInputElement;
 
       // 1. Animated/unsupported GIF rejected inline without opening dialog or touching draft.
@@ -379,7 +382,7 @@ describe("account settings", () => {
       // Escape closes crop dialog and returns focus to upload button.
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByTestId("avatar-crop-dialog")).toBeNull());
-      expect(screen.getByTestId("account-avatar-upload-btn")).toHaveFocus();
+      expect(trigger).toHaveFocus();
 
       // Re-open and confirm crop -> PUT /im/v1/me/avatar, updates authStore avatar_version, preserves Draft Name Kept.
       fireEvent.change(fileInput, { target: { files: [validFile] } });
@@ -392,6 +395,8 @@ describe("account settings", () => {
       expect(field).toHaveValue("Draft Name Kept");
       expect(screen.getByRole("button", { name: /save account/i })).toBeEnabled();
       expect(screen.getByTestId("account-avatar-remove-btn")).toBeInTheDocument();
+
+      expect(trigger).toHaveAccessibleName("Change photo");
 
       // Remove avatar -> DELETE /im/v1/me/avatar, clears avatar_version, still preserves Draft Name Kept.
       await user.click(screen.getByTestId("account-avatar-remove-btn"));

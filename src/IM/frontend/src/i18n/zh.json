@@ -323,7 +323,6 @@
         "upload": "上传头像",
         "change": "更换头像",
         "remove": "移除",
-        "changeTrigger": "更换个人头像",
         "cropTitle": "调整头像",
         "cropDescription": "拖拽平移并缩放图片以设置圆形个人头像。",
         "zoomLabel": "缩放比例",

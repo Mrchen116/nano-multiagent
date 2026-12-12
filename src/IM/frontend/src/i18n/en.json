@@ -323,7 +323,6 @@
         "upload": "Upload photo",
         "change": "Change photo",
         "remove": "Remove",
-        "changeTrigger": "Change profile photo",
         "cropTitle": "Adjust avatar",
         "cropDescription": "Drag to reposition and zoom to frame your circular profile photo.",
         "zoomLabel": "Zoom",
