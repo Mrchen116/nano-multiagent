@@ -21,6 +21,7 @@ export interface ConfigurationDependencies {
   request: ConfigurationRequest;
   deliverLifecycle(agentId: string): void;
   observeCommitted?(agentId:string, created:boolean,at:string):void;
+  captureContacts?(agentId: string): () => void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -544,6 +545,7 @@ export class ConfigOperations {
         return profileResponse(existing);
       }
     }
+    const publishContacts = this.dependencies.captureContacts?.(op.agent_id);
     let scopeEffects: ScopeTransitionEffects | undefined;
     transaction(db, () => {
       if(op.operation_kind==='restore') {
@@ -619,6 +621,7 @@ export class ConfigOperations {
       }
       markCommitted();
     });
+    publishContacts?.();
     if (scopeEffects) this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, scopeEffects);
     this.dependencies.deliverLifecycle(op.agent_id);
     this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);

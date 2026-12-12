@@ -21,9 +21,9 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
   const navigate = useNavigate();
   const { t } = useTranslation();
   const self = useAuthStore(s => s.user?.id);
-  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: () => listContacts('', 'agent'),
+  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: ({signal}) => listContacts('', 'agent', signal),
     select: publicAgentsFromContacts,
-    refetchInterval: 3000, staleTime: 30_000 });
+    staleTime: 30_000 });
   useDirectoryLifecycleRefresh(query.refetch);
   const [search, setSearch] = useState("");
   const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);

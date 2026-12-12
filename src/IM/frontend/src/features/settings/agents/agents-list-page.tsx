@@ -9,7 +9,8 @@ import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { AgentLifecycleRow as AgentRow, useDirectoryLifecycleRefresh } from "./agent-lifecycle";
 import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
 import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
-import { listPublicAgents } from "./public-agents";
+import { publicAgentsFromContacts } from "./public-agents";
+import { listContacts } from "../../chat/contacts-api";
 import { useAuthStore } from "../../auth/auth-store";
 
 import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
@@ -20,7 +21,7 @@ export function AgentsListPage() {
   const self = useAuthStore(s => s.user?.id);
   const navigate = useNavigate();
   useAgentStatusBroadcastConsumer();
-  const agentsQuery = useQuery({ queryKey: ["public-agents", self], queryFn: listPublicAgents, refetchInterval: 3000 });
+  const agentsQuery = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: ({signal}) => listContacts("", "agent", signal), select: publicAgentsFromContacts });
 
   const { agentId: activeAgentId } = useParams<{ agentId?: string }>();
   useDirectoryLifecycleRefresh(agentsQuery.refetch);

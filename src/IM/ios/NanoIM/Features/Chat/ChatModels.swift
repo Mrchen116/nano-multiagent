@@ -402,6 +402,7 @@ struct MessagePage: Codable, Sendable {
 struct SyncSnapshot: Decodable, Sendable {
     var items: [Conversation]
     var max_event_id: Int
+    var contacts_revision: String?
     var execution_cleanup_revisions: [String: Int]?
 }
 struct ChatCommandSet: Codable, Sendable, Identifiable {

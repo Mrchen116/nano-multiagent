@@ -119,7 +119,7 @@ describe("stale-while-error preservation across polled and settings views", () =
     expect(screen.getByText("Lin Xia")).toBeVisible();
   });
 
-  it("keeps AgentsListPage rows visible when background public-agents poll fails", async () => {
+  it("keeps AgentsListPage rows visible when background contacts refresh fails", async () => {
     let fail = false;
     vi.stubGlobal(
       "fetch",
@@ -163,7 +163,7 @@ describe("stale-while-error preservation across polled and settings views", () =
 
     fail = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["public-agents", TEST_AUTH_USER.id] });
+      await client.invalidateQueries({ queryKey: ["contacts", TEST_AUTH_USER.id, "agents"] });
     });
 
     expect(await screen.findByText(/Could not refresh/i)).toBeVisible();

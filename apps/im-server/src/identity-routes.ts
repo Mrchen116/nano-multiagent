@@ -1,4 +1,4 @@
-import { broadcastContactDirectoryChange } from './contacts.js';
+import { broadcastContactDirectoryChange, captureContactChanges } from './contact-changes.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
@@ -975,9 +975,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const user=identity.authenticateRequest(request,false);
       identity.rateLimit('redeem-invite:'+user.id,10,60);
       const input=decodeInput(identityHttp.redeemInvite.body,body(request));
+      const publishContacts = captureContactChanges(ctx, {memberId: user.id});
       const updated=identity.redeemInvite(user.id,input.code);
+      publishContacts();
       broadcastApplications();
-      broadcastContactDirectoryChange(ctx);
       return identityHttp.redeemInvite.response.parse(updated);
     },
   });
@@ -1020,13 +1021,14 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...identityHttp.changeMember.route,
     handler: async (request) => {
       const actor = admin(request), { user_id, action } = params(request);
+      const publishContacts = captureContactChanges(ctx, {memberId: user_id});
       const user = identity.transition(actor.id, user_id, action);
+      publishContacts();
       if (action === "suspend") {
         ctx.usage?.revoke(user.owner_id);
         await ctx.gateway.closeUser(user_id);
         await ctx.gateway.revokeOwner(user_id);
       }
-      broadcastContactDirectoryChange(ctx);
       broadcastApplications();
       return identityHttp.changeMember.response.parse(user);
     },

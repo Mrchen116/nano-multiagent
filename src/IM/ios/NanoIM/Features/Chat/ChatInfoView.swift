@@ -8,12 +8,11 @@ struct ChatInfoView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var chat: Conversation?
     @State private var title = ""
-    @State private var contacts: [Contact] = []
+    @State private var directory = ContactDirectoryPages(allPages: true)
+    private var contacts: [Contact] { directory.items }
     @State private var selected: Set<String> = []
     @State private var addingMembers = false
     @State private var memberSearch = ""
-    @State private var contactsLoaded = false
-    @State private var contactsError: String?
     @State private var error: String?
     @State private var renameError: String?
     @State private var memberError: String?
@@ -95,12 +94,13 @@ struct ChatInfoView: View {
                         }
                     }
                     if chat.is_observer != true {
+                        let preferences = store.conversations.first { $0.id == chat.id } ?? chat
                         VStack(spacing: 0) {
-                            Toggle(isOn: Binding(get: { chat.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
+                            Toggle(isOn: Binding(get: { preferences.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
                                 Label(L("置顶聊天", "Pin chat"), systemImage: "pin")
                             }.padding(.vertical, 11)
                             Divider()
-                            Toggle(isOn: Binding(get: { chat.is_muted }, set: { mutate(["is_muted": .bool($0)]) })) {
+                            Toggle(isOn: Binding(get: { preferences.is_muted }, set: { mutate(["is_muted": .bool($0)]) })) {
                                 Label(L("消息免打扰", "Mute notifications"), systemImage: "bell.slash")
                             }.padding(.vertical, 11)
                         }.disabled((chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "")) || busy).tint(NanoTheme.accent)
@@ -201,16 +201,16 @@ struct ChatInfoView: View {
             }
         }
             .task { await load() }
-            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; contactsLoaded = false; contacts = []; contactsError = nil; memberError = nil }) {
+            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; directory = ContactDirectoryPages(allPages: true); memberError = nil }) {
                 NavigationStack {
                     List {
                         if let memberError { ErrorNotice(message: memberError).listRowSeparator(.hidden) }
-                        if let contactsError {
+                        if let contactsError = directory.error {
                             ErrorNotice(message: contactsError).listRowSeparator(.hidden)
-                            Button(L("重试", "Retry")) { Task { await loadContacts() } }
+                            Button(L("重试", "Retry")) { Task { await directory.reload(store.client, kind: nil, search: "") } }
                                 .buttonStyle(.crewdenSecondary)
                                 .listRowSeparator(.hidden)
-                        } else if !contactsLoaded { ProgressView().listRowSeparator(.hidden) }
+                        } else if directory.loading { ProgressView().listRowSeparator(.hidden) }
                         if groupHasPrivateAgent {
                             Text(L("包含私有助手，不可添加其他团队成员。", "Contains a private assistant: external teammates cannot be added."))
                                 .font(.caption).foregroundStyle(NanoTheme.muted)
@@ -229,8 +229,11 @@ struct ChatInfoView: View {
                                 else { selected.insert(contact.id) }
                             }
                         }
-                        if contactsLoaded && availableContacts.isEmpty { Text(memberSearch.isEmpty ? L("没有可添加的成员", "No members to add") : L("没有匹配的成员", "No matching members")).foregroundStyle(.secondary) }
-                    }.disabled(busy).task { await loadContacts() }.nanoList().navigationTitle(L("添加成员", "Add members"))
+                        if !directory.loading && directory.error == nil && availableContacts.isEmpty { Text(memberSearch.isEmpty ? L("没有可添加的成员", "No members to add") : L("没有匹配的成员", "No matching members")).foregroundStyle(.secondary) }
+                    }.disabled(busy)
+                        .contactDirectory(directory, client: store.client, search: "")
+                        .onChange(of: contacts) { _, rows in selected.formIntersection(rows.map(\.id)) }
+                        .nanoList().navigationTitle(L("添加成员", "Add members"))
                         .searchable(text: $memberSearch, prompt: L("搜索名称、ID 或设备", "Search name, ID, or device"))
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { addingMembers = false }.disabled(busy) }
@@ -360,11 +363,6 @@ struct ChatInfoView: View {
                 else { self.error = error.localizedDescription }
             }
         }
-    }
-    private func loadContacts() async {
-        contactsError = nil
-        do { contacts = try await store.client.contacts(); contactsLoaded = true }
-        catch { if !Task.isCancelled { contactsError = error.localizedDescription } }
     }
     private func addMember(confirmProjectContextShare: Bool = false) async {
         let members = contacts.filter { selected.contains($0.id) }

@@ -10,6 +10,7 @@ import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import * as desktopAgents from "../../../desktop/use-desktop-local-agents";
 import type { Attachment, Conversation, MentionCandidate, Message, PermissionRequest } from "../chat-types";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
+import { MentionDirectory } from "./mention-directory";
 import { MessagePane, type ReadingPosition } from "./message-pane";
 import { pane, plannerConversation } from "./message-pane-test-fixture";
 
@@ -2096,6 +2097,25 @@ describe("MessagePane", () => {
       expect(screen.getByText("@Coder")).toBeInTheDocument();
     });
 
+    it("resolves visible non-members in an observed chat without adding participants or granting actions", () => {
+      const chat: Conversation = { ...GROUP_CONV_WITH_PARTICIPANTS, type: "direct", direct_kind: "agent-agent",
+        can_write: false, participants: GROUP_CONV_WITH_PARTICIPANTS.participants.slice(1) };
+      const msg = { ...AGENT_MSG_WITH_MENTION, content: '请私聊 <mention type="user" target_id="viewer"/> 和 <mention type="user" target_id="peer"/>。' };
+      const other = { user_id: "peer", username: "lin", kind: "human" as const, display_name: "林同学" };
+      const draw = (visible: boolean) => <MentionDirectory viewer={{id:"viewer",display_name:"Test User"}} contacts={visible ? [other] : []}>
+        {pane(chat, { messages: [msg], selfUserId: "viewer", contacts: visible ? [other] : [], onStartDirectChat: vi.fn() })}
+      </MentionDirectory>;
+      const view = render(draw(true));
+      expect(screen.getByText("@Test User")).toBeVisible();
+      expect(screen.getByText("@林同学")).toBeVisible();
+      expect(screen.queryByRole("button", {name:"@林同学"})).toBeNull();
+      expect(chat.participants).toHaveLength(2);
+      view.rerender(draw(false));
+      expect(screen.getByText("@Test User")).toBeVisible();
+      expect(screen.queryByText("@林同学")).toBeNull();
+      expect(screen.getByText("@unknown")).toBeVisible();
+    });
+
     it("renders unknown target_id as fallback @unknown text", () => {
       const msg: Message = {
         ...AGENT_MSG_WITH_MENTION,
@@ -2103,7 +2123,7 @@ describe("MessagePane", () => {
         content: '<mention type="user" target_id="nonexistent-agent"/> hello',
       };
       render(pane(GROUP_CONV_WITH_PARTICIPANTS, { messages: [msg] }));
-      // Unknown target: should degrade gracefully (not throw, not show raw tag)
+      expect(screen.getByText("@unknown")).toBeVisible();
       expect(screen.queryByText(/<mention/)).not.toBeInTheDocument();
     });
 
