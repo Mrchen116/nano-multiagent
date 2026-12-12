@@ -3,14 +3,58 @@ import XCTest
 
 @MainActor
 final class ContactDirectoryPagingTests: XCTestCase {
-    func testReadsFirstPageThenMoreAndSearchesOnServer() async throws {
+    private func fixture() async throws -> (IMClient, DirectoryTransport) {
         let origin = URL(string: "https://im.example.test")!
         let user = AuthUser(id: "self", username: "self", display_name: "Self", owner_id: "self", locale: "en",
                             membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let transport = DirectoryTransport(login: try TokenPair(access_token: "token", refresh_token: "refresh", user: user).responseFixture())
         let session = Session(baseURL: origin, transport: transport, credentials: DiscardingCredentials())
         _ = try await session.login(username: "self", password: "fixture")
-        let client = IMClient(baseURL: origin, session: session)
+        return (IMClient(baseURL: origin, session: session), transport)
+    }
+
+    func testCompletedDirectoryAppliesChangesWithoutPagingAndKeepsSelectionScoped() async throws {
+        let (client, transport) = try await fixture()
+        let directory = ContactDirectoryPages(allPages: true)
+        await directory.reload(client, kind: nil, search: "")
+        let selected = directory.items
+        let renamed = Contact(user_id: "u1", kind: "agent", display_name: "Renamed", agent_id: "agent-u1")
+        let added = Contact(user_id: "u3", kind: "human", display_name: "New")
+        let delta = ContactDelta(upserts: [renamed, added], removed_user_ids: ["u2"])
+        directory.apply(delta, client: client, kind: nil)
+        XCTAssertEqual(directory.items, [renamed, added])
+        XCTAssertEqual(delta.updateExisting(selected), [renamed])
+        directory.apply(ContactDelta(upserts: selected, removed_user_ids: ["u3"]), client: client, kind: nil)
+        XCTAssertEqual(directory.items, selected)
+        XCTAssertFalse(directory.loading)
+        let reads = await transport.reads
+        XCTAssertEqual(reads, ["//", "//u1"])
+    }
+
+    func testSearchHidesRemovalImmediatelyAndCoalescesBurst() async throws {
+        let (client, transport) = try await fixture()
+        let directory = ContactDirectoryPages()
+        await directory.reload(client, kind: "agent", search: "remote")
+        await transport.removeRemote()
+        for i in 0..<5 {
+            if i > 0 { try await Task.sleep(for: .milliseconds(100)) }
+            directory.apply(ContactDelta(upserts: [], removed_user_ids: ["u20"]), client: client, kind: "agent")
+            XCTAssertTrue(directory.items.isEmpty)
+        }
+        try await waitForReload(directory)
+        let reads = await transport.reads
+        XCTAssertEqual(reads, ["agent/remote/", "agent/remote/"])
+        XCTAssertTrue(directory.items.isEmpty)
+    }
+
+    private func waitForReload(_ directory: ContactDirectoryPages) async throws {
+        for _ in 0..<100 where directory.loading { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(directory.loading)
+        XCTAssertNil(directory.error)
+    }
+
+    func testReadsFirstPageThenMoreAndSearchesOnServer() async throws {
+        let (client, transport) = try await fixture()
         let directory = ContactDirectoryPages()
         await directory.reload(client, kind: "agent", search: "")
         XCTAssertEqual(directory.items.map(\.id), ["u1"])
@@ -33,6 +77,8 @@ final class ContactDirectoryPagingTests: XCTestCase {
 private actor DirectoryTransport: HTTPTransport {
     let login: Data
     var reads: [String] = []
+    private var remoteRemoved = false
+    func removeRemote() { remoteRemoved = true }
     init(login: Data) { self.login = login }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -50,7 +96,7 @@ private actor DirectoryTransport: HTTPTransport {
             reads.append([value("kind"), term, cursor].joined(separator: "/"))
             let first = cursor.isEmpty && term.isEmpty
             let id = term == "remote" ? "u20" : (first ? "u1" : "u2")
-            let page: [String: Any] = ["items": [contact(id)], "next_cursor": first ? "u1" as Any : NSNull()]
+            let page: [String: Any] = ["items": remoteRemoved ? [] : [contact(id)], "next_cursor": first ? "u1" as Any : NSNull()]
             body = try JSONSerialization.data(withJSONObject: page)
         } else if url.path == "/im/v1/contacts/u20" {
             reads.append("contact/u20")
@@ -59,5 +105,33 @@ private actor DirectoryTransport: HTTPTransport {
             throw URLError(.badURL)
         }
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+
+extension ChatLocalFirstTests {
+    func testRemovalRetiresInflightDirectoryAndAgentReads() async throws {
+        let (store, transport) = try await makeStore()
+        let page = Data(#"{"items":[{"kind":"agent","user_id":"u1","agent_id":"a","display_name":"Agent"}],"next_cursor":null}"#.utf8)
+        let removal = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"contacts.changed","data":{},"contact_delta":{"upserts":[],"removed_user_ids":["u1"]}}"#.utf8))
+        let directory = ContactDirectoryPages(allPages: true)
+        await transport.hold("/im/v1/contacts", body: page)
+        let first = Task { await directory.reload(store.client, kind: nil, search: "") }
+        await transport.waitUntilHeld()
+        directory.apply(removal.contact_delta, client: store.client, kind: nil)
+        await transport.release()
+        await first.value
+        XCTAssertTrue(directory.items.isEmpty)
+        directory.cancelRefresh()
+
+        await transport.hold("/im/v1/contacts", body: page)
+        let agents = Task { await store.loadAgentHealthContacts() }
+        await transport.waitUntilHeld()
+        await store.consume(removal)
+        await transport.release()
+        await agents.value
+        XCTAssertTrue(store.agentContacts.isEmpty)
+        store.resetProjection()
+        try await store.repository?.close()
     }
 }
