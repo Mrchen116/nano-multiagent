@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { createServer as createHttpServer } from 'node:http';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
@@ -148,4 +149,16 @@ it('flushes a team together and drops a suspended member before the next send',a
  expect(u.state(removed.user.owner_id).enabled).toBe(false);
  expect(batches).toHaveLength(1);
  expect(batches[0].sort()).toEqual(ids.slice(0,2).sort());
+});
+
+it('does not create a consent record when the team suspends a nonparticipant',async()=>{
+ const {app,headers,dir}=await fixture();
+ const member=await registerActiveUser(app.im.identity,'no_stats','test-password','Member');
+ const res=await app.inject({method:'POST',url:'/im/v1/company/members/'+member.user.id+'/suspend',headers,payload:{}});
+ expect(res.statusCode).toBe(200);
+ await app.im.usage!.summary(30,{});
+ const db=new DatabaseSync(join(dir,'im.sqlite.usage.sqlite'),{readOnly:true});
+ try {
+  expect(db.prepare('SELECT 1 FROM consent WHERE owner=?').get(member.user.owner_id)).toBeUndefined();
+ }finally{db.close();}
 });

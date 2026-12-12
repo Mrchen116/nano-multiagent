@@ -40,7 +40,7 @@ port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
   let value:unknown;
   switch(op){
    case 'suspend':suspend(args[0]);break;
-   case 'revoke':suspend(args[0]);store.consent(args[0],false);break;
+   case 'revoke':suspend(args[0]);store.revoke(args[0]);break;
    case 'state':value=store.state(args[0]);break;
    case 'consent':
     if(!args[1])suspend(args[0]);

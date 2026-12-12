@@ -30,6 +30,17 @@ export class UsageStore {
  private authorization(owner:string){return this.db.prepare('SELECT * FROM consent WHERE owner=? AND enabled=1 AND receiver=?').get(owner,this.receiver) as Consent|undefined;}
  state(owner:string):UsageConsent & {since:string} {const c=this.authorization(owner);return {enabled:!!c,available:!!this.receiver,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:c?.subject??'',suspended:false,since:c?.since??''};}
  states(){return (this.db.prepare('SELECT owner FROM consent WHERE enabled=1').all() as {owner:string}[]).map(r=>({owner:r.owner,...this.state(r.owner)}));}
+ /** A membership change must never record a choice on behalf of the user. */
+ revoke(owner:string) {
+  if (!this.authorization(owner)) return;
+  this.db.exec('BEGIN');
+  try {
+   this.db.prepare('DELETE FROM outgoing WHERE owner=?').run(owner);
+   this.db.prepare('DELETE FROM seen WHERE owner=?').run(owner);
+   this.db.prepare('DELETE FROM consent WHERE owner=?').run(owner);
+   this.db.exec('COMMIT');
+  } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+ }
  consent(owner:string,enabled:boolean,meta:Meta={}):UsageConsent {
   if(enabled&&!this.receiver)throw new Error('receiver_unavailable');
   const old=this.authorization(owner);if(enabled&&old)return this.state(owner);
