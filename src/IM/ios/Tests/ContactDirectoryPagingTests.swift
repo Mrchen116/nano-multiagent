@@ -141,7 +141,10 @@ extension ChatLocalFirstTests {
         await transport.hold("/im/v1/contacts", body: page)
         let agents = Task { await store.loadAgentHealthContacts() }
         await transport.waitUntilHeld()
+        let before = await transport.identityReads
         await store.consume(removal)
+        let after = await transport.identityReads
+        XCTAssertEqual(after, before, "Apply a scoped revocation without waiting for a team identity read")
         await transport.release()
         await agents.value
         XCTAssertTrue(store.agentContacts.isEmpty)

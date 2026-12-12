@@ -634,6 +634,7 @@ actor StubTransport: HTTPTransport {
     private var listFailure: URLError?
     private var postRequests: [URLRequest] = []
     private var postObserver: (@Sendable () -> Void)?
+    private(set) var identityReads = 0
     private var messageReads = 0
     private var messageData = Data(#"{"items":[],"next_before_message_id":null}"#.utf8)
     private var messagePages: [String: Data] = [:]
@@ -672,6 +673,7 @@ actor StubTransport: HTTPTransport {
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
+        if url.path == "/im/v1/auth/me" { identityReads += 1 }
         if url.path == "/im/v1/auth/me", let userData { return (userData, response(url, 200)) }
         let queryBefore = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
         if heldPath == url.path, heldBefore == nil || heldBefore == queryBefore {

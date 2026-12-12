@@ -1454,14 +1454,16 @@ final class ChatStore {
                      try await $0.applyEvent($1, write: $2)
                  }) async {
         let data = event.data ?? .null
-        if ["team.settings_changed", "team.join_requests_changed", "contacts.changed"].contains(event.event_type) {
+        if event.event_type == "contacts.changed" {
+            // Revoke visibility before any network read. Only full invalidations also signal hosting changes.
+            contactsChanged(event.contact_delta)
+            if event.contact_delta == nil { _ = try? await client.session.updateUser() }
+            return
+        }
+        if ["team.settings_changed", "team.join_requests_changed"].contains(event.event_type) {
             _ = try? await client.session.updateUser()
         }
         if event.event_type == "team.join_requests_changed" { joinRequestsRevision += 1 }
-        if event.event_type == "contacts.changed" {
-            contactsChanged(event.contact_delta)
-            return
-        }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
             applyAgentStatusEvent(data)
             NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])
