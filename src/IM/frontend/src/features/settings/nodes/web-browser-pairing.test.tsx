@@ -94,9 +94,9 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     // Deep-link automatically opens Mac-Studio's drawer with expanded browser setup!
     const drawerSetup = await screen.findByTestId("node-drawer-browser-setup");
-    expect(within(drawerSetup).getByText(/在「Mac-Studio」的日常 Chrome 中安装官方 Playwright 扩展/)).toBeInTheDocument();
+    expect(within(drawerSetup).getByText(/Mac-Studio/)).toBeInTheDocument();
 
-    await user.click(within(drawerSetup).getByRole("button", { name: "1. 去 Mac-Studio 安装扩展" }));
+    await user.click(within(drawerSetup).getByRole("button", { name: "安装扩展" }));
     await waitFor(
       () =>
         expect(browserCalls).toContainEqual({
@@ -107,12 +107,12 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
       { timeout: 4000 },
     );
 
-    const tokenInput = within(drawerSetup).getByLabelText("Playwright 扩展 Token");
+    const tokenInput = within(drawerSetup).getByLabelText("连接密钥");
     await user.type(tokenInput, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_web_token_1234567890abcdef");
-    await user.click(within(drawerSetup).getByRole("button", { name: "保存配对" }));
+    await user.click(within(drawerSetup).getByRole("button", { name: "连接" }));
 
     const drawerCard = await screen.findByTestId("node-drawer-browser-pairing");
-    await waitFor(() => expect(within(drawerCard).getByText("已配对 · Default")).toBeInTheDocument());
+    await waitFor(() => expect(within(drawerCard).getByText("待验证")).toBeInTheDocument());
   });
 
   it("pairs inside an outer Agent form on Enter without triggering outer form submission, and routes /settings/ chat links in-app", async () => {
@@ -170,15 +170,15 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
     render(withDataRouter(queryClient, router));
 
     const callout = await screen.findByTestId("agent-computer-use-browser-callout");
-    expect(within(callout).getByText(/尚未连接日常 Chrome/)).toBeInTheDocument();
+    expect(within(callout).getByText(/独立浏览器/)).toBeInTheDocument();
 
-    await user.click(within(callout).getByRole("button", { name: "连接 Chrome…" }));
+    await user.click(within(callout).getByRole("button", { name: "连接 Chrome" }));
     const setup = screen.getByTestId("agent-browser-setup");
-    const input = within(setup).getByLabelText("Playwright 扩展 Token");
+    const input = within(setup).getByLabelText("连接密钥");
     await user.type(input, "pw_agent_token_1234567890abcdef");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
 
-    await waitFor(() => expect(within(callout).getByText("已配对 · Default")).toBeInTheDocument());
+    await waitFor(() => expect(within(callout).getByText("待验证")).toBeInTheDocument());
     expect(outerSubmit).not.toHaveBeenCalled();
 
     // Clicking /settings/nodes?pair_browser=1 in chat navigates in-place via SPA Router
@@ -205,7 +205,54 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
     expect(screen.queryByTestId("node-drawer-browser-setup")).not.toBeInTheDocument();
   });
 
-  it("clearly explains Chrome browser automation actions, signed-in session reuse, and isolated browser boundaries in ZH and EN", () => {
+  it("uses the recommended profile on deep link and clears the secret on switch or cancel", async () => {
+    const user = userEvent.setup();
+    const browser = {supported:true, state:"not_paired" as const, chrome_installed:true, chrome_running:true, chrome_version_ok:true,
+      selected_profile:"Profile 1", extension_installed:true, profiles:["Default","Profile 1"].map(profile=>({profile,extension_installed:true}))};
+    render(withQueryClient(createTestQueryClient(), <BrowserPairingSection variant="desktop-strip" localDesktopTransport initialBrowser={browser} defaultExpanded />));
+    const select = screen.getByRole("combobox");
+    expect(select).toHaveValue("Profile 1");
+    const field = screen.getByLabelText("连接密钥");
+    await user.type(field,"draft");
+    await user.selectOptions(select,"Default");
+    expect(field).toHaveValue("");
+    await user.type(field,"draft");
+    await user.click(screen.getByRole("button",{name:"取消"}));
+    await user.click(screen.getByRole("button",{name:"连接 Chrome"}));
+    expect(screen.getByLabelText("连接密钥")).toHaveValue("");
+  });
+
+  it("retries failed reconnection without exposing the key and drops drafts when changing computers", async () => {
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    const browser = {supported:true, state:"reconnect" as const, chrome_installed:true, chrome_running:true, chrome_version_ok:true,
+      selected_profile:"Default", extension_installed:true, profiles:[{profile:"Default",extension_installed:true}]};
+    let attempts = 0;
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      if (JSON.parse(String(init?.body ?? "{}")).action === "pair") {
+        if (++attempts === 1) return Response.json({code:"invalid_browser_token",message:"draft-secret"}, {status:422});
+        return Response.json({browser:{...browser,state:"paired",paired_profile:"Default"}});
+      }
+      return Response.json({browser});
+    }) as typeof fetch;
+    const content = (id:string) => withQueryClient(client,
+      <BrowserPairingSection variant="agent-callout" nodeId={id} initialBrowser={browser} />);
+    const view = render(content("one"));
+    await user.click(screen.getByRole("button",{name:"重新连接"}));
+    await user.type(screen.getByLabelText("连接密钥"),"draft-secret");
+    await user.click(screen.getByRole("button",{name:"连接"}));
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("draft-secret");
+    view.rerender(content("two"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button",{name:"重新连接"}));
+    expect(screen.getByLabelText("连接密钥")).toHaveValue("");
+    await user.type(screen.getByLabelText("连接密钥"),"replacement");
+    await user.click(screen.getByRole("button",{name:"连接"}));
+    expect(await screen.findByText("待验证")).toBeVisible();
+  });
+
+  it("clearly explains Chrome browser automation actions, signed-in session reuse, and isolated browser boundaries in ZH and EN", async () => {
+    const user = userEvent.setup();
     const queryClient = createTestQueryClient();
     const baseBrowser = {
       supported: true,
@@ -225,9 +272,13 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
         <BrowserPairingSection variant="desktop-strip" localDesktopTransport initialBrowser={baseBrowser} />,
       ),
     );
-    expect(zhStrip.getByTestId("desktop-browser-strip")).toHaveTextContent(/操作该 Chrome.*打开网页、点击、输入、读取.*截图/);
-    expect(zhStrip.getByTestId("desktop-browser-strip")).toHaveTextContent(/复用.*已登录/);
-    expect(zhStrip.getByTestId("desktop-browser-strip")).toHaveTextContent(/干净隔离浏览器.*不触碰个人数据/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("desktop-browser-strip")).toHaveTextContent(/已登录.*独立浏览器/);
+    await user.click(screen.getByRole("button", {name:"连接 Chrome"}));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/后台.*读取.*点击.*输入.*截图/);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     zhStrip.unmount();
 
     setLanguage("en");
@@ -241,11 +292,10 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
         />,
       ),
     );
-    expect(enCallout.getByTestId("agent-computer-use-browser-callout")).toHaveTextContent(
-      /automate this Chrome.*open.*click.*type.*read.*screenshot/i,
-    );
-    expect(enCallout.getByTestId("agent-computer-use-browser-callout")).toHaveTextContent(/signed-in sessions/i);
-    expect(enCallout.getByTestId("agent-computer-use-browser-callout")).toHaveTextContent(/clean isolated browser/i);
+    await user.click(screen.getByRole("button", {name:"Manage"}));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/background.*read.*click.*type.*screenshot/i);
+    expect(screen.getByRole("dialog")).toHaveTextContent(/signed-in/i);
+    expect(screen.getByRole("dialog")).toHaveTextContent(/isolated browser/i);
     enCallout.unmount();
   });
 });

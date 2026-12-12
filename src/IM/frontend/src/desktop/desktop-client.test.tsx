@@ -541,15 +541,15 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     const strip = await screen.findByTestId("desktop-browser-strip");
-    expect(within(strip).getByText("日常 Chrome 浏览器")).toBeInTheDocument();
-    expect(within(strip).getByText("未配对")).toBeInTheDocument();
+    expect(within(strip).getByText("你的 Chrome")).toBeInTheDocument();
+    expect(within(strip).getByText("可选")).toBeInTheDocument();
 
-    // Open inline guided setup
-    await user.click(within(strip).getByRole("button", { name: "连接 Chrome…" }));
+    // Open guided setup
+    await user.click(within(strip).getByRole("button", { name: "连接 Chrome" }));
     const setup = screen.getByTestId("desktop-browser-setup");
 
     // Step 1: click install -> opens store -> poll detects install -> auto-opens token page!
-    await user.click(within(setup).getByRole("button", { name: "1. 去 Chrome 安装扩展" }));
+    await user.click(within(setup).getByRole("button", { name: "安装扩展" }));
     await waitFor(
       () =>
         expect(browserActions).toContainEqual({
@@ -559,18 +559,21 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         }),
       { timeout: 4000 },
     );
-    expect(within(setup).getByText("✓ 已安装 Playwright 扩展")).toBeInTheDocument();
+    expect(within(setup).getByText("已安装 Playwright 扩展")).toBeInTheDocument();
 
     // Step 2: user pastes full PLAYWRIGHT_MCP_EXTENSION_TOKEN=... line and saves
-    const tokenInput = within(setup).getByLabelText("Playwright 扩展 Token");
+    const tokenInput = within(setup).getByLabelText("连接密钥");
     await user.type(tokenInput, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_token_1234567890abcdefghij");
-    await user.click(within(setup).getByRole("button", { name: "保存配对" }));
+    await user.click(within(setup).getByRole("button", { name: "连接" }));
 
-    await waitFor(() => expect(within(strip).getByText("已配对 · Default")).toBeInTheDocument());
+    await waitFor(() => expect(within(strip).getByText("待验证")).toBeInTheDocument());
     expect(screen.queryByTestId("desktop-browser-setup")).not.toBeInTheDocument();
 
     // Disconnect returns to unpaired
-    await user.click(within(strip).getByRole("button", { name: "断开" }));
-    await waitFor(() => expect(within(strip).getByText("未配对")).toBeInTheDocument());
+    await user.click(within(strip).getByRole("button", { name: "管理" }));
+    await user.click(screen.getByRole("button", { name: "断开连接" }));
+    expect(browserActions).not.toContainEqual({action:"disconnect"});
+    await user.click(screen.getByRole("button", { name: "确认断开" }));
+    await waitFor(() => expect(within(strip).getByText("可选")).toBeInTheDocument());
   });
 });
