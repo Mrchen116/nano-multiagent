@@ -281,10 +281,6 @@ export function DesktopNodeOnboardingBanner({
         ? text("连接这台电脑", "Connect this computer")
         : text("聊天并运行自己的助手", "Chat and run your own assistants");
     const team = user.team?.name || imOrigin;
-    const details = text(
-      "连接这台电脑，让自己的助手在这里执行任务。后台服务会在你登录电脑时自动启动。",
-      "Connect this computer to run tasks for your own assistants. The background service starts when you sign in to your computer.",
-    );
     content = (
       <div className={cardClass} data-testid="desktop-bind-fresh">
         <h2 id="desktop-bind-title">{inline
@@ -296,7 +292,10 @@ export function DesktopNodeOnboardingBanner({
         </p>
         {inline ? (
           <>
-            <p className="desktop-bind-detail">{details}</p>
+            <p className="desktop-bind-detail">{text(
+              "连接这台电脑，让自己的助手在这里执行任务。后台服务会在你登录电脑时自动启动。",
+              "Connect this computer to run tasks for your own assistants. The background service starts when you sign in to your computer.",
+            )}</p>
             <button className="desktop-btn primary" type="button" disabled={connectMutation.isPending}
               onClick={() => connectMutation.mutate(false)}>
               {connectLabel}
@@ -321,7 +320,10 @@ export function DesktopNodeOnboardingBanner({
               <Monitor aria-hidden="true" />
               <span>
                 <strong id="desktop-connect-label">{connectLabel}</strong>
-                <span id="desktop-connect-detail">{details}</span>
+                <span id="desktop-connect-detail">{text(
+                  "你可以创建自己的助手，让它在这台电脑上运行。",
+                  "Create your own assistants and run them on this computer.",
+                )}</span>
               </span>
               <ChevronRight aria-hidden="true" />
             </button>
