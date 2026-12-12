@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Requirement: Web 与桌面端配置模型 API 时可处理所选节点的网络代理
+### Requirement: Web 与桌面端接入模型时可处理所选节点的网络代理
 
 #### Scenario: 找到入口
 - **WHEN** 在首次引导配置 API 或日常添加、编辑模型服务
