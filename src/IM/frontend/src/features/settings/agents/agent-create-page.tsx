@@ -1,5 +1,4 @@
 import { useAuthStore } from "../../auth/auth-store";
-import type { Contact } from "../../chat/contacts-api";
 import { randomUuid } from "../../../random-uuid";
 import { AgentCover } from "./agent-cover";
 import { AssistantPortrait } from "../../chat/components/assistant-portrait";
@@ -580,11 +579,14 @@ export function AgentCreatePage() {
 
   function availableId(base: string) {
     const self = useAuthStore.getState().user?.id;
-    const contacts = queryClient.getQueryData<Contact[]>(["contacts", self, "agents"]);
-    let id = base;
-    for (let n = 2; takenIds.current.has(id) || contacts?.some(c => c.agent_id === id); n++) {
-      id = base + "-" + n;
+    // The narrow layout has no desktop rail. Use only already visible directory data.
+    const taken = new Set(takenIds.current);
+    for (const key of [["contacts", self], ["contacts", self, "agents"], ["public-agents", self]]) {
+      const cached = queryClient.getQueryData<{agent_id?: string | null}[]>(key);
+      for (const item of cached ?? []) if (item.agent_id) taken.add(item.agent_id);
     }
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = base + "-" + n;
     return id;
   }
 

@@ -39,6 +39,7 @@ vi.mock("../../chat/contacts-api", async importOriginal => ({
   listContacts: apiMocks.listAgentSummariesMock,
 }));
 
+import { useAuthStore } from "../../auth/auth-store";
 import { AgentCreatePage } from "./agent-create-page";
 import { agentNode, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
@@ -178,6 +179,18 @@ describe("agent create page", () => {
     fireEvent.change(id, {target: {value: "manual"}});
     await act(async () => { await import("tiny-pinyin"); });
     expect(id).toHaveValue("manual");
+  });
+
+  it("uses cached directory IDs even without the desktop rail cache", async () => {
+    mockNodes();
+    mockCreateState();
+    const {queryClient} = renderCreatePage();
+    const name = await screen.findByLabelText(/^Display Name/);
+    const self = useAuthStore.getState().user?.id;
+    queryClient.setQueryData(["contacts", self], [{agent_id:"notes"}]);
+    queryClient.setQueryData(["public-agents", self], [{agent_id:"notes-2"}]);
+    fireEvent.change(name, {target: {value: "Notes"}});
+    expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("notes-3");
   });
 
   it("skips known IDs and leaves a server collision for the user to confirm", async () => {
