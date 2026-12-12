@@ -583,7 +583,7 @@ it("keeps a manual draft during AI refresh and can clear, then resume generation
   config = {...config, work_mode: "global", signature_source: "auto", signature_status: "pending", signature: "Old"};
   save = body => {
     config = {...config, ...body, profile_version: config.profile_version + 1,
-      signature_source: body.signature_mode, signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
+      signature_source: body.signature_mode === "auto" ? "auto" : "manual", signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
     return json(config);
   };
   open();
