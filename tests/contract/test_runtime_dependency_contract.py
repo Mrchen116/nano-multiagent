@@ -69,6 +69,7 @@ ALLOWED = {
         "@nano/product-contracts/configuration",
         "@nano/product-contracts/credential-requests",
         "@nano/product-contracts/event-sources",
+        "@nano/product-contracts/im-task-http",
         "@nano/product-contracts/knowledge",
         "@nano/product-contracts/runtime-rpc",
         "@nano/product-contracts/serialization",

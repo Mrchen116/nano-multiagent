@@ -392,9 +392,12 @@ const hostScheduler = new HostScheduler({
   },
 });
 const cliDreamingRunner = new CliDreamingRunner({
-  resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
   getConfig: agentId => agents.find(a => a.agentId === agentId),
-  readRecentTranscript: agentId => cliMainRuntime?.readRecentTranscript(agentId) ?? '',
+  getMemoryContext: async agentId => cliMainRuntime?.dreamingContext(agentId),
+  references: {
+    messageRef: (id, message) => store.toolReferences.messageRef(id, message),
+    conversationRef: (id, conversation) => store.toolReferences.conversationRef(id, conversation),
+  },
   resolveRootSessionId: agentId =>
     store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
   resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),

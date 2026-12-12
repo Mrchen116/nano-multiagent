@@ -841,7 +841,7 @@ export class MemoryDocuments {
     });
   }
   /** Atomically delete a document if its current hash matches `beforeHash` and record the removal in Git. */
-  remove(operation: { operationId: string; path: string; beforeHash: string }): Promise<DocumentReceipt> {
+  remove(operation: { operationId: string; path: string; beforeHash: string }, generation?: number, signal?: AbortSignal): Promise<DocumentReceipt> {
     return this.serial(async () => {
       const path = await this.path(operation.path);
       const receipt: DocumentReceipt = {
@@ -862,6 +862,8 @@ export class MemoryDocuments {
           if (digest(current) !== operation.beforeHash) {
             throw new Error('Document changed; planned deletion conflicts with the current version.');
           }
+          signal?.throwIfAborted();
+          if (generation !== undefined && (this.sourcesPending || generation !== this.state.generation)) throw new Error('Source generation changed before deletion.');
           await rm(target, { force: true });
         }
         receipt.saved = true;

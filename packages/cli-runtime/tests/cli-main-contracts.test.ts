@@ -227,7 +227,7 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
       requestHumanApproval: async () => 'allowed-once',
       onProductCall: async method => {
         if (method === 'inbox') {
-          return { messages: [{ message_id: 'm_owner_42', sender: { is_owner: true }, text: 'Create helper' }] };
+          return { delivery: 'participant', messages: [{ id: 'm_owner_42', sender: { type: 'user', is_owner: true }, text: 'Create helper' }] };
         }
         return { ok: true };
       },
