@@ -84,6 +84,7 @@ it.each(['direct', 'group'] as const)('confirms %s delivery from each real recip
   const sent = await f.http('POST', `${base}/messages`, {content:'Regular group update', sender_user_id:'alice'}, f.tokens.alice);
   expect(sent.status).toBe(201);
   expect(sent.body.receipts).toHaveLength(g ? 3 : 1);
+  expect(sent.body.agent_handling).toBeUndefined();
   expect(sent.body.receipts.every((receipt: any) => receipt.status === 'sent')).toBe(true);
 
   const readMessage = async (viewer: string) => (await f.http('GET', `${base}/messages/${sent.body.id}`, undefined, f.tokens[viewer])).body.message;
@@ -117,4 +118,55 @@ it.each(['direct', 'group'] as const)('confirms %s delivery from each real recip
   expect((await f.http('POST', `${base}/read`, {last_read_message_id:sent.body.id}, f.tokens.bob)).status).toBe(200);
   await confirm('bob');
   expect((await readMessage('alice')).receipts.every((receipt: any) => receipt.status === 'read')).toBe(true);
+});
+
+it.each(['turn_end','message_sent'])('ties direct handling to the exact running Inbox turn until %s', async finish => {
+  const f = await start(), g = await bind(f);
+  const chat = (await f.http('POST', '/im/v1/conversations', {
+    title: 'Private', type: 'direct', participants: [{ type: 'agent', id: 'global' }],
+  }, f.tokens.alice)).body.id;
+  const path = `/im/v1/conversations/${chat}/messages`;
+  const sent = (await f.http('POST', path, { sender_user_id: 'alice', content: 'Plan' }, f.tokens.alice)).body;
+  expect(sent.agent_handling).toBe('waiting');
+  const input = await g.frames.next(frame => frame.type === 'relay.message');
+  const history = async () => (await f.http('GET', path, undefined, f.tokens.alice)).body.items.at(-1).message;
+  const receipt = async (delivery_status: string) => {
+    const ack = await g.frames.send('node.delivery_receipt', {
+      node_id: g.node, relay_task_id: input.payload.relay_task_id, delivery_status, request_id: delivery_status,
+    });
+    expect(ack.type).toBe('ack');
+  };
+  for (const [stage, tick] of [['accepted','sent'],['sent','received'],['read','read']] as const) {
+    await receipt(stage);
+    expect(await history()).toMatchObject({agent_handling:'accepted', receipts:[{status:tick}]});
+  }
+  let seq = 0;
+  const append = async (type: string, payload: object) => {
+    seq++;
+    const ack = await g.frames.send('agent.work.append', {node_id:g.node, journal_id:'handling', from_seq:seq,
+      events:[{seq, type, payload, event_id:'work-'+seq, root_agent_id:'global', session_id:'main',
+        ...(seq > 1 ? {turn_id:'1'} : {})}]});
+    expect(ack.payload, JSON.stringify(ack)).toMatchObject({through_seq:seq});
+  };
+  await append('session_registered', {scope:'global_main'});
+  await append('turn_start', {origin:'inbox'});
+  const read = (conversation_id: string, complete_message: boolean) => append('inbox_read_committed', {
+    call_id:'read-'+seq, source_refs:[{conversation_id, message_id:sent.id, complete_message}],
+  });
+  await read('other', true);
+  await read(chat, false);
+  expect((await history()).agent_handling).toBe('accepted');
+  await read(chat, true);
+  expect((await history()).agent_handling).toBe('thinking');
+  if (finish === 'message_sent') {
+    const reply = await g.frames.send('agent.message', {node_id:g.node, to:'conversation:'+chat,
+      from_session_id:'global|tool_call:reply', text:'Itinerary'});
+    const message = async () => (await f.http('GET', path+'/'+sent.id, undefined, f.tokens.alice)).body.message;
+    expect((await message()).agent_handling).toBe('thinking');
+    await append('message_sent', {call_id:'reply', conversation_id:chat, message_id:reply.payload.message_id});
+    expect((await message()).agent_handling).toBeUndefined();
+  } else await append('turn_end', {completed:true});
+  expect((await history()).agent_handling).toBeUndefined();
+  await receipt('completed');
+  expect((await history()).agent_handling).toBeUndefined();
 });
