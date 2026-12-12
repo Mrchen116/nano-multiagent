@@ -7,6 +7,12 @@ import { configurationOperations } from '../src/configuration-assembly.js';
 import { readAgentProfile } from '../src/configuration-records.js';
 import { TaskGraphService, withdrawsTask } from '../src/task-graphs.js';
 
+// Exercise the retained single-thread implementation. configuration-edits tests the public creation gate.
+vi.mock('@nano/product-contracts/capabilities', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@nano/product-contracts/capabilities')>(),
+  singleThreadCreationEnabled: true,
+}));
+
 it('freezes full task_card_summaries and source provenance for PA disclosure review, failing closed on card mutation or source exclusion', () => {
   const { ctx, db, service, principal, args } = personalFixture();
   ctx.gateway.tasks = new TaskGraphService(db, ctx.messaging);
