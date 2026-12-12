@@ -79,6 +79,7 @@ struct DiscoveredModel: Decodable, Sendable, Identifiable, Equatable {
 struct ModelServiceModel: Codable, Sendable, Equatable {
     // Model IDs remain editable; row identity must survive editing and removing adjacent rows.
     var editorID = UUID()
+    private var editingManualID = false
     var id: String
     var display_name: String?
     var context_window: Int?
@@ -87,6 +88,19 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
+
+    /// Only the original catalog choice supplied defaults. An intermediate typed ID did not.
+    mutating func editID(_ value: String, catalog: ModelServiceCatalog?) {
+        let oldID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        id = value
+        guard !editingManualID, oldID != value.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        editingManualID = true
+        guard let original = catalog?.models.first(where: { $0.id == oldID }) else { return }
+        if display_name == original.name { display_name = nil }
+        if context_window == original.contextWindow { context_window = nil }
+        if max_tokens == original.maxTokens { max_tokens = nil }
+        if input == original.inputModalities { input = nil }
+    }
 
     private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
 

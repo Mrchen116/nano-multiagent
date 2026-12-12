@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { bindAnchoredPopover } from "./bind-anchored-popover";
 import { useTranslation } from "../../../i18n";
 import type { Contact } from "../contacts-api";
-import { Avatar, agentPresenceStatus } from "./avatar";
+import { Avatar, contactPresenceStatus } from "./avatar";
 import "./person-popover.css";
 
 export interface PersonPopoverAnchor {
@@ -125,7 +125,7 @@ export function PersonPopover({
             disabled={busyId !== null}
             onClick={() => void handleStartChat(publicPa)}
           >
-            <Avatar id={publicPa.user_id} size={24} status={agentPresenceStatus(publicPa.status, publicPa.health)} />
+            <Avatar id={publicPa.user_id} size={24} status={contactPresenceStatus(publicPa)} />
             <span className="chat-person-popover-agent-name">{publicPa.display_name}</span>
             <span className="chat-person-popover-agent-action">
               <MessageSquare size={13} aria-hidden="true" />
@@ -146,7 +146,7 @@ export function PersonPopover({
                   className="chat-person-popover-agent"
                   onClick={onClose}
                 >
-                  <Avatar id={agent.user_id} size={24} status={agentPresenceStatus(agent.status, agent.health)} />
+                  <Avatar id={agent.user_id} size={24} status={contactPresenceStatus(agent)} />
                   <span className="chat-person-popover-agent-name">{agent.display_name}</span>
                   <span className="chat-person-popover-agent-action">
                     <ArrowUpRight size={14} aria-hidden="true" />

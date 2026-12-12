@@ -4,12 +4,12 @@ import { formatSystemNotice } from '../system-notice';
 import { mentionNameMap, plainPreviewText } from './mention-parser';
 
 /** Use the same message summary for pinned and ordinary conversations. */
-export function conversationPreview(conversation: Conversation, t: TFunction): string {
+export function conversationPreview(conversation: Conversation, t: TFunction, directory?: ReadonlyMap<string, string>): string {
   const notice = formatSystemNotice(t, conversation.last_message_system_notice, conversation.type === 'direct');
   if (notice) return notice;
   const content = conversation.last_message_card
     ? [t('chat.toast.card'), conversation.last_message_card.title].filter(Boolean).join(' · ')
-    : plainPreviewText(conversation.last_message_preview ?? '', mentionNameMap(conversation.participants));
+    : plainPreviewText(conversation.last_message_preview ?? '', mentionNameMap(conversation.participants), directory);
   return content && conversation.type === 'group' && conversation.last_message_sender_name
     ? `${conversation.last_message_sender_name}: ${content}` : content;
 }

@@ -28,7 +28,7 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
     {state?.creation && <div className="agents-pa-feedback" role="status"><span>{t('agents.paSettingUp')}</span><Link to="/onboarding">{t('firstUse.continue')}</Link></div>}
     {matches && <section className="agents-pa-section" aria-label={t('pa.create')}>
       <h2>{t('pa.create')}</h2>
-      <AgentRow agent={{...agent, agent_id: binding.agent_id, display_name: binding.display_name, description: agent?.description ?? '', role: 'personal', owner_id: agent?.owner_id ?? self}} nodes={[]} isActive={isActive} isMobile={isMobile} onSelect={onSelect} />
+      <AgentRow agent={{...(agent ?? {node_status: null, health: null}), agent_id: binding.agent_id, display_name: binding.display_name, description: agent?.description ?? '', role: 'personal', owner_id: agent?.owner_id ?? self}} nodes={[]} isActive={isActive} isMobile={isMobile} onSelect={onSelect} />
     </section>}
   </>;
 }

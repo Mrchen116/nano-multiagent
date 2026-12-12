@@ -3,6 +3,21 @@ import XCTest
 
 /// Business-action recovery belongs to the action, not a successful background list read.
 extension ChatLocalFirstTests {
+    func testRemotePreferenceOnlyChangesTargetRowAndSuppressesOrdinaryReminder() async throws {
+        let (store, _) = try await seededStore(conversations: ["a", "b"], messages: 0)
+        let preference = #"{"op":"event","event_type":"conversation.preference_updated","data":{"conversation_id":"a","is_pinned":true,"is_muted":true}}"#
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(preference.utf8)))
+        let target = try XCTUnwrap(store.conversations.first { $0.id == "a" })
+        let other = try XCTUnwrap(store.conversations.first { $0.id == "b" })
+        XCTAssertTrue(target.is_pinned && target.is_muted)
+        XCTAssertFalse(other.is_pinned || other.is_muted)
+        let ordinary = #"{"op":"event","event_type":"message.completed","event_id":5,"data":{"conversation_id":"a","message_id":"m"},"notification_hint":{"eligible":true,"dedupe_key":"message:m","is_muted":false,"mentions_viewer":false,"target_route":"/chat/a"}}"#
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(ordinary.utf8)))
+        XCTAssertNil(store.banner)
+        store.resetProjection()
+        try await store.repository?.close()
+    }
+
     func testSuccessfulPreferenceRetryConsumesItsFailureWithoutClearingAnotherBusinessError() async throws {
         for key in ["is_pinned", "is_muted"] {
             let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)

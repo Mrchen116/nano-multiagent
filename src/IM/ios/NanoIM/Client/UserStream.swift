@@ -7,6 +7,7 @@ struct UserEvent: Decodable, Sendable {
     var conversation_id: String?
     var data: JSONValue?
     var reason: String?
+    var contact_delta: ContactDelta?
     var notification_hint: UserStreamNotificationHint?
 }
 
@@ -99,7 +100,7 @@ actor UserStream {
         self.client = client; self.makeSocket = makeSocket; self.handshakeTiming = handshakeTiming
     }
 
-    func connect(after cursor: Int) async throws -> AsyncThrowingStream<UserEvent, Error> {
+    func connect(after cursor: Int, contactsRevision: String? = nil) async throws -> AsyncThrowingStream<UserEvent, Error> {
         stop()
         let owner = generation
         struct Ticket: Decodable, Sendable, IMHTTPReply {
@@ -121,7 +122,14 @@ actor UserStream {
         var receiveTask: Task<Void, Never>?
         do {
             try await withTaskCancellationHandler {
-                try await connection.send(.string(try IMNativeValidator.shared.userFrame("{\"op\":\"resume\",\"after_event_id\":\(cursor)}", outgoing: true)))
+                struct Resume: Encodable {
+                    let op = "resume"
+                    let after_event_id: Int
+                    let contacts_revision: String?
+                }
+                let resume = Resume(after_event_id: cursor, contacts_revision: contactsRevision)
+                let json = String(decoding: try JSONEncoder().encode(resume), as: UTF8.self)
+                try await connection.send(.string(try IMNativeValidator.shared.userFrame(json, outgoing: true)))
                 try Task.checkCancellation()
                 guard owner == generation else { throw CancellationError() }
                 // Keep one receive pump active while confirming pong. Early events are buffered,

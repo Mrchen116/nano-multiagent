@@ -133,6 +133,12 @@ export function canOwnerObservePersonalAgentDirect(db: DatabaseSync, profile: Ro
     && !!db.prepare("SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND status='active'").get(profile.agent_id)
     && agentAvailable(db, profile);
 }
+const sharedPrivateGroup = `FROM conversation_participants p_viewer
+    JOIN conversations c ON c.id=p_viewer.conversation_id
+    JOIN conversation_participants p_agent ON p_agent.conversation_id=c.id
+    JOIN users u_agent ON u_agent.id=p_agent.user_id
+    WHERE c.type='group' AND c.visibility='private' AND c.external_source IS NULL AND c.dissolved_at IS NULL`;
+
 /** Check whether a user or runtime actor currently shares at least one active native private group with an Agent.
  *
  * Args:
@@ -143,13 +149,32 @@ export function canOwnerObservePersonalAgentDirect(db: DatabaseSync, profile: Ro
  *   True when both identities participate in at least one non-dissolved native IM private group.
  */
 export function sharesActivePrivateGroupWithAgent(db: DatabaseSync, userId: string, agentId: string): boolean {
-  return !!db.prepare(`SELECT 1 FROM conversation_participants p_viewer
-    JOIN conversations c ON c.id=p_viewer.conversation_id
-    JOIN conversation_participants p_agent ON p_agent.conversation_id=c.id
-    JOIN users u_agent ON u_agent.id=p_agent.user_id
-    WHERE p_viewer.user_id=? AND u_agent.username='agent:'||?
-      AND c.type='group' AND c.visibility='private' AND c.external_source IS NULL AND c.dissolved_at IS NULL
-    LIMIT 1`).get(userId, agentId);
+  return !!db.prepare(`SELECT 1 ${sharedPrivateGroup} AND p_viewer.user_id=? AND u_agent.username='agent:'||? LIMIT 1`).get(userId, agentId);
+}
+
+/** Group online readers with identical project relationships before projecting contacts.
+ *
+ * Args:
+ *   db: Center database.
+ *   agentUsers: IM user IDs of the affected project Agents.
+ *   readers: Connected viewer IDs.
+ * Returns:
+ *   The shared project identities per viewer, used only to group equivalent lookups.
+ */
+export function sharedProjectsByReader(db: DatabaseSync, agentUsers: string[], readers: string[]) {
+  const result = new Map<string,string[]>();
+  if (agentUsers.length) {
+    const rows = db.prepare(`SELECT DISTINCT p_viewer.user_id, u_agent.id ${sharedPrivateGroup}
+      AND u_agent.id IN (SELECT value FROM json_each(?))
+      AND p_viewer.user_id IN (SELECT value FROM json_each(?)) ORDER BY u_agent.id`)
+      .all(JSON.stringify(agentUsers), JSON.stringify(readers)) as {user_id:string;id:string}[];
+    for (const {user_id,id} of rows) {
+      const existing = result.get(user_id);
+      if (existing) existing.push(id);
+      else result.set(user_id,[id]);
+    }
+  }
+  return result;
 }
 /** Evaluate whether an active team colleague may discover and contact an Agent or PA in company-wide `team` collaboration.
  *

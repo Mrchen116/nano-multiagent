@@ -125,11 +125,7 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
-            .task {
-                async let p: Void = readPersonal()
-                async let h: Void = store.loadAgentHealthContacts()
-                _ = await (p, h)
-            }
+            .task { await readPersonal() }
             .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
                 NavigationStack {
                     PersonalAssistantSetup(client: store.client, user: store.user) { id in

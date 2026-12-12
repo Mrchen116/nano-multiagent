@@ -81,6 +81,14 @@ struct NewChatView: View {
                 }
             }
             .contactDirectory(directory, client: client, search: search)
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+                guard note.object as? IMClient === client else { return }
+                selectedContacts = note.contactDelta?.updateExisting(selectedContacts) ?? []
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserProfileUpdate.notification)) { note in
+                guard note.object as? IMClient === client, let update = note.userInfo?["update"] as? UserProfileUpdate else { return }
+                for index in selectedContacts.indices { update.apply(to: &selectedContacts[index]) }
+            }
             .refreshable { await directory.reload(client, kind: nil, search: search) }
             .listStyle(.plain).scrollContentBackground(.hidden).background(NanoTheme.surface)
             .scrollDismissesKeyboard(.interactively).disabled(busy)
