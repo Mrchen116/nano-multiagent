@@ -2829,7 +2829,7 @@
     "signIn": "Sign in"
   },
   "cooperation": {
-    "chatOpenFailed": "Your teammate was created, but the chat could not open. Use Send message to retry.",
+    "chatOpenFailed": "Your assistant was created. Select “{{action}}” to try opening the chat again.",
     "label": "Working agreement",
     "eyebrow": "Getting to know each other",
     "step1": "Share context",

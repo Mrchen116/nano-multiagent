@@ -2804,7 +2804,7 @@
     "signIn": "登录"
   },
   "cooperation": {
-    "chatOpenFailed": "数字员工已创建，但私聊暂未打开。请点击“发消息”重试。",
+    "chatOpenFailed": "助手已创建。私聊暂时无法打开，请点击“{{action}}”重试。",
     "label": "合作约定",
     "eyebrow": "从认识彼此开始",
     "step1": "聊聊背景",
