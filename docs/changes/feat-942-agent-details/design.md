@@ -43,3 +43,7 @@
 | ID | 依赖 | 并行组 | 文件范围 | 退出标准 |
 |---|---|---|---|---|
 | M1 | 无 | A | src/IM/frontend/src/features/settings/agents、i18n、对应测试 | [reviewer] 上述场景可读、可操作、可恢复；[worker] 前端构建、相关测试、浏览器宽窄与前后证据 |
+
+### 工作页与草稿
+
+AgentProfilePage 用 ref 连接已挂载的主人编辑器选择方法。工作页侧栏复用此方法，编辑器隐藏期间用 portal 将原确认框呈现在可见层。工作深链尚未挂载编辑器时直接进新概览。验证改名→工作→另选助手→取消并返回检查草稿→确认放弃到新概览。使用 scripts/e2e-up.sh --vite 的隔离 nano 和受邀测试成员，结束执行 scripts/e2e-down.sh。
