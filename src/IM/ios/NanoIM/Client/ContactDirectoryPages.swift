@@ -16,6 +16,7 @@ extension Notification {
     private(set) var error: String?
     private var generation = UUID()
     private var query: String?
+    private var loadedPages = 0
     private let allPages: Bool
     private var pendingRefresh: Task<Void, Never>?
 
@@ -69,7 +70,7 @@ extension Notification {
         pendingRefresh = nil
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let changed = term != query
-        if changed { items = []; nextCursor = nil }
+        if changed { items = []; nextCursor = nil; loadedPages = 0 }
         generation = UUID()
         query = term
         await read(client, kind: kind, cursor: nil, debounce: changed && !term.isEmpty)
@@ -91,10 +92,13 @@ extension Notification {
             guard owner == generation, !Task.isCancelled else { return }
             var page = try await client.contactPage(kind: kind, search: query ?? "", cursor: cursor)
             var result = page.items
-            while allPages, let next = page.next_cursor {
+            // Keep the range already opened by the user on an incremental refresh.
+            var pageCount = cursor == nil ? 1 : loadedPages + 1
+            while allPages || pageCount < loadedPages, let next = page.next_cursor {
                 guard owner == generation, !Task.isCancelled else { return }
                 page = try await client.contactPage(kind: kind, search: query ?? "", cursor: next)
                 result += page.items
+                pageCount += 1
             }
             if allPages {
                 // Only a current, complete read may replace the shared avatar directory.
@@ -110,6 +114,7 @@ extension Notification {
                 let known = Set(items.map(\.id))
                 items += result.filter { !known.contains($0.id) }
             }
+            loadedPages = pageCount
             nextCursor = page.next_cursor
         } catch {
             guard !Task.isCancelled, generation == owner else { return }

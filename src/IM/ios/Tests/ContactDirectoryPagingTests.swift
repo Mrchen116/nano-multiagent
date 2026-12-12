@@ -31,6 +31,19 @@ final class ContactDirectoryPagingTests: XCTestCase {
         XCTAssertEqual(reads, ["//", "//u1"])
     }
 
+    func testChangePreservesExpandedRangeOfPartialDirectory() async throws {
+        let (client, transport) = try await fixture()
+        let directory = ContactDirectoryPages()
+        await directory.reload(client, kind: "agent", search: "partial")
+        await directory.more(client, kind: "agent")
+        directory.apply(ContactDelta(upserts: [], removed_user_ids: ["other"]), client: client, kind: "agent")
+        try await waitForReload(directory)
+        XCTAssertEqual(directory.items.map(\.id), ["u1", "u2"])
+        XCTAssertEqual(directory.nextCursor, "u2")
+        let reads = await transport.reads
+        XCTAssertEqual(reads, ["agent/partial/", "agent/partial/u1", "agent/partial/", "agent/partial/u1"])
+    }
+
     func testSearchHidesRemovalImmediatelyAndCoalescesBurst() async throws {
         let (client, transport) = try await fixture()
         let directory = ContactDirectoryPages()
@@ -94,9 +107,10 @@ private actor DirectoryTransport: HTTPTransport {
             func value(_ name: String) -> String { query.first { $0.name == name }?.value ?? "" }
             let cursor = value("cursor"), term = value("q")
             reads.append([value("kind"), term, cursor].joined(separator: "/"))
-            let first = cursor.isEmpty && term.isEmpty
+            let first = cursor.isEmpty && (term.isEmpty || term == "partial")
             let id = term == "remote" ? "u20" : (first ? "u1" : "u2")
-            let page: [String: Any] = ["items": remoteRemoved ? [] : [contact(id)], "next_cursor": first ? "u1" as Any : NSNull()]
+            let hasMore = first || (term == "partial" && cursor == "u1")
+            let page: [String: Any] = ["items": remoteRemoved ? [] : [contact(id)], "next_cursor": hasMore ? id as Any : NSNull()]
             body = try JSONSerialization.data(withJSONObject: page)
         } else if url.path == "/im/v1/contacts/u20" {
             reads.append("contact/u20")
