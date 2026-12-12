@@ -1,4 +1,4 @@
-import { ChevronDown, History } from "lucide-react";
+import { History, ListChecks, Network, Route } from "lucide-react";
 import { chatRequest } from '@nano/product-contracts/im-chat-http';
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
@@ -495,20 +495,23 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
       {viewQuery.isLoading ? <p role="status" className="im-work-state">{tr("正在加载工作记录…")}</p> : viewQuery.isError && !view && !viewQuery.isFetchNextPageError ? <div role="alert" className="im-work-state">{viewQuery.error.message}{!(viewQuery.error instanceof AgentExecutionDeletedError) && <button type="button" onClick={() => void viewQuery.refetch()}>{tr("重试")}</button>}</div> : view && <>
         {viewQuery.isRefetchError && <p className="im-work-callout" role="status">{viewQuery.error.message} <button type="button" onClick={() => void viewQuery.refetch()}>{tr("重试")}</button></p>}
         <div className="im-work-toolbar">
-          <label className="im-work-picker">
-            <select aria-label={zh ? "工作查看方式" : "Work view"}
-              value={nativeMode ? "trajectory" : graphMode ? "delegation" : "records"}
-              onChange={event => {
-                if (event.target.value === "records") showRecords();
-                else if (event.target.value === "delegation") showGraph();
-                else showNative(saved.selected || focus?.session_id || view.main_session_id);
-              }}>
-              <option value="records">{tr("工作记录")}</option>
-              {continuous && <option value="delegation">{tr("派工关系")}</option>}
-              {nativeAvailable && <option value="trajectory">{tr("原生轨迹")}</option>}
-            </select>
-            <ChevronDown aria-hidden size={15} />
-          </label>
+          <div className="work-views" role="group" aria-label={zh ? "工作查看方式" : "Work view"}>
+            <button type="button" aria-pressed={!nativeMode && !graphMode}
+              onClick={() => { if (nativeMode || graphMode) showRecords(); }}>
+              <ListChecks size={16} aria-hidden />{zh ? "工作记录" : "Records"}
+            </button>
+            {continuous && (
+              <button type="button" aria-pressed={graphMode} onClick={() => { if (!graphMode) showGraph(); }}>
+                <Network size={16} aria-hidden />{tr("派工关系")}
+              </button>
+            )}
+            {nativeAvailable && (
+              <button type="button" aria-pressed={nativeMode}
+                onClick={() => { if (!nativeMode) showNative(saved.selected || focus?.session_id || view.main_session_id); }}>
+                <Route size={16} aria-hidden />{zh ? "原生轨迹" : "Native trace"}
+              </button>
+            )}
+          </div>
           {nativeMode && nativeSession && <span className="im-native-current">{currentNativeTitle}</span>}
           <div className="im-work-toolbar-status" role="status">
             {online && !nativeMode && (graphMode || !continuous || !saved.selected) && <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span>}
