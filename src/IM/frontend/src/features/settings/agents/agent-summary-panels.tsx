@@ -9,7 +9,9 @@ import { listConversations } from "../../chat/chat-api";
 import { mentionNameMap, mentionPlainText } from "../../chat/components/mention-parser";
 import type { AgentConfig } from "./im-agent-config-api";
 
-import { ArrowUpRight, Bot, ChevronDown, Cpu, Laptop, Pencil, UsersRound } from "lucide-react";
+import { Activity, ArrowRight, ArrowUpRight, Bot, CalendarClock, ChevronDown, Cpu, Laptop, MessagesSquare, Pencil, Sparkles, UsersRound } from "lucide-react";
+import { workReads, workRequest } from "./agent-work-api";
+import "./agent-overview.css";
 import type { ReactNode } from "react";
 import { Avatar, agentAvatarId, ConversationAvatar } from "../../chat/components/avatar";
 
@@ -64,6 +66,54 @@ export function AgentCover({ avatarId, children }: { avatarId: string; children:
   );
 }
 
+function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
+  const {i18n} = useTranslation();
+  const text = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
+  const activity = useQuery({
+    queryKey: ["chat-work-activity", agentId],
+    queryFn: ({signal}) => workRequest(workReads.activity(agentId), signal),
+    retry: false,
+    refetchOnMount: "always",
+    refetchInterval: 15_000,
+  });
+  // A previous avatar popover may have cached an older activity read.
+  const data = activity.isFetchedAfterMount ? activity.data : undefined;
+  const online = !activity.isError && data?.node_connection_state === "online";
+  const syncing = data?.record_sync_state === "catching_up";
+  const status = activity.isError ? text("暂时无法获取工作状态", "Work status unavailable")
+    : !data ? text("正在读取工作状态…", "Checking work status…")
+    : data.node_connection_state === "offline" ? text("设备离线", "Device offline")
+    : !online ? text("状态待确认", "Status unconfirmed")
+    : data.main_execution === "waiting_permission" ? text("助手正在等待授权", "Waiting for permission")
+    : data.main_execution === "running" ? text("助手正在工作", "Working")
+    : data.main_execution === "idle" ? text("助手当前空闲", "Assistant idle")
+    : syncing ? text("正在同步工作记录…", "Syncing work records…") : text("状态待确认", "Status unconfirmed");
+
+  // The counts exclude the main execution and can remain unknown after it is confirmed.
+  let delegated = "";
+  if (online) {
+    const {running_count: running, waiting_permission_count: waiting} = data;
+    if (data.record_sync_state === "current" && running !== null && waiting !== null) {
+      delegated = running || waiting
+        ? text(`已分派 · ${running} 个执行中 · ${waiting} 个待授权`, `Delegated · ${running} running · ${waiting} awaiting permission`)
+        : text("暂无进行中的分派", "No active delegated work");
+    } else {
+      delegated = syncing ? text("分派状态同步中…", "Delegated work syncing…") : text("分派状态待确认", "Delegated work unconfirmed");
+    }
+  }
+  return (
+    <div className="agent-pulse" data-waiting={online && (data.main_execution === "waiting_permission" ||
+      (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0))}>
+      <Activity size={20} aria-hidden="true" />
+      <div role="status">
+        <strong>{status}</strong>
+        {delegated && <span>{delegated}</span>}
+      </div>
+      <button type="button" onClick={onView}>{text("查看工作", "View work")} <ArrowRight size={15} /></button>
+    </div>
+  );
+}
+
 /** Saved settings remain separate from unsaved edits and live execution state. */
 export function AgentOverviewPanel({
   config,
@@ -73,6 +123,7 @@ export function AgentOverviewPanel({
   nodeState,
   personal,
   children,
+  onOpen,
   onConfigure,
 }: {
   config: AgentConfig;
@@ -83,6 +134,7 @@ export function AgentOverviewPanel({
   personal: boolean;
   children?: ReactNode;
   onConfigure(group?: string): void;
+  onOpen(view: "work" | "sessions" | "abilities" | "automation"): void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -112,6 +164,7 @@ export function AgentOverviewPanel({
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       <AgentCover avatarId={agentAvatarId(config.agent_id)}>
+        {personal && <p>{zh ? "今天想让我帮你做点什么？" : "What can I help you with today?"}</p>}
         {!personal && config.signature?.trim() && (
           <p className={config.signature.length > 36 ? "is-long" : undefined}>{config.signature}</p>
         )}
@@ -120,40 +173,45 @@ export function AgentOverviewPanel({
           {t("agents.redesign.editSettings")}
         </button>
       </AgentCover>
-      {children}
-      <h3>{zh ? "协作方式" : "How you work together"}</h3>
-      <div className="agent-facts">
-        <div>
-          <Bot />
-          <span>{t("agents.mode")}</span>
-          <strong>{mode}</strong>
-        </div>
-        <button type="button" onClick={() => onConfigure("behavior")}>
-          <UsersRound />
-          <span>{t("agents.form.behavior.scope")}</span>
-          <strong>{scope}</strong>
-          <ArrowUpRight />
-        </button>
-        <button type="button" onClick={() => onConfigure("model")}>
-          <Cpu />
-          <span>{t("agents.redesign.savedModel")}</span>
-          <strong>{savedModel}</strong>
-          <ArrowUpRight />
-        </button>
-        <button type="button" onClick={() => onConfigure("workspace")}>
-          <Laptop />
-          <span>{t("agents.device")}</span>
-          <strong>
-            {nodeName} · {status}
-          </strong>
-          <ArrowUpRight />
-        </button>
+      {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} onView={() => onOpen("work")} />}
+      <div className="agent-overview-links">
+        <button type="button" onClick={() => onOpen("sessions")}><MessagesSquare />{zh ? "相关对话" : "Related chats"}</button>
+        <button type="button" onClick={() => onOpen("abilities")}><Sparkles />{zh ? "管理技能" : "Manage skills"}</button>
+        <button type="button" onClick={() => onOpen("automation")}><CalendarClock />{zh ? "管理计划" : "Manage schedules"}</button>
       </div>
+      {children}
       <details className="agent-technical">
         <summary>
-          {zh ? "技术详情" : "Technical details"}
+          {zh ? "助手资料与技术详情" : "Technical details"}
           <ChevronDown size={16} />
         </summary>
+        <div className="agent-facts">
+          <div>
+            <Bot />
+            <span>{t("agents.mode")}</span>
+            <strong>{mode}</strong>
+          </div>
+          <button type="button" onClick={() => onConfigure("behavior")}>
+            <UsersRound />
+            <span>{t("agents.form.behavior.scope")}</span>
+            <strong>{scope}</strong>
+            <ArrowUpRight />
+          </button>
+          <button type="button" onClick={() => onConfigure("model")}>
+            <Cpu />
+            <span>{t("agents.redesign.savedModel")}</span>
+            <strong>{savedModel}</strong>
+            <ArrowUpRight />
+          </button>
+          <button type="button" onClick={() => onConfigure("workspace")}>
+            <Laptop />
+            <span>{t("agents.device")}</span>
+            <strong>
+              {nodeName} · {status}
+            </strong>
+            <ArrowUpRight />
+          </button>
+        </div>
         <dl className="im-settings-metadata">
           <div>
             <dt>{t("agents.form.identity.agentId")}</dt>
