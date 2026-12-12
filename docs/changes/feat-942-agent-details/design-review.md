@@ -349,3 +349,18 @@ Issues：无。Recommendations：无。本轮结论限设计；实际拦截、�
 - 切页或放弃后废弃旧使用检查，以及现有确认和保护继续沿用。实际组合修复与迟到回包由实现验收。
 
 Issues：无。Recommendations：无。
+
+## Round 20
+
+- reviewer: Codex /root/m3design；target: fc5df0f39；intermediate_target: cbbed5f03；previous_target: 72eceaedc
+- review_mode: delta；mode_reason: 仅审 M10 六项能力摘要和主动筹划按需说明，同轮核验平台限定与交互隔离。
+- started_at: 2026-12-13T05:37:38+09:00；completed_at: 2026-12-13T05:38:47+09:00；duration: 69s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立查看现有产品原图 `feat942/m3/tryout-1280-abilities.png`、`feat942/m3/revised-390-abilities.png`。宽屏主动筹划文案显著长于其余卡片；窄屏的电脑操作仍出现工具与 Skill 联动等实现术语。六项以用途和影响选择的边界为主，主动筹划把时间、提醒和关闭后果放在按需说明里，能直接减少默认阅读量。配置页已有角色化帮助。两端原图、现有签名问号和状态说明足够评审结构，无需新原型或启动服务。
+- `agent-behavior-fields.tsx:27–58` 与 `agent-create-page.tsx:960`、`agent-detail-page.tsx:1609` 证明新建和详情共用卡片。初版未明确整卡 `label` 与问号的边界，`design.md:162` 已将问号置于标签外，使用 `agent-signature-field.tsx:36–74` 的交互约定保留悬停、触屏、键盘、Esc 与点外部关闭。帮助操作不触发开关或脏状态，原依赖、不可用提示和单线程限制继续成立。closed。
+- 初版把按需展开写成 Web、桌面与 iOS 共用的 THEN。`specs/im/agents-nodes.md:207–211` 修订后保留全平台按角色解释开启及关闭后果的既有要求，另列 Web／桌面的摘要和详情。对照 `docs/specs/gateway/personal-agent.md:386–403` 与 `docs/specs/gateway/global-agent.md:544–560`，PA 主人侧筹划与普通全局助手原会话的建议、低噪提醒语义仍区分。closed。
+
+Issues：无。Recommendations：无。本轮限设计复核；新文案、弹层和状态切换由实施后验收。

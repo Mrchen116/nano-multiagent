@@ -1,3 +1,7 @@
+import { CircleHelp } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { bindAnchoredPopover } from "../../chat/components/bind-anchored-popover";
 import * as Label from "@radix-ui/react-label";
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useTranslation } from "../../../i18n";
@@ -11,6 +15,46 @@ interface FeatureFieldProps {
   personal?: boolean;
   readOnly?: boolean;
   onToggle: (key: string, enabled: boolean) => void;
+}
+
+function PlanningHelp({personal}: {personal?: boolean}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const [open, setOpen] = useState<"hover" | "pinned" | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !trigger.current) return;
+    const unbind = bindAnchoredPopover(panel, trigger.current, () => setOpen(null));
+    return () => {
+      window.clearTimeout(timer.current);
+      unbind();
+    };
+  }, [open]);
+
+  function leave() {
+    if (open === "hover") timer.current = window.setTimeout(() => setOpen(null), 200);
+  }
+
+  return <>
+    <button type="button" ref={trigger} className="signature-help-trigger planning-help-trigger"
+      aria-label={t("feature.proactive_planning.about")} aria-expanded={!!open}
+      aria-describedby={open ? id : undefined}
+      onMouseEnter={() => { window.clearTimeout(timer.current); setOpen(current => current ?? "hover"); }}
+      onMouseLeave={leave} onBlur={() => setOpen(null)}
+      onClick={() => setOpen(current => current === "pinned" ? null : "pinned")}>
+      <CircleHelp size={15} aria-hidden="true" />
+    </button>
+    {open && createPortal(
+      <div ref={panel} id={id} role="tooltip" className="signature-info planning-info"
+        onMouseEnter={() => window.clearTimeout(timer.current)} onMouseLeave={leave}>
+        <p>{t("feature.proactive_planning.schedule")}</p>
+        <p>{t(personal ? "feature.proactive_planning.personalDelivery" : "feature.proactive_planning.globalDelivery")}</p>
+        <p>{t("feature.proactive_planning.whenOff")}</p>
+      </div>, document.body)}
+  </>;
 }
 
 export function AgentFeatureField({
@@ -33,8 +77,9 @@ export function AgentFeatureField({
             const unavailable = capabilitiesKnown && feature.available === false;
             const help = key === "proactive_planning" && !personal ? "feature.proactive_planning.globalHelp" : feature.help_i18n;
             return (
-              <label key={key} className="im-settings-feature">
+              <div key={key} className="im-settings-feature">
                 <input
+                  id={id}
                   type="checkbox"
                   data-feature-key={key}
                   aria-labelledby={`${id}-label`}
@@ -46,7 +91,10 @@ export function AgentFeatureField({
                   onChange={event => onToggle(key, event.target.checked)}
                 />
                 <div className="min-w-0">
-                  <p id={`${id}-label`} className="im-settings-feature-name">{t(feature.label_i18n, key)}</p>
+                  <div className="flex items-center gap-1">
+                    <label htmlFor={id} id={`${id}-label`} className="im-settings-feature-name">{t(feature.label_i18n, key)}</label>
+                    {key === "proactive_planning" && <PlanningHelp personal={personal} />}
+                  </div>
                   <p id={`${id}-help`} className="im-settings-feature-help">{t(help, "")}</p>
                   {key === "dreaming" && feature.missing_tools?.length ? (
                     <p className="im-settings-feature-help">{t("feature.dreaming.unavailable", {tools: feature.missing_tools.join(", ")})}</p>
@@ -55,7 +103,7 @@ export function AgentFeatureField({
                   ) : null}
                   {unknown && <p id={`${id}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
                 </div>
-              </label>
+              </div>
             );
           })}
         </div>

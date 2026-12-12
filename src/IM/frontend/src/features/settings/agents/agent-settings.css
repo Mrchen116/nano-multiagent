@@ -654,6 +654,14 @@
   font-size: 12px;
   line-height: 1.6;
 }
+/* Keep the whole card clickable, with a separate target for help. */
+.im-settings-feature { position: relative; }
+.im-settings-feature-name::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.im-settings-feature .im-feature-checkbox, .planning-help-trigger { position: relative; z-index: 1; }
+.signature-info.planning-info {
+  position: fixed; z-index: 100; width: min(310px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px); overflow: auto;
+}
 .signature-info p { margin: 0; }
 .signature-info p + p { margin-top: 4px; }
 .signature-info > div { border-top: 1px solid var(--im-border); margin-top: 8px; padding-top: 8px; }

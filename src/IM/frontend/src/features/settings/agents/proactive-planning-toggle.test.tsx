@@ -211,7 +211,18 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const taskGraphCheckbox = screen.getByRole("checkbox", { name: "任务图" });
     expect(proactiveCheckbox).toBeChecked();
     expect(taskGraphCheckbox).toBeChecked();
-    expect(screen.getByText(/03:00/)).toBeInTheDocument();
+    expect(proactiveCheckbox).toHaveAccessibleDescription(/明天.*拍板/);
+    expect(screen.queryByText(/03:00/)).toBeNull();
+    const help = screen.getByRole("button", {name:"关于主动筹划"});
+    await userEvent.hover(help);
+    expect(screen.getByText(/03:00/)).toBeVisible();
+    await userEvent.click(help);
+    await userEvent.unhover(help);
+    expect(screen.getByText(/早报/)).toBeVisible();
+    expect(proactiveCheckbox).toBeChecked();
+    expect(screen.getByRole("button", {name:"保存修改"})).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByText(/03:00/)).toBeNull();
 
     await userEvent.click(taskGraphCheckbox);
     expect(taskGraphCheckbox).toBeChecked();
@@ -236,7 +247,15 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     const taskGraphCheckbox = screen.getByRole("checkbox", { name: "任务图" });
     expect(proactiveCheckbox).toBeChecked();
-    expect(screen.getByText(/各协作会话/)).toBeInTheDocument();
+    expect(proactiveCheckbox).toHaveAccessibleDescription(/原对话/);
+    const help = screen.getByRole("button", {name:"关于主动筹划"});
+    help.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByText(/工作时段/)).toBeVisible();
+    expect(screen.queryByText(/早报/)).toBeNull();
+    await userEvent.click(document.body);
+    expect(screen.queryByText(/03:00/)).toBeNull();
+    expect(proactiveCheckbox).toBeChecked();
 
     await userEvent.click(taskGraphCheckbox);
     expect(taskGraphCheckbox).toBeChecked();

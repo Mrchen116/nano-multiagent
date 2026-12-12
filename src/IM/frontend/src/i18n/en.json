@@ -2008,25 +2008,30 @@
   "feature": {
     "intelligent_ui": {
       "label": "Intelligent UI",
-      "help": "Guide this Agent to use interactive cards when helpful. Turning this off removes that guidance; cards can still be sent when the message tool is enabled."
+      "help": "Favor cards for choices and confirmations. Your assistant can still send cards when this is off."
     },
     "plugin_management": {
       "label": "Plugin development & management",
-      "help": "Allow the assistant to author, install, and manage workspace plugins and inspect host runtime contracts read-only."
+      "help": "Let your assistant create, install and manage plugins to add new capabilities."
     },
     "computer_use": {
       "label": "Computer use",
-      "help": "Browse webpages in daily or isolated Chrome background tabs and operate native desktop app windows (enables the computer_use tool and its dedicated guidance skill)."
+      "help": "Let your assistant control Chrome and desktop apps on the connected computer."
     },
     "unavailable": "Currently unavailable on this computer (missing required tools or skills).",
     "task_graph": {
       "label": "Task Graphs",
-      "help": "Allow the agent to save plans, exploration branches and progress for the Tasks page. Turning this off keeps existing records."
+      "help": "See plans and progress in Tasks. Existing records stay if you turn this off."
     },
     "proactive_planning": {
+      "about": "About proactive planning",
+      "schedule": "Your assistant records progress when conversations quiet down. With new activity, it plans overnight, by default between 03:00 and 06:00.",
+      "personalDelivery": "When there’s news worth sharing, it prepares a morning briefing and flags decisions for your review.",
+      "globalDelivery": "Your assistant uses its role to suggest actions for review in the original conversation. Only urgent items prompt an alert during working hours.",
+      "whenOff": "Turning this off stops automatic tracking and overnight planning. Tasks, memories and role agreements stay. Assigned work and scheduled reminders continue.",
       "label": "Proactive planning",
-      "help": "Quietly updates agreed task progress after conversations settle, then prepares substantive notes, morning brief handoffs, and Proposed cards after 03:00 Dreaming. Turning this off stops automatic quiet and nightly wakes while keeping manual task graphs and your explicit tasks and schedules active.",
-      "globalHelp": "Quietly updates agreed task progress in each originating conversation after activity settles, then reviews ROLE.md and active goals after 03:00 Dreaming to surface bounded Proposed cards on the originating group or 1-on-1 task board (silent by default with no morning greetings; working-hours nudges only for urgent prep or role-scoped risks). Turning this off stops automatic quiet and nightly wakes while keeping explicit tasks and schedules active."
+      "help": "Track your goals and prepare tomorrow’s priorities and decisions for you.",
+      "globalHelp": "Track progress and suggest next steps in the original conversation."
     },
     "heartbeat": {
       "label": "Scheduled Check-in (Heartbeat)",
@@ -2038,7 +2043,7 @@
     },
     "dreaming": {
       "label": "Dreaming · Automatic memory organization",
-      "help": "Periodically update long-term memory. When off, existing memories remain readable and you can request manual organization.",
+      "help": "Organize long-term memories automatically. You can still use and organize saved memories when this is off.",
       "unavailable": "Currently unavailable. Missing tools: {{tools}}"
     }
   },

@@ -51,14 +51,16 @@ describe("i18n", () => {
     const { i18n, setLanguage } = await import("./index");
     setLanguage("zh");
     expect(i18n.t("feature.proactive_planning.label")).toBe("主动筹划");
-    expect(i18n.t("feature.proactive_planning.help")).toContain("03:00");
+    expect(i18n.t("feature.proactive_planning.help")).not.toContain("03:00");
+    expect(i18n.t("feature.proactive_planning.schedule")).toContain("03:00");
     for (const status of ["proposed", "todo", "doing", "waiting", "in_review", "done", "paused", "backlog", "closed"]) {
       expect(i18n.t(`tasks.status.${status}`)).not.toBe(`tasks.status.${status}`);
     }
 
     setLanguage("en");
     expect(i18n.t("feature.proactive_planning.label")).toBe("Proactive planning");
-    expect(i18n.t("feature.proactive_planning.help")).toContain("03:00");
+    expect(i18n.t("feature.proactive_planning.help")).not.toContain("03:00");
+    expect(i18n.t("feature.proactive_planning.schedule")).toContain("03:00");
 
     expect(collectKeys(zh.app, "app")).toEqual(collectKeys(en.app, "app"));
     expect(collectKeys(zh.shell, "shell")).toEqual(collectKeys(en.shell, "shell"));
