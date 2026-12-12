@@ -7,7 +7,16 @@
 - 将49个失败的完整testName筛选为同一组，在当前实现与干净preview `d88e1b320` 各用maxWorkers=1复跑：当前7通过/42失败；基线5通过/44失败；当前42项失败全部在基线同样失败，当前独有失败为0。另2项仅基线失败，属于两次执行差异，不宣称本unit修复了它们。
 - 基线checkout `/Users/czj/Repos/nano-multiagent/.worktrees/preview-desktop-solo-all-phases` 前后均clean且HEAD=d88e1b320。逐文件比较实际编译JS：cli-runtime完全相同，dsh-integration仅本unit的personal-security/task-graphs两文件不同；node仅main/solo-bridge/worker-models不同，未以别的构建冒充基线。
 - 与本unit直接相关的两个personal-security初轮超时在当前复跑均通过；真实G2模型证据另外独立通过。没有为绕过基线失败删除测试、放宽断言或修改无关产品逻辑。
-- 这些既有失败仍会影响全仓CI，不能据此宣称必需检查全绿；PR保持draft，不自动合入。
+- 以上为首次对照时的历史结果。后续合入前的 CI 修订单独记录如下。
+
+## PR 716 合入前的 CI 修订
+
+受审版本 `b85628cfa` 在 [CI](https://github.com/Mrchen116/nano-multiagent/actions/runs/48944476558) 后端第 3 至 6 组和 [Windows 安装包测试](https://github.com/Mrchen116/nano-multiagent/actions/runs/48944476511) 复现以下问题。仅修正测试与现有实现的偏差，不修改生产协议、工作流或跳过条件。
+
+- Windows 发布样例使用了旧 shell 协议号 3，导致测试在安装前被拒绝。按平台读取正式协议版本，补齐临时归档布局校验所需的 fastify 和 sharp 测试模块，验证时移除 NODE_PATH。
+- CLI 完成回调已经包含第四个用量参数。补齐精确值、结构化用量和中断时的 null 断言。
+- 桌面测试模拟了已成为重导出的模块。将测试原样放回实际实现所在的 cli-runtime 包，保持包内导入。MCP 子进程用实际返回的命令和参数启动。
+- 同基线 PR 715 的 `967d999a4`、`08189f64a`、`139182076` 提供了相关夹具修复。只复用上述失败范围，保留本分支已经修复的聊天与引导测试。
 
 ## 复现与原始证据
 
