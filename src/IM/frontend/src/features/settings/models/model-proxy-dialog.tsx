@@ -146,6 +146,10 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
       {!setup && <Dialog.Overlay className="model-discovery-backdrop" />}
       <Dialog.Content
         className={setup ? 'onboarding-proxy' : 'model-services model-discovery-dialog model-proxy-dialog'}
+        onInteractOutside={event => {
+          // The setup pane is part of the page. Clicking its margins must not discard an address.
+          if (setup) event.preventDefault();
+        }}
         onCloseAutoFocus={event => {
           event.preventDefault();
           restoreFocus();

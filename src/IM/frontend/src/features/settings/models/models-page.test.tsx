@@ -379,6 +379,8 @@ it('lets a new user enter an address directly and confirms interruption only for
   expect(dialog).not.toHaveTextContent(/node|restart|CLI tools|NO_PROXY/i);
   expect(dialog.querySelector('details')).not.toHaveAttribute('open');
   await userEvent.type(address, 'http://localhost:7890');
+  await userEvent.click(shell);
+  expect(within(shell).getByLabelText('Proxy URL')).toHaveValue('http://localhost:7890');
   await userEvent.click(within(dialog).getByRole('button', {name:'Save and return'}));
   expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
   await userEvent.click(await within(dialog).findByRole('button', {name:'Confirm restart'}));
