@@ -30,6 +30,7 @@ feat-926 已提供三态判断。设置两处查询通过 publicAgentsFromContac
 
 - 从 Contact 派生必填的 node_status、health，完整快照缺失统一为 null。设置的 publicAgentsFromContacts 保留原字段和健康对象。行类型要求两个字段，不再从宽松的 AgentSummary 继承可选性。个人助手绑定先返回而目录未就绪时，显式提供未知快照，保持既有灰态和设备回退。
 - 使用接受联系人对象的共享入口计算联系人头像，迁移 People、个人资料、聊天、选择器等原先传入同一联系人的两个独立字段的路径。保留详情、顶栏等已有独立设备来源。Web agentPresenceStatus 的健康参数改为必传，沿用已有值域和规则。IM 协议、共享函数、缓存、配对头像、UI 布局不变。
+- 聊天异常横幅的每个完整输入必须传 health，允许 null；新群选择器的 Agent 行必须传三态 status，人类可以无状态。编译反例分别删除 message-pane 的 health、chat-workspace-page 新群选择器的 status，核实生产组装点报错，并验证合法空态。
 - 由编译契约保护必填字段和参数，回归以同一用户接口输入经各自实际视图、查询和自动刷新断言 DOM 状态。反向验证漏传、写死空值，保留合法空态与事件补丁对照。对其他业务域复核历史回归与当前入口。没有真实错误证据时不创建跨域抽象。
 - 回滚以实现提交为单位，无数据更新。风险是将补丁误当完整对象，因此不把快照归一逻辑用到事件上。
 
@@ -63,4 +64,4 @@ no spec delta。恢复现有 web-chat-ux 中“聊天界面展示 Agent 运行�
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-presence | 完整状态输入和遗漏防护 | 无 | 单组 | src/IM/frontend/src/features 下的 chat、people、settings 及相关测试 | [reviewer] 列表和侧栏同一助手黄绿灰、其他头像及设备含义不变 [worker] 调用点迁移、快照契约、编译及行为反例、CI 触发、审计结论与前后录屏 |
+| M1-presence | 完整状态输入和遗漏防护 | 无 | 单组 | src/IM/frontend/src/features 下的 chat、people、settings 及相关测试 | [reviewer] 列表和侧栏同一助手黄绿灰、其他头像及设备含义不变 [worker] 调用点迁移、快照、横幅和新群选择器契约、编译及行为反例、CI 触发、审计结论与前后录屏 |
