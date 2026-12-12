@@ -219,7 +219,7 @@ describe("agent create workspace selection", () => {
     ["workspace_parent_missing", /parent directory does not exist on MacBook/i],
     ["workspace_parent_unusable", /parent directory is not usable on MacBook/i],
     ["workspace_target_not_directory", /target exists but is not a directory/i],
-    ["workspace_initialization_failed", /selected node could not initialize this workspace/i],
+    ["workspace_initialization_failed", /could not set up this folder.*check the path and permissions/i],
   ])("preserves the draft and localizes %s", async (code, expectedMessage) => {
     const user = userEvent.setup();
     apiMocks.createNodeAgentMock.mockRejectedValue(
