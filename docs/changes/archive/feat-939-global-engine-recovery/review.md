@@ -4,6 +4,7 @@
 
 - 针对 [需求 A–H](spec.md) 和 [设计及 P0 补充](design.md)，含先验证后切换、故障中恢复、卡片终态及跨端交互。
 - executed_base 为 346275498，初审 validated_at 为 9045f0919，集成复审 914be3400。最终 effective_base 为 a7445c067，effective_through 为 e085b5e65。
+- effective_through: `e085b5e65`
 - 整体结论 Approved。此结论为工程与专项审查，用户仅确认方案，尚未亲自验收产品。
 
 ## 审查结果
