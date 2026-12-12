@@ -364,3 +364,35 @@ Issues：无。Recommendations：无。
 - 初版把按需展开写成 Web、桌面与 iOS 共用的 THEN。`specs/im/agents-nodes.md:207–211` 修订后保留全平台按角色解释开启及关闭后果的既有要求，另列 Web／桌面的摘要和详情。对照 `docs/specs/gateway/personal-agent.md:386–403` 与 `docs/specs/gateway/global-agent.md:544–560`，PA 主人侧筹划与普通全局助手原会话的建议、低噪提醒语义仍区分。closed。
 
 Issues：无。Recommendations：无。本轮限设计复核；新文案、弹层和状态切换由实施后验收。
+
+## Round 21
+
+- reviewer: Codex /root/m11design，target: 54cacad87..c1bd19823，baseline: ceab9d12c
+- review_mode: delta，mode_reason: M11 仅调整 Chrome 配对展示与操作，retained_from: Round 20，能力卡文案和帮助交互未变。
+- started_at: 2026-12-13T05:58:54+09:00，completed_at: 2026-12-13T05:59:46+09:00，duration: 52s
+- Verdict: Issues Found，0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- feat942/m11/before-1280-row.png 中未配对整行突出为黄色，操作清单占两行，与上方刷新警示竞争注意力。对照 m10/final-390-grid.png 的单列能力区，默认只说明独立环境与登录态，按需展示权限、资料和步骤的层级明确，无需新原型。
+- agent-create-page.tsx:973、agent-detail-page.tsx:1860、node-details.tsx:50、desktop-local-computer-card.tsx:585 均复用 BrowserPairingSection。其本机与远端状态同步、安装轮询可保留，desktop-local-wire.ts:24–28 已区分已配对与验证、当前资料与配对资料。复用 node-surface.tsx 的弹窗可行，操作独立于助手保存，无协议、模型输入或迁移影响。
+- 对照 docs/specs/im/agents-nodes.md:1295–1304，两场景均保留。沿用 design.md:35 的独立体验、旅程与录屏安排，实际入口验证深链、键盘、退出和草稿，受控安装与提交不证明个人 Chrome 已实连。无历史遗留问题。
+
+### Issues
+
+- R21-W1 — specs/im/agents-nodes.md:7 仍要求配对卡片明确列出后台操作和截图等完整权限，与第 8 行及 design.md:168–169 的按需披露错位。默认只显示独立环境与登录态、打开弹窗后完整解释权限的合格实现会被字面判为回归。将 THEN 的完整权限说明定位到连接前弹窗，保留双语与既有权限范围。
+
+Recommendations：无。
+
+## Round 22
+
+- reviewer: Codex /root/m11design，target: 145889c8f
+- review_mode: closure，mode_reason: 仅校正 R21-W1 的权限披露位置，其余沿用 Round 21。
+- started_at: 2026-12-13T06:00:01+09:00，completed_at: 2026-12-13T06:00:09+09:00，duration: 8s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### 历史问题闭环
+
+- R21-W1 — Author Resolution 见 145889c8f。核对 specs/im/agents-nodes.md:7–8，双语入口简述登录态与独立浏览器的区别，连接前弹窗完整说明后台操作、读取、截图和会话复用。与 design.md:168–169 一致，安装引导、密钥提交和断开条件保留。closed。
+
+Issues：无。Recommendations：无。
