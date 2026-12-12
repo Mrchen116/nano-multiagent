@@ -70,7 +70,9 @@ Web IM 是默认浏览器入口；macOS / Windows Desktop 客户端复用同一�
 
 ## 主运行引擎、模型与推理强度
 
-- **免 LLM API 首次引导与主运行引擎（`main_runtime`）**：除内置引擎 `dsh`（需配置 LLM API）外，每个 Global、PA 与 SingleThread 主 Agent 均可选用本机已安装并登录的外部 CLI（`codex`、`claude`、`antigravity`）作为主运行引擎，零 LLM API 节点亦可直接完成首次引导与日常协作。
+- **免 LLM API 首次引导与主运行引擎（`main_runtime`）**：除内置引擎 `dsh`（需配置 LLM API）外，每个 Global、PA 与 SingleThread 主 Agent 均可选用本机已安装并登录的外部 CLI（`codex`、`claude`、`antigravity`）或节点配置的自定义 ACP 引擎作为主运行引擎，零 LLM API 节点亦可直接完成首次引导与日常协作。
+- **先验证回复**。全局助手和个人助手创建、换主引擎或模型、重连以及修改模型服务时，所属电脑会尝试一次简短回复，可能使用少量额度。目录里的“就绪”只表示已通过接入检查。验证失败时可修改草稿重试。超时或无法标准验证时，用户可以确认风险后继续，这不代表模型已能正常回复。
+- **主引擎无响应**。在助手设置的模型区域选“重新连接”，可重置当前连接，下次工作再连接。验证通过后重连或切换可能中断当前处理。查看原消息的重试结果和工作记录，先核实已完成的操作，再决定是否重试。新消息收到回复不能证明原工作完成。
 - **随时热切换**：在配置页（Web / Desktop / iOS）或通过 PA `agent_management` 可随时在 `dsh` 与就绪外部 CLI 之间热切换主运行引擎（界面保存前弹窗确认）；切换时为每个会话独立写入精简交接摘要并开启新上下文（单会话模式下各私聊/群聊严格隔离不串话），工作区文件、`ROLE.md`、正式记忆、Skills、定时任务与已绑定凭据完整保留。
 - **能力与权限边界**：外部 CLI 主 Agent 沿用各 CLI 原生审批模式，并由 Nano 宿主机强制执行外部事件/无人值守门禁与人工审批卡；外部 CLI 主 Agent 禁用原生 Subagent（长任务统一经 `delegate_worker` 派工），且不适用 DSH 专属能力（原生轨迹、无摘要换窗/`/compact`、DSH 工作区插件、DSH Workflow/PTC、备用模型链 `model_fallbacks` 与消息点 `session.fork`）。使用 `dsh` 引擎的既有 Agent 全部能力与体验保持零变化。
 - Agent 的 `default_model` 决定新回复主模型，未选时回退所属引擎默认模型（DSH 回退 Gateway 平台默认模型，支持配置有序 `model_fallbacks` 备用链与粘性切换，自动任务如 Heartbeat/Cron 也共用同一备用链）。

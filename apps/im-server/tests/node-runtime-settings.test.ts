@@ -296,3 +296,18 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
     }
   });
 });
+
+it('authorizes real model verification on the owned node and restricts reconnect to known Global agents', async () => {
+  const {app,ctx}=setup();
+  const payload={action:'verify',verification_id:'check',main_runtime:'acp:lab'};
+  const request=vi.fn(async()=>({status:'verified',ticket:'proof'}));
+  ctx.gateway.request=request as any;
+  try {
+    expect((await app.inject({method:'POST',url:'/im/v1/nodes/unknown/runtime-verification',payload})).statusCode).toBe(404);
+    expect(request).not.toHaveBeenCalled();
+    const reply=await app.inject({method:'POST',url:'/im/v1/nodes/n/runtime-verification',payload});
+    expect(reply.json()).toEqual({status:'verified',ticket:'proof'});
+    expect(request).toHaveBeenCalledWith('n','node.runtime.verify',payload);
+    expect((await app.inject({method:'POST',url:'/im/v1/agents/unknown/reconnect',payload:{runtime_verification:{ticket:'proof'}}})).statusCode).toBe(404);
+  } finally {await app.close();}
+});

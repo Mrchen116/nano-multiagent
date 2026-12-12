@@ -202,6 +202,32 @@ final class CrewdenParityUITests: XCTestCase {
         app.buttons["发送"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", try required("NANO_UI_REPLY_TEXT"))).firstMatch.waitForExistence(timeout: 10))
     }
+    func testReconnectPersonalAssistant() throws {
+        try launch()
+        let agents = app.tabBars.buttons["助手"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let personal = app.buttons["personal-agent-settings"]
+        XCTAssertTrue(personal.waitForExistence(timeout: 20))
+        personal.tap()
+        let runtime = app.buttons["pa-proactive-planning-row"]
+        XCTAssertTrue(runtime.waitForExistence(timeout: 15))
+        runtime.tap()
+        let reconnect = app.buttons["重新连接"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 20))
+        for _ in 0..<5 where !reconnect.isHittable { app.swipeUp() }
+        reconnect.tap()
+        let verify = app.buttons["验证并重新连接"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 6))
+        capture("reconnect-confirm")
+        verify.tap()
+        let cancel = app.buttons["取消验证"]
+        if cancel.waitForExistence(timeout: 3) { capture("reconnect-verifying") }
+        let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "连接已重置")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 45))
+        capture("reconnect-result")
+    }
+
     func testManagePersonalAssistantExclusions() throws {
         try launch()
         let chatID = try required("NANO_UI_POLICY_CHAT")

@@ -6,7 +6,7 @@ import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
 import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
-import {registerAgentLifecycleRoutes} from './agent-lifecycle.js';
+import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
@@ -193,6 +193,28 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     } finally {
       clearTimeout(timer);
     }
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
+    const u = await user(req);
+    const nodeId = controlRouteId(req, 'node_id');
+    requireNode(ctx, nodeId, u.owner_id);
+    requireSettingsNodeOnline(ctx, {owner_id:u.owner_id, node_id:nodeId});
+    const input = controlHttp.verifyRuntime.bodySchema.safeParse(req.body);
+    if (!input.success) fail(422, 'invalid verification request');
+    return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(nodeId, 'node.runtime.verify', input.data));
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.reconnect), handler: async req => {
+    const u = await user(req);
+    const id = controlRouteId(req, 'agent_id');
+    const profile = requireProfile(ctx, id, u.owner_id);
+    const state = lifecycle(ctx.db,id);
+    if (!profile.node_id || profile.work_mode !== 'global' || state.desired !== 'enabled' || profile.is_stale) fail(409,'agent_unavailable');
+    requireSettingsNodeOnline(ctx, profile);
+    const input = controlHttp.reconnect.bodySchema.safeParse(req.body);
+    if (!input.success) fail(422, 'invalid verification request');
+    return controlHttp.reconnect.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.reconnect', {
+      ...input.data, agent_id:id, lifecycle_revision:state.revision,
+    }));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.updateRuntimeSettings), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -618,7 +640,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         });
       }
       requireSettingsNodeOnline(ctx, p);
-      return ops.update(p, candidateFor(p), u.owner_id);
+      return ops.update(p, {...candidateFor(p), runtime_verification:b.runtime_verification}, u.owner_id);
     });
   }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {

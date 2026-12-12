@@ -78,6 +78,11 @@ export class ConfigurationScopes extends Service {
     for (const config of configs) { config.revision = next.revision; config.collaborationScope = collaborationScope; }
     return true;
   }
+  /** Exclude the root being recovered without weakening the idle barrier for other scopes. */
+  busyOutsideRoot(agentId:string, root:string):boolean {
+    return [...this.agents.values()].some(scope => scope.config.agentId === agentId &&
+      scope.agent.id !== root && scope.agent.status === 'running');
+  }
   async whenIdle(agentId: string) { await Promise.all([...this.agents.values()].filter(scope => scope.config.agentId === agentId).map(scope => scope.agent.whenIdle())); }
   catalog(agent: Agent) { return this.tools.catalog(agent); }
   /** Keep native worker tools outside a root-only selection withdrawal. */

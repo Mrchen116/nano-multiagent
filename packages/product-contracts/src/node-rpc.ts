@@ -33,8 +33,14 @@ const inspectionFailure = {error_code:'catalog_failed',message:'Capability inspe
 const configuration = z.custom<AgentConfigurationFields>(value => {
   try { parseAgentConfigurationFields(value); return true; } catch { return false; }
 });
+export const runtimeVerification = z.object({ticket:id,allow_unverified:z.boolean().optional()});
+const verifyInput = z.discriminatedUnion('action',[
+  z.object({action:z.literal('verify'),verification_id:id,main_runtime:workerRuntimeSchema,default_model:text.nullish(),reasoning_effort:text.nullish(),setup_operation_id:id.optional()}),
+  z.object({action:z.literal('cancel'),verification_id:id}),
+]);
+const verifyResult = z.object({status:z.enum(['verified','failed','timeout','unsupported','cancelled']),code:text.optional(),ticket:id.optional()});
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
-  agent:configuration.and(agent),initial_role:text.optional()});
+  runtime_verification:runtimeVerification.optional(),authorization_deadline:z.number().optional(),agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
@@ -93,11 +99,13 @@ const discoveredModel = z.object({id,name:text.optional(),context_window:z.int()
 const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional(),
   reasoning_efforts:z.union([reasoningEfforts, z.null()]).optional()});
-const setupFields = z.object({revision:text.optional(),
+const setupFields = z.object({operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
   provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
   base_url:text.optional(),model:text.optional(),api_key:text.optional(),models:z.array(model).optional()});
 const setupInput = z.discriminatedUnion('action',[
   setupFields.extend({action:z.enum(['status','cancel','refresh_cli'])}),
+  setupFields.extend({action:z.literal('verify_save'),operation_id:id,revision:text,models:z.array(model)}),
+  setupFields.extend({action:z.literal('confirm_save'),operation_id:id}),
   setupFields.extend({action:z.literal('save'),revision:text,models:z.array(model)}),
   setupFields.extend({action:z.literal('remove'),revision:text,provider:text}),
   setupFields.extend({action:z.literal('login'),revision:text,provider:text,model:text}),
@@ -111,7 +119,7 @@ const setup = z.object({revision:text.optional(),catalog_error:text.optional(),d
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
-  operation:z.object({id:text,state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
+  operation:z.object({id:text,phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
 const browserStatus = z.object({
@@ -170,6 +178,8 @@ function inspection<const Name extends string,I extends z.ZodType,O extends type
 
 /** The wire names are intentionally explicit, including older irregular spellings. */
 export const nodeCommands = {
+  'node.runtime.verify':command('node.runtime.verify.result',verifyInput,verifyResult,{status:'failed',code:'connection_failed'}),
+  'agent.runtime.reconnect':command('agent.runtime.reconnect.result',agent.extend({runtime_verification:runtimeVerification,lifecycle_revision:z.int()}),z.object({ok:z.boolean(),message:text.optional()}),{ok:false}),
   'agent.create':{...command('agent.created',intent,writtenReceipt),read:receipt},
   'agent.config.apply':{...command('agent.config.apply.result',intent,writtenReceipt),read:receipt},
   'agent.config.operation.status':{...command('agent.config.operation.status.result',z.object({operation_id:id}),writtenReceipt),read:receipt},

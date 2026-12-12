@@ -57,6 +57,7 @@ export const agentProcessingFailedNoticeSchema = z.object({
   failed_model: z.string().nullish(),
   turn_id: z.string().nullish(),
   failed_at: z.string(),
+  retry_interrupted: z.boolean().optional(),
   retry_state: agentRetryStateSchema.optional(),
   retry_count: z.number().int().nonnegative().optional(),
   detail: z.string().nullish(),

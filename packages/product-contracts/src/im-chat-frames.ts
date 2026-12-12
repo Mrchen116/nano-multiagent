@@ -62,7 +62,7 @@ export function checkNodeNotice(type:string,payload:Record<string,unknown>) {
 export const receiptStatus = z.enum(['sent','accepted','completed','failed','read']);
 export const nodeChatReceipt = z.union([
   z.looseObject({external_source_message_id:id,agent_id:id,delivery_status:receiptStatus}),
-  z.looseObject({relay_task_id:text.min(1),delivery_status:receiptStatus.or(z.literal('skipped'))}),
+  z.looseObject({relay_task_id:text.min(1),occurred_at:z.string().optional(),delivery_status:receiptStatus.or(z.literal('skipped'))}),
 ]);
 
 const specialInputs = {

@@ -267,6 +267,7 @@ function pending(): never {
   });
 }
 const safeRejections = new Set([
+  'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy',
   'role_conflict', 'role_unavailable', 'role_too_long',
   'unsupported_for_main_runtime', 'cli_runtime_unready',
   'capability_in_use', 'invalid_capability_dependencies', 'capability_unavailable', 'capability_usage_unavailable',
@@ -347,7 +348,7 @@ export class ConfigOperations {
         id,
         applied?.operation_id ?? null,
         candidate.agent_id, owner, node, write.kind,
-        JSON.stringify(candidate), hash,
+        JSON.stringify({...candidate, ...(candidateMode === 'global' && !applied && {authorization_deadline:Date.now()+45_000})}), hash,
         previous ? JSON.stringify(previous) : null,
         applied?.candidate_fingerprint ?? (previous ? candidateFingerprint(previous) : null),
         write.kind === 'apply' ? write.version : null,
@@ -371,6 +372,8 @@ export class ConfigOperations {
       createsAgent ? "agent.create" : "agent.config.apply",
       {
         operation_id: op.operation_id,
+        ...(candidate.runtime_verification && {runtime_verification:candidate.runtime_verification}),
+        ...(candidate.authorization_deadline && {authorization_deadline:candidate.authorization_deadline}),
         ...(op.operation_kind === 'create' && candidate.initial_role !== undefined ? {initial_role:candidate.initial_role} : {}),
         candidate_fingerprint: op.candidate_fingerprint,
         expected_previous_fingerprint: op.expected_previous_fingerprint,

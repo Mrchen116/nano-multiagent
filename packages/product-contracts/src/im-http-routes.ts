@@ -178,6 +178,8 @@ const routes = {
   '/im/v1/nodes/:node_id/prompt-preview': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/acp-workers/:runtime_id': route({ PUT: 'json', DELETE: 'none' }),
   '/im/v1/nodes/:node_id/workers/refresh': route({ POST: 'json' }),
+  '/im/v1/nodes/:node_id/runtime-verification': route({POST:'json'}),
+  '/im/v1/agents/:agent_id/reconnect': route({POST:'json'}),
   '/im/v1/nodes/:node_id/runtime-settings': route({PATCH:'json'}),
   '/im/v1/nodes/:node_id/setup': route({ POST: 'json' }),
   '/im/v1/nodes/:node_id/update': route({ POST: 'json' }),

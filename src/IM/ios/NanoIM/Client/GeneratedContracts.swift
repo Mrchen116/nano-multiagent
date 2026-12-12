@@ -299,6 +299,8 @@ extension IMHTTPRoute {
         .init("/im/v1/nodes/:node_id/capabilities", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/config", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/prompt-preview", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/runtime-verification", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/reconnect", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/runtime-settings", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/setup", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update", ["POST": .json]),
@@ -462,6 +464,8 @@ extension IMNativeOperation {
     static let channelsRemove = Self("channels.remove", "DELETE", "/im/v1/agents/:agent_id/channels/:channel_id")
     static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
     static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
+    static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
+    static let controlReconnect = Self("control.reconnect", "POST", "/im/v1/agents/:agent_id/reconnect")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
     static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")

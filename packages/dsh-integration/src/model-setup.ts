@@ -4,7 +4,7 @@ import { AuthorizationDeclinedError } from '@deepseek-ai/dsh-authorization';
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials';
 import type {} from '@deepseek-ai/dsh-settings';
 import { recordKeyFor, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai';
-import { BlockAssembler } from '@deepseek-ai/dsh-llm';
+import { BlockAssembler, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { RpcError, type RpcDiagnosticData, type RpcPeer } from './rpc.js';
 
 type Profiles = Record<string, PiAiProviderProfile>;
@@ -131,6 +131,37 @@ export class NativeModelSetup {
   private transaction?: Transaction;
   constructor(private readonly ctx: Context, private readonly peer: Pick<RpcPeer, 'handle' | 'notify'>,
     private readonly onChanged?: (providers: Profiles) => Promise<void> | void) {
+    const probes = new Map<string,AbortController>();
+    peer.handle('model.setup.cancelVerify', value => {
+      probes.get((value as {operationId:string}).operationId)?.abort();
+      return {};
+    });
+    peer.handle('model.setup.verify', async value => {
+      const {operationId,provider,model,reasoningEffort,deadlineAt} = value as {
+        operationId:string;provider:string;model:string;reasoningEffort?:string;deadlineAt:number;
+      };
+      const controller = new AbortController();
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) return {code:'verification_timeout'};
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)]);
+      probes.set(operationId,controller);
+      try {
+        // Use the live provider credentials, without a session, route mutation, tools or fallback.
+        const assembly = new BlockAssembler();
+        await withStandaloneRetry({purpose:'model-verification', timeoutMs:remaining}, async () => {
+          for await (const chunk of this.ctx.llm.stream({
+            provider,model,signal,maxTokens:128,
+            ...(reasoningEffort && {reasoningEffort:ReasoningEffortId(reasoningEffort)}),
+            messages:[{role:'user',content:[{type:'text',text:'Reply with the single word READY.'}]}],
+          })) assembly.push(chunk);
+        });
+        if (assembly.finish.kind === 'error') throw assembly.finish.failure;
+        if (assembly.finish.kind === 'aborted') return {code:'connection_failed'};
+        return assembly.blocks().some(b => b.type === 'text' && b.text.trim()) ? {} : {code:'empty_response'};
+      } catch (error) {
+        return {code:signal.aborted ? 'verification_timeout' : classifyModelError(error,{model,operation:'test'}).diagnostic_code};
+      } finally { probes.delete(operationId); }
+    });
     peer.handle('model.setup.catalog', () => this.catalog());
     peer.handle('model.setup.discover', value => this.discoverEndpoint(value as DiscoverInput));
     peer.handle('model.setup.snapshot', () => this.snapshot());
