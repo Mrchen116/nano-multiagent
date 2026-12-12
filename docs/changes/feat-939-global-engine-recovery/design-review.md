@@ -48,3 +48,10 @@ Issues Found，2 CRITICAL / 1 WARNING。
 ### Recommendations
 
 无额外建议。
+
+### Author Resolutions
+
+- R1-C1 accepted。设计增加操作期限与断点，对重连拒绝排队，切换前排除同助手活跃子会话，写后按同一操作恢复。
+- R1-C2 accepted。增加独立尝试、实际交办与下一轮重排的归属约束，覆盖未读成功轮。
+- R1-W1 accepted。明确健康排序与调度暂停分离。基线实验另发现连续切换后 Work 注册冲突，纳入验证。
+- 用户补入 P0 先验证后切换，对应 spec F–H，连同上述修订复审。
