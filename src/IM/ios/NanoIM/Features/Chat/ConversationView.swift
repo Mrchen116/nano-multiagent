@@ -143,6 +143,25 @@ struct ConversationView: View {
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
+    private func handlingLabel(_ items: [TimelineItem], agentID: String) -> String? {
+        guard history == nil, store.connection == .online,
+              let index = items.lastIndex(where: { $0.message?.sender_type == "user" }),
+              let message = items[index].message, message.sender_user_id == store.user.id,
+              message.delivery_status != "failed", let status = message.agent_handling else { return nil }
+        for item in items[(index + 1)...] {
+            if let reply = item.message, reply.sender_type == "agent",
+               reply.reply_to == nil || reply.reply_to?.message_id == message.id { return nil }
+        }
+        switch status {
+        case "waiting" where store.agentContacts[agentID]?.status == "offline":
+            return L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect.")
+        case "waiting": return L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…")
+        case "accepted": return L("已接收", "Received")
+        case "thinking": return L("正在思考…", "Thinking…")
+        default: return nil
+        }
+    }
+
     private func cardIdentities(in items: [TimelineItem]) -> Set<InteractiveCardIdentity> {
         Set(items.compactMap(\.message).filter { $0.interactive?.catalog_version == "nano-iui-1" }
             .map(InteractiveCardIdentity.init))
@@ -221,6 +240,13 @@ struct ConversationView: View {
                         }
                         ForEach(optimisticTail) { opt in
                             optimisticRow(opt)
+                        }
+                        if let agent = conversation?.peerAgent, conversation?.is_observer != true,
+                           let label = handlingLabel(items, agentID: agent.id) {
+                            HStack(spacing: 8) {
+                                AvatarView(id: .actor(agent), size: 24)
+                                Text(label).font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if history?.next_cursor != nil {
                             Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }

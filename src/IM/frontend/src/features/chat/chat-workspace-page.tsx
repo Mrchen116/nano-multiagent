@@ -5,7 +5,7 @@ import { WorkspaceWelcome } from './components/workspace-welcome';
 import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
 import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
 import { FirstUseWelcome } from '../onboarding/first-use-welcome';
-import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
+import { directAgentStatus, PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
 import {
@@ -2282,7 +2282,14 @@ export function ChatWorkspacePage() {
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
-            collaborationContent={activeConversation && isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
+            collaborationContent={activeConversation?.type === 'direct' && !activeConversation.is_observer && headerAgentContext.agentId ?
+              <PersonalAgentCollaboration
+                agentId={headerAgentContext.agentId}
+                state={isPersonalConversation ? personalAgent.data : undefined}
+                status={!showContext && !isOffline && historyReady && selfUserId
+                  ? directAgentStatus(streamState.messages, selfUserId, publicAgents.find(a => a.agent_id === headerAgentContext.agentId)?.status === 'offline')
+                  : undefined}
+              /> : undefined}
             onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
