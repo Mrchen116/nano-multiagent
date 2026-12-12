@@ -1512,14 +1512,15 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     footerStatusClass = "im-agent-footer-status dirty";
     footerStatusText = t("agents.detail.unsavedChanges");
   }
-  const saveBlocked = mutation.isPending || roleEditor.saving || applyPending || !isDirty
+  const checkSettings = activeSection !== "config" && (
+    hasValidationErrors || hasStaleReasoning || roleEditor.tooLong || roleEditor.changed ||
+    (roleEditor.dirty && (roleEditor.message === "conflict" || roleEditor.message === "unconfirmed")) ||
+    (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
+  );
+  const saveBlocked = checkSettings || mutation.isPending || roleEditor.saving || applyPending || !isDirty
     || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
-  const checkSettings = activeSection !== "config" && (
-    hasValidationErrors || hasStaleReasoning || roleEditor.tooLong || roleEditor.changed ||
-    (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
-  );
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setHasAttemptedSave(true);

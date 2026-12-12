@@ -705,3 +705,25 @@ it("saves one shared role, skill and heartbeat draft from Automation", async () 
   expect(JSON.parse(roleWrites()[0][1].body)).toMatchObject({content:"Summarize project updates."});
   expect(JSON.parse(patches()[0][1].body)).toMatchObject({skills:["plan","playwright"], heartbeat:{every:"2h"}});
 });
+
+it("requires reviewing an updated role in Settings before a cross-page save", async () => {
+  config.owner_id = "user-1";
+  role = {content:"Original role", version:"old"};
+  open();
+  const editor = await screen.findByRole("textbox", {name:"Role agreement"});
+  await waitFor(() => expect(editor).toBeEnabled());
+  fireEvent.change(editor, {target:{value:"My draft"}});
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  await presence("offline");
+  role = {content:"Changed elsewhere", version:"new"};
+  await presence("online");
+  const review = await screen.findByRole("button", {name:/Review changes in settings/});
+  const saveButton = screen.getByRole("button", {name:"Save Agent"});
+  expect(saveButton).toBeDisabled();
+  fireEvent.submit(screen.getByTestId("agent-detail"));
+  expect(roleWrites()).toHaveLength(0);
+  await userEvent.click(review);
+  expect(await screen.findByText("Changed elsewhere")).toBeVisible();
+  expect(screen.getByRole("textbox", {name:"Role agreement"})).toHaveValue("My draft");
+  await waitFor(() => expect(screen.getByRole("button",{name:"Save Agent"})).toBeEnabled());
+});
