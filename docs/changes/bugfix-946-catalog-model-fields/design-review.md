@@ -42,3 +42,38 @@ Issues Found — 1 CRITICAL / 1 WARNING
 
 - R1-C1 accepted。G1 加入 product-journey-review，Runbook 和 M1 明确两套目录和实际 IM 转发的独立观察。
 - R1-W1 accepted。G1 加入 frontend-experience-review，补充 Web 两组录屏、原生专用模拟器手填与菜单操作、保存字段。无新增界面方向。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/catalog_design，独立复审
+- target: codex/bugfix-946-catalog-model-fields @ 443e2cbfd
+- review_mode: closure
+- mode_reason: 与 3c65ebc8a 对比仅修订 G1、原生端验证、录屏及 M1 对应证据，未改变需求、交互决定、协议、实现边界或里程碑分工。
+- started_at: 2026-12-13T04:41:55+09:00
+- completed_at: 2026-12-13T04:42:18+09:00
+- duration: 0:00:23
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 1。现状、设计决定、契约和职责判断仍适用，本轮核查 Author Resolutions 及验收计划。以下为设计闭环，实际产品结果留在 G1 判断。
+
+- **R1-C1 · closed** — 作者接受并纳入 product-journey-review。design.md:46、56–58、64 明确独立审查人观察页面、IM 到受控节点的字段。核对仓外 compare.mts 与 prefix.mts:57–87，两组目录分别支持单项离开、带覆盖值的同项重选与逐字经过另一项。计划保存版本、驱动及请求，节点输入边界足以判断字段是否串入。
+- **R1-W1 · closed** — 作者接受并纳入 frontend-experience-review。design.md:39、46–48、58、64 要求 Web 两组同路径原速前后对照，专用模拟器从原生模型服务入口手填、重选、再手填保存。原生画面、转发记录与编码用例分工明确，可以区分未勾选和缺字段，补足单靠编码测试无法证明的绑定行为。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+R2 无新问题，按双端修复与审查安排推进。
