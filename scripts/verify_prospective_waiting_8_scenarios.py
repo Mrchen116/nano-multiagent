@@ -1164,10 +1164,16 @@ class EightScenarioVerifier:
             s8: dict[str, Any] = {}
             self.clock.advance(at_shanghai(cur_day, 10, 0), settle=True)
             # Admin configures Q's standing QA duty in #发版群
+            group = self.owner.api("GET", f"/im/v1/conversations/{self.release_group}")
+            q_user_id = next(
+                member["user_id"]
+                for member in group["participants"]
+                if member["type"] == "agent" and member["id"] == self.q_id
+            )
             before_q_grp = len(self.agent_messages(self.release_group))
             self.owner.send(
                 self.release_group,
-                f'<mention type="agent" target_id="{self.q_id}"/> 跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。',
+                f'<mention type="user" target_id="{q_user_id}"/> 跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。',
             )
             self.wait_agent_idle(
                 self.q_id, conv_id=self.release_group, min_agent_msgs=before_q_grp + 1
