@@ -74,3 +74,14 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - change-code-review（m2code）首轮 Changes Requested，R-M3-C1：角色在其他位置变化时，自动化保存可覆盖未核对的正文，受控请求独立复现。eede5fb3c 以 checkSettings 同时禁止跨页按钮和表单提交，回到设置允许核对后主动保存；红绿验收及独立复审 Approved。
 - frontend-experience-review、product-journey-review（m2ux）Approved 至 eede5fb3c。1280/390/320 验证主人和访客入口、旧链接、工作定位、私聊返回、草稿保护、组合保存证据及角色版本冲突。单线程和等待授权、同步中使用受控响应，非真实单线程实机。移动端返回核对角色需向下滚动。独立原件 /tmp/942-ux-m3/。
 - 最终 46 文件 433 项通过，类型与前端构建通过，有既有体积提示，见 /tmp/942-m3-finaltests、/tmp/942-m3-finalbuild。55715 仅替换可访问的试用前端静态产物并复验，保存操作用独立站，已停止 62511。最终录屏 feat942/m3/tryout.mp4。无未关闭阻塞，维持 active，未推送、未合入。
+
+## M4 审批策略与 M5 单线程新建
+
+基线 ceab9d12c，本轮范围 c39bb59a2..8c45f037f。设计审查见 design-review.md 的 R8–R11。保留历史审批值、已有单线程、已受理操作恢复和外部运行时边界。无数据迁移。
+
+- change-code-review（m2code）M4 首轮 Changes Requested。4d1b01d9f 去除 Web 延迟回执比较和 iOS 编辑草稿里的只读审批字段，169b5fcb9 去除桌面克隆创建与定期检查补写中的来源审批策略。复审 Approved。
+- M5 首轮 Changes Requested。旧能力回归仍通过公开入口新建单线程，8c45f037f 在该测试文件内开启保留的模式，独立新建测试保持产品默认关闭。复审 Approved。IM 与 Node 11 文件 67 项通过，含写入前拒绝、已有助手编辑、历史请求重放、PA 与桌面导入。日志 /tmp/942-im-extra。
+- 53662 隔离 daily 整栈实测，POST 单线程返回 422 single_thread_creation_disabled，POST 与 PATCH 指定 CC 返回 422 approval_mode_locked，重读 daily-product 仍为 codex。原 55715 仅更新前端，未重启。Chromium 在两站实测新建和普通设置，在 55715 另核对既有个人助手，均无审批控件或审批查询，新建无模式选择。首次 55715 等待角色框超时，重新加载完成后通过。前端与 IM、Node、product-contracts 构建、生成客户端一致性、文档和平台检查通过。
+- agent-context-review 与 product-journey-review（m2context）Approved。53662 合成会话 c_qoorrc 真实 GPT‑6.2 Sol 加载创建与代管 Skill，options 无 approval_mode、只开放 global。创建 DSH 全局助手未提交审批字段，持久值 codex。改名并切到 CC 时实际仅提交改名，节点和 IM 均保持 codex。再明确仅请求单线程时模型说明暂不可用且未代建，创建表仍仅一条。原始轨迹 /tmp/feat942-m4-pa.3fCLonUr/pa-f97fc899-session.v4.jsonl.zstd 第 19–63、95–111、129–151 行，服务端拒绝证据来自独立 API。
+- Web 设置与桌面导入 40 文件 385 项通过（/tmp/942-m5-finaltests）。iOS 五份修改按 b93d0a493 核对，iPhone 17 Pro 模拟器 iOS 26.4 编译通过，AgentContractsTests 与 ManagementParityTests 共 22 项通过，含 approvalIsNeverPartOfEditablePayload（/tmp/942-m4-ios-final.log）。未做原生 UI 点击、真机或实际桌面跨空间导入。
+- frontend-experience-review 与 product-journey-review（m2ux）Approved。Chromium 1280/390 创建、普通助手与 PA 配置均通过，PA 首次确认失败，刷新恢复。独立画面 /tmp/942-ux-m45.Y0T03I/。保留 53662 供整栈试用。单元继续 active，未推送或合入。
