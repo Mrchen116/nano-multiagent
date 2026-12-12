@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 describe("agents list page", () => {
-  it("lists agents and opens the selected agent settings", async () => {
+  it("lists agents and opens the selected agent overview", async () => {
     const user = userEvent.setup();
     mockAgentsAndNodes();
 
@@ -67,7 +67,7 @@ describe("agents list page", () => {
 
     await user.click(await screen.findByRole("button", { name: /Core Planner/i }));
 
-    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/agent-core-1");
+    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/agent-core-1?view=overview");
   });
 
   it("labels each agent row with the owning device name from the nodes table", async () => {
@@ -128,7 +128,7 @@ describe("agents list page", () => {
 
     expect(await screen.findByText("Core Planner")).toBeInTheDocument();
   });
-  it("keeps the bound personal assistant separate from other agents and opens its configuration", async () => {
+  it("keeps the bound personal assistant separate from other agents and opens its overview", async () => {
     const user = userEvent.setup();
     fetchMock.mockImplementation(async input => {
       const url = String(input);
@@ -146,7 +146,7 @@ describe("agents list page", () => {
     await user.type(screen.getByRole("searchbox"), "Owner only search");
     expect(screen.getByRole("button", {name:"My assistant"})).toBeInTheDocument();
     await user.click(own);
-    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa");
+    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
   });
 
   it("renders the contact badge and reads individual status only for a legacy contact", async () => {

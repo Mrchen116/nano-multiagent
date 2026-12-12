@@ -255,7 +255,7 @@ describe("agent detail page", () => {
     expect(name).toHaveValue("Unsaved name");
     await user.click(screen.getByRole("button", {name:"My assistant"}));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:/Leave without saving/i}));
-    expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa");
+    expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
     expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
   });
 
@@ -807,7 +807,7 @@ describe("agent behavior settings", () => {
       await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(screen.getByRole("button", {name: "Save Agent"})).toBeDisabled());
       await user.click(screen.getByRole("button", {name: "My assistant"}));
-      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa");
+      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
     } finally { view.unmount(); useAuthStore.setState({user: originalUser}); }
   });
 

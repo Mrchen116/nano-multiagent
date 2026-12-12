@@ -26,6 +26,7 @@ const capabilities = {
 let config: AgentConfig;
 let role: AgentRoleDocument;
 let online: boolean;
+let showPeer=false;
 let pending: boolean;
 let settingsRead: () => Promise<Response>;
 let savedRead: (() => Promise<Response>) | undefined;
@@ -48,7 +49,7 @@ const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `$
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
 
 beforeEach(() => {
-  online = true; pending = false;
+  showPeer=false; online = true; pending = false;
   role = {content: "", version: null};
   config = {
     agent_id: "agent-core-1", owner_id: "owner-1", display_name: "Core Planner", description: "Milestone execution coordinator",
@@ -64,6 +65,7 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === `${path}/capability-usage`) return json({checked_at: "now", active_tasks: 0, active_schedules: 0, busy: []});
+    if (showPeer && url === "/im/v1/agents/peer/settings") return json({...settings(),config:{...config,agent_id:"peer",display_name:"Second assistant"}});
     if (url === `${path}/settings`) return settingsRead();
     if (url === `${path}/settings?view=saved` && savedRead) return savedRead();
     if (url === `${path}/role`) {
@@ -76,7 +78,7 @@ beforeEach(() => {
     }
     if (url === `${path}/config` && init?.method === "PATCH") return save(JSON.parse(init.body));
     if (url.includes("/settings/sections/")) return json({source: "current", captured_at: "2026-10-23T00:00:00Z", data: [], error: null});
-    if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}], next_cursor: null});
+    if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}, ...(showPeer ? [{user_id:"peer-user",kind:"agent",agent_id:"peer",display_name:"Second assistant",owner_id:useAuthStore.getState().user?.id,work_mode:"single_thread",status:"online"}] : [])], next_cursor: null});
     if (url.includes('/work?view=summary')) return json({root_agent_id:config.agent_id,main_session_id:null,revision:1,node_connection_state:'online',main_execution:'idle',latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
     if (url === "/im/v1/agents" || url.split("?")[0] === "/im/v1/nodes") return json([]);
     return new Response(null, {status: 404});
@@ -495,4 +497,38 @@ it("retries only unsaved configuration if it fails after the role was saved", as
   await waitFor(() => expect(patches()).toHaveLength(2));
   expect(roleWrites()).toHaveLength(1);
   await waitFor(() => expect(button).toBeDisabled());
+});
+
+it("keeps the overview on saved information and lets an owner return to an unsaved draft",async()=>{
+  const user=userEvent.setup();open();
+  fireEvent.change(await screen.findByLabelText("Display Name"),{target:{value:"A draft"}});
+  await user.click(screen.getByRole("button",{name:"Overview"}));
+  expect(screen.getByRole("heading",{name:"Core Planner"})).toBeInTheDocument();
+  expect(screen.getByText(config.description!)).toBeInTheDocument();
+  const details=screen.getByText("Technical details").closest("details")!;
+  expect(details.open).toBe(false);
+  await user.click(within(details).getByText("Technical details"));
+  expect(within(details).getByText(config.workspace_root!)).toBeVisible();
+  await user.click(screen.getByRole("button",{name:"Edit settings"}));
+  expect(await screen.findByLabelText("Display Name")).toHaveValue("A draft");
+  expect(screen.getByRole("navigation",{name:"Jump to settings"})).toBeInTheDocument();
+  expect(patches()).toHaveLength(0);
+});
+
+it("protects the hidden editor when switching assistants from Work",async()=>{
+  config.work_mode="global";
+  showPeer=true;
+  const user=userEvent.setup();
+  open();
+  fireEvent.change(await screen.findByLabelText("Display Name"),{target:{value:"Changed in draft"}});
+  await user.click(screen.getByRole("button",{name:"Work"}));
+  await user.click(await screen.findByRole("button",{name:"Second assistant"}));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:/Keep editing/i}));
+  await user.click(screen.getByRole("button",{name:"Config"}));
+  expect(await screen.findByLabelText("Display Name")).toHaveValue("Changed in draft");
+  await user.click(screen.getByRole("button",{name:"Work"}));
+  await user.click(await screen.findByRole("button",{name:"Second assistant"}));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:/Leave without saving/i}));
+  expect(await screen.findByRole("region",{name:"Overview"})).toHaveTextContent("peer");
+  expect(patches()).toHaveLength(0);
 });

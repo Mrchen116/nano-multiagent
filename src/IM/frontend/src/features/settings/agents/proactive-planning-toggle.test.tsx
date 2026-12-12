@@ -221,7 +221,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await waitFor(() => expect(proactiveCheckbox).not.toBeChecked());
     expect(taskGraphCheckbox).toBeChecked();
 
-    await userEvent.click(screen.getByRole("button", { name: "保存 Agent" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(updateCalls).toHaveLength(1));
     expect(updateCalls[0]!.payload.features).toMatchObject({
       task_graph: true,
@@ -299,7 +299,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
 
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     expect(proactiveCheckbox).toBeDisabled();
-    expect(screen.getByRole("button", { name: "保存 Agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存修改" })).toBeDisabled();
     expect(screen.getByTestId("settings-availability")).toHaveTextContent("节点离线 · 只读");
   });
 });

@@ -1,3 +1,4 @@
+import { overviewPath } from "./agent-detail-navigation";
 import { useEffect, useState } from "react";
 import "./agent-settings.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -75,7 +76,7 @@ export function AgentsListPage() {
       <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
       <input type="search" className="im-input im-settings-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
       <div className="im-directory-content">
-        <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={isMobile} isActive={activeAgentId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={id => navigate(`/settings/agents/${encodeURIComponent(id)}`)} />
+        <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={isMobile} isActive={activeAgentId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={id => navigate(overviewPath(id))} />
         {agentsQuery.isLoading ? <p className="im-settings-empty">{t("common.loading")}</p>
           : agentsQuery.isError && agentsQuery.data === undefined ? <div className="im-settings-empty" role="alert">
             <p>{t("agents.loadError")}</p>
@@ -95,7 +96,7 @@ export function AgentsListPage() {
               {queryText && !visibleAgents.length && !personalMatches && <p className="im-settings-empty">{t("agents.redesign.noAgents")}</p>}
               <nav className="im-directory-agents" aria-label={t("agents.title")}>
                 {visibleAgents.map(agent => <AgentRow key={agent.agent_id} agent={agent} nodes={nodes} nodesPending={false}
-                  isActive={agent.agent_id === activeAgentId} isMobile={isMobile} onSelect={id => navigate(`/settings/agents/${id}`)} />)}
+                  isActive={agent.agent_id === activeAgentId} isMobile={isMobile} onSelect={id => navigate(overviewPath(id))} />)}
               </nav>
             </>}
           </>}

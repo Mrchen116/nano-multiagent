@@ -1,3 +1,4 @@
+import { overviewPath } from "./agent-detail-navigation";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -43,7 +44,7 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
       onSelectAgent(agentId);
       return;
     }
-    navigate(`/settings/agents/${agentId}`);
+    navigate(overviewPath(agentId));
   }
 
   return (
@@ -53,8 +54,8 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
       aria-label={t("agents.title")}
     >
       <header>
-        <span className="text-[11px] font-bold tracking-[0.08em] uppercase text-[oklch(0.55_0.01_240)]">
-          {t("agents.title")}
+        <span className="agent-rail-title">
+          {zh ? "智能体" : t("agents.title")}
         </span>
         {isCreatePage ? (
           <span

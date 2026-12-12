@@ -233,6 +233,7 @@ function cleanRuntimeModels(
 }
 
 export interface WorkerPolicyFieldProps {
+  compact?: boolean;
   workMode?: "global" | "single_thread";
   mainRuntime?: WorkerRuntime;
   value: AgentWorkerPolicy | null | undefined;
@@ -251,6 +252,7 @@ export interface WorkerPolicyFieldProps {
 
 /** Progressive-disclosure engine & model policy control for Global/PA Agent creation and settings. */
 export function WorkerPolicyField({
+  compact = false,
   workMode = "global",
   mainRuntime = "dsh",
   value,
@@ -418,6 +420,14 @@ export function WorkerPolicyField({
     });
   }
 
+  if (compact && !expanded && !policy && !offlineNotice && !validationError && !revokedRuntimes.length) {
+    return <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
+      aria-expanded={false} onClick={()=>setExpanded(true)}>
+      <strong>{text("后台任务", "Background tasks")}</strong>
+      <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
+      <span>{text("自定义", "Customize")}</span>
+    </button>;
+  }
   const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
 
   return (

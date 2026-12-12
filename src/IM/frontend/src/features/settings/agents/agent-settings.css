@@ -11,10 +11,6 @@
 .im-agent-panel-title-line > .im-agent-panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .im-agent-settings .im-agent-panel-subtitle { font-size: 12px; }
 .im-agent-settings .im-agent-panel-node { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.im-agent-settings-tabs { display: flex; gap: 24px; margin-top: 16px; overflow-x: auto; scrollbar-width: none; }
-.im-agent-settings-tabs button { flex-shrink: 0; padding: 10px 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--im-text-muted); font-size: 13px; font-weight: 550; }
-.im-agent-settings-tabs button[aria-pressed="true"] { color: var(--im-accent); border-bottom-color: var(--im-accent); }
-.im-agent-settings-tabs button:hover { color: var(--im-text); }
 .im-agent-settings :is(button, a, summary):focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
 .im-agent-settings :is(.im-btn, .im-settings-action) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 11px; border-radius: 6px; font-size: 13px; font-weight: 550; line-height: 20px; box-shadow: none; white-space: nowrap; }
 .im-settings-action { border: 1px solid var(--im-border); background: var(--im-surface); color: var(--im-text); cursor: pointer; }
@@ -55,9 +51,6 @@
 .im-settings-metadata dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .im-settings-metadata code { font-size: 12px; }
 .im-settings-overview { padding-block: 24px; }
-.im-settings-overview > p { max-width: 72ch; font-size: 14px; margin: 0 0 24px; color: var(--im-text-muted); }
-.im-settings-overview h3 { margin: 28px 0 18px; padding-top: 22px; border-top: 1px solid var(--im-border); font-size: 14px; font-weight: 650; }
-.im-settings-overview-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
 .im-settings-list-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 22px 0 16px; }
 .im-settings-list-header h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .im-settings-count { color: var(--im-text-muted); font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -110,8 +103,6 @@
   .im-agent-settings .im-agent-panel-body.im-agent-detail-body { padding: 0 16px 20px; }
   .im-agent-settings .im-agent-panel-body.im-agent-detail-body.im-agent-work-body { padding: 16px; }
   .im-settings-availability { padding: 8px 16px; gap: 4px 10px; }
-  .im-agent-settings-tabs { gap: 22px; margin-top: 10px; }
-  .im-agent-settings-tabs button { min-height: 44px; }
   .im-agent-settings :is(.im-btn, .im-settings-action) { min-height: 40px; }
   .im-agent-settings :is(.im-input, .im-agent-textarea) { min-height: 42px; font-size: 16px; }
   .im-agent-settings .im-agent-detail-footer { padding-inline: 16px; }

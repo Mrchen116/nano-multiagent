@@ -1,3 +1,6 @@
+import { useIsMobile } from "../../../hooks/use-is-mobile";
+import { MessageCircle } from "lucide-react";
+import { AgentIdentity, AgentNavigation, overviewPath } from "./agent-detail-navigation";
 import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
@@ -6,11 +9,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { useAuthStore } from "../../auth/auth-store";
-import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
 import { createConversation } from "../../chat/chat-api";
 import { Avatar, agentPresenceStatus } from "../../chat/components/avatar";
+import { AgentCover } from "./agent-summary-panels";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
@@ -26,6 +29,7 @@ export function AgentProfilePage() {
   const { t, i18n } = useTranslation();
   const l = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
   const isMobile = useIsMobile();
+  const selectAgent = useRef<((id:string)=>void) | null>(null);
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -104,82 +108,43 @@ export function AgentProfilePage() {
   if (!agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="status">{t("agents.unavailablePrivate")}</p><Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link></section>;
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
+  const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} />;
   return <>
     {isOwner && <div hidden={work} style={{display:work ? 'none' : 'contents'}}>
-      {(!work || detailsOpened) && <AgentDetailPage key={agentId} personal={agent.role === "personal"} inactive={work} />}
+      {(!work || detailsOpened) && <AgentDetailPage selectionRef={selectAgent} key={agentId} personal={agent.role === "personal"} inactive={work} />}
     </div>}
     {(!isOwner || work) && <div className="agents-overview">
-    <AgentsRailDesktop activeId={agentId} />
-    <section className="im-agent-panel im-agent-settings min-w-0">
+    <AgentsRailDesktop activeId={agentId} onSelectAgent={id=>{
+      if(selectAgent.current)selectAgent.current(id);
+      else navigate(overviewPath(id));
+    }} />
+    <section className="im-agent-panel im-agent-settings agent-home min-w-0">
       <header className="im-agent-panel-header">
-        <div className="im-agent-panel-header-row">
-          {isMobile && (
-            <Link
-              to="/settings/agents"
-              aria-label={t("agents.title")}
-              className="im-settings-back"
-            >
-              <span aria-hidden="true">‹</span>
-            </Link>
-          )}
-          <Avatar id={agent.user_id} size={32} status={agentPresenceStatus(agent.status, agent.health)} />
-          <div className="min-w-0 flex-1">
-            <h2 className="im-agent-panel-title">{agent.display_name}</h2>
-            <p className="im-agent-panel-subtitle im-agent-panel-node-line">
-              <span className="im-agent-panel-agent-id">{agent.agent_id}</span>
-              {agent.node_name && (
-                <span className={`im-agent-panel-node ${agent.status === "online" ? "online" : ""}`}>
-                  <span className="dot" /> {agent.node_name}
-                </span>
-              )}
-            </p>
-          </div>
-          <div className="im-agent-header-actions shrink-0">
-            <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} />
+        <AgentIdentity
+          avatar={<Avatar id={agent.user_id} size={46} status={agentPresenceStatus(agent.status, agent.health)} />}
+          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
+          {!isMobile && management}
             <button
               type="button"
-              className="im-settings-action"
+              className="im-settings-action agent-chat"
               disabled={send.isPending}
               onClick={() => send.mutate()}
             >
-              {t(isOwner ? "agents.detail.openChat" : "chat.contacts.message")}
+              <MessageCircle size={17} aria-hidden="true"/>{t(isOwner ? "agents.detail.openChat" : "chat.contacts.message")}
             </button>
-          </div>
-        </div>
+        </AgentIdentity>
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
-        <nav
-          className="im-agent-settings-tabs"
-          aria-label={t("agents.detail.sections.navLabel")}
-        >
-          {[
-            ...(canViewWork ? [{ id: "work", label: t("agents.detail.sections.work") }] : []),
-            ...(isOwner ? [
-              {id: "overview", label: t("agents.detail.sections.overview")},
-              {id: "config", label: t("agents.detail.sections.config")},
-              {id: "channels", label: t("agents.detail.sections.channels")},
-              ...(agent.work_mode === "global" ? [{id: "events", label: t("agents.detail.sections.events")}] : []),
-              {id: "skills", label: t("agents.detail.sections.skills")},
-              ...(!isExternalCli ? [{id: "plugins", label: t("agents.detail.sections.plugins")}] : []),
-              {id: "sessions", label: t("agents.detail.sections.sessions")},
-            ] : [{ id: "profile", label: t("agents.publicProfile") }])
-          ].map(section => (
-            <button
-              key={section.id}
-              type="button"
-
-              aria-pressed={(work ? "work" : "profile") === section.id}
-              onClick={() => setParams(section.id === "work" || isOwner ? { view: section.id } : {})}
-            >
-              {section.label}
-            </button>
-          ))}
-        </nav>
+        <AgentNavigation management={management} owner={isOwner} work={canViewWork} plugins={!isExternalCli}
+          active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}/>
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
-          <section className="im-settings-overview" aria-label={t("agents.publicProfile")}>
+          <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
+            <AgentCover avatarId={agent.user_id}>
+              <p>{agent.display_name}</p>
+            </AgentCover>
             <dl className="im-settings-metadata">
               <div><dt>{t("agents.mode")}</dt><dd>{t(agent.role === "personal" ? "pa.label" : agent.work_mode === "global" ? "agents.globalMode" : "agents.threadMode")}</dd></div>
               <div><dt>{t("agents.form.behavior.scope")}</dt><dd>{t(agent.collaboration_scope === "owner_only" ? "agents.form.behavior.ownerOnlyShort" : agent.collaboration_scope === "project" ? "agents.form.behavior.projectShort" : "agents.form.behavior.team")}</dd></div>
