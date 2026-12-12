@@ -171,3 +171,19 @@ R3-W1 accepted → closed。单元 `specs/gateway/agent-capabilities.md` 已完�
 ### Recommendations
 
 无。
+
+## Round 5
+
+### Metadata
+
+独立 design reviewer，delta 模式，仅审 298ebaee6..e36c5791f 用户看过实际交付后确认的 M2。2026-12-12T18:51:25+09:00 至 18:52:01+09:00，共 36 秒。
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+对比两张用户截图，I–J 与三份 IM 契约覆盖横幅、重型提示和双重保存提醒的修订。保留直接重试、权限隔离、中断防重复提示和核对最新设置后自主取舍草稿。实际画面与操作须重新验收。
