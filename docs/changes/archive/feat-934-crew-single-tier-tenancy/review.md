@@ -104,3 +104,12 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - G1 独立复审 `feat934_m1_code_review` Approved。已修正两处表述，移除提示说明需重新登录且保留团队成员资格与数据，不承诺清除所有缓存。实际清理宿主会话与已读消息副本，仍可能保留聊天摘要。关闭后台保持在线时，当前团队的节点在切走时停止。随包手册、Desktop 规范及增量同步校对，本次未重新运行模型问答。
 - G3 独立复验 `feat934_m1_journey_review` Approved。两个临时 IM、隔离 Rust Desktop 宿主和 Chromium 复验切换、当前团队保护、开关、无节点状态、取消移除、确认移除，原账号仍可登录且成员状态 active。最终提示收窄后作者再次实测通过。未改宿主移除逻辑。
 - 定向测试先红后绿，切换器4项通过，桌面、认证及引导共240项通过，生产构建和文档检查通过。920×640 与 1200×800 画面及日志保存在 `/Users/czj/.cache/nano-evidence/journeys/feat-934-switch/` 和 `/Users/czj/.cache/nano-evidence/journeys/feat-934-switch-review/`，最终文案见 wide/13-confirm.png。快速连续切换时曾观察到 ws-ticket 返回429及自动重试提示，未阻塞操作；本轮未调整限流。隔离现场已回收。
+
+## PR 716 · 邀请人和团队切换增量
+
+- 范围 `7051e20f5..2c2d53920`，集成基线 `d88e1b320`。设计增量由 invite_delta_design 审查，见 design-review.md Round 5。
+- G1 独立代码与契约复核 invite_delta_code **Approved**。校验通过才查创建者显示名，无效、过期、撤销、用尽时均无邀请人字段。预检不计次，缺名字保留单行。Web、Desktop、iOS 与归并契约一致，保留本机、当前团队和保活限制。
+- G3 独立体验复核 invite_delta_ui **Approved**。实测 Web 1280 / 390 和隔离 Rust 宿主，复核打包主窗口截图。两团队间双向切换后身份正确，已绑定团队无重复欢迎，绑定后保活可切换。移除前可返回，绑定团队另提示停止本机助手，确认移除非绑定团队后原账号可登录、成员身份仍有效。
+- 作者用打包 macOS 主窗口（独立 bundle ID、移除 URL handler 后重新签名，宿主记录 UI 版本 `2c2d53920`）从登录页和切换器分别打开两份邀请、注册、切换、取消移除。注册页显示对应创建者王磊、林遥，技术信息移到表单底部。快速连续操作触发 `ws-ticket` 429 和实时更新重试提示，修订前另有相同记录，本轮未处理。
+- 定向测试先红后绿。服务端 5 项和前端 241 项通过，iOS XCTest 363 项含 1 既有跳过、0 失败，Swift Testing 62 项通过，未验收 iOS 画面。生成契约、生产构建、文档、平台对齐及归档检查通过。
+- 原件在 `/Users/czj/.cache/nano-evidence/journeys/feat-934-inviter/`（native-*.png 为主窗口、web-*.png 为注册页、invite-team.mp4 为隔离桌面宿主与 Chrome 的直接聊天旅程）及 `/Users/czj/.cache/nano-evidence/journeys/feat-934-invite-ui-review.TIYy9H4n/`（独立复跑）。
