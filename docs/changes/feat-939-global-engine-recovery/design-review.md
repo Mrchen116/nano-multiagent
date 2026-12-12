@@ -140,3 +140,34 @@ retained_from: Round 2。仅设计末节和 API 相关 delta 改变，原 CLI / 
 ### Author Resolutions
 
 - R3-W1 accepted。将 gateway/agent-capabilities 的模型服务修改及 im/agents-nodes 的页面完成模型连接按完整 Requirement 修改，保留原场景，补充同源限制和显式例外。
+
+## Round 4
+
+### Metadata
+
+- reviewer 为独立 Codex Agent `/root/design`，target 为 `dace56baf`，基线 `346275498` 未变。
+- review_mode 为 `closure`，mode_reason 为仅将已审的 API 例外同步至两项既有契约，未更改方案、范围或验收安排。
+- started_at `2026-12-12T16:19:53+09:00`
+- completed_at `2026-12-12T16:20:15+09:00`，duration `22s`
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+retained_from: Round 3。对照 `c7a92f31b..dace56baf` 及两份 current 的同名 Requirement，确认每个锚点唯一，逐项核对场景和例外边界。其余设计与既有问题关闭证据未变。
+
+### 历史问题闭环
+
+R3-W1 accepted → closed。单元 `specs/gateway/agent-capabilities.md` 已完整 MODIFIED “模型服务修改经验证后持久生效”，保留原 5 个场景并新增地址或密钥更新场景。两处保存条件均指向同一例外，只有真实验证超时或无法标准验证且显式确认风险时才能例外保存。明确失败、取消和过期均阻止写入，同源凭据边界、版本、引用与脱敏约束保留。`specs/im/agents-nodes.md` 完整 MODIFIED “页面完成模型连接”，保留原验证与失败恢复场景，明确风险保存不算验证成功，与设计第 112 行一致。Gate 2 仅确认设计可实施。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
