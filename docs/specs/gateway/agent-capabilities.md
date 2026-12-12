@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-932
+> 对齐: feat-939
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -570,13 +570,13 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 #### Scenario: 自定义 API 支持四类协议、逐模型推理等级与上游模型发现
 - **WHEN** 节点收到自定义 API 的保存请求（协议为 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`，模型可携带 `reasoning_efforts`），或收到只读上游模型发现请求
-- **THEN** 保存前校验地址、协议、`google-generative-ai` 新建与编辑均须具备有效密钥（不注入本地占位密钥）及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值），验证通过后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
+- **THEN** 保存前校验地址、协议、`google-generative-ai` 新建与编辑均须具备有效密钥（不注入本地占位密钥）及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值），验证通过或满足下述显式例外后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
 - **AND** 只读模型发现请求通过节点本机调用上游列表接口，仅在编辑已有服务且本次 `base_url` 与原服务同源时才自动复用已存凭据（不同源绝不跨源发送旧密钥），返回候选模型列表或脱敏错误，不修改既有配置与凭据
 
 #### Scenario: 成功编辑与失败恢复
 - **WHEN** 用户修改连接地址、凭据、协议或模型能力并保存
-- **THEN** 候选连接实际测试成功后才替换原配置；既有助手保持引用并在后续调用使用更新连接，刷新及节点重启后保持。
-- **AND** 验证失败时返回闭集脱敏诊断错误码及安全标量信息（区分鉴权失败、路径错误、Anthropic 末尾误带 `/v1`、模型不可用、限流/额度、上游 5xx、网络不可达、超时与空响应），绝不包含 API Key、认证头或原始上游响应正文；失败或提交前取消不会使原来可用的连接变成失败候选。
+- **THEN** 候选连接实际测试成功后才替换原配置，唯一例外是下述风险确认；既有助手保持引用并在后续调用使用更新连接，刷新及节点重启后保持。
+- **AND** 验证失败时返回闭集脱敏诊断错误码及安全标量信息（区分鉴权失败、路径错误、Anthropic 末尾误带 `/v1`、模型不可用、限流/额度、上游 5xx、网络不可达、超时与空响应），绝不包含 API Key、认证头或原始上游响应正文；明确失败或提交前取消不会使原来可用的连接变成失败候选。
 
 #### Scenario: 拒绝旧版本与在用引用移除
 - **WHEN** 提交基于旧版本的模型配置，或移除当前主模型、备用模型、默认模型隐式依赖或审批模型引用
@@ -584,7 +584,12 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 #### Scenario: 凭据限于执行电脑
 - **WHEN** 用户提交或再次编辑 API key
-- **THEN** 密钥保存在执行电脑的凭据存储中，不经状态查询返回，也不写入 IM 数据库或非敏感配置投影；空输入保留现有凭据。
+- **THEN** 密钥保存在执行电脑的凭据存储中，不经状态查询返回，也不写入 IM 数据库或非敏感配置投影；同源时空输入保留现有凭据。
+
+
+#### Scenario: 地址或密钥更新
+- **WHEN** 客户端分步提交 API 连接草稿进行真实验证
+- **THEN** 节点在本次确认前不持久修改服务。取消或过期的草稿不可提交，不向不同源静默发送旧密钥。只有确实超时或无法标准验证时允许用户显式确认风险后例外保存，不得将其作为已验证结果。明确失败仍阻断保存。
 
 ### Requirement: Workspace 和全局 Skill 使用禁用名单
 
@@ -1540,7 +1545,7 @@ Global / PA Agent 配置支持可选的 `worker_policy`：缺省（`null`）表�
 - **GIVEN** 一个已创建的 Global、PA 或参与多个私聊/群聊的 SingleThread Agent 已有历史聊天、未读收件箱、`ROLE.md`、`MEMORY.md`、TaskGraph、Cron 安排、受管凭据、已挂载动态 MCP 与历史工作记录
 - **WHEN** 管理者在配置中将该 Agent 的 `main_runtime` 在 `CLI/ACP ↔ CLI/ACP` 或 `DSH ↔ CLI/ACP` 之间切换并应用配置
 - **THEN** 若当前从 `dsh` 切出且该 Agent 仍有运行中的 DSH 专属后台子 Agent 或 Workflow，节点明确拒绝本次切换并提示待结束的活跃任务，原配置与运行态不变
-- **AND** 满足切换条件时，系统等待该 Agent 全部活跃会话空闲、刷齐历史 Work 同步（跨分区切换标记旧 `global_main` 为 `retired` 以便历史 DSH 会话仍可查看原生轨迹），并按 `(agent_id, conversation_id)` 独立生成有界热交接摘要（每会话 ≤ 8 KiB，SingleThread 各私聊/群聊严格隔离绝不串话），随后批量轮换目标分区会话绑定并自动将既有 DSH 专属配置字段规范化为目标引擎合法值
+- **AND** 满足切换条件时，SingleThread 等待该 Agent 全部活跃会话空闲。Global 和 PA 按主引擎恢复约定先验证候选，再有界收束可中断主轮，混有后台工作时拒绝。随后刷齐历史 Work 同步（跨分区切换标记旧 `global_main` 为 `retired` 以便历史 DSH 会话仍可查看原生轨迹），并按 `(agent_id, conversation_id)` 独立生成有界热交接摘要（每会话 ≤ 8 KiB，SingleThread 各私聊/群聊严格隔离绝不串话），随后批量轮换目标分区会话绑定并自动将既有 DSH 专属配置字段规范化为目标引擎合法值
 - **AND** 切换前后原有 Agent 身份、IM 群聊/频道关系、未读消息、职责、正式记忆、任务图、外部事件源、共享宿主定时提醒、已授权外部凭据、已挂载动态 MCP 与历史工作记录全部延续保留；磁盘工作区内的 DSH 插件文件在 `DSH → CLI/ACP` 时完整保留不删，日后切回 `CLI/ACP → DSH` 时 `plugin_management` 与既有工作区插件恢复生效（`model_fallbacks`/`approval_mode` 回到干净 DSH 默认值供按需重配），崩溃重启按已持久化 `config.yaml` 幂等收敛
 
 ### Requirement: 外部 CLI 与自定义 ACP 主 Agent 通过隔离沙箱版 Dreaming 自动整理正式记忆

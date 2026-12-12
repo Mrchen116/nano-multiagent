@@ -1,6 +1,6 @@
 # gateway (personal_assistant) Specification
 
-> 对齐: feat-934
+> 对齐: feat-939
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
 
@@ -19,7 +19,7 @@
 | Area | Covers | Requirements |
 |---|---|---|
 | [Routing and Delivery](routing-delivery.md) | 入站路由、逐消息时间与实际入口、会话控制与图文/文件投递、后台 Agent / Workflow 原始返回、self-evolution 维护隔离与重放去重、按需原始历史导出、跨机文件交接与附件下载 | 26 |
-| [Global Agent](global-agent.md) | 跨聊天主上下文、Inbox 消费、聊天搜索与回查、成员查询、完整事项单一执行者、受支持话题可选直交一级 Worker 协作与确定性护栏、跨运行时 Worker 动态引擎与模型选择及越权拒绝边界、统一只读观测与克制读取、日常直接处理、主会话协调交付、纯对外显式发送、目标群及私聊复核与控制命令、任务过程沟通与内部收尾、岗位两阶段主动筹划与原会话低噪触达、主 Agent 专属产品聊天工具、全局运行健康态上报与协作对端不可用及失败反馈、以及外部 CLI / 自定义 ACP 主 Agent 的统一产品工具面/宿主安全门禁/原生子代理禁令/差异化缓冲/15 分钟休眠自愈与限流未登录健康联动 | 29 |
+| [Global Agent](global-agent.md) | 跨聊天主上下文、Inbox 消费、聊天搜索与回查、成员查询、完整事项单一执行者、受支持话题可选直交一级 Worker 协作与确定性护栏、跨运行时 Worker 动态引擎与模型选择及越权拒绝边界、统一只读观测与克制读取、日常直接处理、主会话协调交付、纯对外显式发送、目标群及私聊复核与控制命令、任务过程沟通与内部收尾、岗位两阶段主动筹划与原会话低噪触达、主 Agent 专属产品聊天工具、全局运行健康态上报与协作对端不可用及失败反馈、以及外部 CLI / 自定义 ACP 主 Agent 的统一产品工具面/宿主安全门禁/原生子代理禁令/差异化缓冲/15 分钟休眠自愈与限流未登录健康联动 | 30 |
 | [Service Lifecycle](service-lifecycle.md) | 同源安装与空节点设置、零 LLM API 启动与 `dormant` 懒启动 DSH 分区及零 DSH 模型目录、主动更新和回退、Desktop 单实例接管与环境复用、节点启停、独立 Agent 停用、永久删除（含外部 CLI 与混合历史 Agent 清理边界）与只读管理、macOS 登录自启与异常恢复、IM WS、reconnect/ack、auto-bind、默认本机 home/workspace、cache warning | 20 |
 | [Agent Capabilities](agent-capabilities.md) | 模型与运行配置、每个主 Agent 可选 DSH、内置外部 CLI 或节点已配置本地自定义 ACP v1 引擎（`acp:<slug>`）作为主运行引擎（含三家零 Token 认证探针、ACP v1 握手与就绪判定、零 DSH 能力检查、按会话隔离多会话热切换与权威凭据/动态 MCP 延续）、节点多引擎开放（含本地自定义 ACP v1 执行引擎、密文隔离与零 Token 动态模型发现缓存）、在线节点免重启热更新执行引擎与审批模型、Global/PA 执行引擎与单引擎模型策略、Feature 与工具选择（含全局模式主动筹划、宿主浏览器/桌面控制与全模式根固定通用凭据/动态 MCP 能力）、Skill（含 PA 根会话专属轻量国内生活生态目录 `nano-pa-ecosystem`）和插件、委派、上下文与分层主动性记忆校准、统一凌晨 Dreaming（含外部 CLI / 自定义 ACP 沙箱版 Dreaming）及模型调用恢复 | 76 |
 | [Tool Approval](tool-approval.md) | 自动审批策略、审核模型、授权上下文、只读调查、原始指令完整性、共享宿主电脑操作审批及通用凭据/动态 MCP 独立 fail-closed 与续办交互审批边界 | 12 |
