@@ -185,7 +185,10 @@ async function callAnthropicMessages(
     body: JSON.stringify({
       model: opts.model,
       max_tokens: maxTokens,
-      temperature: 0,
+      // Match the runtime reviewer on Luna. Preserve the existing wire format for other providers.
+      ...(opts.model.split(':').at(-1) === 'gpt-6-luna'
+        ? { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'low' } }
+        : { temperature: 0 }),
       system,
       tools: EVAL_ANTHROPIC_TOOLS,
       messages,
