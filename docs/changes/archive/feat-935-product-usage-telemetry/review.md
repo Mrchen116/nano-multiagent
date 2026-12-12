@@ -99,3 +99,14 @@ iOS 是模拟器；账号切换是实际 Session/IMClient 配合受控 HTTP tran
 - 证据 /tmp/935sync-biz2.log 37 项，/tmp/935sync-biz-other.log 11 项，/tmp/935sync-biz-ui.log 20 项。初次并发红测还出现超时，串行复跑通过。IM、Web 构建、类型、文档、平台、归档、接口库存通过。
 - 独立审查 c1b381fb1 Changes Requested：停用未授权者会写一条关闭记录。红测 /tmp/935sync-inactive-red.log。改用只清除既有授权的 revoke 后 /tmp/935sync-biz-revoke.log 21 项通过（包含前述重跑）。独立 1a09b48ac closure Approved，接收端未授权成员停用前后记录均为零，已授权成员 consent/outgoing/seen 均清空。另验证三人在途批次中断后只重传余下两人，仍保持冷却。
 - 最终自动发送 /tmp/935sync-biz-team-final.log，原私聊探针 /tmp/935sync-biz-after.log。测试服务与浏览器已回收，原生平台本轮未做真机验证。
+
+## 安装与团队增量验收
+
+本次沿用 feat-935 和 PR #715，基线 a7445c067，增量起点 508b384ff。设计 Gate 2 Round 5 Approved。受审实现 2b3f15d45，接口和分母修正 db5f64b78，发送隔离 71240d156。未改生产配置，无数据库部署迁移。
+
+- 真实 macOS debug 无界面宿主、受管 IM 和独立远端 IM，隔离 HOME，Gateway 已停用。启动未选择、拒绝跨重启、接受、重新开启换 ID、更换接收方、只读目录保活撤回、重试均核验。仅保存地址不新增。进入远端后为 2 个，切回本机并移除远端后，当前 1、累计 2、近七天 2、切换 2，远端未自动授予账号权限。证据 /tmp/feat935-host-evidence 下 real.log、switch.log、usage、all、ignored，Rust 70 项加单独运行 3 项，桌面契约 3 项。Windows 无真机复验。
+- Chromium 与真实宿主、IM 及回环接收验证选择、设置开启与撤回。真实浏览器看板通过 HTTP 重放本次 Rust 生成的匿名安装快照，真实 IM 首次 1 人，两个邀请注册后成员 3，新增与成功加入 2。390 宽度无横向溢出。/tmp/935sync-host-centered.log、/tmp/935sync-dash-v2.log。录屏首次脚本未先操作已有接入选择层，补齐后跑通，后续协议变化重录并居中设置。模型连接和受邀双路径用真实组件、受控接口验证，并非真实模型或公网邀请联调。
+- 独立 product-journey-review / frontend-experience-review 对 2b3f15d45 和 db5f64b78 closure 均 Approved。宽 1180/420 下模型连接失败和跳过未提交，成功和拒绝只提交一次，已决定或无接收方均无二次提示。独立实操只读目录暂停与重试、团队开关持久化及筛选。真实接口加入 5 次本机执行后账号、留存分母为零，再加一个账号两日样本后 D1/D7 均 1/1。证据 /tmp/935-reviewer-ui 下 browser.log、extra/extra.log、real.log、switch.log、closure/review.log。
+- 独立代码复核发现本机助手执行进入账号分母、旧客户端严格解码拒绝扩展字段。db5f64b78 将本机执行限于用量和执行指标，扩展字段由新版显式请求。旧版接收端拒绝新字段影响混合批次的回归先红 /tmp/935-legacy-red.log，71240d156 改为两批各自退避，共用 50 条预算。最终 /tmp/935sync-fix2.log 26 项通过，503 为预期写盘失败案例。
+- Web 首轮 96 项及协议后相关 65 项、生产构建、IM 类型与构建、接口库存、生成校验、文档/平台/归档通过。证据 /tmp/935-install-tests.log、/tmp/935sync-fix1web.log、/tmp/935sync-fix1types.log、/tmp/935sync-fix-expanded.log、/tmp/935sync-docs3.log。未重复本次不涉及的模型联调与 iOS 真机流程。
+- 独立 change-code-review 最终裁决 Approved，corrected-delta aligned，3 项已关闭。508b384ff 的 iOS validator 实测旧投影通过。真实 worker 对旧版校验器分两批，账号 200、本机执行 422，互不阻塞。
