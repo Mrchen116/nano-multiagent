@@ -104,7 +104,7 @@ it('backs off on unavailable engines, retains published text and accepts explici
  expect(generate).toHaveBeenCalledTimes(3);
 });
 it('refuses publication without explicit text, for PA, and for oversized input',async()=>{
- for (const [personal,description] of [[false,undefined],[true,'公开'],[false,'长'.repeat(81)],[false,'分\n行']] as const){
+ for (const [personal,description] of [[false,undefined],[true,'公开'],[false,'长'.repeat(81)],[false,'分\n行'],[false,'分\u2028行']] as const){
   const {app}=setup(personal);
   const response=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{
     display_name:'Agent',description,signature_mode:'manual',profile_version:1,

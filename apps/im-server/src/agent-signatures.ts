@@ -76,7 +76,7 @@ export class SignatureJobs {
         const result=await gateway.request(c.node_id,'node.agent.signature.request',
           {agent_id:id,display_name:row.display_name,role_hash:hash});
         transient='error' in result && result.error!=='unsafe';
-        if ('signature' in result && [...result.signature].length<=80 && !/[\r\n]/.test(result.signature))
+        if ('signature' in result && [...result.signature].length<=80 && !/[\r\n\u2028\u2029]/.test(result.signature))
           text=result.signature.trim();
       } catch { /* Offline nodes retry on a later heartbeat. */ }
       finally { this.busy.delete(c.node_id); }
