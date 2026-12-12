@@ -36,16 +36,16 @@ feat-588 支持内置目录及手填，feat-910 更换选择控件。G1 在首�
 | Web | shared | 真实页面和隔离 IM，受控节点，核实模型字段 |
 | Desktop (macOS) | shared | 相同 Web 表单和序列化，类型检查和页面回归 |
 | Desktop (Windows) | shared | 相同 Web 表单和序列化，类型检查和页面回归 |
-| iOS | native-sync | 原生编辑绑定与实际 Codable 请求，模拟器运行 ModelServiceContractsTests |
+| iOS | native-sync | 原生编辑绑定与实际 Codable 请求，模拟器实际手填与菜单重选，运行 ModelServiceContractsTests |
 | Node (macOS / Windows / Linux) | platform-exempt | 无节点实现和协议变化 |
 
 ## 本次审查安排
 
 | 编组 | 问题 | 能力及阶段 | 证据 |
 |---|---|---|---|
-| G1 | 三项审查发现、实际消费、同项重选与前缀、合法覆盖、平台一致与契约 | change-code-review，提交后 | 对照受控请求、浏览器截图录屏、Swift 原生模型测试和实际绑定 |
+| G1 | 三项审查发现、实际消费、同项重选与前缀、合法覆盖、平台一致与契约 | change-code-review、product-journey-review、frontend-experience-review，提交后 | 对照受控请求、浏览器截图录屏、Swift 原生模型测试和实际绑定 |
 
-关键旅程录屏为 Web 1366×940 原速前后对照。共享问题以 Web 为主，iOS 无新交互或视觉差异，追加原生请求编码与模拟器测试。
+关键旅程录屏为 Web 1366×940 原速前后对照，覆盖单项目录改为手填、重选同项恢复默认值，以及两项目录有覆盖值时逐字输入 text-mini-private。iOS 在专用模拟器用原生入口连续手填、菜单重选和再次手填保存，用截图与转发记录复核。
 
 ## 契约层增量 (delta-spec)
 
@@ -55,8 +55,10 @@ no spec delta。恢复既有目录选择与独立编辑保证，未改变厂商�
 
 无常驻服务变更。基于 Web Vite 构建，仓外 compare.mts 以随机端口启动真实 IM，注册隔离用户，受控节点目录回执，Playwright 登录操作后自动停服并回收。无真实厂商密钥前置。复核 Web 表单和 IM 转发字段，检查 Swift 绑定，核对 Xcode 模拟器 ModelServiceContractsTests 编码证据。仅证明至节点输入边界。
 
+同一 G1 由独立审查人核实生产表单→IM→受控节点的整个结果。compare.mts 使用 vision-pro 单项目录；prefix.mts 增加 text-mini，先改 Team model、64000、4096 和纯文本，重新点选 Vision Pro 检查默认值恢复，再改四项并逐字输入 text-mini-private，检查中途与最终的草稿及保存请求。Enter 确认选项与点击均属主动选择。iOS 用同一个隔离 IM 服务和两项目录，在专用模拟器中登录账号，经我的→模型服务→测试电脑→添加服务，选内置提供商、手动编辑 ID 后重选目录项，再手填提交。审查实际画面中的可理解性与字段变化，结合收到的请求判定未勾选和未提供的区别。保留独立驱动、截图、原始请求摘要、版本与可复跑命令，审查完成前保留服务、构建和设备。
+
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-catalog | 保留独立编辑并清理继承值 | 无 | 单组 | Web settings/models 及 iOS Features/Me 与相应测试 | [reviewer] 离开目录、前缀手填、明确点选、保留用户改值与空态。[worker] 真实 Web 输入与转发、Swift 模拟器测试、编译和三项原发现的反例取证。 |
+| M1-catalog | 保留独立编辑并清理继承值 | 无 | 单组 | Web settings/models 及 iOS Features/Me 与相应测试 | [reviewer] 离开目录、前缀手填、明确点选、保留用户改值与空态。[worker] 两组 Web 连续操作和转发、原生编辑重选画面与请求、Swift 模拟器测试、编译和三项原发现的反例取证。 |
