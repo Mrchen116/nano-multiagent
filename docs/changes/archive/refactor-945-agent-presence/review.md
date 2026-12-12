@@ -3,9 +3,13 @@
 ## 范围与版本
 
 - G1 full 独立审查，执行者 code_review。目标见 [motivation](motivation.md) 与 [design](design.md)。
-- executed_base 6ef665a0a，validated_at 9ab21c9e9。实施差异为 a0497820c..9ab21c9e9。
-- effective_base 6ef665a0a，effective_through 9ab21c9e9。交付前 fetch 核实目标分支无新增提交，后续仅报告归档和相对链接调整。
-- 总体结论 Approved。
+- executed_base: 6ef665a0a
+- validated_at: 9ab21c9e9
+- 实施差异为 a0497820c..9ab21c9e9。
+- effective_base: 6ef665a0a
+- effective_through: 9ab21c9e9
+- 交付前 fetch 核实目标分支无新增提交，后续仅报告归档和相对链接调整。
+- 整体结论: Approved
 
 ## 审查结果
 
