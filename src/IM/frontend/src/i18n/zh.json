@@ -897,8 +897,8 @@
         "agentIdHelp": "小写字母、数字、_ 和 -",
         "agentIdPlaceholder": "例如 my_agent",
         "displayName": "显示名",
-        "displayNameRequired": "显示名 *",
-        "displayNamePlaceholder": "例如 我的 Agent",
+        "displayNameRequired": "名字 *",
+        "displayNamePlaceholder": "例如，小麦、旅行搭子",
         "description": "描述",
         "descriptionHelp": "在群聊中显示的简短说明。",
         "descriptionPlaceholder": "这个 agent 做什么?",
@@ -1114,7 +1114,7 @@
       },
       "errors": {
         "agentIdRequired": "请填写 Agent ID",
-        "displayNameRequired": "请填写显示名",
+        "displayNameRequired": "请填写名字",
         "required": "必填",
         "agentIdInvalid": "仅允许小写字母、数字、_ 和 -"
       }
