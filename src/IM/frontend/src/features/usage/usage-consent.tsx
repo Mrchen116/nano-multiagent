@@ -77,7 +77,7 @@ function UsageDetails({consent}: {consent: UsageConsent}) {
   </>;
 }
 
-/** A preselected draft never changes the saved preference until the labelled action is pressed. */
+/** A preselected draft never changes the saved preference until the user submits assistant creation. */
 export function useOnboardingUsage(creating: boolean) {
   const {scope, query, paused, online} = useUsageConsent();
   const cache = useQueryClient();
@@ -103,5 +103,5 @@ export function useOnboardingUsage(creating: boolean) {
       if (!usagePaused(scope)) cache.setQueryData(usageQueryKey(scope), saved);
     }).catch(() => { /* Assistant creation continues with reporting off. */ });
   }
-  return {choice, sharing, confirm};
+  return {choice, confirm};
 }

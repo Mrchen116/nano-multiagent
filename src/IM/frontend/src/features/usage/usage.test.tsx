@@ -86,10 +86,10 @@ it('reports consented activity on LAN HTTP where randomUUID is unavailable',asyn
 
 function Creation() {
   const usage = useOnboardingUsage(true);
-  return <>{usage.choice}<button onClick={usage.confirm}>{usage.sharing ? '同意分享并创建' : '创建个人助手'}</button></>;
+  return <>{usage.choice}<button onClick={usage.confirm}>创建个人助手</button></>;
 }
 
-it('keeps the onboarding selection as a draft until explicit confirmation', async () => {
+it('keeps the onboarding selection as a draft until assistant creation', async () => {
   pauseUsage(usageScope('usage-user'), false);
   render(withMemoryRouter(createTestQueryClient(), <Creation/>));
   const choice = await screen.findByRole('checkbox', {name: '帮助改进 Crewden'});
@@ -102,7 +102,7 @@ it('keeps the onboarding selection as a draft until explicit confirmation', asyn
   expect(patches()).toHaveLength(0);
   fireEvent.click(choice);
   expect(patches()).toHaveLength(0);
-  fireEvent.click(screen.getByText('同意分享并创建'));
+  fireEvent.click(screen.getByText('创建个人助手'));
   await waitFor(() => expect(patches()).toHaveLength(1));
   expect(JSON.parse(patches()[0][1].body)).toMatchObject({enabled:true,receiver:state.receiver});
 });

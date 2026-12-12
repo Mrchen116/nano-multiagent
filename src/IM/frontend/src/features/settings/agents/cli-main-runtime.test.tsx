@@ -6,6 +6,7 @@ import { i18n } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { AgentHealthBanner } from "../../chat/components/agent-health-ui";
 import { OnboardingPage } from "../../onboarding/onboarding-page";
+import * as usageApi from "../../usage/usage-api";
 import * as onboardingApi from "../../onboarding/onboarding-api";
 import * as personalApi from "../../personal-agent/personal-agent-api";
 import { CollaborationScopeField } from "./agent-behavior-fields";
@@ -173,6 +174,11 @@ describe("cli main runtime frontend UX", () => {
       accessToken: "tok",
       revision: 1,
     });
+    vi.spyOn(usageApi, "getUsageConsent").mockResolvedValue({
+      available: true, enabled: false, suspended: false, generation: "", receiver: "https://stats.example.test",
+      scope: "current_server_account", policy_version: "1", retention_days: 90,
+    });
+    const saveUsage = vi.spyOn(usageApi, "setUsageConsent");
     vi.spyOn(onboardingApi, "getOnboarding").mockResolvedValue({
       nodes: [{ node_id: "n1", node_name: "MacBook", alias: null, status: "online" }],
       agents: [],
@@ -226,7 +232,13 @@ describe("cli main runtime frontend UX", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "继续" }));
     await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    fireEvent.click(screen.getByRole("button", { name: "创建个人助手" }));
+    const choice = await screen.findByRole("checkbox", { name: "帮助改进 Crewden" });
+    expect(choice).toBeChecked();
+    const createButton = screen.getByRole("button", { name: "创建个人助手" });
+    fireEvent.click(choice);
+    expect(createButton).toHaveAccessibleName("创建个人助手");
+    fireEvent.click(createButton);
+    expect(saveUsage).not.toHaveBeenCalled();
 
     await waitFor(() => {
       expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({
