@@ -95,7 +95,7 @@ async function createBridgeFixture() {
           model_fallbacks: ['nano-solo-custom/gpt-5-mini'],
           skills_selection_mode: 'explicit_denylist',
           skills: ['disabled-skill'],
-          approval_mode: 'codex',
+          approval_mode: 'cc',
           heartbeat: { every: '30m', active_hours: { start: '09:00', end: '19:00' } },
           knowledge: { dreaming: { nightlyHour: 4, minSourceTokens: 1500 } },
           worker_policy: {
@@ -268,6 +268,7 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
       initial_role: '# Code Reviewer\n\nCheck security and contracts.\n',
     });
     expect(createBody).not.toHaveProperty('knowledge');
+    expect(createBody).not.toHaveProperty('approval_mode');
     expect(createBody).not.toHaveProperty('dreaming');
     expect((createBody.worker_policy as { runtime_models: { dsh: { default_model: string } } }).runtime_models.dsh).toEqual({
       default_model: 'nano-team-custom/gpt-5-mini',
@@ -280,6 +281,7 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
     });
     expect(updateBody.heartbeat).toEqual({ every: '30m', active_hours: { start: '09:00', end: '19:00' } });
     expect(updateBody).not.toHaveProperty('knowledge');
+    expect(updateBody).not.toHaveProperty('approval_mode');
 
     // Verify Team node auto-enabled 'codex' in worker_runtimes.
     const refreshedTeamCfg = await NodeConfiguration.read(ctx.teamConfigPath);

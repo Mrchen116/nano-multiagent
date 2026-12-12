@@ -1581,7 +1581,6 @@ export async function prepareSoloAgentClone(
     default_model: remappedDefaultModel,
     model_fallbacks: remappedFallbacks,
     reasoning_effort: canonical.reasoning_effort ?? null,
-    approval_mode: isExternalCli ? null : (canonical.approval_mode ?? null),
     skills_selection_mode: 'explicit_denylist' as const,
     skills: canonical.skills ?? [],
     ...(toolAllowlist !== undefined ? { tool_allowlist: toolAllowlist } : {}),
