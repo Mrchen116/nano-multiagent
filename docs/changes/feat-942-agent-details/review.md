@@ -104,3 +104,5 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 53662 初次等节点就绪 60 秒超时，重跑先填身份、提交前等节点。390 宽真实创建西瓜笔记，预览目录包含 xiguabiji，POST 使用 xiguabiji 并进入私聊 c_m217bz。1280 宽改名、聚焦、手改和清空均通过。/tmp/942-m7createb、/tmp/942-m7editb、/tmp/942-m7live1280。录屏 feat942/m7/id.mp4 已抽帧核对。
 - frontend-experience-review / product-journey-review（m2ux）Approved。1280/390 已知重名建议 daily-quality-2、手动接管、焦点提示、模拟分块延迟和 409 均通过，无自动重发。证据 /tmp/942-ux-m7.EnvGY4/。未单独运行桌面宿主。
 - 早期扩围 397/399，聊天根路由和编辑页找不到预期控件。中间复跑两文件通过，长名新增断言与当时已加载的旧实现不匹配。最终冻结版串行运行路由、编辑和三个创建测试文件，90/90 通过（/tmp/942-m7stable）。未重跑全部 40 文件。保留 active 和隔离试用站，未推送或合入。
+
+- M7 文案 0c5a9d82b 独立复核 Approved，两条路由共用。构建通过，55715 实测「名字 *」「例如，小麦、旅行搭子」「请填写名字」，输入小麦仍得 xiaomai。见 /tmp/942-name-{before,after,build}。
