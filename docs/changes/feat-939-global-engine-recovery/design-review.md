@@ -104,3 +104,39 @@ Issues Found，2 CRITICAL / 0 WARNING。
 
 - R2-C1 accepted。设计末节新增 API 服务编辑 verify_save → 按 operation_id 确认或取消协议、例外授权、离开失效及原设置契约增量。
 - R2-C2 accepted。设计末节补齐写前票据期限随 IM 操作持久重发、Node 首次准入边界及三种恢复测试。
+
+## Round 3
+
+### Metadata
+
+- reviewer 为独立 Codex Agent `/root/design`，target 为 `c7a92f31b`，基线 `346275498` 未变。
+- review_mode 为 `delta`，mode_reason 为补充既有 setup 分步写入、IM 重发边界与两份 API delta，需求、主执行恢复和审查编组不变。
+- started_at `2026-12-12T16:18:31+09:00`
+- completed_at `2026-12-12T16:19:25+09:00`，duration `54s`
+
+### Verdict
+
+Issues Found，0 CRITICAL / 1 WARNING。
+
+### 历史问题闭环
+
+- R2-C1 accepted → closed（流程）。设计第 112 行增加按次验证、确认与取消，草稿保留在节点内存，确认前不写入。复核 `apps/node/src/model-setup.ts:377–395` 的探测与事务边界、`packages/product-contracts/src/node-rpc.ts:96–114` 的 setup 协议以及 Web 和 iOS 编辑入口，现有探测、版本校验与事务可复用。跨源不转发旧密钥，离开、改选、旧取消和例外未验证状态均已纳入设计与 M1。原条款适用范围见 R3-W1。
+- R2-C2 accepted → closed。设计第 114 行保留原验证元数据和申请期限，重发不续期，丢票不得降级。与 `apps/im-server/src/control.ts:337–388,426–438` 的待确认记录及 `packages/personal-assistant/src/configuration.ts:37–63` 的节点收据分工一致。首次未达、过期重发与仅丢回执均有验收要求。
+
+### Coverage 与证据
+
+retained_from: Round 2。仅设计末节和 API 相关 delta 改变，原 CLI / DSH 隔离、Inbox 与健康、模型输入、用户入口及其他 M1 判断沿用。服务编辑仍沿用两端原控件，明确已验证自动衔接、例外须显式确认、授权后不可取消的分界，实施阶段按真实产品路径检查。无新增运行验证结论。
+
+### Issues
+
+#### R3-W1 API 风险保存与原有必须测试成功的条款冲突
+
+`specs/gateway/agent-capabilities.md:3–9` 仅 ADDED。归并后 `docs/specs/gateway/agent-capabilities.md:565–588` 仍要求“候选连接实际测试成功后才替换原配置”，并把超时列入失败。用户确认风险后保存超时的地址，依新条款应当生效，依旧条款却会被判为回归。按通用 `docs/specs/CONTRIBUTING.md:135–137`，请以 MODIFIED 纳入同名完整 Requirement，限缩原先成功才替换的适用范围，保留校验、凭据、引用、版本、脱敏与取消等场景。核对 IM “页面完成模型连接”中验证失败与显式未验证保存的区别，避免声称通过。无须改变已定验证协议。
+
+### Recommendations
+
+无额外建议。
+
+### Author Resolutions
+
+- R3-W1 accepted。将 gateway/agent-capabilities 的模型服务修改及 im/agents-nodes 的页面完成模型连接按完整 Requirement 修改，保留原场景，补充同源限制和显式例外。
