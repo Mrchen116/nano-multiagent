@@ -138,3 +138,8 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 核对 product-contracts 的 featureDependencies、dsh-integration 的 agent-config、features/intelligent-ui、features/task-graphs、capabilities、knowledge/dreaming、personal-assistant 的 task-execution 与 proactive-coordinator，以及 gateway 下个人和全局助手筹划规则。卡片为回复偏好，插件管理影响助手工具可用性，电脑操作联动工具和技能，任务图承担持续跟踪与事件唤醒，主动筹划按角色准备建议，自动整理独立于已保存记忆的使用。关闭能力通常撤回直接依赖，共用或可独立启用的工具遵循原有规则。
 - 仅共用 Web 中英文摘要。首轮英文记忆描述把继续使用收窄为读取，已有无障碍断言发现偏差，恢复 use 后复测。Vitest 4.1.11 的 proactive-planning-toggle、computer-use-feature、agent-detail-page 共 40 项通过，agent-create 三个文件 35 项通过。Vite 构建通过。55715 浏览器实测中文个人 1280、普通全局 390、英文个人 1280，中文检查问号、关闭及无保存退出；原图在 feat942/m10-copy。未改运行逻辑，未重跑模型任务或夜间调度，无新增操作旅程。
 - 独立增量代码与体验审查 Approved，另核实英文 390px，未发现阻塞项。
+
+### M11 可选 Chrome 连接（54cacad87..bb985750c）
+
+- 独立体验审查 Approved，核对修改前后 1280px 与 390px 中英文截图，受控节点响应实测安装、管理与确认。独立代码与 delta 审查初次 Changes Requested，桌面本机及多台在线时深链误选本机，本机检查较晚时可触发两个入口。两个新增回归在旧实现分别复现。bb985750c 等归属和列表就绪后统一选择，按在线 ID 去重，保留明确目标，复审 Approved / aligned。
+- Vitest 4.1.11 运行 web-browser-pairing、desktop-client、agent-create、agent-detail-page、computer-use-feature、nodes-page 共 10 文件 103 项通过。tsc -b、Vite build 和 git diff --check 通过。试用服务 55715 实测新建、个人助手详情、电脑深链、关闭返回。feat942/m11/chrome.mp4 为实际打开和取消，controlled 前缀为受控节点响应；未对真实 Chrome 安装扩展、写入密钥或断开。桌面本机传输用测试替身，未启动原生桌面客户端。保留原试用现场供用户查看。
