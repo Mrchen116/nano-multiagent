@@ -69,19 +69,22 @@ type CollaborationScope = AgentConfig["collaboration_scope"];
 interface ScopeFieldProps {
   value: CollaborationScope;
   savedScope?: CollaborationScope;
+  workMode?: AgentConfig["work_mode"];
   personal?: boolean;
   mainRuntime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime;
   readOnly?: boolean;
   onChange: (scope: CollaborationScope) => void;
 }
 
-export function CollaborationScopeField({ value, savedScope, personal, mainRuntime = "dsh", readOnly, onChange }: ScopeFieldProps) {
+export function CollaborationScopeField({ value, savedScope, personal, workMode, mainRuntime = "dsh", readOnly, onChange }: ScopeFieldProps) {
   const { t } = useTranslation();
   const { isSoloPersonalOnly } = useSoloWorkspaceState();
   if (isSoloPersonalOnly) return null;
+  const single = workMode === "single_thread";
   const help = {
-    team: "agents.form.behavior.teamHelp",
-    project: "agents.form.behavior.projectHelp",
+    team: personal ? "agents.form.behavior.teamPaHelp"
+      : single ? "agents.form.behavior.teamSingleHelp" : "agents.form.behavior.teamHelp",
+    project: single ? "agents.form.behavior.projectSingleHelp" : "agents.form.behavior.projectHelp",
     owner_only: personal ? "agents.form.behavior.ownerOnlyPaHelp" : "agents.form.behavior.ownerOnlyHelp",
   };
   return (

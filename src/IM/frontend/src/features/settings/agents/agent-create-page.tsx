@@ -714,7 +714,7 @@ export function AgentCreatePage() {
             <AgentSignatureField canGenerate={supportsSignatureGeneration(draft)} disabled={applyPending || mutation.isPending}
               intent={draft.signature_mode === "manual" ? {mode: "manual", text: draft.description} : draft.signature_mode && {mode: "auto"}}
               onChange={intent => editDraft({signature_mode: intent.mode, description: intent.mode === "manual" ? intent.text : ""})} />
-            <CollaborationScopeField value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
+            <CollaborationScopeField workMode={draft.work_mode} value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
           </section>
           <section className="im-agent-card">
             <h3 className="im-agent-card-title">{zh ? "工作环境" : "Work environment"}</h3>
@@ -828,7 +828,7 @@ export function AgentCreatePage() {
                 reasoning={{idPrefix: "create-agent", applyPending}}
                 onChange={editDraft}
               >
-                <WorkerPolicyField
+                <WorkerPolicyField compact
                   workMode={draft.work_mode ?? "global"}
                   mainRuntime={draft.main_runtime ?? "dsh"}
                   value={draft.worker_policy ?? null}

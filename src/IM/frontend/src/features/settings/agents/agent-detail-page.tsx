@@ -1734,6 +1734,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         <section className="im-agent-card" tabIndex={-1} data-group="behavior">
           <div><h3 className="im-agent-card-title">{zh?"协作与权限":t("agents.form.behavior.title")}</h3></div>
           <CollaborationScopeField
+            workMode={draft.work_mode}
             value={draft.collaboration_scope}
             savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
             personal={personal}

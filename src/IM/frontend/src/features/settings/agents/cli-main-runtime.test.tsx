@@ -110,6 +110,16 @@ describe("cli main runtime frontend UX", () => {
     expect(onMainRuntimeChange).toHaveBeenCalledWith("dsh");
   });
 
+  it("describes work visibility only for the relevant assistant type", () => {
+    const {rerender} = render(<CollaborationScopeField value="team" workMode="global" onChange={vi.fn()} />);
+    expect(screen.getByText(/也能查看它的工作记录/)).toBeInTheDocument();
+    rerender(<CollaborationScopeField value="team" personal workMode="global" onChange={vi.fn()} />);
+    expect(screen.getByText(/只有你能查看它的工作记录/)).toBeInTheDocument();
+    rerender(<CollaborationScopeField value="project" workMode="single_thread" onChange={vi.fn()} />);
+    expect(screen.getByText(/共同的私密群/)).toBeInTheDocument();
+    expect(screen.queryByText(/工作记录/)).toBeNull();
+  });
+
   it("shows one compact PA external CLI risk notice for both team and owner_only scopes, and hides it for dsh", () => {
     const { rerender } = render(
       <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,

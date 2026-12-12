@@ -265,3 +265,19 @@ Issues：无。Recommendations：无。本轮结论限设计与契约。
 - 最初 `e331f079b` 对晚到结果有限制，但未禁止汉字转写未完成时用旧的非空 ID 通过普通校验。`70dc8f2c3` 的 `design.md:136` 要求同次名字编辑即清除自动旧值，未取得合法结果时禁止用空值提交并允许手填；晚到结果仍须匹配当前名字且未切到手填。加入延迟后立即提交、中文快速改英文及手动抢占三项验收。closed。
 
 Issues：无。Recommendations：无。M6 记录沿用，本轮结论限设计与契约。
+
+## Round 15
+
+- reviewer: Codex /root/m3design；target: 5c1b94529；intermediate_target: bcae4412f；previous_target: 43e879d83
+- review_mode: delta；mode_reason: M8 只审 Web／桌面新建与设置的辅助说明及后台引擎摘要，同轮核验权限文案补正。
+- started_at: 2026-12-13T04:47:51+09:00；completed_at: 2026-12-13T04:50:58+09:00；duration: 3m07s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 工作区帮助按执行起始目录解释，`packages/personal-assistant/src/global-agent.ts:250–255` 将所属项目目录作为全局会话 cwd，`apps/node/src/configuration.ts:535` 拒绝修改已建全局助手目录。现有目录进入前仍确认，用户也能理解后续任务可能修改文件。地址格式、父目录及确认信息留在自定义情形，符合 `docs/specs/im/agents-nodes.md:305–328`。新建的能力读取在本轮试用站返回 504，已读当前工作区渲染及既有 M7 路径证据，本轮未复验可提交的新建页。
+- 独立在 55715 已有助手设置展开后台配置，看到标题下重复继承说明、首选引擎在摘要出现两次。原图 `/tmp/942-m8-design-1280-worker-compact.png`、`/tmp/942-m8-design-1280-worker-expanded.png`。`worker-policy-field.tsx:423–501` 已提供 compact 和完整编辑的兼容入口。新建共用 compact 与 current `docs/specs/im/agents-nodes.md:1306–1324` 的默认摘要一致，继承、首选、数量、非首选及自定义 ACP 名称、状态告警和操作均有位置。`model-reasoning-field.tsx:129–159` 的建议文字、历史失效条目和错误关联可按状态保留，避免把失效误作推荐。
+- 同轮补正见 `design.md:144`。按 `apps/im-server/src/identity.ts:172–220` 与 `docs/specs/im/agents-nodes.md:1272–1293` 复核，普通全局助手说明合资格同事可见的工作，团队公开 PA 的私人 Work 仍限主人，既有单线程仅说明发现和私聊。项目级以至少一个有效私密群为边界，失去后私聊只读，其余权限与切换后果保留。三类助手和自定义 ACP 纳入验收。
+- frontend-experience-review 设计判断。改动可复用同一表单与状态，说明文案按当下决定逐步披露，现有画面与局部变更说明足以评审。无需独立新原型。M8 的中英文文案、实际状态切换和宽窄画面仍由实施复核。
+
+Issues：无。Recommendations：无。前序 milestone 裁决沿用，本轮结论限设计。

@@ -107,6 +107,8 @@ describe("agent create workspace selection", () => {
     const user = userEvent.setup();
     renderCreatePage();
     await fillIdentity("agent-edited-path");
+    expect(await screen.findByTestId("workspace-create-card")).toHaveTextContent(/runs tasks/i);
+    expect(screen.getByTestId("workspace-create-card")).toHaveTextContent(/cannot change/i);
 
     await selectCustomPath(user);
 

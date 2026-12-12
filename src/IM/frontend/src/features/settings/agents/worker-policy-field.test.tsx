@@ -113,6 +113,7 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     const onRefresh = vi.fn(async () => {});
     render(<Harness onRefreshWorkers={onRefresh} />);
 
+    expect(screen.queryByText(/默认跟随节点开放/)).toBeNull();
     // Collapsed by default
     expect(screen.getByText("跟随节点默认")).toBeInTheDocument();
     expect(screen.queryByTestId("worker-policy-editor")).toBeNull();

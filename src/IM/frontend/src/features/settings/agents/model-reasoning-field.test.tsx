@@ -60,6 +60,20 @@ describe("ModelReasoningField", () => {
     expect(onChange).toHaveBeenCalledWith("custom-tier");
   });
 
+  it("only explains the recommendation when the selected effort differs", () => {
+    const field = (value: string | null) => (
+      <ModelReasoningField idPrefix="test" modelOptions={OPTIONS}
+        selectedModel="adjustable" value={value} onChange={vi.fn()} />
+    );
+    const {rerender} = render(field(null));
+    const select = screen.getByLabelText("Reasoning effort");
+    expect(select).not.toHaveAttribute("aria-describedby");
+    rerender(field("low"));
+    expect(select).toHaveAccessibleDescription("Recommended: High");
+    rerender(field("high"));
+    expect(screen.queryByText("Recommended: High")).toBeNull();
+  });
+
   it("shows the fixed, platform-default, and absent-descriptor explanations", async () => {
     const { rerender } = render(
       <ModelReasoningField

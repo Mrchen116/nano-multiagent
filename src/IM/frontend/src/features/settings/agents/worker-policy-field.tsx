@@ -428,23 +428,14 @@ export function WorkerPolicyField({
       <span>{text("自定义", "Customize")}</span>
     </button>;
   }
-  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
+  const otherEngines = effectiveAllowed.filter(rt => rt !== effectiveDefault)
+    .map(rt => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
 
   return (
     <div className="im-worker-policy-root" data-testid="worker-policy-field">
-      <div className="im-worker-policy-header">
-        <div>
-          <span className="im-worker-policy-label">
-            {text("后台执行引擎与模型", "Background execution engines & models")}
-          </span>
-          <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
-            {text(
-              "仅对当前助手生效；默认跟随节点开放的可用引擎与各自默认模型，无需额外配置。",
-              "Applies to this assistant. By default it inherits available engines enabled on the node and their default models.",
-            )}
-          </p>
-        </div>
-      </div>
+      <span className="im-worker-policy-label">
+        {text("后台执行引擎与模型", "Background execution engines & models")}
+      </span>
 
       <div className={`im-worker-summary-bar${revokedRuntimes.length > 0 || validationError ? " has-warning" : ""}`}>
         <div className="im-worker-summary-main">
@@ -463,9 +454,10 @@ export function WorkerPolicyField({
           </div>
           <div className="im-worker-summary-meta">
             {text(
-              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
-              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
+              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 共 ${effectiveAllowed.length} 个引擎`,
+              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled`,
             )}
+            {otherEngines && text(` · 其他：${otherEngines}`, ` · Others: ${otherEngines}`)}
           </div>
         </div>
         <button
