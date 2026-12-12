@@ -504,3 +504,21 @@ Issues：无。Recommendations：无。
 - 沿用真实创建页宽窄屏及交互复核，检查未解析、切换电脑、自动与手改 ID、自定义和还原，仅更新 Compare 工作区组。无协议或迁移影响。
 
 历史问题已关闭。Issues：无。Recommendations：无。
+
+## Round 30
+
+- reviewer: Codex /root/m11design，target: 884e7a9bd
+- review_mode: delta，mode_reason: M18 仅调整账号头像选图与回焦，retained_from: Round 29，助手创建不变。
+- started_at: 2026-12-13T07:26:18+09:00，completed_at: 2026-12-13T07:26:42+09:00，duration: 24s
+- Verdict: Issues Found，0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- 独立查看 feat942/m13/after/account-390.png 和 account-1280.png。文字按钮在窄屏占用名字下方一整行，宽屏则远离头像，与修改密码同等醒目。保留 56px 头像点击区域，常显小相机并提供动态可访问名称，可减轻视觉负担且不依赖悬停，设计本身可实施。
+- account-page.tsx:290–348 两个按钮均调用 openFilePicker。文件输入现位于操作容器内，须按设计独立保留，让无自定义头像时也能选图。:558 和 avatar-crop-dialog.tsx:216–219 说明回焦引用必须随按钮迁移。原上传、移除和昵称草稿保持独立，符合 auth-tenancy.md:269–273、618–619。沿用真实宽窄屏与操作复核，检查键盘、取消回焦、自定义头像移除和昵称草稿。
+
+### Issues
+
+- R30-W1 — specs/im/web-chat-ux.md:47–49 仅修改桌面个人菜单场景（宽度至少 768px），未约束问题明显的窄屏，且目前写法允许带相机标记的头像旁继续保留重复上传按钮。建议在同文件 Web 个人设置场景中统一规定宽窄屏均以头像本身作为唯一可辨认的上传或更换入口，保留裁剪与已有头像移除，具体相机样式留在设计中。这样可直接验收用户要求，避免把图标选择固化为桌面导航契约。
+
+Recommendations：无。
