@@ -910,11 +910,11 @@
       "behavior": {
         "title": "指令与行为",
         "sub": "调整该 agent 的说话方式与能力。",
-        "initialRole": "初始角色约定",
-        "initialRolePlaceholder": "说明这个 Agent 的职责，以及希望它如何协助你",
-        "initialRoleHelp": "可选。创建时保存，之后可在角色约定中修改；上限为 2,000 个 UTF-16 码元。",
+        "initialRole": "角色约定",
+        "initialRolePlaceholder": "比如，帮我规划周末旅行，优先选能坐火车去的地方。",
+        "initialRoleHelp": "选填，创建后也可以修改。",
         "initialRoleConflict": "这个工作区已有不同的角色约定。清空初始角色可保留现有约定，或选择另一个工作区。",
-        "initialRoleTooLong": "初始角色约定超过 2,000 个 UTF-16 码元上限。",
+        "initialRoleTooLong": "角色约定太长了，请精简后再创建。",
         "roleAgreement": {
           "title": "角色约定",
           "help": "告诉助手它负责什么、你喜欢怎样合作。保存后，之后的对话和记忆整理会参考这份约定。",

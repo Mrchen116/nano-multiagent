@@ -125,6 +125,29 @@ function mockAgentSummaries() {
 }
 
 describe("agent create page", () => {
+  it("previews the draft, offers an editable ID and keeps capabilities optional", async () => {
+    const user = userEvent.setup();
+    mockNodes();
+    apiMocks.getNodeCreateStateMock.mockResolvedValue({node: agentNode(), capabilities: creationCapabilities()});
+    renderCreatePage();
+    await user.type(await screen.findByLabelText(/^Display Name/), "Meadow");
+    expect(screen.getByText("Meadow").closest(".agent-cover")).toBeTruthy();
+    await user.click(screen.getByRole("button", {name:"Note"}));
+    await user.click(screen.getByRole("button", {name:"Sky"}));
+    const choice = screen.getByRole("button", {name:"Note"}).querySelector("svg")!;
+    expect(document.querySelector(".agent-cover-face svg")).toHaveAttribute("data-avatar", choice.dataset.avatar);
+    await user.click(screen.getByRole("button", { name: "Generate ID" }));
+    const id = screen.getByLabelText(/^Agent ID/);
+    expect((id as HTMLInputElement).value).toMatch(/^agent-[a-f0-9]{8}$/);
+    await user.clear(id);
+    await user.type(id, "meadow");
+    expect(id).toHaveValue("meadow");
+    const options = (await screen.findByTestId("pill-selector-tools-toggle")).closest("details");
+    expect(options?.open).toBe(false);
+    await user.click(options!.querySelector("summary")!);
+    expect(options?.open).toBe(true);
+  });
+
   it("retries node options as well as capabilities after a reconnect", async () => {
     mockNodes();
     mockCreateState();
@@ -516,6 +539,8 @@ describe("agent create page", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(/Confirming save/i);
     expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("pending-agent");
+    expect(screen.getByLabelText(/^Agent ID/)).toBeDisabled();
+    expect(screen.getByLabelText(/Owning Node/i)).toBeDisabled();
     expect(screen.getByLabelText("Reasoning effort")).toHaveValue("high");
     for (const button of screen.getAllByRole("button", { name: /Create agent/i })) {
       expect(button).toBeDisabled();
@@ -525,6 +550,7 @@ describe("agent create page", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2);
+    expect(apiMocks.createNodeAgentMock.mock.calls[1]).toEqual(apiMocks.createNodeAgentMock.mock.calls[0]);
     expect(router.state.location.pathname).toBe("/settings/agents/pending-agent");
     vi.useRealTimers();
   });

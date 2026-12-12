@@ -1,4 +1,6 @@
 import { randomUuid } from "../../../random-uuid";
+import { AgentCover } from "./agent-cover";
+import { AssistantPortrait } from "../../chat/components/assistant-portrait";
 import { AvatarPicker, avatarVariantFor } from "../../chat/components/avatar-picker";
 import { createConversation } from "../../chat/chat-api";
 import {
@@ -13,6 +15,8 @@ import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capa
 import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
 import "./agent-settings.css";
+import "./agent-details.css";
+import "./agent-create.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -377,8 +381,9 @@ export function AgentCreatePage() {
     }
   }, [capabilities]);
 
+  const optionsRef = useRef<HTMLDetailsElement>(null);
   const mutation = useMutation({
-    mutationFn: (next: CreateAgentFormState) => createNodeAgent(selectedNodeId, next),
+    mutationFn: ({node, input}: {node: string; input: CreateAgentFormState}) => createNodeAgent(node, input),
     onSuccess: async (created) => {
       setApplyPending(false);
       setErrorMessage(null);
@@ -409,7 +414,11 @@ export function AgentCreatePage() {
         return;
       }
       setApplyPending(false);
-      if (capabilityEditor.reject(error)) { setErrorMessage(null); return; }
+      if (capabilityEditor.reject(error)) {
+        if (optionsRef.current) optionsRef.current.open = true;
+        setErrorMessage(null);
+        return;
+      }
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
       const code =
@@ -452,10 +461,11 @@ export function AgentCreatePage() {
   });
 
   useEffect(() => {
-    if (!applyPending || mutation.isPending) return;
-    const retryTimer = window.setTimeout(() => mutation.mutate(normalizedDraft), 1_000);
+    const submitted = mutation.variables;
+    if (!applyPending || mutation.isPending || !submitted) return;
+    const retryTimer = window.setTimeout(() => mutation.mutate(submitted), 1_000);
     return () => window.clearTimeout(retryTimer);
-  }, [applyPending, mutation.isPending, mutation.mutate, normalizedDraft]);
+  }, [applyPending, mutation.isPending, mutation.mutate, mutation.variables]);
 
   function markTouched(field: "agent_id" | "display_name") {
     setTouched((current) => ({ ...current, [field]: true }));
@@ -546,15 +556,21 @@ export function AgentCreatePage() {
     setDraft({ ...draft, ...patch });
   }
 
+  const portrait = draft.avatar_variant ?? avatarVariantFor(draft.agent_id);
   const createPanel = (
     <form
       data-testid="agent-create"
-      className="im-agent-panel im-agent-settings im-agent-create"
+      className="im-agent-panel im-agent-settings im-agent-create agent-home"
       onSubmit={(event) => {
         event.preventDefault();
         setHasSubmitted(true);
         setErrorMessage(null);
-        if (invalidSignature(draft.description) || hasValidationErrors || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !canCreate || !selectedNodeId) return;
+        if (hasValidationErrors) {
+          const field = validationErrors.display_name ? "display-name" : validationErrors.agent_id ? "agent-id" : "initial-role";
+          event.currentTarget.querySelector<HTMLElement>("#" + field)?.focus();
+          return;
+        }
+        if (invalidSignature(draft.description) || mutation.isPending || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !canCreate || !selectedNodeId) return;
         if (workspaceMode === "custom") {
           const workspaceRoot = normalizedDraft.workspace_root;
           if (!workspaceRoot) {
@@ -567,8 +583,8 @@ export function AgentCreatePage() {
           }
         }
         setWorkspaceError(null);
-        mutation.mutate(!supportsSignatureGeneration(normalizedDraft) && normalizedDraft.signature_mode === "auto"
-          ? {...normalizedDraft, signature_mode: undefined} : normalizedDraft);
+        mutation.mutate({node: selectedNodeId, input: !supportsSignatureGeneration(normalizedDraft) && normalizedDraft.signature_mode === "auto"
+          ? {...normalizedDraft, signature_mode: undefined} : normalizedDraft});
       }}
     >
       <header className="im-agent-panel-header">
@@ -578,379 +594,387 @@ export function AgentCreatePage() {
         </div>
       </header>
       <div className="im-agent-panel-body im-agent-detail-body im-settings-config">
-        <section className="im-agent-card">
-          <div>
-            <h3 className="im-agent-card-title">{t("agents.form.identity.title")}</h3>
-          </div>
-          <div className="im-agent-card-grid-2">
-            <div className="im-agent-field">
-              <Label.Root htmlFor="agent-id">{t("agents.form.identity.agentIdRequired")}</Label.Root>
-              <input
-                id="agent-id"
-                className="im-input im-agent-input-mono"
-                value={draft.agent_id}
-                aria-invalid={Boolean(shouldShowError("agent_id"))}
-                aria-describedby="agent-id-help"
-                placeholder={t("agents.form.identity.agentIdPlaceholder")}
-                onBlur={() => markTouched("agent_id")}
-                onChange={event => editDraft({ agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })}
-              />
-              <p id="agent-id-help" className="im-agent-field-help">
-                {t("agents.redesign.createIdHelp")}
-              </p>
-              {shouldShowError("agent_id") ? (
-                <p className="im-agent-field-error">{validationErrors.agent_id}</p>
-              ) : null}
+        <fieldset className="agent-settings-fields create-fields" disabled={applyPending || mutation.isPending}>
+          <AgentCover portrait={<AssistantPortrait personal={false} variant={portrait} size={92} />}>
+            <p>{draft.display_name.trim() || (zh ? "新助手" : "New assistant")}</p>
+            <AvatarPicker value={portrait} onChange={avatar_variant => editDraft({avatar_variant})} />
+          </AgentCover>
+          <section className="im-agent-card">
+            <div className="im-agent-card-grid-2">
+              <div className="im-agent-field">
+                <Label.Root htmlFor="display-name">{t("agents.form.identity.displayNameRequired")}</Label.Root>
+                <input
+                  id="display-name"
+                  className="im-input"
+                  value={draft.display_name}
+                  aria-invalid={Boolean(shouldShowError("display_name"))}
+                  placeholder={t("agents.form.identity.displayNamePlaceholder")}
+                  onBlur={() => markTouched("display_name")}
+                  onChange={event => editDraft({ display_name: event.target.value })}
+                />
+                {shouldShowError("display_name") ? (
+                  <p className="im-agent-field-error">{validationErrors.display_name}</p>
+                ) : null}
+              </div>
+              <div className="im-agent-field">
+                <Label.Root htmlFor="agent-id">{t("agents.form.identity.agentIdRequired")}</Label.Root>
+                <div className="create-id">
+                  <input
+                    id="agent-id"
+                    className="im-input im-agent-input-mono"
+                    value={draft.agent_id}
+                    aria-invalid={Boolean(shouldShowError("agent_id"))}
+                    aria-describedby="agent-id-help"
+                    placeholder={t("agents.form.identity.agentIdPlaceholder")}
+                    onBlur={() => markTouched("agent_id")}
+                    onChange={event => editDraft({ agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })}
+                  />
+                  {!draft.agent_id && (
+                    <button type="button" onClick={() => editDraft({agent_id: "agent-" + randomUuid().slice(0, 8)})}>
+                      {zh ? "生成 ID" : "Generate ID"}
+                    </button>
+                  )}
+                </div>
+                <p id="agent-id-help" className="im-agent-field-help">
+                  {t("agents.redesign.createIdHelp")}
+                </p>
+                {shouldShowError("agent_id") ? (
+                  <p className="im-agent-field-error">{validationErrors.agent_id}</p>
+                ) : null}
+              </div>
             </div>
             <div className="im-agent-field">
-              <Label.Root htmlFor="display-name">{t("agents.form.identity.displayNameRequired")}</Label.Root>
-              <input
-                id="display-name"
-                className="im-input"
-                value={draft.display_name}
-                aria-invalid={Boolean(shouldShowError("display_name"))}
-                placeholder={t("agents.form.identity.displayNamePlaceholder")}
-                onBlur={() => markTouched("display_name")}
-                onChange={event => editDraft({ display_name: event.target.value })}
+              <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
+              <textarea
+                id="initial-role"
+                aria-invalid={roleTooLong}
+                aria-describedby="initial-role-help"
+                className="im-agent-textarea"
+                value={initialRole}
+                placeholder={t("agents.form.behavior.initialRolePlaceholder")}
+                rows={3}
+                onChange={(e) => editDraft({ initial_role: e.target.value })}
               />
-              {shouldShowError("display_name") ? (
-                <p className="im-agent-field-error">{validationErrors.display_name}</p>
-              ) : null}
+              <p id="initial-role-help" className="im-agent-field-help" role={roleTooLong ? "alert" : undefined}>{t(roleTooLong ? "agents.form.behavior.initialRoleTooLong" : "agents.form.behavior.initialRoleHelp")} <span className="float-right">{initialRole.length} / 2000</span></p>
             </div>
-          </div>
-          <AvatarPicker value={draft.avatar_variant ?? avatarVariantFor(draft.agent_id)}
-            onChange={value => { setDraft({...draft,avatar_variant:value}); setIsDirty(true); }} disabled={applyPending} />
-          <AgentSignatureField canGenerate={supportsSignatureGeneration(draft)} disabled={applyPending || mutation.isPending}
-            intent={draft.signature_mode === "manual" ? {mode: "manual", text: draft.description} : draft.signature_mode && {mode: "auto"}}
-            onChange={intent => editDraft({signature_mode: intent.mode, description: intent.mode === "manual" ? intent.text : ""})} />
-          <div className="im-agent-field">
-            <Label.Root htmlFor="owning-node">{t("agents.form.identity.owningNodeRequired")}</Label.Root>
-            <select
-              disabled={!nodes.length}
-              id="owning-node"
-              className="im-input"
-              value={selectedNodeId}
-              onChange={(event) => {
-                setSelectedNodeId(event.target.value);
-                resetWorkspaceFeedback();
-                setIsDirty(true);
-              }}
-            >
-              <option value="">{t("settings.account.defaults.selectNode")}</option>
-              {nodes.filter((item) => item.status !== "offline").map((item) => (
-                <option key={item.node_id} value={item.node_id}>
-                  {item.alias || item.node_name} ({item.status})
-                </option>
-              ))}
-            </select>
-          </div>
-        </section>
-
-        {capabilities ? <>
-        {configurationError && (
-          <section className="im-agent-card" role="status">
-            <div className="space-y-1">
-              <p className="text-sm font-semibold">{t("agents.loadError")}</p>
-              <p className="text-sm text-slate-500">
-                {nodesQuery.error instanceof Error ? nodesQuery.error.message : queryErrorDetail}
-              </p>
-            </div>
-            <button className="im-btn im-btn-muted w-fit" type="button" onClick={() => {
-              void nodesQuery.refetch();
-              if (selectedNodeId) void createStateQuery.refetch();
-            }}>
-              {t("agents.retry")}
-            </button>
+            <AgentSignatureField canGenerate={supportsSignatureGeneration(draft)} disabled={applyPending || mutation.isPending}
+              intent={draft.signature_mode === "manual" ? {mode: "manual", text: draft.description} : draft.signature_mode && {mode: "auto"}}
+              onChange={intent => editDraft({signature_mode: intent.mode, description: intent.mode === "manual" ? intent.text : ""})} />
+            <CollaborationScopeField value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
           </section>
-        )}
-        {singleThreadCreationEnabled && <section className="im-agent-card">
-          <h3 className="im-agent-card-title">{t("agents.redesign.workMode")}</h3>
-          <div className="im-create-modes">
-            {(["global", "single_thread"] as const).map(mode => <label key={mode} className="im-create-mode">
-              <input
-                type="radio"
-                name="work_mode"
-                value={mode}
-                checked={(draft.work_mode ?? "global") === mode}
-                onChange={() => {
-                  setDraft((current) => {
-                    let next: CreateAgentFormState = {
-                      ...current,
-                      work_mode: mode,
-                      signature_mode: current.signature_mode === "manual" ? "manual" : undefined,
-                      ...(mode === "single_thread" ? { worker_policy: null } : {}),
-                    };
-                    if (mode === "single_thread" && next.features && "proactive_planning" in next.features) {
-                      const { proactive_planning: _ignored, ...restFeatures } = next.features;
-                      next = { ...next, features: restFeatures };
-                    } else if (mode === "global" && proactiveDisabledInGlobalRef.current) {
-                      next = { ...next, features: { ...(next.features ?? {}), proactive_planning: false } };
-                    }
-                    if (capabilities) {
-                      const workspaceNames = capabilities.tools.filter((tool) => tool.source_group === "workspace").map((tool) => tool.name);
-                      const modeCatalog = capabilityCatalog(capabilities, mode, false, next);
-                      const modeFeatures = modeCatalog.features ?? [];
-                      const activeFeatures = effectiveCapabilityFeatures(next, modeFeatures, modeCatalog);
-                      for (const feat of modeFeatures) {
-                        if (activeFeatures[feat.key]) {
-                          next = changeCapability(next, { kind: "feature", name: feat.key, enabled: true }, capabilityCatalog(capabilities, mode, false, next)).draft;
-                        }
-                      }
-                      if (
-                        mode === "global" &&
-                        !proactiveDisabledInGlobalRef.current &&
-                        modeFeatures.some(f => f.key === "proactive_planning") &&
-                        effectiveCapabilityFeatures(next, modeFeatures, modeCatalog).task_graph !== false
-                      ) {
-                        next = changeCapability(next, { kind: "feature", name: "proactive_planning", enabled: true }, capabilityCatalog(capabilities, mode, false, next)).draft;
-                      }
-                      next = { ...next, tool_allowlist: sanitizeStaticToolAllowlist(next.tool_allowlist, mode, "root", workspaceNames) };
-                    }
-                    return next;
-                  });
+          <section className="im-agent-card">
+            <h3 className="im-agent-card-title">{zh ? "工作环境" : "Work environment"}</h3>
+            <div className="im-agent-field">
+              <Label.Root htmlFor="owning-node">{t("agents.form.identity.owningNodeRequired")}</Label.Root>
+              <select
+                disabled={!nodes.length}
+                id="owning-node"
+                className="im-input"
+                value={selectedNodeId}
+                onChange={(event) => {
+                  setSelectedNodeId(event.target.value);
+                  resetWorkspaceFeedback();
                   setIsDirty(true);
                 }}
-              />
-              <span><strong>{t(`agents.redesign.mode.${mode}`)}</strong><small>{t(`agents.redesign.modeHelp.${mode}`)}</small></span>
-            </label>)}
-          </div>
-          <p className="im-agent-field-help">{t("agents.redesign.modeFixed")}</p>
-        </section>}
+              >
+                <option value="">{t("settings.account.defaults.selectNode")}</option>
+                {nodes.filter((item) => item.status !== "offline").map((item) => (
+                  <option key={item.node_id} value={item.node_id}>
+                    {item.alias || item.node_name} ({item.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {capabilities ? <>
+              {configurationError && (
+                <section className="im-agent-card" role="status">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold">{t("agents.loadError")}</p>
+                    <p className="text-sm text-slate-500">
+                      {nodesQuery.error instanceof Error ? nodesQuery.error.message : queryErrorDetail}
+                    </p>
+                  </div>
+                  <button className="im-btn im-btn-muted w-fit" type="button" onClick={() => {
+                    void nodesQuery.refetch();
+                    if (selectedNodeId) void createStateQuery.refetch();
+                  }}>
+                    {t("agents.retry")}
+                  </button>
+                </section>
+              )}
+              {singleThreadCreationEnabled && <section className="im-agent-card">
+                <h3 className="im-agent-card-title">{t("agents.redesign.workMode")}</h3>
+                <div className="im-create-modes">
+                  {(["global", "single_thread"] as const).map(mode => <label key={mode} className="im-create-mode">
+                    <input
+                      type="radio"
+                      name="work_mode"
+                      value={mode}
+                      checked={(draft.work_mode ?? "global") === mode}
+                      onChange={() => {
+                        setDraft((current) => {
+                          let next: CreateAgentFormState = {
+                            ...current,
+                            work_mode: mode,
+                            signature_mode: current.signature_mode === "manual" ? "manual" : undefined,
+                            ...(mode === "single_thread" ? { worker_policy: null } : {}),
+                          };
+                          if (mode === "single_thread" && next.features && "proactive_planning" in next.features) {
+                            const { proactive_planning: _ignored, ...restFeatures } = next.features;
+                            next = { ...next, features: restFeatures };
+                          } else if (mode === "global" && proactiveDisabledInGlobalRef.current) {
+                            next = { ...next, features: { ...(next.features ?? {}), proactive_planning: false } };
+                          }
+                          if (capabilities) {
+                            const workspaceNames = capabilities.tools.filter((tool) => tool.source_group === "workspace").map((tool) => tool.name);
+                            const modeCatalog = capabilityCatalog(capabilities, mode, false, next);
+                            const modeFeatures = modeCatalog.features ?? [];
+                            const activeFeatures = effectiveCapabilityFeatures(next, modeFeatures, modeCatalog);
+                            for (const feat of modeFeatures) {
+                              if (activeFeatures[feat.key]) {
+                                next = changeCapability(next, { kind: "feature", name: feat.key, enabled: true }, capabilityCatalog(capabilities, mode, false, next)).draft;
+                              }
+                            }
+                            if (
+                              mode === "global" &&
+                              !proactiveDisabledInGlobalRef.current &&
+                              modeFeatures.some(f => f.key === "proactive_planning") &&
+                              effectiveCapabilityFeatures(next, modeFeatures, modeCatalog).task_graph !== false
+                            ) {
+                              next = changeCapability(next, { kind: "feature", name: "proactive_planning", enabled: true }, capabilityCatalog(capabilities, mode, false, next)).draft;
+                            }
+                            next = { ...next, tool_allowlist: sanitizeStaticToolAllowlist(next.tool_allowlist, mode, "root", workspaceNames) };
+                          }
+                          return next;
+                        });
+                        setIsDirty(true);
+                      }}
+                    />
+                    <span><strong>{t(`agents.redesign.mode.${mode}`)}</strong><small>{t(`agents.redesign.modeHelp.${mode}`)}</small></span>
+                  </label>)}
+                </div>
+                <p className="im-agent-field-help">{t("agents.redesign.modeFixed")}</p>
+              </section>}
 
-        <section className="im-agent-card">
-          <h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3>
-          <AgentModelField
-            draft={draft}
-            models={availableModels}
-            platformDefaultModel={platformDefaultModel}
-            mainRuntimes={mainRuntimes}
-            onMainRuntimeChange={(nextRuntime) => {
-              setErrorMessage(null);
-              setIsDirty(true);
-              setDraft((current) => {
-                const next = { ...current, ...patchForMainRuntimeChange(current, nextRuntime) };
-                if (next.signature_mode === "auto" && !supportsSignatureGeneration(next)) delete next.signature_mode;
-                return next;
-              });
-            }}
-            reasoning={{idPrefix: "create-agent", applyPending}}
-            onChange={editDraft}
-          >
-            <WorkerPolicyField
-              workMode={draft.work_mode ?? "global"}
-              mainRuntime={draft.main_runtime ?? "dsh"}
-              value={draft.worker_policy ?? null}
-              nodeCatalog={capabilities.worker_runtimes ?? []}
-              dshModelOptions={availableModels}
-              platformDefaultModel={platformDefaultModel}
-              agentDefaultModel={draft.default_model ?? null}
-              disabled={!isNodeOnline}
-              offlineNotice={!isNodeOnline}
-              onChange={(workerPolicy) => {
-                setErrorMessage(null);
-                setIsDirty(true);
-                setDraft((current) => ({ ...current, worker_policy: workerPolicy }));
-              }}
-              onRefreshWorkers={selectedNodeId ? () => refreshWorkersMutation.mutateAsync() : undefined}
-              refreshing={refreshWorkersMutation.isPending}
-              refreshError={refreshWorkersError}
-            />
-          </AgentModelField>
-        </section>
 
-        <section
-          className="im-agent-card"
-          data-testid="workspace-create-card"
-          aria-labelledby="workspace-create-title"
-        >
-          <div>
-            <h3 id="workspace-create-title" className="im-agent-card-title">
-              {t("agents.form.workspaceCreate.title")}
-            </h3>
-            <p className="im-agent-card-sub">
-              {t("agents.form.workspaceCreate.sub")}
-            </p>
-          </div>
-          {workspaceMode === "default" ? (
-            <button
-              className="im-workspace-path-summary"
-              type="button"
-              onClick={() => {
-                setDraft((current) => ({
-                  ...current,
-                  workspace_root: resolvedDefaultWorkspacePath ?? "",
-                }));
-                setWorkspaceMode("custom");
-                resetWorkspaceFeedback();
-                setIsDirty(true);
-              }}
+              <AgentModelField
+                draft={draft}
+                models={availableModels}
+                platformDefaultModel={platformDefaultModel}
+                mainRuntimes={mainRuntimes}
+                onMainRuntimeChange={(nextRuntime) => {
+                  setErrorMessage(null);
+                  setIsDirty(true);
+                  setDraft((current) => {
+                    const next = { ...current, ...patchForMainRuntimeChange(current, nextRuntime) };
+                    if (next.signature_mode === "auto" && !supportsSignatureGeneration(next)) delete next.signature_mode;
+                    return next;
+                  });
+                }}
+                reasoning={{idPrefix: "create-agent", applyPending}}
+                onChange={editDraft}
+              >
+                <WorkerPolicyField
+                  workMode={draft.work_mode ?? "global"}
+                  mainRuntime={draft.main_runtime ?? "dsh"}
+                  value={draft.worker_policy ?? null}
+                  nodeCatalog={capabilities.worker_runtimes ?? []}
+                  dshModelOptions={availableModels}
+                  platformDefaultModel={platformDefaultModel}
+                  agentDefaultModel={draft.default_model ?? null}
+                  disabled={!isNodeOnline}
+                  offlineNotice={!isNodeOnline}
+                  onChange={(workerPolicy) => {
+                    setErrorMessage(null);
+                    setIsDirty(true);
+                    setDraft((current) => ({ ...current, worker_policy: workerPolicy }));
+                  }}
+                  onRefreshWorkers={selectedNodeId ? () => refreshWorkersMutation.mutateAsync() : undefined}
+                  refreshing={refreshWorkersMutation.isPending}
+                  refreshError={refreshWorkersError}
+                />
+              </AgentModelField>
+            </> : configurationNotice}
+          </section>
+          {capabilities && <>
+
+            <section
+              className="im-agent-card"
+              data-testid="workspace-create-card"
+              aria-labelledby="workspace-create-title"
             >
-              <span className="im-workspace-path-copy">
-                <span>{t("agents.form.workspaceCreate.defaultPathLabel")}</span>
-                <code>{defaultWorkspacePath}</code>
-              </span>
-              <span className="im-workspace-path-action">
-                {t("agents.form.workspaceCreate.changePath")}
-              </span>
-            </button>
-          ) : (
-            <div className="im-agent-field">
-              <div className="im-workspace-custom-header">
-                <Label.Root htmlFor="workspace-create-root">
-                  {t("agents.form.workspaceCreate.customPathLabel")}
-                </Label.Root>
+              <div>
+                <h3 id="workspace-create-title" className="im-agent-card-title">
+                  {t("agents.form.workspaceCreate.title")}
+                </h3>
+                <p className="im-agent-card-sub">
+                  {t("agents.form.workspaceCreate.sub")}
+                </p>
+              </div>
+              {workspaceMode === "default" ? (
                 <button
+                  className="im-workspace-path-summary"
                   type="button"
                   onClick={() => {
-                    setWorkspaceMode("default");
+                    setDraft((current) => ({
+                      ...current,
+                      workspace_root: resolvedDefaultWorkspacePath ?? "",
+                    }));
+                    setWorkspaceMode("custom");
                     resetWorkspaceFeedback();
                     setIsDirty(true);
                   }}
                 >
-                  {t("agents.form.workspaceCreate.useDefault")}
+                  <span className="im-workspace-path-copy">
+                    <span>{t("agents.form.workspaceCreate.defaultPathLabel")}</span>
+                    <code>{defaultWorkspacePath}</code>
+                  </span>
+                  <span className="im-workspace-path-action">
+                    {t("agents.form.workspaceCreate.changePath")}
+                  </span>
                 </button>
-              </div>
-              <input
-                id="workspace-create-root"
-                className="im-input im-agent-input-mono"
-                autoFocus
-                value={draft.workspace_root ?? ""}
-                placeholder={t("agents.form.workspaceCreate.pathPlaceholder")}
-                aria-describedby="workspace-create-help workspace-create-error"
-                aria-invalid={Boolean(workspaceError)}
-                onChange={(event) => {
-                  setDraft({ ...draft, workspace_root: event.target.value });
-                  resetWorkspaceFeedback();
-                  setIsDirty(true);
-                }}
-              />
-              <p id="workspace-create-help" className="im-agent-field-help">
-                {t("agents.form.workspaceCreate.pathHelp")}
-              </p>
-              {workspaceError ? (
-                <p id="workspace-create-error" className="im-agent-field-error">
-                  {workspaceError}
-                </p>
-              ) : null}
-            </div>
-          )}
-
-          {existingConfirmationRequired ? (
-            <div className="im-workspace-existing-notice" role="alert">
-              <div>
-                <p className="im-workspace-existing-title">
-                  {t("agents.form.workspaceCreate.existingTitle")}
-                </p>
-                <p>{t("agents.form.workspaceCreate.existingBody")}</p>
-              </div>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={existingConfirmed}
-                  onChange={(event) => {
-                    setExistingConfirmed(event.target.checked);
-                    setWorkspaceError(null);
-                  }}
-                />
-                <span>{t("agents.form.workspaceCreate.existingConfirm")}</span>
-              </label>
-            </div>
-          ) : null}
-        </section>
-
-        {capabilityEditor.toast}
-        <section className="im-agent-card">
-          <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
-          <div className="im-agent-field">
-            <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
-            <textarea
-              id="initial-role"
-              aria-invalid={roleTooLong}
-              aria-describedby="initial-role-help"
-              className="im-agent-textarea"
-              value={initialRole}
-              placeholder={t("agents.form.behavior.initialRolePlaceholder")}
-              rows={4}
-              onChange={(e) => editDraft({ initial_role: e.target.value })}
-            />
-            <p id="initial-role-help" className="im-agent-field-help" role={roleTooLong ? "alert" : undefined}>{t(roleTooLong ? "agents.form.behavior.initialRoleTooLong" : "agents.form.behavior.initialRoleHelp")}</p>
-          </div>
-          <AgentFeatureField features={features} enabled={effectiveFeatures} onToggle={(key, value) => {
-            capabilitiesEditedRef.current = true;
-            setErrorMessage(null);
-            setIsDirty(true);
-            if ((draft.work_mode ?? "global") === "global" && key === "proactive_planning") {
-              proactiveDisabledInGlobalRef.current = !value;
-            }
-            void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
-          }} />
-          {selectedNodeId &&
-            (features.some(f => f.key === "computer_use")
-              ? effectiveFeatures.computer_use === true
-              : effectiveTools.includes("computer_use")) && (
-              <BrowserPairingSection
-                variant="agent-callout"
-                nodeId={selectedNodeId}
-                computerName={nodeLabel || undefined}
-                online={isNodeOnline}
-              />
-            )}
-          <CollaborationScopeField value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
-          <CreatePromptPreview
-            draft={draft}
-            catalog={catalog}
-            effectiveFeatures={effectiveFeatures}
-            selectedNodeId={selectedNodeId}
-            workspaceMode={workspaceMode}
-            workspaceRoot={normalizedDraft.workspace_root}
-          />
-        </section>
-
-        <section className="im-agent-card">
-          <div>
-            <h3 className="im-agent-card-title">{t("agents.form.access.title")}</h3>
-          </div>
-          <div className="grid gap-4">
-            <SkillSourceSelector
-              testId="pill-selector-skills"
-              label={t("agents.form.access.skills")}
-              selected={draft.skills}
-              selectionMode={draft.skills_selection_mode ?? "explicit_denylist"}
-              options={capabilities.skills.filter(
-                (skill) =>
-                  ((skill.name !== "nano-proactive-care" && skill.name !== "nano-event-source-development") ||
-                    (draft.work_mode ?? "global") === "global") &&
-                  (skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true)
+              ) : (
+                <div className="im-agent-field">
+                  <div className="im-workspace-custom-header">
+                    <Label.Root htmlFor="workspace-create-root">
+                      {t("agents.form.workspaceCreate.customPathLabel")}
+                    </Label.Root>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkspaceMode("default");
+                        resetWorkspaceFeedback();
+                        setIsDirty(true);
+                      }}
+                    >
+                      {t("agents.form.workspaceCreate.useDefault")}
+                    </button>
+                  </div>
+                  <input
+                    id="workspace-create-root"
+                    className="im-input im-agent-input-mono"
+                    autoFocus
+                    value={draft.workspace_root ?? ""}
+                    placeholder={t("agents.form.workspaceCreate.pathPlaceholder")}
+                    aria-describedby="workspace-create-help workspace-create-error"
+                    aria-invalid={Boolean(workspaceError)}
+                    onChange={(event) => {
+                      setDraft({ ...draft, workspace_root: event.target.value });
+                      resetWorkspaceFeedback();
+                      setIsDirty(true);
+                    }}
+                  />
+                  <p id="workspace-create-help" className="im-agent-field-help">
+                    {t("agents.form.workspaceCreate.pathHelp")}
+                  </p>
+                  {workspaceError ? (
+                    <p id="workspace-create-error" className="im-agent-field-error">
+                      {workspaceError}
+                    </p>
+                  ) : null}
+                </div>
               )}
-              isLoading={createStateQuery.isLoading}
-              errorMessage={null}
-              onRetry={() => void createStateQuery.refetch()}
-              onChange={(skills) => {
-                capabilitiesEditedRef.current = true;
-                setIsDirty(true);
-                capabilityEditor.skills(skills);
-              }}
-            />
-            <PillSelector
-              testId="pill-selector-tools"
-              collapsible
-              defaultExpanded={false}
-              countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
-              label={t("agents.form.access.tools")}
-              {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
-              isLoading={createStateQuery.isLoading}
-              errorMessage={null}
-              onRetry={() => void createStateQuery.refetch()}
-              onToggleOption={(option, nextEnabled) => {
-                capabilitiesEditedRef.current = true;
-                setIsDirty(true);
-                capabilityEditor.toggleTool(option.name, nextEnabled);
-              }}
-            />
-          </div>
 
-        </section>
-        </> : configurationNotice}
+              {existingConfirmationRequired ? (
+                <div className="im-workspace-existing-notice" role="alert">
+                  <div>
+                    <p className="im-workspace-existing-title">
+                      {t("agents.form.workspaceCreate.existingTitle")}
+                    </p>
+                    <p>{t("agents.form.workspaceCreate.existingBody")}</p>
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={existingConfirmed}
+                      onChange={(event) => {
+                        setExistingConfirmed(event.target.checked);
+                        setWorkspaceError(null);
+                      }}
+                    />
+                    <span>{t("agents.form.workspaceCreate.existingConfirm")}</span>
+                  </label>
+                </div>
+              ) : null}
+            </section>
+
+            {capabilityEditor.toast}
+            <section className="im-agent-card">
+              <details className="create-options" ref={optionsRef}>
+                <summary>{zh ? "能力、技能与工具" : "Capabilities, skills and tools"}</summary>
+                <div className="grid gap-4 pt-4">
+                  <AgentFeatureField features={features} enabled={effectiveFeatures} onToggle={(key, value) => {
+                    capabilitiesEditedRef.current = true;
+                    setErrorMessage(null);
+                    setIsDirty(true);
+                    if ((draft.work_mode ?? "global") === "global" && key === "proactive_planning") {
+                      proactiveDisabledInGlobalRef.current = !value;
+                    }
+                    void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
+                  }} />
+                  {selectedNodeId &&
+                    (features.some(f => f.key === "computer_use")
+                      ? effectiveFeatures.computer_use === true
+                      : effectiveTools.includes("computer_use")) && (
+                      <BrowserPairingSection
+                        variant="agent-callout"
+                        nodeId={selectedNodeId}
+                        computerName={nodeLabel || undefined}
+                        online={isNodeOnline}
+                      />
+                    )}
+                  <div className="grid gap-4">
+                    <SkillSourceSelector
+                      testId="pill-selector-skills"
+                      label={t("agents.form.access.skills")}
+                      selected={draft.skills}
+                      selectionMode={draft.skills_selection_mode ?? "explicit_denylist"}
+                      options={capabilities.skills.filter(
+                        (skill) =>
+                          ((skill.name !== "nano-proactive-care" && skill.name !== "nano-event-source-development") ||
+                            (draft.work_mode ?? "global") === "global") &&
+                          (skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true)
+                      )}
+                      isLoading={createStateQuery.isLoading}
+                      errorMessage={null}
+                      onRetry={() => void createStateQuery.refetch()}
+                      onChange={(skills) => {
+                        capabilitiesEditedRef.current = true;
+                        setIsDirty(true);
+                        capabilityEditor.skills(skills);
+                      }}
+                    />
+                    <PillSelector
+                      testId="pill-selector-tools"
+                      collapsible
+                      defaultExpanded={false}
+                      countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
+                      label={t("agents.form.access.tools")}
+                      {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
+                      isLoading={createStateQuery.isLoading}
+                      errorMessage={null}
+                      onRetry={() => void createStateQuery.refetch()}
+                      onToggleOption={(option, nextEnabled) => {
+                        capabilitiesEditedRef.current = true;
+                        setIsDirty(true);
+                        capabilityEditor.toggleTool(option.name, nextEnabled);
+                      }}
+                    />
+                  </div>
+                </div>
+              </details>
+              <CreatePromptPreview
+                draft={draft}
+                catalog={catalog}
+                effectiveFeatures={effectiveFeatures}
+                selectedNodeId={selectedNodeId}
+                workspaceMode={workspaceMode}
+                workspaceRoot={normalizedDraft.workspace_root}
+              />
+            </section>
+
+          </>}
+        </fieldset>
       </div>
       <footer className="im-agent-detail-footer im-create-footer">
         {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}

@@ -12,7 +12,7 @@ import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
 import { createConversation } from "../../chat/chat-api";
 import { Avatar, agentPresenceStatus } from "../../chat/components/avatar";
-import { AgentCover } from "./agent-summary-panels";
+import { AgentCover } from "./agent-cover";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
@@ -145,7 +145,7 @@ export function AgentProfilePage() {
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
-            <AgentCover avatarId={agent.user_id}>
+            <AgentCover portrait={<Avatar id={agent.user_id} size={92} />}>
               {signature
                 ? <p className={signature.length > 36 ? "is-long" : undefined}>{signature}</p>
                 : <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>}

@@ -210,3 +210,39 @@ Issues：无。Recommendations：无。本轮结论限设计与契约，产品�
 - R10-W2 — Author Resolution 见 `specs/im/agents-nodes.md:200–245`、`specs/im/desktop-client.md:3–24`。与现行三个 Requirement 对照，主动筹划和引擎编辑规则适用于已有单线程助手；Global 创建保留原能力选择；Desktop 来源仅列普通 Global，原工作目录、记忆隔离和聊天边界均保留。设计仍要求本地预备在副作用前拒绝单线程。closed。
 
 Issues：无。Recommendations：无。本轮结论限设计与契约。
+
+## Round 12
+
+- reviewer: Codex /root/m3design；target: 7440ed4f9；previous_target: 1213a3d7b
+- review_mode: delta；mode_reason: M6 限于 Web 与共享桌面普通助手创建及其原有转场。M1–M5 结论保留。
+- started_at: 2026-12-13T04:15:33+09:00；completed_at: 2026-12-13T04:17:14+09:00；duration: 1m41s
+- Verdict: Issues Found，0 CRITICAL / 3 WARNING
+
+### Coverage 与证据
+
+- 用真实隔离浏览器站 55715 在 1280 和 390 宽度打开普通创建、已有助手概览和设置。创建首屏在同一层级先呈现 ID、显示名、形象和设备／模型，初始角色位于更下方。概览先呈现已保存的头像和工作用途，设置将名字、签名和角色收在基本资料。基线原图 `/tmp/942-m6-design-1280-create.png`、`/tmp/942-m6-design-1280-overview.png`、`/tmp/942-m6-design-390-create.png`、`/tmp/942-m6-design-390-settings.png`。重新组织身份、职责与能力默认值有真实依据。M6 的新画面及操作由实现复验，本轮未按实现验收裁决。
+- `src/IM/frontend/src/app/router.tsx:123–142` 将目录和设备两个路径装配到同一个 `AgentCreatePage`，保留现有页头、侧栏、取消和离开确认即可同时覆盖两个入口。`agent-create-page.tsx:315–328` 使用当前节点和 ID 推导默认路径，`random-uuid.ts:1–10` 提供连内网 HTTP 也可复用的 UUID 生成。保留现有表单状态、校验、能力依赖、提示词预览及后端创建契约，无需新请求或第二套编辑器。倒查 `docs/specs/im/agents-nodes.md:294–312、355–378` 的资料编辑均需保留。
+- frontend-experience-review 设计判断。现有产品画面及设计给出的内容阅读顺序、首屏封面、桌面导航和窄屏布局足以选定复用方向，无需另立独立原型。封面交互、折叠区反馈与实际转场见下列问题。已列独立 frontend-experience-review、product-journey-review、代码与录屏，未触及原生客户端、模型输入和部署迁移。
+
+### Issues
+
+- **R12-W1 封面新增头像交互的可访问位置不明。** `design.md:128` 要求封面内点击选形象，`agent-summary-panels.tsx:19–64` 当前 `aria-hidden` 包住山景和头像槽，适配时把选择操作直接放进头像槽会隐藏交互语义。请明确只有装饰插画处于隐藏树，保留 `avatar-picker.tsx:22–29` 的可聚焦控件和已选状态。实际窄屏和键盘验收应能打开／操作选择并看见封面及时更新。能力折叠时也应让影响保存的错误可定位到对应组，覆盖收起后保存或恢复的状态。
+- **R12-W2 待确认创建需要稳定的原提交。** `agent-create-page.tsx:454–458` 的重试从当前 `normalizedDraft` 取值，`:380–381` 的请求读取当前设备，`:543–547、587–637` 显示资料或设备可从控件修改。原 `apps/im-server/src/agent-creation.ts:296–300` 按同一 Agent ID、候选、角色和头像比对未完成操作。M6 增加一键生成 ID 和封面选择，需明确待网络确认期间重试使用原提交的设备、ID 与草稿，或暂禁会改动这些值的控件；避免同一操作被误报冲突或在另一个 ID 下触发第二次创建。验收加入结果待确认时的重试，核对只落一次且头像、名字和目标设备一致。
+- **R12-W3 新建到详情的真实主路径尚未形成验收判据。** `specs/im/agents-nodes.md` M6 写「沿用原聊天或详情入口」，`agent-create-page.tsx:380–403` 当前成功先开 Global 私聊，私聊打开失败才进既有详情并显示失败提示。请按这一实际顺序记录代表性旅程，从目录／指定设备入口起名、选形象、生成 ID，创建后在私聊识别同一身份，再以已有入口查看详情并核对头像、名称和角色编辑入口。真实宽窄屏和录屏至少覆盖成功链路，失败跳转和离开草稿可各用一次针对性验证。
+
+历史问题沿用 Round 9、11。Recommendations：无。
+
+## Round 13
+
+- reviewer: Codex /root/m3design；target: f166db81f；previous_target: 7440ed4f9
+- review_mode: closure；mode_reason: 仅核验 M6 的封面交互、原请求重试和到详情的旅程。真实改前画面与 M1–M5 判断沿用。
+- started_at: 2026-12-13T04:17:38+09:00；completed_at: 2026-12-13T04:17:54+09:00；duration: 16s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R12-W1 — Author Resolution 见 `design.md:130`。插画和预览脸为装饰，样式与颜色按钮在可访问内容槽，复用现有可聚焦控制与选中语义。能力校验拒绝后展开相应组。宽窄屏和键盘验收验证操作、预览和错误位置。closed。
+- R12-W2 — Author Resolution 见 `design.md:130`。提交及待确认期间禁止编辑，重试取 mutation 原节点和同一原提交载荷。该决定满足现有后端按 Agent ID、目标节点、候选指纹、角色和头像识别原操作的条件。一键生成复用 `random-uuid.ts` 的既有内网兼容实现。实现验收据此核对只创建一个助手以及原身份保存结果。closed。
+- R12-W3 — Author Resolution 见 `design.md:129–130`。Global 创建成功维持先开私聊，再从聊天的头像／名字入口进入详情核对身份和配置；私聊失败仍落详情提示。对照 `agent-create-page.tsx:380–403` 以及 `message-pane.tsx:1233`、`agent-activity-popover.tsx:102–103` 的现有路径可以实施。隔离宽窄产品旅程与录屏覆盖该实际去向。closed。
+
+Issues：无。Recommendations：无。本轮结论限设计与契约。
