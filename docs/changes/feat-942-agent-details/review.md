@@ -85,3 +85,13 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - agent-context-review 与 product-journey-review（m2context）Approved。53662 合成会话 c_qoorrc 真实 GPT‑6.2 Sol 加载创建与代管 Skill，options 无 approval_mode、只开放 global。创建 DSH 全局助手未提交审批字段，持久值 codex。改名并切到 CC 时实际仅提交改名，节点和 IM 均保持 codex。再明确仅请求单线程时模型说明暂不可用且未代建，创建表仍仅一条。原始轨迹 /tmp/feat942-m4-pa.3fCLonUr/pa-f97fc899-session.v4.jsonl.zstd 第 19–63、95–111、129–151 行，服务端拒绝证据来自独立 API。
 - Web 设置与桌面导入 40 文件 385 项通过（/tmp/942-m5-finaltests）。iOS 五份修改按 b93d0a493 核对，iPhone 17 Pro 模拟器 iOS 26.4 编译通过，AgentContractsTests 与 ManagementParityTests 共 22 项通过，含 approvalIsNeverPartOfEditablePayload（/tmp/942-m4-ios-final.log）。未做原生 UI 点击、真机或实际桌面跨空间导入。
 - frontend-experience-review 与 product-journey-review（m2ux）Approved。Chromium 1280/390 创建、普通助手与 PA 配置均通过，PA 首次确认失败，刷新恢复。独立画面 /tmp/942-ux-m45.Y0T03I/。保留 53662 供整栈试用。单元继续 active，未推送或合入。
+
+## M6 从新建到详情
+
+基线 ceab9d12c，范围 1213a3d7b..e4dad4d57。设计 R12–R13。Web 和桌面共用创建页，未调整原生端。原表单在 1280 宽度的正文滚动高度 2604，角色在工作区后；同站新版默认 1637。复用概览封面、设置卡片，角色与协作范围先于工作环境，默认收起能力区。生成 ID 是本地建议，可修改，冲突仍由服务端判定。
+
+- 新建回归先红后绿，覆盖头像、生成和编辑 ID、展开能力、待确认禁止修改。早期浏览器发现预览用了个人头像轮廓，在 36dc6ff92 改为普通助手画像并断言 data-avatar。真实 53662 创建 agent-12526641 → 私聊 c_o04gc4 → 菜单打开设置 → 概览，预览和最终均为 agent-9。首轮录制误以为菜单直接打开概览，按实际入口重录。原始 /tmp/942-m6f1280b，20 秒录屏 feat942/m6/create.mp4 已抽帧核对。录屏后仅变更待确认失败分支，不影响录制路径。
+- 503 待确认后断网的原失败 /tmp/942-redretry，修复 /tmp/942-greenretry。e4dad4d57 Chromium 390 受控请求 503 → 浏览器中断 → 手动重新确认 → 409，三次 URL 和正文相同，断网期间锁定，明确冲突后可编辑。/tmp/942-m6retry.log。真实网络未断开。
+- /tmp/942-m6-final-tests 39 文件 383 项通过，/tmp/942-m6-final-build 类型检查和构建通过，保留已有体积告警。55715 只更新静态前端，1280/390/320 在真实创建页核对头像、ID、角色、能力折叠和宽度；未写入该站助手。53662 保留隔离试用站和合成样本供用户复核。未操作原生桌面壳。
+- change-code-review（m2code）36dc6ff92 首轮 Changes Requested，断网后错误解锁由 e4dad4d57 修复，独立复现并验证目标与三次请求正文不变，Approved。frontend-experience-review、product-journey-review（m2ux）Approved。390 实际创建私有助手 agent-2ee10e28 后进入私聊和详情，核对名字、角色、签名、头像、协作范围及技能选择。1280 与 320 另核草稿，独立复核待确认故障。原件 /tmp/942-ux-m6.UiordF/。
+- 非阻塞文案问题已在 ea50a958e 关闭。提示复用打开聊天按钮译文。再跑新建与详情 50 项及构建通过。390 创建 agent-fa9a627a，浏览器仅中断首次私聊请求，详情提示与按钮名称一致，点按成功恢复到 c_5en8mw，见 /tmp/942-fallback.log。两站静态入口 index-CFpILe3_.js 一致。保留 active 供试用，未集成最新上游，未推送或合入。
