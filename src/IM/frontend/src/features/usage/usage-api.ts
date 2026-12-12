@@ -39,7 +39,7 @@ async function backgroundUsage<T>(request:{path:string;init:RequestInit;decode(v
   return request.decode(await response.json());
 }
 export const getUsageConsent=(signal?:AbortSignal)=>backgroundUsage(usageHttp.consent.request({}),signal);
-export const setUsageConsent=(consent:UsageConsent,enabled:boolean)=>sendImJson(usageHttp.setConsent.request({body:{enabled,receiver:consent.receiver,policy_version:consent.policy_version}}),AbortSignal.timeout(3000));
+export const setUsageConsent=(consent:UsageConsent,enabled:boolean)=>backgroundUsage(usageHttp.setConsent.request({body:{enabled,receiver:consent.receiver,policy_version:consent.policy_version}}),AbortSignal.timeout(3000));
 export const getUsageSummary=(filters:{days:string;channel?:string;version?:string;platform?:string},signal?:AbortSignal)=>sendImJson(usageHttp.summary.request({query:filters}),signal);
 
 /** Create a random device identity only after consent, then send a bounded best-effort activity. */

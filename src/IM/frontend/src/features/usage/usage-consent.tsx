@@ -31,7 +31,7 @@ export function useUsageActivity(){
 }
 
 /** Let users decide independently of onboarding and see whether the preference was saved. */
-export function UsageConsentCard({compact=false}:{compact?:boolean}){
+export function UsageConsentCard(){
   useTranslation();const zh=getCurrentLanguage()==='zh';const text=(a:string,b:string)=>zh?a:b;
   const {scope,query,paused}=useUsageConsent();const cache=useQueryClient();
   const user=useAuthStore(s=>s.user);const consent=query.data;
@@ -43,24 +43,65 @@ export function UsageConsentCard({compact=false}:{compact?:boolean}){
   useEffect(()=>{setDesired(null);setFeedback(false);mutation.reset();},[scope]);
   const checked=Boolean(consent?.enabled&&!consent.suspended&&!paused);
   const unsavedOff=(mutation.isError&&desired===false)||Boolean(consent?.suspended)||(paused&&Boolean(consent?.enabled));
-  const details=<>
-    <p>{text('同意后，发送当前服务器中你的使用次数、时长、功能类别和运行结果，帮助改善产品。不发送聊天、文件内容或密钥。','After you opt in, send usage counts, duration, feature categories and outcomes for your account on this server. Chat, file contents and credentials are excluded.')}</p>
-    <p className="usage-receiver">{text('接收方：','Recipient: ')}{consent?.receiver||text('尚未配置','Not configured')}</p>
-    <p>{text('保留 90 天。可在账号设置关闭，关闭后清除待发送数据；已发送数据按期限保留。','Kept for 90 days. Turn this off in account settings to clear unsent data; sent data is retained for that period.')}</p>
-  </>;
-  return <section className={compact?'usage-consent usage-consent-compact':'settings-card settings-section usage-consent'} aria-label={text('隐私与使用统计','Privacy and usage data')}>
-    {!compact&&<header><h2>{text('隐私与使用统计','Privacy and usage data')}</h2><p>{text('自主选择，不影响任何产品功能。','Your choice does not affect product features.')}</p></header>}
-    <div className={compact?'':'settings-section-content'}>
-      <label className="usage-choice"><input type="checkbox" aria-label={text('帮助改进 Crewden','Help improve Crewden')} checked={checked} disabled={!consent||!consent.available||mutation.isPending} onChange={e=>save(e.target.checked)}/><span>{text('帮助改进 Crewden','Help improve Crewden')}</span>{compact&&<small>{text('可选','Optional')}</small>}</label>
-      {compact?<details><summary>{text('发送哪些数据？','What data is sent?')}</summary>{details}<Link to="/settings/account">{text('账号设置','Account settings')}</Link></details>:details}
+  return <section className="settings-card settings-section usage-consent" aria-label={text('隐私与使用统计','Privacy and usage data')}>
+    <header><h2>{text('隐私与使用统计','Privacy and usage data')}</h2></header>
+    <div className="settings-section-content">
+      <div className="usage-preference">
+        <label className="usage-choice"><input type="checkbox" checked={checked} disabled={!consent?.available||mutation.isPending} onChange={e=>save(e.target.checked)}/>{text('帮助改进 Crewden','Help improve Crewden')}</label>
+        {consent?.available && <UsageDetails consent={consent}/>}
+      </div>
       {!consent?.available&&!query.isPending&&!query.isError&&<p className="usage-note">{text('当前服务尚未配置统计接收方，使用统计保持关闭。','This server has no statistics recipient configured. Reporting stays off.')}</p>}
       {query.isError&&<p className="usage-note">{text('暂时无法读取统计设置。你可以照常使用。','Statistics settings are unavailable. You can keep working.')} <button type="button" className="settings-link" aria-label={text('重新读取统计设置','Reload statistics settings')} onClick={()=>void query.refetch()}>{text('重试','Retry')}</button></p>}
       {mutation.isPending&&<p role="status">{text('正在保存…','Saving…')}</p>}
       {unsavedOff&&<p role="alert">{consent?.suspended?text('本次已暂停，但关闭设置未保存。请重试，保存成功后再重启应用。','Paused for this session, but turning off was not saved. Retry and save before restarting.'):text('此客户端已暂停发送，但关闭设置未确认保存。请重试，保存成功后再重启应用。','This client has stopped sending, but saving the off setting is unconfirmed. Retry and save before restarting.')} <button type="button" onClick={()=>save(false)} disabled={mutation.isPending}>{text('重试','Retry')}</button></p>}
       {mutation.isError&&desired===true&&<p role="alert">{text('未能保存，统计仍未开启。','Could not save. Reporting remains off.')} <button type="button" onClick={()=>save(true)}>{text('重试','Retry')}</button></p>}
       {mutation.isSuccess&&!unsavedOff&&<p role="status">{checked?text('已开启','Enabled'):text('已关闭','Disabled')}</p>}
-      {!compact&&checked&&<div className="usage-feedback"><span>{text('这款产品对你有帮助吗？','Has Crewden been helpful?')}</span>{feedback?<span role="status">{text('谢谢反馈','Thank you')}</span>:<><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_helpful');setFeedback(true);}}>{text('有帮助','Helpful')}</button><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_problem');setFeedback(true);}}>{text('遇到问题','Had a problem')}</button></>}</div>}
-      {!compact&&user?.is_company_admin&&user.membership_status==='active'&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
+      {checked&&<div className="usage-feedback"><span>{text('这款产品对你有帮助吗？','Has Crewden been helpful?')}</span>{feedback?<span role="status">{text('谢谢反馈','Thank you')}</span>:<><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_helpful');setFeedback(true);}}>{text('有帮助','Helpful')}</button><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_problem');setFeedback(true);}}>{text('遇到问题','Had a problem')}</button></>}</div>}
+      {user?.is_company_admin&&user.membership_status==='active'&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
     </div>
   </section>;
+}
+
+function UsageDetails({consent}: {consent: UsageConsent}) {
+  const zh = getCurrentLanguage() === 'zh';
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="usage-about" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? (zh ? '收起' : 'Close') : (zh ? '了解详情' : 'Learn more')}
+    </button>
+    {open && <div className="usage-disclosure">
+      {zh ? '仅分享使用次数、时长、功能类别和运行结果，不含聊天、文件内容或密钥。' : 'Shares counts, duration, feature categories and outcomes. Excludes chats, file contents and credentials.'}
+      <div>{zh ? '接收方：' : 'Recipient: '}{consent.receiver}</div>
+      {zh ? '数据保留 90 天。可随时在账号设置关闭并清除待发送数据。' : 'Kept for 90 days. Turn off in account settings to clear unsent data.'}
+    </div>}
+  </>;
+}
+
+/** A preselected draft never changes the saved preference until the labelled action is pressed. */
+export function useOnboardingUsage(creating: boolean) {
+  const {scope, query, paused, online} = useUsageConsent();
+  const cache = useQueryClient();
+  const [declined, setDeclined] = useState<string>();
+  const [submitted, setSubmitted] = useState<string>();
+  const consent = query.data;
+  const key = JSON.stringify([scope, consent?.receiver, consent?.policy_version]);
+  const visible = creating && online && query.isSuccess && consent?.available && !consent.enabled
+    && !consent.suspended && !paused && submitted !== key;
+  const sharing = Boolean(visible && declined !== key);
+  const zh = getCurrentLanguage() === 'zh';
+  const choice = visible && <div className="usage-preference onboarding-usage">
+    <label className="usage-choice">
+      <input type="checkbox" checked={sharing} onChange={e => setDeclined(e.target.checked ? undefined : key)} />
+      {zh ? '分享使用统计，帮助改进 Crewden' : 'Share usage data to improve Crewden'}
+    </label>
+    <UsageDetails consent={consent} />
+  </div>;
+  function confirm() {
+    if (!sharing || !consent || usagePaused(scope)) return;
+    setSubmitted(key);
+    void setUsageConsent(consent, true).then(saved => {
+      if (!usagePaused(scope)) cache.setQueryData(usageQueryKey(scope), saved);
+    }).catch(() => { /* Assistant creation continues with reporting off. */ });
+  }
+  return {choice, sharing, confirm};
 }

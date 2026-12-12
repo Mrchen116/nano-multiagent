@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { withMemoryRouter, createTestQueryClient } from '../../test/query-providers';
 import { useAuthStore } from '../auth/auth-store';
 import { setLanguage } from '../../i18n';
-import { UsageConsentCard, useUsageActivity } from './usage-consent';
+import { UsageConsentCard, useUsageActivity, useOnboardingUsage } from './usage-consent';
 import { startActiveUsageReporter, getUsageConsent, reportUsage, pauseUsage, usageScope } from './usage-api';
 
 const state = {enabled:false,available:true,receiver:'https://stats.example.test/im/v1/usage/ingest',policy_version:'1',retention_days:90,scope:'current_server_account',generation:'',suspended:false};
@@ -25,7 +25,7 @@ beforeEach(()=>{ localStorage.clear();setLanguage('zh');consent={...state};rejec
   });
 });
 afterEach(()=>vi.useRealTimers());
-function Host(){useUsageActivity();return <><UsageConsentCard compact/><button>继续</button></>}
+function Host(){useUsageActivity();return <><UsageConsentCard/><button>继续</button></>}
 it('does not create an identity or collect until explicit consent; skipping stays available',async()=>{
   render(withMemoryRouter(createTestQueryClient(),<Host/>));
   await screen.findByRole('checkbox',{name:'帮助改进 Crewden'});
@@ -82,4 +82,27 @@ it('reports consented activity on LAN HTTP where randomUUID is unavailable',asyn
  try{pauseUsage(usageScope('usage-user'),false);await reportUsage(usageScope('usage-user'),{...state,enabled:true,generation:'lan-generation',policy_version:'1',retention_days:90,scope:'current_server_account'},'active');
  expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(true);
  }finally{Object.defineProperty(crypto,'randomUUID',{configurable:true,value:saved});}
+});
+
+function Creation() {
+  const usage = useOnboardingUsage(true);
+  return <>{usage.choice}<button onClick={usage.confirm}>{usage.sharing ? '同意分享并创建' : '创建个人助手'}</button></>;
+}
+
+it('keeps the onboarding selection as a draft until explicit confirmation', async () => {
+  pauseUsage(usageScope('usage-user'), false);
+  render(withMemoryRouter(createTestQueryClient(), <Creation/>));
+  const choice = await screen.findByRole('checkbox');
+  expect(choice).toBeChecked();
+  fireEvent.click(screen.getByText('了解详情'));
+  expect(screen.getByText(/stats.example.test/)).toBeVisible();
+  fireEvent.click(choice);
+  fireEvent.click(screen.getByText('创建个人助手'));
+  const patches = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+  expect(patches()).toHaveLength(0);
+  fireEvent.click(choice);
+  expect(patches()).toHaveLength(0);
+  fireEvent.click(screen.getByText('同意分享并创建'));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({enabled:true,receiver:state.receiver});
 });
