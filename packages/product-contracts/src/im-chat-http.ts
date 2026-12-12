@@ -104,6 +104,7 @@ const message = z.object({
   tool_calls:z.array(tool).optional(),thinking:z.array(thinking).optional(),process_summary:summary.optional(),
   background_returns:z.array(background).optional(),reply_process:z.array(replyProcessItem).optional(),elapsed_ms:number.nullish(),
   kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
+  agent_handling:z.enum(['waiting','accepted','thinking']).optional(),
   task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
   receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
   client_idempotency_key:string.optional(),

@@ -190,6 +190,7 @@ export interface ChatMessage {
   reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
+  agent_handling?: 'waiting' | 'accepted' | 'thinking';
   receipts_requested?: true;
   receipts?: MessageReceipt[];
   /** Sender-only echo of the client's ordinary-send Idempotency-Key for optimistic deduplication. */
