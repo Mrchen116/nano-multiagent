@@ -78,7 +78,7 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 ## 阶段 4：selected validation gates
 
-按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
+按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 Personal Agent、家庭健康助手、禅和 Nano Growth 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
 
 适用 [关键旅程录屏](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#关键旅程录屏) 时，在同一隔离现场按 [Nano 录屏入口](journey-recording.md) 录制，录完再执行 `e2e-down.sh`。
 

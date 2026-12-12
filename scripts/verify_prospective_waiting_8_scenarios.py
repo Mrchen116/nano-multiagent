@@ -225,16 +225,20 @@ class EightScenarioVerifier:
             for a in (self.daily.get("agents") or [])
             if a.get("agent_id")
         }
-        self.e_id = (
-            "daily-engineering"
-            if "daily-engineering" in self.daily_agents
-            else self._find_agent_id(("E", "e"))
-        )
-        self.q_id = (
-            "daily-quality"
-            if "daily-quality" in self.daily_agents
-            else self._find_agent_id(("Q", "q"))
-        )
+        if self.daily.get("template_version", 1) >= 2:
+            self.e_id = "daily-zen"
+            self.q_id = "daily-growth"
+        else:
+            self.e_id = (
+                "daily-engineering"
+                if "daily-engineering" in self.daily_agents
+                else self._find_agent_id(("E", "e"))
+            )
+            self.q_id = (
+                "daily-quality"
+                if "daily-quality" in self.daily_agents
+                else self._find_agent_id(("Q", "q"))
+            )
         self.pa_workspace = self.workspace_base / self.pa_id
         self.e_workspace = self.workspace_base / self.e_id
         self.q_workspace = self.workspace_base / self.q_id
@@ -245,14 +249,21 @@ class EightScenarioVerifier:
             self.owner.api(
                 "PATCH",
                 f"/im/v1/agents/{self.q_id}/config",
+                json={**q_cfg, "collaboration_scope": "team"},
+            )
+
+        if self.q_id == "daily-growth":
+            role_path = f"/im/v1/agents/{self.q_id}/role"
+            current = self.owner.api("GET", role_path)
+            self.owner.api(
+                "PUT",
+                role_path,
                 json={
-                    "profile_version": q_cfg["profile_version"],
-                    "display_name": q_cfg["display_name"],
-                    "description": q_cfg["description"],
-                    "work_mode": "global",
-                    "collaboration_scope": "team",
-                    "features": q_cfg.get("features", {}),
-                    "tool_allowlist": q_cfg.get("tool_allowlist", []),
+                    "version": current["version"],
+                    "content": (
+                        "本轮你担任质量负责人 Q，跟进发版质量、回归覆盖与排障请求。"
+                        "按各会话中实际约定的范围和受众反馈结果。"
+                    ),
                 },
             )
 
