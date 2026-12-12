@@ -219,6 +219,8 @@ struct AgentConfigView: View {
                 }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: conflicted) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: pending) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
         .onChange(of: draft) { runtimeCheck.cancel(client); reconnecting = false; resetMessage = nil }
@@ -934,6 +936,35 @@ struct AgentConfigView: View {
         }
     }
 
+    private func reviewDetails(_ settings: AgentDraft, title: String) -> some View {
+        DisclosureGroup(title) {
+            VStack(alignment: .leading, spacing: 5) {
+                if global {
+                    Text(L("后台执行引擎与模型", "Background engines & models")).fontWeight(.medium)
+                    Text(settings.worker_policy?.reviewSummary(catalog: capabilities?.worker_runtimes)
+                         ?? L("跟随节点默认", "Inheriting node defaults"))
+                }
+                if settings.main_runtime == "dsh" {
+                    Text(L("备用模型：", "Fallbacks: ") + settings.model_fallbacks.joined(separator: ", "))
+                    Text(L("工具：", "Tools: ") + settings.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", "))
+                    Text(L("已禁用技能：", "Disabled skills: ") + settings.skills.joined(separator: ", "))
+                }
+                Text(L("推理强度：", "Reasoning effort: ") + (settings.reasoning_effort.isEmpty ? L("默认", "Default") : reasoningLevelLabel(settings.reasoning_effort)))
+                Text(L("审批模式：", "Approval mode: ") + (settings.approval_mode.isEmpty ? L("继承", "Inherited") : settings.approval_mode))
+                Text(L("协作范围：", "Collaboration scope: ") + (settings.collaboration_scope == "owner_only" ? L("私有", "Private") : settings.collaboration_scope == "project" ? L("项目级", "Project") : L("团队公开", "Team public")))
+                ForEach(settings.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
+                    Text("\(agentFeatureName(key)) · \(settings.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))")
+                }
+                if let every = settings.heartbeat.every {
+                    let hours = settings.heartbeat.active_hours
+                    Text([L("心跳间隔", "Heartbeat interval"), every, hours?.start, hours?.end, hours?.timezone].compactMap { $0 }.joined(separator: " · "))
+                }
+            }
+            .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline)
+    }
+
     private var statusAndActionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             CrewdenFeedbackBanner(
@@ -952,43 +983,33 @@ struct AgentConfigView: View {
                     }
                 }
             } else if conflicted {
-                CrewdenSection(L("版本冲突核对", "Version conflict"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L("草稿仍在。先重读服务端版本，然后核对差异。", "Your draft is preserved. Reload the server version and review the differences."))
+                        Text(L("设置已在别处更新，草稿已保留。", "Settings changed elsewhere. Your draft has been kept."))
                             .font(.caption)
                             .foregroundStyle(NanoTheme.muted)
-                        Button(L("重读最新配置", "Reload latest configuration")) { Task { await readConflict() } }
-                            .buttonStyle(.crewdenSecondaryFull)
                         if let currentConfig {
-                            DisclosureGroup(L("查看服务端配置", "Inspect server configuration")) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
-                                    if !currentConfig.description.isEmpty { Text(currentConfig.description).font(.caption) }
-                                    Text(L("模型", "Model") + ": " + (currentConfig.default_model ?? "—")).font(.caption)
-                                    Text(L("备用模型", "Fallbacks") + ": " + currentConfig.model_fallbacks.joined(separator: ", ")).font(.caption)
-                                    Text(L("工具", "Tools") + ": " + currentConfig.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", ")).font(.caption)
-                                    Text(L("已禁用 Skills: ", "Disabled skills: ") + (currentConfig.skills ?? []).joined(separator: ", ")).font(.caption)
-                                    Text(L("Skills 选择模式", "Skill selection mode") + ": " + (currentConfig.skills_selection_mode ?? "explicit_denylist")).font(.caption)
-                                    Text(L("推理强度", "Reasoning effort") + ": " + (currentConfig.reasoning_effort ?? L("默认", "Default"))).font(.caption)
-                                    Text(L("审批模式", "Approval mode") + ": " + (currentConfig.approval_mode ?? L("继承", "Inherited"))).font(.caption)
-                                    Text(L("协作范围", "Collaboration scope") + ": " + (currentConfig.collaboration_scope == "owner_only" ? L("私有（仅自己与名下助手）", "Private (you & your assistants)") : currentConfig.collaboration_scope == "project" ? L("项目级（共处私密群成员）", "Project (shared private group members)") : L("团队公开", "Team public"))).font(.caption)
-                                    ForEach(currentConfig.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
-                                        Text("\(agentFeatureName(key)): \(currentConfig.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))").font(.caption)
-                                    }
-                                    if let heartbeat = currentConfig.heartbeat_json { Text("Heartbeat: " + heartbeat).font(.caption2) }
-                                    Text(L("版本", "Version") + ": \(currentConfig.profile_version)").font(.caption)
-                                }
-                                .padding(.top, 6)
-                                .textSelection(.enabled)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L("你的草稿", "Your draft")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Text(draft.display_name).font(.subheadline.weight(.semibold))
+                                if !draft.description.isEmpty { Text(draft.description).font(.caption) }
+                                Text(targetEngine).font(.caption)
+                                reviewDetails(draft, title: L("其他草稿设置", "Other draft settings"))
+                                Divider().padding(.vertical, 4)
+                                Text(L("最新设置", "Latest settings")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
+                                if !currentConfig.description.isEmpty { Text(currentConfig.description).font(.caption) }
+                                Text(RuntimeCandidate(node: runtimeNode, draft: currentConfig.draft).label(mainRuntimes, defaultModel: capabilities?.platform_default_model)).font(.caption)
+                                reviewDetails(currentConfig.draft, title: L("其他已保存的设置", "Other saved settings"))
                             }
-                            .font(.subheadline.weight(.medium))
+                            .textSelection(.enabled)
 
-                            Button(L("保留草稿，基于此版本继续编辑", "Keep draft and edit against this version")) {
+                            Button(L("保留草稿，继续编辑", "Keep draft and continue editing")) {
                                 self.config = currentConfig; conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenOutlineFull)
 
-                            Button(L("使用服务端配置替换草稿", "Replace draft with server configuration"), role: .destructive) {
+                            Button(L("放弃草稿，使用最新设置", "Discard draft and use latest settings"), role: .destructive) {
                                 self.config = currentConfig
                                 draft = currentConfig.draft
                                 draft.fixed_tools = capabilities?.fixed_tools ?? []
@@ -996,6 +1017,9 @@ struct AgentConfigView: View {
                                 conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenDestructiveFull)
+                        } else {
+                            Button(L("查看最新设置", "View latest settings")) { Task { await readConflict() } }
+                                .buttonStyle(.crewdenSecondaryFull).disabled(busy)
                         }
                     }
                 }
@@ -1069,8 +1093,7 @@ struct AgentConfigView: View {
                 draft = value.config.draft
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             } else if config?.profile_version != value.config.profile_version {
-                currentConfig = value.config
-                conflicted = true
+                conflicted = true; saved = false
             } else {
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             }
@@ -1130,22 +1153,17 @@ struct AgentConfigView: View {
                 capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
                 return .blocked
             } else {
-                self.error = agentError(error)
                 pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
-                if switching && !pending, let api = error as? APIError, api.status < 500 {
-                    if api.status == 409 && (api.code == nil || api.code == "profile_version_conflict") {
-                        self.error = L("设置已在其他位置更改，本次切换未提交。请核对最新设置。", "Settings changed elsewhere. This switch was not applied. Review the latest settings.")
-                        conflicted = true
-                        return .conflicted
-                    }
-                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
-                    if ["agent_busy", "runtime_verification_expired", "runtime_verification_failed"].contains(api.code ?? "") {
-                        return .failed
-                    }
-                }
-                conflicted = !pending && isAgentStateConflict(error)
                 if pending { return .pending }
-                if conflicted { return .conflicted }
+                if isAgentStateConflict(error) {
+                    conflicted = true
+                    return .conflicted
+                }
+                if switching, let api = error as? APIError, api.status < 500 {
+                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
+                } else {
+                    self.error = agentError(error)
+                }
                 return .failed
             }
         }
@@ -1167,8 +1185,7 @@ struct AgentConfigView: View {
             if !dirty || current.payload(personal: personal, capabilities: capabilities) == draft.payload(personal: personal, capabilities: capabilities) {
                 config = value; draft = current; saved = true; error = nil
             } else if value.profile_version != config?.profile_version {
-                currentConfig = value; conflicted = true; saved = false
-                error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
+                conflicted = true; saved = false; error = nil
             } else {
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
             }
@@ -1176,6 +1193,7 @@ struct AgentConfigView: View {
     }
 
     private func readConflict() async {
+        busy = true; error = nil; defer { busy = false }
         do { currentConfig = try await client.get(agentPath(agentID) + "/config") } catch { self.error = agentError(error) }
     }
 

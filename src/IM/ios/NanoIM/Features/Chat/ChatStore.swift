@@ -1395,16 +1395,6 @@ final class ChatStore {
         return contact.presenceStatus
     }
 
-    func degradedAgents(in conversation: Conversation) -> [Contact] {
-        guard conversation.category == "agent" || conversation.category == "network" else { return [] }
-        return conversation.participants.compactMap { actor -> Contact? in
-            guard actor.type == "agent", actor.is_deleted != true else { return nil }
-            guard let contact = agentContacts[actor.id] else { return nil }
-            guard contact.status == "online", contact.health?.state == "degraded" else { return nil }
-            return contact
-        }
-    }
-
     func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
         let updated = try await client.retryProcessing(conversationID, noticeMessageID: noticeMessageID)
         if var items = timelines[conversationID],

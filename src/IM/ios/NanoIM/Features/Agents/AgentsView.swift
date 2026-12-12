@@ -1305,7 +1305,7 @@ struct AgentTextSheet: View {
 /// Distinguish a saved-state conflict from a node availability precondition.
 func isAgentStateConflict(_ error: Error) -> Bool {
     guard let failure = error as? APIError else { return false }
-    return failure.status == 409 && failure.code != "agent_node_offline"
+    return failure.status == 409 && [nil, "profile_version_conflict", "channel_revision_conflict"].contains(failure.code)
 }
 
 func agentError(_ error: Error) -> String {
