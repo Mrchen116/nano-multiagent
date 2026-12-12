@@ -1101,7 +1101,6 @@
         "title": "Workspace",
         "sub": "Your assistant runs tasks and works with files here by default. You cannot change the workspace after creation.",
         "defaultPathLabel": "Default path",
-        "agentIdPlaceholder": "<agent-id>",
         "defaultPathUnavailable": "Assigned automatically by the selected node",
         "changePath": "Change",
         "customPathLabel": "Custom path",

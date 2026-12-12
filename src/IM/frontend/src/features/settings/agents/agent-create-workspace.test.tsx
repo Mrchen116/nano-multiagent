@@ -110,8 +110,7 @@ describe("agent create workspace selection", () => {
     expect(await screen.findByTestId("workspace-create-card")).toHaveTextContent(/runs tasks/i);
     expect(screen.getByTestId("workspace-create-card")).toHaveTextContent(/cannot change/i);
 
-    expect(screen.queryByText("/srv/agents/agent-edited-path")).toBeNull();
-    await user.click(screen.getByRole("button", {name:"Show path"}));
+    expect(screen.queryByRole("button", { name: /Show path|Hide path/i })).toBeNull();
     expect(screen.getByText("/srv/agents/agent-edited-path")).toBeVisible();
     await selectCustomPath(user);
 

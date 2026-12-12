@@ -213,7 +213,6 @@ export function AgentCreatePage() {
   const automaticId = useRef<{base: string} | null>({base: ""});
   const takenIds = useRef(new Set(["new"]));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
-  const [showWorkspacePath, setShowWorkspacePath] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [existingConfirmationRequired, setExistingConfirmationRequired] = useState(false);
@@ -329,11 +328,8 @@ export function AgentCreatePage() {
   const isNodeOnline = nodeStatus === "online";
   const configurationError = nodesQuery.isError || createStateQuery.isError;
   const canCreate = !!capabilities && isNodeOnline && !configurationError && !createStateQuery.isFetching;
-  const resolvedDefaultWorkspacePath = capabilities?.default_workspace_template
-    ? capabilities.default_workspace_template.replace(
-        "{agent_id}",
-        draft.agent_id.trim() || t("agents.form.workspaceCreate.agentIdPlaceholder"),
-      )
+  const resolvedDefaultWorkspacePath = draft.agent_id.trim() && capabilities?.default_workspace_template
+    ? capabilities.default_workspace_template.replace("{agent_id}", draft.agent_id.trim())
     : null;
   const queryErrorDetail =
     createStateQuery.error instanceof Error
@@ -867,20 +863,13 @@ export function AgentCreatePage() {
               {workspaceMode === "default" ? (
                 <div className="create-workspace-choice">
                   <strong>{zh ? "自动创建工作区" : "Create automatically"}</strong>
-                  <div>
-                    {resolvedDefaultWorkspacePath && draft.agent_id.trim() && (
-                      <button type="button" aria-expanded={showWorkspacePath} onClick={() => setShowWorkspacePath(!showWorkspacePath)}>
-                        {showWorkspacePath ? (zh ? "收起路径" : "Hide path") : (zh ? "查看路径" : "Show path")}
-                      </button>
-                    )}
-                    <button type="button" onClick={() => {
-                      setDraft(current => ({...current, workspace_root: draft.agent_id.trim() ? resolvedDefaultWorkspacePath ?? "" : ""}));
-                      setWorkspaceMode("custom");
-                      resetWorkspaceFeedback();
-                      setIsDirty(true);
-                    }}>{zh ? "自定义路径" : "Change path"}</button>
-                  </div>
-                  {showWorkspacePath && draft.agent_id.trim() && resolvedDefaultWorkspacePath && <code>{resolvedDefaultWorkspacePath}</code>}
+                  <button type="button" onClick={() => {
+                    setDraft(current => ({...current, workspace_root: resolvedDefaultWorkspacePath ?? ""}));
+                    setWorkspaceMode("custom");
+                    resetWorkspaceFeedback();
+                    setIsDirty(true);
+                  }}>{zh ? "自定义路径" : "Change path"}</button>
+                  {resolvedDefaultWorkspacePath && <code>{resolvedDefaultWorkspacePath}</code>}
                 </div>
               ) : (
                 <div className="im-agent-field">

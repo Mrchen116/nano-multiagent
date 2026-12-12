@@ -1100,7 +1100,6 @@
         "title": "工作区",
         "sub": "助手默认在这个文件夹里执行任务、读写文件。创建后不能更换。",
         "defaultPathLabel": "默认路径",
-        "agentIdPlaceholder": "<agent-id>",
         "defaultPathUnavailable": "由所选节点自动分配",
         "changePath": "修改路径",
         "customPathLabel": "自定义路径",
