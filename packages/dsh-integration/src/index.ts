@@ -1,4 +1,5 @@
 /// <reference lib="es2024.promise" />
+import {BlockAssembler} from '@deepseek-ai/dsh-llm';
 import {ComputerHost} from './computer/host.js';
 import type {} from '@deepseek-ai/dsh-fs';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
@@ -896,6 +897,20 @@ export default class NanoRuntime {
         void settled.finally(() => preset[Symbol.asyncDispose]()).catch(error => ctx.logger.error(error));
         return view;
       } catch (error) { await preset[Symbol.asyncDispose](); throw error; }
+    });
+    handle('configuration.signature', async value => {
+      const {agentId, revision, system, data} = value as {agentId:string;revision:string;system:string;data:string};
+      const config = this.configurations.get(`nano:${agentId}:${revision}`);
+      if (!config || config.personal || config.mode !== 'global' || config.revision !== revision)
+        throw new Error('Signature unavailable');
+      const {provider, model, reasoningEffort} = config;
+      const assembly = new BlockAssembler();
+      // Direct model call only. No Agent Loop, session, workspace prompt or tools.
+      for await (const chunk of ctx.llm.stream({provider, model, system, reasoningEffort:reasoningEffort ? ReasoningEffortId(reasoningEffort) : undefined,
+        messages:[{role:'user',content:[{type:'text',text:data}]}],maxTokens:2048,signal:AbortSignal.timeout(50_000)}))
+        assembly.push(chunk);
+      if (assembly.finish.kind !== 'stop') throw new Error('Signature unavailable');
+      return {text:assembly.blocks().filter(block => block.type === 'text').map(block => block.text).join('')};
     });
     handle('configuration.role', async value => {
       const { agentId, agentHome, workspace, update } = value as { agentId: string; agentHome?: string; workspace?: string; update?: {content: string; version: string | null} };
