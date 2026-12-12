@@ -744,7 +744,11 @@ export function AgentCreatePage() {
             onMainRuntimeChange={(nextRuntime) => {
               setErrorMessage(null);
               setIsDirty(true);
-              setDraft((current) => ({ ...current, ...patchForMainRuntimeChange(current, nextRuntime) }));
+              setDraft((current) => {
+                const next = { ...current, ...patchForMainRuntimeChange(current, nextRuntime) };
+                if (next.signature_mode === "auto" && !supportsSignatureGeneration(next)) delete next.signature_mode;
+                return next;
+              });
             }}
             reasoning={{idPrefix: "create-agent", applyPending}}
             onChange={editDraft}

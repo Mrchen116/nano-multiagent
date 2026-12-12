@@ -68,12 +68,12 @@ it('discards unsafe output and keeps failures private',async () => {
 });
 
 it('rejects short labeled names and code names even when the model paraphrases the surrounding text',async()=>{
-  const source='协助图书借阅。内部项目代号：霜桐。联系人施百川。';
+  const source='协助图书借阅。\n## 内部项目代号\n- 霜桐。**联系人：** 施百川。联系人为：宋三秋。';
   await writeFile(join(home,'ROLE.md'),source);
   const complete=vi.fn(async()=>({text:'帮助读者预约图书。'}));
   const signatures=new AgentSignatures([agent],()=>true,async()=>home,complete);
   const input={...request,role_hash:createHash('sha256').update(source).digest('hex')};
-  for(const text of ['我和施百川一起管理借书。','协助霜桐整理藏书。']){
+  for(const text of ['我和施百川一起管理借书。','协助霜桐整理藏书。','帮宋三秋办理借阅。']){
     complete.mockResolvedValueOnce({text});
     expect(await signatures.generate(input)).toEqual({error:'unsafe'});
   }

@@ -1601,7 +1601,9 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const editDraft = (patch: Partial<AgentConfigFormState>) => {
     setSaved(false);
     setErrorMessage(null);
-    setDraft({ ...draft, ...patch });
+    const next = { ...draft, ...patch };
+    if (next.signatureIntent?.mode === "auto" && !supportsSignatureGeneration(next)) delete next.signatureIntent;
+    setDraft(next);
   };
 
   const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />;
