@@ -768,7 +768,7 @@ describe("agent behavior settings", () => {
     await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const toggle = await screen.findByRole("checkbox",{name:/Dreaming/i});
     expect(toggle).toBeChecked();
-    expect(screen.getByText(/When off, existing memories remain readable/i)).toBeInTheDocument();
+    expect(toggle).toHaveAccessibleDescription(/still use and organize saved memories when this is off/i);
     expect(screen.queryByRole("checkbox",{name:/Memory Curation|Skill Creation/i})).not.toBeInTheDocument();
     await user.click(toggle);
     await user.click(screen.getByRole("button",{name:/Save Agent/i}));
