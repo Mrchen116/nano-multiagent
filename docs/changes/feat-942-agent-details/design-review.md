@@ -137,3 +137,24 @@ Issues：无。Recommendations：无。M3 实施与验收按冻结设计执行�
 - `design.md:100、105` 与 `specs/im/agents-nodes.md:52` 规则一致。概览仍按已保存开关选显。主人在自动化无论开关状态均可独立查询 active／paused 安排，开关关闭不生成空结果。保留现行时区、重复规则、暂停、离线快照、重试和取消保护。后续实现验收可用开关已关闭且有已保存暂停计划的隔离场景，核对概览和自动化各自的显示。本轮结论限设计与数据契约。
 
 历史问题沿用 Round 6。Issues：无。Recommendations：无。
+
+## Round 8
+
+- reviewer: Codex /root/m3design；target: 8ca609564；previous_target: c39bb59a2
+- review_mode: full；mode_reason: 新增 M4，涉及创建、更新、PA 工具输入及原生端，完整复核 M4。M1–M3 保留各轮结论。
+- started_at: 2026-12-13T03:47:26+09:00；completed_at: 2026-12-13T03:49:02+09:00；duration: 1m36s
+- Verdict: Issues Found，1 CRITICAL / 2 WARNING
+
+### Coverage 与证据
+
+- 现有 Web 创建和编辑入口分别在 `agent-create-page.tsx:882–887` 和 `agent-detail-page.tsx:1738–1744`。iOS `AgentsView.swift:901–909、1096–1108` 和 `AgentConfigView.swift:604–620` 分别查询创建页继承值并渲染两处策略选择。隐藏这些直接编辑控件无需新原型。iOS `AgentModels.swift:104–122、231` 解码原策略并随旧表单提交，保留只读解码和旧提交边界有实际需要。端上计划应覆盖常规创建、编辑，以及独立的 PA 初始化；真实 iOS 验收可用模拟器进入表单并保存，Swift 构建仅证明编译。
+- `apps/im-server/src/control-routes.ts:410、551–599` 接常规创建及更新。`agent-creation.ts:229–297` 构造普通创建候选，PA 代建也调用此入口。`personal-agent.ts:615、720–727` 的 PA 直接创建独立组织候选，最终也走配置 operation。`personal-agent-management.ts:747–810` 独立组装 PA 代管更新。锁定和默认值以 IM 配置入口为权威，能覆盖旧客户端并保留现有 Node 配置生命周期。`packages/product-contracts/src/approval.ts:19–22` 的缺省规则已是 Codex，`apps/node/src/configuration.ts:366–371` 的显式覆盖和节点审核模型是独立字段。新建 DSH 或切回 DSH 写入显式 Codex，已有 `cc` 以及继承节点的 `null` 保留，外部 CLI 用原生机制，属于可实施的边界。
+- frontend-experience-review 设计判断。M4 仅移除现有低频选项并保留正常表单操作，沿用相邻字段的布局和原有视觉体系，适合复用 M3 的前后证据并补真实窄屏及原生入口观察。本轮尚无 M4 产品呈现可验。agent-context-review 设计推演覆盖用户向 PA 请求创建、改名和改审批策略的三个动作，发现 PA 仍能从代建选项和代管的运行时工具描述读到旧承诺，见 R8-C1。
+
+### Issues
+
+- **R8-C1 PA 的两条真实工具旅程和输入变更未纳入验收。** `design.md` M4 仅规定「助手代管不再推荐修改」和复核「PA 代管输入说明与路由」。`apps/im-server/src/personal-agent-creation.ts:12–26、55–66` 的 `agent_creation.options` 仍在模型可读 `configuration_fields` 宣告 CC／Codex／继承可选，并把 `defaults.approval_mode` 写为 `null`。`packages/dsh-integration/src/personal-security.ts:659–676` 装配的代管描述和 `nano-agent-management/SKILL.md:47–54` 也仍允许确认后改动或清空。请明确两条路径的模型可见字段、描述和 Skill 一起收口，以及用真实模型从主人对话验证 PA 代建按默认提交、已有助手正常修改其他字段、被要求修改策略时说明暂不可改且读取确认旧值仍在。记录实际交付的工具定义、选项结果及后续模型请求。配置 API 仍可独立验证非法提交与落库；输入说明和路由检查无法证明模型知道该选项已锁定。
+- **R8-W1 现行多端和 PA 契约存在冲突。** 本 unit 仅改 `specs/im/agents-nodes.md:164–177`，而 `docs/specs/im/ios-client.md:347–352` 仍要求 iPhone 用户能管理审批策略，`docs/specs/gateway/personal-agent.md:364–372` 仍允许确认后代管修改；`docs/specs/gateway/agent-capabilities.md:1536、1544` 对切回 DSH 仍写审批策略可按需重配。请在相应 canonical target 修改这些适用条件，同时保留 iOS 其它管理动作、PA 风险确认和外部 CLI 拒绝不支持字段的场景。原审批条目的 MODIFIED 应保留离线、冲突、未确认及既有进行中审批的条件与结果，避免用一句笼统的继承旧语义替代具体行为。
+- **R8-W2 新提交锁定和旧操作恢复的先后需明确。** `apps/im-server/src/control-routes.ts:586–595` 已区分从 DSH 切到外部时旧表单回显的相同非空值与用户新提交的外部非法字段。`agent-creation.ts:244–292` 先比较旧候选指纹才恢复无 operation id 的创建，`control.ts:444–458` 在确认已受理更新前调用 `candidateFor`；若此处直接套上新默认或新拒绝规则，旧 `null` 候选会指纹不匹配，旧已受理策略变更也可能在恢复前直接抛错。请在设计收口旧候选识别、已受理恢复与新候选规则的边界。验收含旧表单合法切外部、显式为外部选策略仍失败、以及至少一个策略锁定上线前已受理操作按原值恢复。
+
+历史问题仅涉及前序 milestone，沿用 Round 6、7。Recommendations：无。
