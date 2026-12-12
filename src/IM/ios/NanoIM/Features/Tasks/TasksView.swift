@@ -39,7 +39,7 @@ struct TasksView: View {
     @State private var captureConversationID = ""
     @State private var quickSaving = false
     @State private var conversations: [Conversation] = []
-    @State private var contacts: [Contact] = []
+    @State private var directory = ContactDirectoryPages(allPages: true)
 
     @State private var completedExpanded = false
     @State private var completedItems: [TaskSummary] = []
@@ -72,7 +72,7 @@ struct TasksView: View {
     }
 
     private var ownerActors: [ActorRef] {
-        contacts.map { contact in
+        directory.items.map { contact in
             var actor = contact.actor
             actor.display_name = contact.display_name
             return actor
@@ -231,9 +231,8 @@ struct TasksView: View {
             creatingGoal = false
             showingHelp = false
         }
-        .task {
-            await loadMetadata()
-        }
+        .contactDirectory(directory, client: client, search: "")
+        .task { await loadConversations() }
         .task(id: "\(phase == .active)-\(visible)") {
             guard phase == .active, visible else { return }
             while !Task.isCancelled {
@@ -1051,7 +1050,11 @@ struct TasksView: View {
     }
 
     private func loadMetadata() async {
-        contacts = (try? await client.contacts()) ?? []
+        await directory.reload(client, kind: nil, search: "")
+        await loadConversations()
+    }
+
+    private func loadConversations() async {
         if let page: ItemsPage<Conversation> = try? await client.get("/im/v1/conversations") {
             conversations = page.items
             if captureConversationID.isEmpty {

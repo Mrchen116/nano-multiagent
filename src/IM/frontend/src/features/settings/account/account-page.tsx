@@ -91,7 +91,6 @@ export function AccountPage() {
           avatar_version: nextVersion,
         });
       }
-      void client.invalidateQueries({ queryKey: ["contacts"] });
       void client.invalidateQueries({ queryKey: ["company", "members"] });
     },
     [client],

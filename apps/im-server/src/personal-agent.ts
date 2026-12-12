@@ -1,3 +1,4 @@
+import { captureContactChanges } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -723,6 +724,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           throw error;
         }
       }
+      // Teammates can only see a PA after its binding becomes active.
+      const publishContacts = captureContactChanges(ctx, {agentIds:[b!.agent_id]});
       transaction(ctx.db,()=>{
         const agentUser=ctx.messaging.agentUser(b!.agent_id);
         const space=`personal:${u.owner_id}`;
@@ -731,6 +734,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         for(const id of [u.id,agentUser.id])ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(b!.conversation_id,id);
         ctx.db.prepare("UPDATE personal_agent_bindings SET status='active' WHERE binding_id=?").run(b!.binding_id);
       });
+      publishContacts();
       reply.code(201);return pa.state(u.owner_id);
     });
   } });

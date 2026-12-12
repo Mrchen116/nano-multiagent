@@ -107,7 +107,7 @@ it("returns the same authorized cursor without loading a conversation snapshot",
     const snapshots = vi.spyOn(ctx.messaging, "conversations");
     const cursor = await app.inject("/im/v1/sync?view=cursor");
     expect(cursor.statusCode).toBe(200);
-    expect(cursor.json()).toEqual({ max_event_id: full.json().max_event_id });
+    expect(cursor.json()).toEqual({ max_event_id: full.json().max_event_id, contacts_revision: full.json().contacts_revision });
     expect(snapshots).not.toHaveBeenCalled();
 
     db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u1'").run();

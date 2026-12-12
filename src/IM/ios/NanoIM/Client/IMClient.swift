@@ -1,5 +1,22 @@
 import Foundation
 
+struct ContactDelta: Decodable, Sendable {
+    let upserts: [Contact]
+    let removed_user_ids: [String]
+
+    func apply(to contacts: inout [String: Contact]) {
+        for id in removed_user_ids { contacts[id] = nil }
+        for contact in upserts { contacts[contact.id] = contact }
+    }
+
+    /// A search result or a selection may lose rows, but never gains unsolicited entries.
+    func updateExisting(_ contacts: [Contact]) -> [Contact] {
+        let removed = Set(removed_user_ids)
+        let updates = Dictionary(upserts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        return contacts.compactMap { removed.contains($0.id) ? nil : updates[$0.id] ?? $0 }
+    }
+}
+
 /// Completed contact reads also refresh identity views outside the requesting screen.
 struct ContactDirectoryUpdate: Sendable {
     static let notification = Notification.Name("crewdenContactDirectoryUpdated")
@@ -21,6 +38,15 @@ struct UserProfileUpdate: Sendable {
     let displayName: String?
     let avatarVersion: String?
     let hasAvatarVersion: Bool
+
+    func apply(to contact: inout Contact) {
+        if contact.id == userID {
+            if let displayName { contact.display_name = displayName }
+            if hasAvatarVersion { contact.avatar_version = avatarVersion }
+        } else if (contact.owner_user_id ?? contact.owner_id) == userID, let displayName {
+            contact.owner_display_name = displayName
+        }
+    }
 }
 
 /// Typed feature operations share this authenticated transport rather than managing tokens.
@@ -89,21 +115,6 @@ actor IMClient {
         return nil
     }
 
-    func contacts(kind: String? = nil, search: String = "") async throws -> [Contact] {
-        let account = await session.currentUser()?.id
-        var result: [Contact] = [], cursor: String?
-        repeat {
-            let page = try await contactPage(kind: kind, search: search, cursor: cursor)
-            result += page.items; cursor = page.next_cursor
-        } while cursor != nil
-        if let account, !Task.isCancelled, await session.currentUser()?.id == account {
-            let update = ContactDirectoryUpdate(userID:account, contacts:result, complete:kind == nil && search.isEmpty)
-            await MainActor.run {
-                NotificationCenter.default.post(name:ContactDirectoryUpdate.notification, object:self, userInfo:["update":update])
-            }
-        }
-        return result
-    }
     func chatImageThumbnail(_ source: String) async throws -> (Data, String) {
         let url = try ServerOrigin.resource(source, base: baseURL)
         guard let route = ChatMediaRoute(url), url.query == nil else { throw URLError(.unsupportedURL) }

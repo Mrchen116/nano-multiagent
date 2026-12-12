@@ -1,3 +1,4 @@
+import {captureContactChanges} from './contact-changes.js';
 import {AgentLifecycles, lifecycle} from './agent-lifecycle.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import type {ImContext} from './context.js';
@@ -9,6 +10,7 @@ export function configurationDependencies(ctx: ImContext): ConfigurationDependen
     db: ctx.db,
     request: (node, command, payload) => ctx.gateway.request(node, command, payload),
     deliverLifecycle: agent => new AgentLifecycles(ctx).deliver(lifecycle(ctx.db, agent)),
+    captureContacts: agent => captureContactChanges(ctx, {agentIds:[agent]}),
     publishScopeTransition: (agent, operationId, effects) =>
       publishCollaborationScopeTransitionEffects(ctx, agent, operationId, effects),
   };

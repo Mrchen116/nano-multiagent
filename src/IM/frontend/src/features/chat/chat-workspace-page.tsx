@@ -1447,7 +1447,7 @@ export function ChatWorkspacePage() {
         queryClient.removeQueries({queryKey: ["chat", "message-context", conversationIdRef.current]});
         await recheckActiveMembership();
         void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
-        await queryClient.invalidateQueries({ queryKey: ["contacts"] });
+        // The account-wide membership subscriber restores contacts on this same recovery.
         // A cold node command catalog can take minutes. It is independent of
         // the membership check that must finish before live messages resume.
         void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
@@ -1599,17 +1599,6 @@ export function ChatWorkspacePage() {
           const agentId = typeof payload.agent_id === "string" ? payload.agent_id : null;
           const status = typeof payload.status === "string" ? payload.status : null;
           if (!agentId || (status !== "online" && status !== "offline")) return;
-          const hasHealth = Object.prototype.hasOwnProperty.call(payload, "health");
-          const healthValue = hasHealth
-            ? (payload.health && typeof payload.health === "object" && "state" in payload.health
-              ? (payload.health as AgentHealthSummary)
-              : null)
-            : undefined;
-          queryClient.setQueriesData<Contact[]>({ queryKey: ["contacts"] }, contacts => contacts?.map(c =>
-            c.agent_id === agentId
-              ? { ...c, status, ...(hasHealth ? { health: healthValue } : {}) }
-              : c,
-          ));
           // AgentRow carries node_id but not status directly — all status indicators
           // in Chat are derived from the nodes cache. Find the agent's owning node
           // and patch the nodes cache so sidebar dot, Node chip, and mention

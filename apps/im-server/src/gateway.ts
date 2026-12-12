@@ -1,3 +1,4 @@
+import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
@@ -427,7 +428,7 @@ export class Gateway {
   browserValid(b: Pick<Browser, 'sessionId'>) {
     return this.validBrowserSessionIds([b.sessionId]).has(b.sessionId);
   }
-  replay(b: Browser, cursor: number) {
+  replay(b: Browser, cursor: number, contactsAtSync?: string) {
     const db = this.ctx.db;
     const top = one(db, "SELECT COALESCE(MAX(event_id),0) n FROM conversation_events")!.n;
     const user = qualifiedUser(db, b.userId);
@@ -473,6 +474,9 @@ export class Gateway {
     }
     b.cursor = top;
     b.ready = true;
+    if (contactsAtSync && contactsAtSync !== contactsRevision(db)) {
+      this.write(b.socket, {op:'event', event_type:'contacts.changed', data:{}});
+    }
     // Presence is transient: close the gap between the browser's HTTP snapshot
     // and this subscription without adding status rows to the chat event cursor.
     const viewerRow = one(db, 'SELECT id,owner_id,membership_status,personal_space_enabled FROM users WHERE id=?', b.userId);
@@ -565,6 +569,7 @@ export class Gateway {
       `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES(?,?,?,'online',?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version`,
     ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "");
     this.ctx.updates?.register(c, p.release);
+    const publishContacts = captureContactChanges(this.ctx, {nodeId:c.node_id});
     let withdrawals:ChatMessage[]=[];
     transaction(db,()=>{
     const before=captureTaskContextAccess(db,{agentIds:all(db,'SELECT agent_id FROM agent_profiles WHERE node_id=?',c.node_id).map(profile=>profile.agent_id)});
@@ -625,6 +630,7 @@ export class Gateway {
     }
     withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id);
     });
+    publishContacts();
     this.ctx.messaging.publishMessages(withdrawals);
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {
@@ -1536,7 +1542,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           clearTimeout(timer);
           g.replay(
             b,
-            p.after_event_id,
+            p.after_event_id, p.contacts_revision,
           );
         } else if (p?.op === "ping") g.write(socket,userPong);
       } catch {

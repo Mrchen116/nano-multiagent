@@ -14,7 +14,6 @@ import { Avatar, contactPresenceStatus } from "../../chat/components/avatar";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
-import type { listPublicAgents } from "./public-agents";
 import "../../people/people-directory.css";
 
 /** Public profile and Work never load another person's writable configuration. */
@@ -31,12 +30,12 @@ export function AgentProfilePage() {
   const workRequested = params.get("view") === "work";
   const [detailsOpened, setDetailsOpened] = useState(!workRequested);
   useEffect(() => { if (!workRequested) setDetailsOpened(true); }, [workRequested]);
-  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: () => listContacts("", "agent"), refetchInterval: 3000 });
+  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: ({signal}) => listContacts("", "agent", signal) });
   const agent = query.data?.find(a => a.agent_id === agentId);
   const isOwner = Boolean(agent && (agent.owner_user_id ?? agent.owner_id) === self);
   const humansQuery = useQuery({
     queryKey: ["contacts", self, "humans"],
-    queryFn: () => listContacts("", "human"),
+    queryFn: ({signal}) => listContacts("", "human", signal),
     enabled: Boolean(self && agent && !isOwner),
     staleTime: 10_000
   });
@@ -66,9 +65,9 @@ export function AgentProfilePage() {
     && (managing.current === agentId || !!agent && isOwner);
   useEffect(() => {
     if (!returnToList) return;
-    client.setQueryData<Awaited<ReturnType<typeof listPublicAgents>>>(["public-agents", self],
+    client.setQueryData<Contact[]>(["contacts", self, "agents"],
       agents => agents?.filter(item => item.agent_id !== agentId));
-    for (const key of [["settings", "agents"], ["contacts"], ["public-agents"], ["chat", "agents"], ["chat", "conversations"], ["agent-work", agentId]]) {
+    for (const key of [["settings", "agents"], ["chat", "agents"], ["chat", "conversations"], ["agent-work", agentId]]) {
       void client.invalidateQueries({ queryKey: key });
     }
     navigate("/settings/agents", { replace: true });

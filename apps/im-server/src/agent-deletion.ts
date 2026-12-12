@@ -1,3 +1,4 @@
+import {captureContactChanges} from './contact-changes.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
@@ -112,6 +113,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
   if (!['deleting','failed','deleted'].includes(input.state)) fail(422, 'invalid_agent_deletion_state');
   if (operation.state === 'deleted') return;
   if (operation.state === 'failed' && input.state !== 'deleted') return;
+  const publishContacts = input.state === 'deleted' ? captureContactChanges(ctx, {agentIds:[operation.agent_id]}) : undefined;
   const frames = transaction(ctx.db, () => {
     const conversations = input.state === 'deleted' ? purgeCenterExecution(ctx, operation.agent_id) : [];
     ctx.db.prepare('UPDATE agent_deletions SET state=?,error_detail=? WHERE operation_id=?')
@@ -122,6 +124,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
     return conversations.map(id=>ctx.messaging.event(id,null,'conversation.execution_cleanup',
       {conversation_id:id,execution_cleanup_revision:executionCleanupRevision(ctx,id)},'completed',false));
   });
+  publishContacts?.();
   for (const frame of frames) {
     ctx.messaging.publishCommitted(frame);
   }

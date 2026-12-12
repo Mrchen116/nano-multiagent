@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
-import { all, fail, type ImContext, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
+import { all, fail, type Row } from './context.js';
+import { canAccessSpace, canCollaborateWithAgent, humanUserSql, sharedProjectsByReader } from './identity.js';
 
 const batchSize = 100;
 
@@ -170,14 +170,33 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
   return {items:result.slice(0,50),next_cursor:result.length > 50 ? result[49]!.user_id : null};
 }
 
+export type ContactScope = {agentIds: string[]} | {memberId: string} | {nodeId: string};
 
-/** Ask connected team members to refresh their scoped directory after a visibility change. */
-export function broadcastContactDirectoryChange(ctx: ImContext): void {
-  const online = Array.from(ctx.gateway?.browsers ?? [], browser => browser.userId);
-  if (!online.length) return;
-  const audience = all(ctx.db, `SELECT id FROM users WHERE membership_status='active'
-    AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(online));
-  if (audience.length) ctx.gateway.broadcast(audience.map(row => row.id), {
-    op: 'event', event_type: 'contacts.changed', data: {},
-  });
+function affectedRows(db: DatabaseSync, scope: ContactScope) {
+  if ('memberId' in scope) return candidates(db,
+    '(u.id=? OR ap.owner_id=(SELECT owner_id FROM users WHERE id=?))', [scope.memberId, scope.memberId], -1);
+  if ('nodeId' in scope) return candidates(db, 'ap.node_id=?', [scope.nodeId], -1);
+  return candidates(db, "u.username IN (SELECT 'agent:'||value FROM json_each(?))", [JSON.stringify(scope.agentIds)], -1);
+}
+
+/** Project a limited set of identities for connected accounts using directory policy. */
+export function projectForReaders(db: DatabaseSync, readers: Row[], scope: ContactScope) {
+  const rows = affectedRows(db, scope);
+  // Non-owner teammates share a projection unless project membership is involved.
+  // Owners must never share privileged health data with another account.
+  const ownerIds = new Set(rows.filter(row => row.kind === 'agent').map(row => row.owner_id));
+  const projects = sharedProjectsByReader(db, rows.filter(r => r.collaboration_scope === 'project').map(r => r.user_id), readers.map(r => r.id));
+  const common = new Map<string, Map<string,Row>>();
+  const result = new Map<string, Map<string,Row>>();
+  for (const reader of readers) {
+    const key = reader.membership_status !== 'active' || ownerIds.has(reader.owner_id) || rows.some(r => r.user_id === reader.id)
+      ? 'self:' + reader.id : JSON.stringify(projects.get(reader.id) ?? []);
+    let projected = common.get(key);
+    if (!projected) {
+      projected = new Map(visible(db, reader, rows).map(row => [row.user_id, row]));
+      common.set(key, projected);
+    }
+    result.set(reader.id, projected);
+  }
+  return result;
 }
