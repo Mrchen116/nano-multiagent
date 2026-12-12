@@ -10,7 +10,7 @@ import { listConversations } from "../../chat/chat-api";
 import { mentionNameMap, mentionPlainText } from "../../chat/components/mention-parser";
 import type { AgentConfig } from "./im-agent-config-api";
 
-import { Activity, ArrowRight, ArrowUpRight, Bot, CalendarClock, ChevronDown, Cpu, Laptop, MessagesSquare, Pencil, Sparkles, UsersRound } from "lucide-react";
+import { Activity, ArrowRight, ArrowUpRight, Bot, ChevronDown, Cpu, Laptop, UsersRound } from "lucide-react";
 import { workReads, workRequest } from "./agent-work-api";
 import "./agent-overview.css";
 import type { ReactNode } from "react";
@@ -39,28 +39,45 @@ function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
     : data.main_execution === "idle" ? text("助手当前空闲", "Assistant idle")
     : syncing ? text("正在同步工作记录…", "Syncing work records…") : text("状态待确认", "Status unconfirmed");
 
+  // Titles belong to running delegations. Tool output and old session names are not task summaries.
+  const current = online && data.record_sync_state === "current";
+  const titles = current && data.running_count
+    ? data.sessions.filter(item => item.status === "running" && item.title?.trim()).slice(0, 3)
+    : [];
+  const idle = current && data.main_execution === "idle" && data.running_count === 0 && data.waiting_permission_count === 0;
   // The counts exclude the main execution and can remain unknown after it is confirmed.
   let delegated = "";
   if (online) {
     const {running_count: running, waiting_permission_count: waiting} = data;
     if (data.record_sync_state === "current" && running !== null && waiting !== null) {
-      delegated = running || waiting
-        ? text(`已分派 · ${running} 个执行中 · ${waiting} 个待授权`, `Delegated · ${running} running · ${waiting} awaiting permission`)
-        : text("暂无进行中的分派", "No active delegated work");
+      const counts = [
+        running && text(`${running} 个执行中`, `${running} running`),
+        waiting && text(`${waiting} 个待授权`, `${waiting} awaiting permission`),
+      ].filter(Boolean);
+      if (counts.length) delegated = [text("已分派", "Delegated"), ...counts].join(" · ");
     } else {
       delegated = syncing ? text("分派状态同步中…", "Delegated work syncing…") : text("分派状态待确认", "Delegated work unconfirmed");
     }
   }
+  const mainIdle = current && data.main_execution === "idle";
+  const headline = mainIdle && data.waiting_permission_count
+    ? text("有工作等你授权", "Permission needed")
+    : mainIdle && data.running_count ? text("正在处理已分派的工作", "Delegated work in progress") : status;
   return (
-    <div className="agent-pulse" data-waiting={online && (data.main_execution === "waiting_permission" ||
-      (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0))}>
-      <Activity size={20} aria-hidden="true" />
-      <div role="status">
-        <strong>{status}</strong>
-        {delegated && <span>{delegated}</span>}
+    <section className="agent-now">
+      <div className="agent-pulse" data-idle={idle} data-waiting={online && (data.main_execution === "waiting_permission" ||
+        (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0))}>
+        <Activity size={20} aria-hidden="true" />
+        <div role="status">
+          <strong>{headline}</strong>
+          {delegated && <span>{delegated}</span>}
+        </div>
+        <button type="button" onClick={onView}>{text("查看工作", "View work")} <ArrowRight size={15} /></button>
       </div>
-      <button type="button" onClick={onView}>{text("查看工作", "View work")} <ArrowRight size={15} /></button>
-    </div>
+      {titles.length > 0 && <ul className="agent-live-list">
+        {titles.map(item => <li key={item.session_id}>{item.title}</li>)}
+      </ul>}
+    </section>
   );
 }
 
@@ -84,7 +101,7 @@ export function AgentOverviewPanel({
   personal: boolean;
   children?: ReactNode;
   onConfigure(group?: string): void;
-  onOpen(view: "work" | "sessions" | "abilities" | "automation"): void;
+  onOpen(view: "work"): void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -114,22 +131,13 @@ export function AgentOverviewPanel({
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       <AgentCover portrait={<Avatar id={agentAvatarId(config.agent_id)} size={92} />}>
-        {personal && <p>{zh ? "今天想让我帮你做点什么？" : "What can I help you with today?"}</p>}
+        {personal && <p>{zh ? "陪你梳理想法，跟进交办的事。" : "Here to think things through and follow up on your plans."}</p>}
         {!personal && !config.signature?.trim() && <p>{config.display_name}</p>}
         {!personal && config.signature?.trim() && (
           <p className={config.signature.length > 36 ? "is-long" : undefined}>{config.signature}</p>
         )}
-        <button className="im-settings-action" type="button" onClick={() => onConfigure()}>
-          <Pencil size={15} />
-          {t("agents.redesign.editSettings")}
-        </button>
       </AgentCover>
       {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} onView={() => onOpen("work")} />}
-      <div className="agent-overview-links">
-        <button type="button" onClick={() => onOpen("sessions")}><MessagesSquare />{zh ? "相关对话" : "Related chats"}</button>
-        <button type="button" onClick={() => onOpen("abilities")}><Sparkles />{zh ? "管理技能" : "Manage skills"}</button>
-        <button type="button" onClick={() => onOpen("automation")}><CalendarClock />{zh ? "管理计划" : "Manage schedules"}</button>
-      </div>
       {children}
       <details className="agent-technical">
         <summary>

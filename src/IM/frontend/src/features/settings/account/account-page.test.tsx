@@ -136,6 +136,7 @@ describe("account settings", () => {
 
     const displayName = await screen.findByLabelText(/display name/i);
     expect(displayName).toHaveValue("Alex Chen");
+    expect(screen.queryByTestId("account-save-footer")).toBeNull();
     expect(screen.queryByLabelText(/default entry node/i)).toBeNull();
     expect(
       screen.getByRole("link", { name: /manage computers/i }),
@@ -165,7 +166,7 @@ describe("account settings", () => {
     expect(useAuthStore.getState().user?.display_name).toBe("Alex Ops");
   });
 
-  it("discards pending edits and disables saving again", async () => {
+  it("only shows profile actions during edits and hides them on discard", async () => {
     const user = userEvent.setup();
     mockAccountApi();
 
@@ -179,7 +180,7 @@ describe("account settings", () => {
     await user.click(screen.getByRole("button", { name: /discard/i }));
 
     expect(await screen.findByDisplayValue("Alex Chen")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /save/i })).toBeDisabled();
+    expect(screen.queryByTestId("account-save-footer")).toBeNull();
   });
   it("keeps a failed edit and rejects a whitespace-only display name", async () => {
     const user = userEvent.setup();

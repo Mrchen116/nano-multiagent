@@ -1,3 +1,4 @@
+import { ListChecks } from "lucide-react";
 import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -546,7 +547,7 @@ export function TaskFocusDesk({
 
   return (
     <div className="tasks-focus-workspace" ref={menuWrapRef}>
-      <div className="tasks-focus-topbar">
+      <div className={showFirstTask ? "tasks-focus-topbar is-first-task" : "tasks-focus-topbar"}>
         <div className="tasks-topbar-title-group">
           <h1 className="tasks-topbar-title">{t("tasks.focus.heading")}</h1>
           <div className="tasks-scope-tabs" role="tablist" aria-label={t("tasks.focus.lensLabel")}>
@@ -783,7 +784,10 @@ export function TaskFocusDesk({
 
       <div className={showFirstTask ? "tasks-focus-body tasks-focus-body--empty" : "tasks-focus-body"}>
         {showFirstTask && (
-          <h2>{getCurrentLanguage() === "zh" ? "记下一件事，或规划一个多步目标" : "Capture a task or plan a multi-step goal"}</h2>
+          <div className="task-invitation">
+            <ListChecks aria-hidden size={28} />
+            <h2>{getCurrentLanguage() === "zh" ? "今天想完成什么？" : "What would you like to get done?"}</h2>
+          </div>
         )}
         {/* Quick-capture rounded bar */}
         <form className="tasks-quick-create" onSubmit={e => void submitQuickCapture(e)}>

@@ -255,14 +255,14 @@ describe("progressive focus desk and mobile stage spine", () => {
     };
     renderFocus(path);
     if (simplify) {
-      expect(await screen.findByRole("heading", { name: /记下一件事/ })).toBeVisible();
+      expect(await screen.findByRole("heading", { name: /今天想完成什么/ })).toBeVisible();
       expect(screen.queryByRole("button", { name: /查看已完结记录/ })).toBeNull();
       expect(screen.getByLabelText("快速新建单卡事项")).toBeVisible();
       expect(screen.getByRole("button", { name: "拆多步目标" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "按会话筛选" })).toBeEnabled();
     } else {
       expect(await screen.findByRole("button", { name: /查看已完结记录/ })).toBeVisible();
-      expect(screen.queryByRole("heading", { name: /记下一件事/ })).toBeNull();
+      expect(screen.queryByRole("heading", { name: /今天想完成什么/ })).toBeNull();
     }
   });
 

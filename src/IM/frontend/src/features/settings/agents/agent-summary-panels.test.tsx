@@ -1,5 +1,5 @@
 import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
-import {render, screen} from "@testing-library/react";
+import {render, screen, waitFor} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {beforeEach, expect, it, vi} from "vitest";
 import {setLanguage} from "../../../i18n";
@@ -105,14 +105,26 @@ it("never reuses online execution facts offline or after a failed read", async (
   expect(screen.queryByText(/\d+ running/)).toBeNull();
 });
 
-it("keeps single-thread shortcuts free of global work requests", async () => {
+it("does not duplicate navigation or fetch global activity on single-thread profiles", async () => {
   overview({single:true});
   expect(activity).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", {name:"View work"})).toBeNull();
-  for (const [label, target] of [["Related chats", "sessions"], ["Manage skills", "abilities"], ["Manage schedules", "automation"]]) {
-    await userEvent.click(screen.getByRole("button", {name:label}));
-    expect(onOpen).toHaveBeenCalledWith(target);
-  }
+  expect(screen.queryByRole("button", {name:"Manage skills"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"Edit settings"})).toBeNull();
+});
+
+it("shows only confirmed active work titles and drops them during sync", async () => {
+  const sessions = ["Verify receipts","   ","Archived work"].map((title, i) => ({
+    session_id:String(i), title, status:i === 2 ? "completed" : "running",
+    parent_session_id:null, turn_id:null, last_active_at:null,
+  }));
+  activity.mockResolvedValue({...snapshot,sessions});
+  const client = overview();
+  expect(await screen.findByText("Verify receipts")).toBeVisible();
+  expect(screen.queryByText("Archived work")).toBeNull();
+  activity.mockResolvedValue({...snapshot,sessions,record_sync_state:"catching_up"});
+  await client.invalidateQueries();
+  await waitFor(() => expect(screen.queryByText("Verify receipts")).toBeNull());
 });
 
 it("keeps personal assistant copy independent of a saved signature", async () => {
@@ -129,5 +141,5 @@ it("checks again before presenting activity cached by an earlier visit", async (
   overview({client});
   expect(screen.queryByText("Waiting for permission")).toBeNull();
   expect(await screen.findByText("Assistant idle")).toBeVisible();
-  expect(screen.getByText("No active delegated work")).toBeVisible();
+  expect(screen.queryByText("No active delegated work")).toBeNull();
 });

@@ -83,7 +83,7 @@ async function fillIdentity(agentId: string) {
 }
 
 async function selectCustomPath(user: ReturnType<typeof userEvent.setup>, path?: string) {
-  await user.click(screen.getByRole("button", { name: /Default path.*Change/i }));
+  await user.click(screen.getByRole("button", {name: /Change path/i}));
   if (path !== undefined) {
     fireEvent.change(screen.getByLabelText(/^Custom path/), {
       target: { value: path },
@@ -110,6 +110,9 @@ describe("agent create workspace selection", () => {
     expect(await screen.findByTestId("workspace-create-card")).toHaveTextContent(/runs tasks/i);
     expect(screen.getByTestId("workspace-create-card")).toHaveTextContent(/cannot change/i);
 
+    expect(screen.queryByText("/srv/agents/agent-edited-path")).toBeNull();
+    await user.click(screen.getByRole("button", {name:"Show path"}));
+    expect(screen.getByText("/srv/agents/agent-edited-path")).toBeVisible();
     await selectCustomPath(user);
 
     expect(screen.getByLabelText(/^Custom path/)).toHaveValue(

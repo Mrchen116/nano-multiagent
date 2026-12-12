@@ -312,6 +312,7 @@ describe("agent create page", () => {
     fireEvent.click(screen.getByRole("button", {name:"Sky"}));
     fireEvent.change(screen.getByLabelText("Signature"), { target: { value: "runtime-created helper" } });
     fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await user.click(screen.getByRole("button", { name: /plan/i }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
     await user.click(screen.getByRole("button", { name: /^read$/i }));
@@ -445,11 +446,12 @@ describe("agent create page", () => {
     renderCreatePage();
 
     await screen.findByRole("heading", { name: /New agent/i });
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "pa-global" })).toHaveAttribute("aria-pressed", "true");
     });
-    expect(screen.getByText(/^(Global|全局)$/)).toBeInTheDocument();
-    expect(screen.getByText(/Compatibility|兼容来源/)).toBeInTheDocument();
+    expect(screen.getByRole("option", {name:/^(Global|全局)$/})).toBeInTheDocument();
+    expect(screen.getByRole("option", {name:/Compatibility|兼容来源/})).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-default-skills" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent Default Skills" } });
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
@@ -499,6 +501,7 @@ describe("agent create page", () => {
 
     renderCreatePage();
 
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "node-one-global" })).toHaveAttribute("aria-pressed", "true");
     });
@@ -507,6 +510,7 @@ describe("agent create page", () => {
 
     await user.selectOptions(screen.getByLabelText(/^Owning Node/), "node-2");
 
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "node-two-global" })).toHaveAttribute("aria-pressed", "true");
     });

@@ -3,7 +3,7 @@
   align-items: center;
   gap: 14px;
   padding: 18px 2px;
-  border-bottom: 1px solid var(--im-border);
+
 }
 .agent-pulse > svg {
   flex: none;
@@ -17,7 +17,7 @@
 .agent-pulse[data-waiting=true] > svg { color: #9a5b0c; background: #fff1d8; }
 .agent-pulse strong { display: block; font-size: 15px; color: var(--ink); }
 .agent-pulse span { display: block; font-size: 13px; margin-top: 3px; color: var(--im-text-muted); }
-.agent-pulse button, .agent-overview-links button {
+.agent-pulse button {
   border: 0;
   background: transparent;
   font: inherit;
@@ -31,22 +31,15 @@
 }
 .agent-pulse button { flex: none; margin-left: auto; padding: 10px 0; color: var(--im-accent); }
 .agent-pulse button:hover { text-decoration: underline; }
-.agent-overview-links {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 18px;
-}
-.agent-overview-links button { background: var(--paper); border-radius: 14px; color: var(--ink); padding: 14px 6px; }
-.agent-overview-links button:hover { background: var(--im-accent-soft); color: var(--im-accent); }
-.agent-overview-links svg { width: 18px; height: 18px; color: var(--im-accent); }
-.agent-overview-links button:nth-child(2) svg { color: #b3670b; }
-.agent-overview-links button:nth-child(3) svg { color: #337968; }
 @container (max-width: 520px) {
   .agent-pulse { gap: 8px; }
   .agent-pulse > svg { width: 32px; height: 32px; padding: 7px; border-radius: 11px; }
   .agent-pulse span { font-size: 12px; }
   .agent-pulse button { font-size: 13px; }
-  .agent-overview-links { gap: 7px; }
-  .agent-overview-links button { flex-direction: column; padding: 12px 4px; font-size: 13px; }
 }
+.agent-now { border-bottom:1px solid var(--im-border); }
+.agent-pulse[data-idle=true] { padding-block:14px; }
+.agent-pulse[data-idle=true] strong { font-weight:550; font-size:14px; }
+.agent-live-list { display:grid; gap:10px; margin:0 0 18px; padding:0; list-style:none; }
+.agent-live-list li { display:flex; gap:10px; align-items:baseline; padding:12px 16px; background:var(--paper); border-radius:13px; font-size:14px; overflow-wrap:anywhere; }
+.agent-live-list li::before { content:""; width:7px; height:7px; flex:none; background:#329875; border-radius:50%; }

@@ -201,7 +201,7 @@ describe("agent detail page", () => {
     const view = renderDetailPage(client);
     await screen.findByDisplayValue("Core Planner");
     await user.click(screen.getByRole("button", {name: "Channels"}));
-    await user.click(await screen.findByRole("button", {name: "Connect channel"}));
+    await user.click(await screen.findByRole("button", {name: "Add connection"}));
     await user.click(screen.getByRole("button", {name: /Feishu/}));
     await user.type(screen.getByLabelText("App ID"), "draft-app-id");
     apiMocks.isMobileMock.mockReturnValue(true);
@@ -308,10 +308,10 @@ describe("agent detail page", () => {
     expect(screen.getByRole("button", { name: "对话" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "概览" }));
     expect(screen.getByRole("region", { name: "概览" })).toHaveTextContent("agent-core-1");
-    expect(screen.getByRole("button", { name: "编辑设置" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑设置" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "设置" }));
     await user.click(screen.getByRole("button", { name: "外部连接" }));
-    expect(screen.getByRole("heading", { name: "外部通道" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "外部连接" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "对话" }));
     expect(screen.getByRole("heading", { name: /相关聊天/ })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "能力" }));
@@ -922,9 +922,9 @@ describe("agent prompt preview", () => {
     });
     const page = renderDetailPage();
     await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button",{name:"Manage skills"}));
     const shared = await screen.findByRole("button", { name: "shared-skill" });
     expect(shared).toHaveAttribute("aria-pressed", "false");
-    expect(shared).toHaveClass("bg-[oklch(0.96_0.005_240)]");
     await user.click(screen.getByRole("button", { name: "workspace-skill" }));
     await user.click(screen.getByRole("button", { name: /Save Agent/i }));
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
@@ -936,7 +936,8 @@ describe("agent prompt preview", () => {
     page.unmount();
     renderDetailPage();
     await user.click(await screen.findByRole("button", { name: "Capabilities" }));
-    expect(await screen.findByRole("button", { name: "shared-skill" })).toHaveClass("bg-[oklch(0.96_0.005_240)]");
+    await user.click(screen.getByRole("button",{name:"Manage skills"}));
+    expect(await screen.findByRole("button", { name: "shared-skill" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "workspace-skill" })).toHaveAttribute("aria-pressed", "false");
   });
 

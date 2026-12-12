@@ -1697,10 +1697,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel onOpen={section=>{
-            if(section==="abilities") jumpTarget.current="access";
-            setActiveSection(section);
-          }} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
+          <AgentOverviewPanel onOpen={setActiveSection} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
             {detailQuery.data!.config.features?.cron_scheduling && (
               <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
             )}
@@ -1824,41 +1821,22 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           <div>
             <h3 className="im-agent-card-title">{zh?"设备与路径":t("agents.form.workspace.title")}</h3>
           </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="agent-id">{t("agents.form.identity.agentId")}</Label.Root>
-              <input id="agent-id" className="im-input im-agent-input-mono" value={draft.agent_id} disabled />
-            </div>
-          <div className="im-agent-card-grid-2">
-            <div className="im-agent-field">
-              <Label.Root htmlFor="workspace-root">{t("agents.form.workspace.workspaceRoot")}</Label.Root>
-              <input
-                id="workspace-root"
-                className="im-input im-agent-input-mono"
-                value={draft.workspace_root ?? ""}
-                placeholder={t("agents.form.workspace.pending")}
-                disabled
-              />
-            </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="profile-version">{t("agents.form.workspace.profileVersion")}</Label.Root>
-              <input
-                id="profile-version"
-                className="im-input"
-                value={t("agents.detail.version", { version: draft.profile_version })}
-                disabled
-              />
-            </div>
+          <div className="agent-device-summary">
+            <span>{zh ? "运行电脑" : "Computer"}</span>
+            <strong>{displayedNodeName || displayedNodeId}</strong>
+            <span>{zh ? "工作区" : t("agents.form.workspace.workspaceRoot")}</span>
+            <code>{draft.workspace_root || t("agents.form.workspace.pending")}</code>
           </div>
-          <div className="im-agent-card-grid-2">
-            <div className="im-agent-field">
-              <Label.Root htmlFor="owning-node">{t("agents.form.workspace.owningNode")}</Label.Root>
-              <input id="owning-node" className="im-input" value={`${displayedNodeName} (${displayedNodeId})`} disabled />
-            </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="last-updated">{t("agents.form.workspace.lastUpdated")}</Label.Root>
-              <input id="last-updated" className="im-input" value={formatUpdatedAt(draft.updated_at)} disabled />
-            </div>
-          </div>
+          <details className="agent-device-details">
+            <summary>{zh ? "查看技术信息" : "Technical information"}</summary>
+            <dl className="agent-device-summary">
+              <dt>{t("agents.form.identity.agentId")}</dt><dd>{draft.agent_id}</dd>
+              <dt>{zh ? "电脑 ID" : "Computer ID"}</dt><dd>{displayedNodeId}</dd>
+              <dt>{zh ? "配置版本" : t("agents.form.workspace.profileVersion")}</dt>
+              <dd>{t("agents.detail.version", {version: draft.profile_version})}</dd>
+              <dt>{t("agents.form.workspace.lastUpdated")}</dt><dd>{formatUpdatedAt(draft.updated_at)}</dd>
+            </dl>
+          </details>
         </section>
             <div className="agent-management">
               {management}
@@ -1893,7 +1871,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             </button>
           </div>
           <div className="grid gap-4">
-            <SkillSourceSelector searchable
+            <SkillSourceSelector
               testId="pill-selector-skills"
               readOnly={readOnly}
               label={t("agents.form.access.skills")}

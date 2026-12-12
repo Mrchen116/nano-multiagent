@@ -739,13 +739,13 @@
       }
     },
     "channels": {
-      "title": "External channels",
+      "title": "External connections",
       "subtitle": "Manage this Agent's connections to external messaging platforms. Configuration and runtime status are stored separately.",
-      "loading": "Loading channels…",
-      "loadError": "Unable to load channel configuration",
+      "loading": "Loading connections…",
+      "loadError": "Unable to load connection configuration",
       "empty": {
-        "title": "No external channels yet",
-        "description": "Add a channel so users can reach this Agent from an external messaging platform. Feishu and personal WeChat are supported."
+        "title": "No external connections yet",
+        "description": "Chat with your assistant in Feishu or WeChat."
       },
       "provider": {
         "added": "Added"
@@ -806,17 +806,17 @@
         "groupBackgroundEffect": "Group background context is incomplete: messages without an @Bot mention do not enter the Agent context."
       },
       "dialog": {
-        "addTitle": "Add channel",
-        "editTitle": "Edit Feishu channel",
-        "editTitleGeneric": "Edit {{provider}} channel",
+        "addTitle": "Add connection",
+        "editTitle": "Edit Feishu connection",
+        "editTitleGeneric": "Edit {{provider}} connection",
         "chooseProvider": "Choose an external messaging provider",
         "credentialsSubtitle": "Enter application credentials and connect online"
       },
       "credentials": {
         "keep": "Keep existing secret",
-        "keepHelp": "Do not change the saved channel secret",
+        "keepHelp": "Do not change the saved connection secret",
         "replace": "Replace secret",
-        "replaceHelp": "Enter and save a new channel secret",
+        "replaceHelp": "Enter and save a new connection secret",
         "secretHelp": "The secret is stored securely and will not be displayed again."
       },
       "validation": {
@@ -824,7 +824,7 @@
         "appSecret": "Enter an App Secret"
       },
       "actions": {
-        "add": "Connect channel",
+        "add": "Add connection",
         "edit": "Edit",
         "rescan": "Re-scan QR",
         "close": "Close",
@@ -843,12 +843,12 @@
         "detail": "Settings are read-only until the connection is restored and refreshed."
       },
       "confirm": {
-        "disableTitle": "Disable the Feishu channel?",
-        "disableTitleGeneric": "Disable the {{provider}} channel?",
+        "disableTitle": "Disable the Feishu connection?",
+        "disableTitleGeneric": "Disable the {{provider}} connection?",
         "disableBody": "New messaging stops after the node applies this change. Saved credentials are retained.",
         "disableAction": "Confirm disable",
-        "deleteTitle": "Delete the Feishu channel?",
-        "deleteTitleGeneric": "Delete the {{provider}} channel?",
+        "deleteTitle": "Delete the Feishu connection?",
+        "deleteTitleGeneric": "Delete the {{provider}} connection?",
         "deleteBody": "Credentials are removed from IM immediately. The card remains until the node stops; history is retained.",
         "deleteAction": "Confirm delete"
       },
@@ -1391,8 +1391,8 @@
       "title": "Plugins",
       "description": "Enable or disable plugins installed by your assistant.",
       "refresh": "Refresh plugins",
-      "scope": "Private plugins for this Agent",
-      "scopeHelp": "Plugins belong privately to this Agent and do not affect other Agents sharing the same workspace. Disabling keeps the package installed; tool permissions are managed separately in Config.",
+      "scope": "Who can use these plugins?",
+      "scopeHelp": "Only this assistant can use these plugins. Disabling a plugin keeps it installed. Adjust tool permissions in Capabilities.",
       "loading": "Loading plugins…",
       "unavailable": "Plugin status is unavailable",
       "operationFailed": "Plugin change failed",

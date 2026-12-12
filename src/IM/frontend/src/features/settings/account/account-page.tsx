@@ -408,53 +408,39 @@ export function AccountPage() {
                 </details>
               </div>
             </section>
-            <footer className="settings-save" data-testid="account-save-footer">
-              <p
-                role={mutation.isError ? "alert" : "status"}
-                className={
-                  mutation.isError
-                    ? "settings-error-text"
-                    : saved
-                      ? "settings-success-text"
-                      : ""
-                }
-              >
-                {t(
-                  mutation.isError
-                    ? "settings.surface.saveFailed"
-                    : saved
-                      ? "settings.surface.saved"
-                      : dirty
-                        ? "settings.surface.unsaved"
-                        : "settings.surface.unchanged",
-                )}
-              </p>
-              <div>
-                <button
-                  className="im-btn im-btn-muted"
-                  type="button"
-                  disabled={!dirty || mutation.isPending}
-                  onClick={() => {
-                    setDraft(null);
-                    setSaved(false);
-                    mutation.reset();
-                  }}
-                >
-                  {t("settings.account.actions.discard")}
-                </button>
-                <button
-                  className="im-btn im-btn-primary"
-                  type="submit"
-                  disabled={!dirty || !valid || mutation.isPending}
-                >
-                  {t(
-                    mutation.isPending
-                      ? "settings.account.actions.saving"
-                      : "settings.account.actions.saveAccount",
-                  )}
-                </button>
-              </div>
-            </footer>
+            {saved && !dirty && <p role="status" className="settings-success-text">{t("settings.surface.saved")}</p>}
+            {(dirty || mutation.isPending) && (
+              <footer className="settings-save" data-testid="account-save-footer">
+                <p role={mutation.isError ? "alert" : "status"} className={mutation.isError ? "settings-error-text" : ""}>
+                  {t(mutation.isError ? "settings.surface.saveFailed" : "settings.surface.unsaved")}
+                </p>
+                <div>
+                  <button
+                    className="im-btn im-btn-muted"
+                    type="button"
+                    disabled={!dirty || mutation.isPending}
+                    onClick={() => {
+                      setDraft(null);
+                      setSaved(false);
+                      mutation.reset();
+                    }}
+                  >
+                    {t("settings.account.actions.discard")}
+                  </button>
+                  <button
+                    className="im-btn im-btn-primary"
+                    type="submit"
+                    disabled={!dirty || !valid || mutation.isPending}
+                  >
+                    {t(
+                      mutation.isPending
+                        ? "settings.account.actions.saving"
+                        : "settings.account.actions.saveAccount",
+                    )}
+                  </button>
+                </div>
+              </footer>
+            )}
           </form>
         ) : (
           <div className="settings-card settings-state">

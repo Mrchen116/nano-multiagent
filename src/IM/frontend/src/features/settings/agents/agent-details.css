@@ -245,3 +245,14 @@
 .agent-home .im-plans-empty { flex-wrap: wrap; }
 .agent-home .im-plans-empty .im-settings-action { margin-left: auto; color: var(--im-accent); }
 .agent-home > .im-agent-field-help, .agent-home > .im-agent-footer-status { margin: 0; padding: 6px var(--gutter); }
+
+.agent-device-summary {
+  display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:baseline;
+  margin:0; gap:12px 22px; font-size:14px; line-height:1.65;
+}
+.agent-device-summary :is(span,dt) { color:var(--im-text-muted); font-size:13px; }
+.agent-device-summary :is(dd,strong,code) { margin:0; overflow-wrap:anywhere; user-select:text; }
+.agent-device-summary code { font-size:13px; }
+.agent-device-details { border-top:1px solid var(--im-border); padding-top:14px; }
+.agent-device-details summary { cursor:pointer; font-size:13px; font-weight:550; color:var(--im-accent); }
+.agent-device-details[open] summary { margin-bottom:14px; }

@@ -122,7 +122,6 @@
 .im-create-actions { display: flex; gap: 8px; margin-left: auto; }
 .im-create-actions a { text-decoration: none; }
 .im-agent-settings.im-create-state { padding: 28px; gap: 14px; align-items: flex-start; }
-.im-agent-create .im-workspace-path-summary { border-radius: 6px; }
 .im-agent-create .im-workspace-path-copy code { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
 @container (max-width: 600px) { .im-create-modes { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 767px) { .im-create-footer { flex-wrap: wrap; } .im-create-mode { min-height: 44px; } }

@@ -71,7 +71,7 @@ export function AgentRoleEditor({editor}: {editor: ReturnType<typeof useAgentRol
       <label htmlFor={id}>{label("title")}</label>
       <p id={`${id}-help`} className="im-agent-field-help">{label("help")}</p>
       {editor.current !== undefined && <>
-        {editor.current.content === "" && !editor.dirty && <p className="im-agent-field-help">{label("unset")}</p>}
+        {editor.available && editor.current.content === "" && !editor.dirty && <p className="im-agent-field-help">{label("unset")}</p>}
         <textarea
           id={id}
           className="im-agent-textarea"
