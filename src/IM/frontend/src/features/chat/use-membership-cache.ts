@@ -1,3 +1,5 @@
+import type { AgentHealthSummary } from "@nano/product-contracts";
+import type { Contact } from "./contacts-api";
 import { contactUpdates } from "./contact-updates";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -66,6 +68,17 @@ export function useMembershipCache() {
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {
+      if (event.eventType === "agent.status_changed") {
+        const owner = useAuthStore.getState().user?.id;
+        const { agent_id, status, health } = event.payload;
+        if (!owner || typeof agent_id !== "string" || (status !== "online" && status !== "offline")) return;
+        const patch = health === null || (health && typeof health === "object" && "state" in health)
+          ? { health: health as AgentHealthSummary | null } : {};
+        // The directory is also used outside Chat. Presence never grants access to a new row.
+        client.setQueriesData<Contact[]>({ queryKey: ["contacts", owner] }, rows => rows?.map(row =>
+          row.agent_id === agent_id ? { ...row, status, ...patch } : row));
+        return;
+      }
       if (event.eventType === "conversation.preference_updated") {
         const {conversation_id, is_pinned, is_muted} = event.payload;
         if (typeof conversation_id !== "string" || typeof is_pinned !== "boolean" || typeof is_muted !== "boolean") return;

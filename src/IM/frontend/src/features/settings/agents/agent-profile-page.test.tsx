@@ -136,7 +136,6 @@ it("keeps showing the accepted deletion as the lifecycle and contact disappear",
   await waitFor(() => expect(client.getQueryData(contactsKey)).toBeDefined());
   await act(async () => {
     client.setQueryData(deletionKey, deleting);
-    client.setQueryData(["public-agents", visitor.id], [ownAgent]);
   });
   lifecycleRemoved = true;
   await act(async () => { await client.invalidateQueries({queryKey:lifecycleKey}); });
@@ -148,10 +147,12 @@ it("keeps showing the accepted deletion as the lifecycle and contact disappear",
   await waitFor(() => expect(client.getQueryState(deletionKey)?.fetchStatus).toBe("idle"));
   expect(await screen.findByText("Deleting permanently…")).toBeVisible();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  // A late directory read can return the old row before the deletion receipt.
+  await act(async () => { client.setQueryData(contactsKey, [ownAgent]); });
   finished = true;
   await act(async () => { await client.invalidateQueries({queryKey:deletionKey}); });
   expect(await screen.findByRole("heading", { name:"Agent list" })).toBeVisible();
-  expect(client.getQueryData(["public-agents", visitor.id])).toEqual([]);
+  expect(client.getQueryData(contactsKey)).toEqual([]);
 });
 
 it("lets a teammate message an Agent's human owner via owner_user_id and hides Work/Device on another user's public PA", async () => {

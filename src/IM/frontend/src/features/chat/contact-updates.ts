@@ -1,6 +1,6 @@
 import type { ContactDelta } from "@nano/product-contracts/im-chat-http";
-import type { QueryClient } from "@tanstack/react-query";
-import type { Contact } from "./contacts-api";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { Contact, listPeople } from "./contacts-api";
 import type { Conversation } from "./chat-types";
 import { useAuthStore } from "../auth/auth-store";
 
@@ -51,7 +51,24 @@ export function contactUpdates(client: QueryClient) {
       if (q.state.fetchStatus !== "idle") void q.cancel({revert:true});
       client.setQueryData(q.queryKey, update(items, change, q.queryKey[2]));
     }
-    for (const q of client.getQueryCache().findAll({queryKey:people})) q.reset();
+    for (const q of client.getQueryCache().findAll({queryKey:people})) {
+      if (!change || !q.state.data) {
+        q.reset();
+        continue;
+      }
+      // Keep the loaded page count and scroll position. Re-read the same range
+      // for ordering/search after immediately dropping revoked people and agents.
+      if (q.state.fetchStatus !== "idle") void q.cancel({revert:true});
+      if ("removed_user_ids" in change && change.removed_user_ids.length) {
+        const removed = new Set(change.removed_user_ids);
+        client.setQueryData<InfiniteData<Awaited<ReturnType<typeof listPeople>>>>(q.queryKey, data => data && ({
+          ...data,
+          pages: data.pages.map(page => ({...page, items: page.items
+            .filter(row => !removed.has(row.person.user_id))
+            .map(row => ({...row, agents: row.agents.filter(agent => !removed.has(agent.user_id))}))})),
+        }));
+      }
+    }
 
     // Already formatted previews carry no IDs. Hide invalidated names before re-reading.
     const list = ["chat", "conversations"];
@@ -70,9 +87,8 @@ export function contactUpdates(client: QueryClient) {
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (useAuthStore.getState().user?.id !== owner) return;
-      for (const key of [contacts, people]) {
-        void client.refetchQueries({queryKey:key, type:"active", predicate:q => q.state.data === undefined});
-      }
+      void client.refetchQueries({queryKey:contacts, type:"active", predicate:q => q.state.data === undefined});
+      void client.invalidateQueries({queryKey:people});
       if (previews) pending.add(profileQueries[0]);
       for (const key of pending) void client.invalidateQueries({queryKey:key});
       pending.clear();

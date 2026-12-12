@@ -2196,7 +2196,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("bugfix-405: agent.status_changed offline event resolves agent→node and patches nodes cache", async () => {
     // Page opens; node-prod starts online (default fixture).
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await waitFor(() => expect(document.querySelector(".chat-pane-header [aria-label=online]")).not.toBeNull());
 
     // SSE event arrives for the agent rather than the node directly.

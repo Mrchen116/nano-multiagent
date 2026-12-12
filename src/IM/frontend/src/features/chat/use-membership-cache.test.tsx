@@ -31,6 +31,33 @@ beforeEach(() => {
   useAuthStore.getState().setSession({ access_token: "token", user: testAuthUser("owner", "owner", "Owner") });
 });
 
+it("updates an already visible Agent outside Chat without crossing accounts or introducing a contact", () => {
+  const { client } = fixture();
+  const agent = {user_id:"a-user", agent_id:"a", status:"online", health:{state:"healthy"}};
+  const agents = ["contacts", "owner", "agents"];
+  const other = ["contacts", "other", "agents"];
+  client.setQueryData(agents, [agent]);
+  client.setQueryData(other, [agent]);
+  for (const agent_id of ["a", "hidden"]) {
+    act(() => subscriber.onEvent({eventType:"agent.status_changed", payload:{agent_id, status:"offline", health:null}}));
+  }
+  expect(client.getQueryData(agents)).toEqual([{...agent, status:"offline", health:null}]);
+  expect(client.getQueryData(other)).toEqual([agent]);
+});
+
+it("drops revoked people and assistants immediately while keeping already loaded pages", () => {
+  const { client } = fixture();
+  const people = ["people-directory", "owner", ""];
+  const row = (user_id: string) => ({ person: {user_id}, agents: [] });
+  client.setQueryData(people, {pageParams:[undefined, "next"], pages:[
+    {items:[row("removed"), row("keep")]}, {items:[{...row("second"), agents:[{user_id:"private"}]}]},
+  ]});
+  act(() => subscriber.onEvent({eventType:"contacts.changed", payload:{},
+    contactDelta:{removed_user_ids:["removed", "private"], upserts:[]}}));
+  expect(client.getQueryData(people)).toEqual({pageParams:[undefined, "next"],
+    pages:[{items:[row("keep")]}, {items:[row("second")]}]});
+});
+
 it('forgets retained private edits for revoked chats even while no chat pane is mounted', async () => {
   const removed = interactionDraftRecord('removed', 'card');
   removed.update({'$body':'private removed edit'}, true);
