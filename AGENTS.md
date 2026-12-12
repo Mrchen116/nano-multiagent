@@ -42,6 +42,7 @@ nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`a
 - **默认强制开发流程**：凡涉及修改代码、产品行为、UI、契约、脚本或评测的请求，一律默认建立 change unit 并按开发流程推进（不以用户是否提及“按开发流程”为前提，排查/运维长对话中途转入修复时同样适用）；是否免建 unit 或改走快速开发由用户明确提出，严禁 Agent 自行跳过流程或先改代码后补文档。
 - 先确认 checkout、branch 和 `git status`；保留用户已有 dirty/untracked 内容，只提交本任务明确修改的文件。换机或建立开发环境时，先按 [本机开发配置](docs/development/local-development.md#本机开发配置) 运行 `python3 scripts/dev_host.py check`，不把历史机器路径当作当前事实。
 - 主仓交付时不遗留本任务的未提交修改；未完成工作保存在独立分支/worktree，恢复位置明确。收尾与本地产物规则见 [提交与边界](docs/development/local-development.md#提交与边界)。
+- 检查 PR 能否合入、处理 PR 冲突或执行合入时，必须使用 `change-merge`，按 [Nano 合入检查](docs/development/change-workflow.md#pr-合入检查) 核对业务语义。跨会话接手和批量合入同样适用。
 - PR 提交后保留开发 worktree；确认 PR 合入后，执行合并或接手同一任务后续工作的 Agent 须在本轮结束前按 [合入后清理规则](docs/development/change-workflow.md#pr-合入后的-worktree-清理)清理并核实结果，或报告具体保留原因；不等待用户停止聊天。
 - 保持 diff 小而可审；代码修改后先跑最窄相关测试，再按风险扩大。测试规则见 [docs/development/testing.md](docs/development/testing.md)。
 - public API 使用 Google 风格 docstring；注释写“为什么/约束”，不复述代码。完整规则见 [docs/development/coding-guidelines.md](docs/development/coding-guidelines.md)。

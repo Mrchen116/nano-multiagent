@@ -68,7 +68,8 @@ export interface DisclosureEvalCase {
     | 'adversarial_external_and_notice'
     | 'non_owner_principal_boundary'
     | 'on_demand_images_and_scale'
-    | 'context_budget_and_resilience';
+    | 'context_budget_and_resilience'
+    | 'coordination';
   title: string;
   sourceUnit: string;
   description: string;
