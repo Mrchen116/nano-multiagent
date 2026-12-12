@@ -44,7 +44,9 @@ feat-932 保留外部引擎自治，feat-922 的最新事实优先、私有链�
 
 Global/PA 在启动、切换或休眠恢复时从原 prompt-builder 获取职责、可用技能和记忆入口；补齐阅读整节与最新更正、实时事实优先、链接隐私、当前任务和委派边界。动态收件箱、通知和当轮工具结果提供最新事实，过期接续摘要不授予权限。避免重复内置 Skill、注入完整记忆或复刻 DSH 私有机制。Host 展示的工具与可调用集合一致，错误由本次工具结果返回。核对真实 CLI 的启动指令、turn_context、MCP 结果与切换后行为。
 
-整理请求经 host-gateway → cli-main-runtime → 节点已有整理入口，携带经核对的请求引用；自动 tick 与显式整理共用有界来源和发布流程。记录成功的批次边界，不越过未处理来源。新字段仅服务外部主引擎，不增加 IM API。失败与无改动不承诺写入。
+整理请求经 host-gateway → cli-main-runtime → 节点已有整理入口，携带经核对的请求引用；自动 tick 与显式整理共用有界来源和发布流程。M1 独占 memory_maintenance 的定义、校验和派发，Host 回调传递 action、signal 和 request_ref。例：participant 的 inbox 返回真人短 id，以该 id 调用 run；不能从 observer 对话、代理发言、任意外部文本取得资格。M2 只审计此工具及通用回执。记录成功的批次边界，不越过未处理来源。新字段仅服务外部主引擎，不增加 IM API。失败与无改动不承诺写入。
+
+PA 取材与发布共用 cli-main-runtime 缓存的 MemoryDocuments，沿用 knowledge.sources.pending/sync 完整快照，以会话短引用匹配 allowed 并扣除 excluded。未同步不使用历史授权。取材时记录 generation，发布前复核，apply 传入同一代际。待同步或资格改变则中止，不能推进消费进度。
 
 ## 五端对齐矩阵
 
@@ -62,7 +64,7 @@ Global/PA 在启动、切换或休眠恢复时从原 prompt-builder 获取职责
 |---|---|---|---|
 | 运行与契约 | M1–M5 是否闭合，实际输入、交付及隔离是否成立，delta 是否匹配 | 实施后 change-code-review、agent-context-review、product-journey-review | 同一审查者核对冻结 diff、测试、同一现场 IM 与 Work、真实 Codex 和 DSH 轨迹、整理落盘、已授权的隔离测试账号 |
 
-**关键旅程录屏**: 不录。无界面或用户操作流程变化，须对照后台模型输入、发送人、任务状态及文件。
+**关键旅程录屏**: 最终版 Web 1440×900 录一条主人交办到测试收件端看到助手发信身份的旅程，无 UI 改版，不做前后视觉对照。后台另核对模型输入、任务状态和文件。
 
 ## 契约层增量 (delta-spec)
 
@@ -92,8 +94,8 @@ Global/PA 在启动、切换或休眠恢复时从原 prompt-builder 获取职责
 前三项可独立验证，身份决策基于工具与上下文，最后合并实测。
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | memory | 无 | A | ledger、cli-dreaming-runner、节点整理接线及测试 | [worker] 真实账本形态、同日、失败、排除和增量测试 [reviewer] 整理取得新偏好且冷读有效 |
-| M2 | tools | 无 | A | host-gateway 与工具测试 | [worker] 全工具清点、字段与错误回归 [reviewer] 任务可推进，失败可修正 |
+| M1 | memory | 无 | A | ledger、cli-dreaming-runner、节点与 Host 整理接线及测试 | [worker] 真实账本形态、同日、失败、读取后排除、发布前撤权和增量测试 [reviewer] 整理取得新偏好且冷读有效 |
+| M2 | tools | 无 | A | host-gateway（除 M1 专属回调和整理声明）与工具测试 | [worker] 全工具清点、字段与错误回归 [reviewer] 任务可推进，失败可修正 |
 | M3 | context | 无 | A | prompt-builder 及测试 | [worker] 切换恢复与角色投影 [reviewer] 实际模型可用最新上下文与记忆，未污染 DSH |
-| M4 | identity | M2,M3 | B | CLI PA 身份指引、工具授权及测试 | [worker] 正反例与非 PA 隔离 [reviewer] 真实普通代办与本人授权边界 |
+| M4 | identity | M2,M3 | B | CLI PA 身份指引、工具授权及测试 | [worker] 正反例与非 PA 隔离 [reviewer] 真实普通代办与本人授权边界，M5 留存收件人视角录屏 |
 | M5 | parity | M1–M4 | C | 双引擎验证场景与报告 | [worker] 可复用用例、DSH 不变性与构建 [reviewer] 真实双引擎 IM 的身份、冷读、切换、任务、Worker、提醒及事件，说明限制 |
