@@ -220,6 +220,9 @@ struct AgentConfigView: View {
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: conflicted) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: currentConfig?.profile_version) { _, value in
+                if value != nil { proxy.scrollTo("configuration-status", anchor: .top) }
+            }
             .onChange(of: pending) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
@@ -936,6 +939,11 @@ struct AgentConfigView: View {
         }
     }
 
+    private func reviewEngine(_ settings: AgentDraft) -> String {
+        let label = RuntimeCandidate(node: runtimeNode, draft: settings).label(mainRuntimes, defaultModel: capabilities?.platform_default_model)
+        return settings.default_model.isEmpty ? label + L("（跟随默认）", " (Follow default)") : label
+    }
+
     private func reviewDetails(_ settings: AgentDraft, title: String) -> some View {
         DisclosureGroup(title) {
             VStack(alignment: .leading, spacing: 5) {
@@ -946,9 +954,9 @@ struct AgentConfigView: View {
                 }
                 if settings.main_runtime == "dsh" {
                     Text(L("备用模型：", "Fallbacks: ") + settings.model_fallbacks.joined(separator: ", "))
-                    Text(L("工具：", "Tools: ") + settings.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", "))
-                    Text(L("已禁用技能：", "Disabled skills: ") + settings.skills.joined(separator: ", "))
                 }
+                Text(L("工具：", "Tools: ") + settings.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", "))
+                Text(L("已禁用技能：", "Disabled skills: ") + settings.skills.joined(separator: ", "))
                 Text(L("推理强度：", "Reasoning effort: ") + (settings.reasoning_effort.isEmpty ? L("默认", "Default") : reasoningLevelLabel(settings.reasoning_effort)))
                 Text(L("审批模式：", "Approval mode: ") + (settings.approval_mode.isEmpty ? L("继承", "Inherited") : settings.approval_mode))
                 Text(L("协作范围：", "Collaboration scope: ") + (settings.collaboration_scope == "owner_only" ? L("私有", "Private") : settings.collaboration_scope == "project" ? L("项目级", "Project") : L("团队公开", "Team public")))
@@ -993,13 +1001,13 @@ struct AgentConfigView: View {
                                 Text(L("你的草稿", "Your draft")).font(.caption).foregroundStyle(NanoTheme.muted)
                                 Text(draft.display_name).font(.subheadline.weight(.semibold))
                                 if !draft.description.isEmpty { Text(draft.description).font(.caption) }
-                                Text(targetEngine).font(.caption)
+                                Text(reviewEngine(draft)).font(.caption)
                                 reviewDetails(draft, title: L("其他草稿设置", "Other draft settings"))
                                 Divider().padding(.vertical, 4)
                                 Text(L("最新设置", "Latest settings")).font(.caption).foregroundStyle(NanoTheme.muted)
                                 Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
                                 if !currentConfig.description.isEmpty { Text(currentConfig.description).font(.caption) }
-                                Text(RuntimeCandidate(node: runtimeNode, draft: currentConfig.draft).label(mainRuntimes, defaultModel: capabilities?.platform_default_model)).font(.caption)
+                                Text(reviewEngine(currentConfig.draft)).font(.caption)
                                 reviewDetails(currentConfig.draft, title: L("其他已保存的设置", "Other saved settings"))
                             }
                             .textSelection(.enabled)
