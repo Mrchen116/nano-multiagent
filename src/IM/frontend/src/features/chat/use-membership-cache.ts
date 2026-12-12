@@ -105,6 +105,12 @@ export function useMembershipCache() {
       }
       if (event.eventType === "contacts.changed") {
         resetVisibleContacts();
+        // IM has already substituted names in plain previews. Drop stale mentions even
+        // if fetching the viewer's new directory or conversation list fails.
+        client.setQueryData<Conversation[]>(["chat", "conversations"], chats =>
+          chats?.map(chat => chat.last_message_preview?.includes("@") ? {...chat, last_message_preview: null} : chat));
+        void client.invalidateQueries({queryKey:["chat", "conversation-detail"]});
+        void refresh(true).catch(() => {});
         return;
       }
       if (event.eventType === "user.profile_updated") {

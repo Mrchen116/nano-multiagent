@@ -22,6 +22,44 @@ function setup() {
   return {...f,app,get,agent};
 }
 
+it('keeps names private to each reader of the same group without changing the message or audience', async () => {
+  const {app, ctx, db, agent} = setup();
+  ctx.gateway.broadcast = () => {};
+  agent('private', 'company:default', 'o1', 'owner_only');
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')").run();
+  const text = 'Review <mention type="user" target_id="private"/>';
+  const message = ctx.messaging.insertMessage('chat', 'u1', 'user', text);
+  for (const [viewer, expected] of [['u1','Review @Älpha private'], ['u2','Review @unknown'], ['u1','Review @Älpha private']] as const) {
+    const get = (url: string) => app.inject({method:'GET',url,headers:{'x-user':viewer}});
+    const list = (await get('/im/v1/conversations')).json();
+    expect(list.items.find((c: {id:string}) => c.id === 'chat').last_message_preview).toBe(expected);
+    const detail = (await get('/im/v1/conversations/chat')).json();
+    expect(detail.last_message_preview).toBe(expected);
+    expect(detail.participant_ids).not.toContain('private');
+    const results = (await get('/im/v1/messages/search?q=Review')).json();
+    expect(results.messages[0].snippet).toBe(expected);
+  }
+  expect(ctx.messaging.message(message.id).content).toBe(text);
+});
+
+it('batches names across search hits without rendering the latest preview of every hit chat', async () => {
+  const {db, ctx, get} = setup();
+  ctx.gateway.broadcast = () => {};
+  for (const id of ['first', 'second', 'third']) {
+    db.prepare("INSERT INTO conversations(id,title,created_at) VALUES(?,?,datetime('now'))").run(id,id);
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,'u1')").run(id);
+    ctx.messaging.insertMessage(id, 'u1', 'user', 'Review <mention type="user" target_id="u2"/>');
+  }
+  const calls = vi.spyOn(StatementSync.prototype, 'all');
+  try {
+    const result = (await get('/im/v1/messages/search?q=Review')).json();
+    expect(result.messages.map((m: {snippet: string}) => m.snippet)).toEqual(Array(3).fill('Review @u2'));
+    expect(calls.mock.contexts.filter(stmt => stmt.sourceSQL.includes('u.id IN (SELECT value FROM json_each'))).toHaveLength(1);
+  } finally {
+    calls.mockRestore();
+  }
+});
+
 it('paginates visible contacts without gaps across hidden candidates and keeps Unicode search and detail aligned', async () => {
   const {get,agent} = setup();
   const expected: string[] = [];

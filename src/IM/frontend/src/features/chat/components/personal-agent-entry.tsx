@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { Pin } from 'lucide-react';
 import { useTranslation } from '../../../i18n';
 import type { Conversation } from '../chat-types';
@@ -18,8 +19,9 @@ export function PersonalAgentEntry({ name, agentId, status, pending = false, con
   onSelect(): void;
 }) {
   const { t } = useTranslation();
+  const directory = useMentionDirectory();
   const title = (!pending ? conversation?.title : undefined) || name || t('pa.create');
-  const preview = !pending && conversation ? conversationPreview(conversation, t) : '';
+  const preview = !pending && conversation ? conversationPreview(conversation, t, directory) : '';
   const time = !pending ? formatConversationDate(conversation?.last_message_at ?? null) : null;
   return <div className="pa-entry">
     <button type="button" className={`chat-sidebar-row${active ? ' chat-sidebar-row--active' : ''}`} aria-current={active ? 'true' : undefined} onClick={onSelect}>
