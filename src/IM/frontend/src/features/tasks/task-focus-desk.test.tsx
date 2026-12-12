@@ -242,6 +242,30 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("progressive focus desk and mobile stage spine", () => {
+  it.each([
+    ["/tasks", 0, true],
+    ["/tasks?query=missing", 0, false],
+    ["/tasks?conversation_id=team-1", 0, false],
+    ["/tasks?scope=all", 0, false],
+    ["/tasks", 1, false],
+  ] as const)("only simplifies an empty default view (%s, %i completed)", async (path, completed, simplify) => {
+    focusPayload = {
+      ...focusPayload, needs_you: [], stashed: [], active: [], goals: [], completed_count: completed,
+      counts: { needs_you: 0, stashed: 0, active: 0, goals: 0, completed },
+    };
+    renderFocus(path);
+    if (simplify) {
+      expect(await screen.findByRole("heading", { name: /记下一件事/ })).toBeVisible();
+      expect(screen.queryByRole("button", { name: /查看已完结记录/ })).toBeNull();
+      expect(screen.getByLabelText("快速新建单卡事项")).toBeVisible();
+      expect(screen.getByRole("button", { name: "拆多步目标" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "按会话筛选" })).toBeEnabled();
+    } else {
+      expect(await screen.findByRole("button", { name: /查看已完结记录/ })).toBeVisible();
+      expect(screen.queryByRole("heading", { name: /记下一件事/ })).toBeNull();
+    }
+  });
+
   it("defaults to mine scope with custom pill popovers (zero native selects) and switches between Actions and Goals lenses", async () => {
     const { container, router } = renderFocus("/tasks");
     await screen.findByText("整理周五演示大纲");

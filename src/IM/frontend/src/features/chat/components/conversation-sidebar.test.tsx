@@ -216,6 +216,18 @@ describe("ConversationSidebar", () => {
     expect(onSelect).toHaveBeenCalledWith("c1");
   });
 
+  it("offers skill selection in the header menu without a persistent footer action", async () => {
+    const user = userEvent.setup();
+    const onEnterDistillMode = vi.fn();
+    render(<ConversationSidebar conversations={CONVS} activeConversationId={null} onSelect={() => {}}
+      onNewGroup={() => {}} onEnterDistillMode={onEnterDistillMode} />);
+    expect(screen.queryByText("Generate skill")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
+    expect(onEnterDistillMode).toHaveBeenCalledWith();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("opens chat or group creation from one menu", async () => {
     const user = userEvent.setup();
     const onNewGroup = vi.fn();

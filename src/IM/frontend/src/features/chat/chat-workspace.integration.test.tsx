@@ -1021,7 +1021,8 @@ describe("ChatWorkspacePage — integration", () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
 
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     const crossGateway = screen.getByRole("checkbox", { name: /Research Squad/ }) as HTMLInputElement;
@@ -1047,7 +1048,8 @@ describe("ChatWorkspacePage — integration", () => {
 
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1066,7 +1068,8 @@ describe("ChatWorkspacePage — integration", () => {
 
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1086,7 +1089,8 @@ describe("ChatWorkspacePage — integration", () => {
 
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1105,7 +1109,8 @@ describe("ChatWorkspacePage — integration", () => {
 
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1124,7 +1129,8 @@ describe("ChatWorkspacePage — integration", () => {
 
     renderAtRoute("/chat");
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));

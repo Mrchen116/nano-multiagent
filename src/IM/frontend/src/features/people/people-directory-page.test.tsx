@@ -106,7 +106,9 @@ describe("PeopleDirectoryPage", () => {
 
     const linRow = screen.getByTestId("person-row-u-lin");
     expect(within(linRow).getByText("@linxia")).toBeVisible();
-    expect(within(linRow).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
+    const managed = within(linRow).getByRole("region", { name: "Managed Agents" });
+    expect(within(managed).queryByRole("button", { name: /Lin Assistant/ })).toBeNull();
+    expect(within(managed).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
 
     await user.type(screen.getByRole("searchbox"), "@linxia");
     expect(screen.queryByTestId("person-row-u-self")).toBeNull();

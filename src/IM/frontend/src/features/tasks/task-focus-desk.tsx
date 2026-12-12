@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
-import { useTranslation } from "../../i18n";
+import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
 import { listContacts } from "../chat/contacts-api";
@@ -176,6 +176,8 @@ export function TaskFocusDesk({
 
   const counts = focus?.counts ?? { needs_you: 0, stashed: 0, active: 0, goals: 0, completed: 0 };
   const actionCount = counts.needs_you + counts.active;
+  const showFirstTask = focusQuery.isSuccess && focus && scope === "mine" && lens === "actions" &&
+    !conversationFilter && !queryText && Object.values(counts).every(count => count === 0);
   const completedNextCursor =
     sectionCursors.completed !== undefined
       ? sectionCursors.completed
@@ -749,7 +751,7 @@ export function TaskFocusDesk({
             </form>
           )}
 
-          {isMobile && (
+          {isMobile && !showFirstTask && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -779,7 +781,10 @@ export function TaskFocusDesk({
         </div>
       </div>
 
-      <div className="tasks-focus-body">
+      <div className={showFirstTask ? "tasks-focus-body tasks-focus-body--empty" : "tasks-focus-body"}>
+        {showFirstTask && (
+          <h2>{getCurrentLanguage() === "zh" ? "记下一件事，或规划一个多步目标" : "Capture a task or plan a multi-step goal"}</h2>
+        )}
         {/* Quick-capture rounded bar */}
         <form className="tasks-quick-create" onSubmit={e => void submitQuickCapture(e)}>
           <div className="tasks-menu-anchor">
@@ -834,7 +839,7 @@ export function TaskFocusDesk({
             aria-label={t("tasks.focus.quickCaptureAria")}
           />
 
-          {!isMobile && (
+          {(!isMobile || showFirstTask) && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -846,7 +851,7 @@ export function TaskFocusDesk({
                 })
               }
             >
-              {t("tasks.focus.splitGoal")}
+              {t(isMobile ? "tasks.focus.splitGoalMobile" : "tasks.focus.splitGoal")}
             </button>
           )}
 
@@ -876,7 +881,7 @@ export function TaskFocusDesk({
           <div className="tasks-calm-zero" role="alert">
             {t("tasks.unavailable")}
           </div>
-        ) : (
+        ) : showFirstTask ? null : (
           <>
             {focusQuery.isError && (
               <div className="tasks-notice" role="status">

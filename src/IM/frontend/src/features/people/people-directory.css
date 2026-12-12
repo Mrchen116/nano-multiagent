@@ -97,57 +97,78 @@
   white-space: nowrap;
 }
 
+.im-people-row:only-child {
+  grid-column: 1 / -1;
+}
+
 .im-people-agents {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   padding-left: 52px;
 }
 
-.im-people-agent-chip {
-  display: inline-flex;
+.im-people-specialists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 4px 20px;
+}
+
+.im-people-specialists h2 {
+  grid-column: 1 / -1;
+  margin: 12px 0 2px;
+  color: var(--im-text-muted);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.im-people-agent-row {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  max-width: 100%;
-  padding: 3px 9px 3px 5px;
-  border: 1px solid var(--im-border);
-  border-radius: 999px;
+  gap: 10px;
+  min-width: 0;
+  min-height: 54px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
   background: var(--im-surface-2);
   color: var(--im-text);
   text-decoration: none;
+  text-align: left;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 550;
   cursor: pointer;
 }
 
-.im-people-agent-chip:hover:not(:disabled) {
-  border-color: var(--im-border-strong);
-  background: var(--im-hover);
+.im-people-agent-row--pa {
+  width: 100%;
+  background: var(--im-accent-soft);
 }
 
-.im-people-agent-chip:disabled {
+.im-people-agent-row:hover:not(:disabled),
+.im-people-agent-row:focus-visible {
+  background: var(--im-hover);
+  color: var(--im-accent);
+}
+
+.im-people-agent-row:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.im-people-agent-chip > span {
+.im-people-agent-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.im-people-agent-copy small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.im-people-agent-chip > small {
-  flex-shrink: 0;
   color: var(--im-text-muted);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.im-people-agent-chip--pa {
-  background: #fbf8ff;
-  border-color: #e4dcf2;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
 }
 
 .im-people-personal-banner {
