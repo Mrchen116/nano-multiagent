@@ -8,7 +8,7 @@ import {
   type WorkerRuntimeCatalogItem,
   type WorkerRuntimeModelPolicy,
 } from "@nano/product-contracts/worker-runtimes";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ModelOption } from "./im-agent-config-api";
 
@@ -268,7 +268,8 @@ export function WorkerPolicyField({
   refreshing = false,
   refreshError = null,
 }: WorkerPolicyFieldProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const helpId = useId();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
 
@@ -420,13 +421,21 @@ export function WorkerPolicyField({
     });
   }
 
+  const help = (
+    <p className="im-agent-field-help" id={helpId}>{t("agents.form.access.backgroundRuntimeHelp")}</p>
+  );
   if (compact && !expanded && !policy && !offlineNotice && !validationError && !revokedRuntimes.length) {
-    return <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
-      aria-expanded={false} onClick={()=>setExpanded(true)}>
-      <strong>{text("后台任务", "Background tasks")}</strong>
-      <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
-      <span>{text("自定义", "Customize")}</span>
-    </button>;
+    return (
+      <div className="im-worker-policy-root">
+        <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
+          aria-expanded={false} aria-describedby={helpId} onClick={() => setExpanded(true)}>
+          <strong>{text("后台任务", "Background tasks")}</strong>
+          <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
+          <span>{text("自定义", "Customize")}</span>
+        </button>
+        {help}
+      </div>
+    );
   }
   const otherEngines = effectiveAllowed.filter(rt => rt !== effectiveDefault)
     .map(rt => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
@@ -436,6 +445,7 @@ export function WorkerPolicyField({
       <span className="im-worker-policy-label">
         {text("后台执行引擎与模型", "Background execution engines & models")}
       </span>
+      {help}
 
       <div className={`im-worker-summary-bar${revokedRuntimes.length > 0 || validationError ? " has-warning" : ""}`}>
         <div className="im-worker-summary-main">
@@ -464,6 +474,7 @@ export function WorkerPolicyField({
           type="button"
           className="im-worker-btn"
           aria-expanded={expanded}
+          aria-describedby={helpId}
           onClick={() => setExpanded((prev) => !prev)}
         >
           {expanded

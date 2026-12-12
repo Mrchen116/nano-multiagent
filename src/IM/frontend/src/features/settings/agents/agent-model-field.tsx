@@ -158,6 +158,7 @@ export function AgentModelField({
       <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
       <select
         id="main-runtime"
+        aria-describedby="main-runtime-help"
         data-testid="main-runtime-select"
         className="im-input"
         value={mainRuntime}
@@ -193,11 +194,12 @@ export function AgentModelField({
           );
         })}
       </select>
-      {isExternalCli && !personal && (
-        <p className="im-agent-field-help" data-testid="external-cli-runtime-note">
-          {t("agents.form.access.mainRuntimeNotice")}
-        </p>
-      )}
+      <p id="main-runtime-help" className="im-agent-field-help">
+        {t("agents.form.access.mainRuntimeHelp")}
+        {isExternalCli && !personal && (
+          <span data-testid="external-cli-runtime-note"> {t("agents.form.access.mainRuntimeNotice")}</span>
+        )}
+      </p>
     </div>
   ) : null;
 

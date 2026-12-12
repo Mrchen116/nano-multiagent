@@ -106,6 +106,16 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
   it("renders nothing for single_thread agents", () => {
     render(<Harness workMode="single_thread" />);
     expect(screen.queryByTestId("worker-policy-field")).toBeNull();
+    expect(screen.queryByText(/整理资料/)).toBeNull();
+  });
+
+  it("explains background delegation once, both before and after customization", async () => {
+    render(<WorkerPolicyField compact workMode="global" value={null} nodeCatalog={SAMPLE_CATALOG}
+      dshModelOptions={[]} platformDefaultModel={null} onChange={vi.fn()} />);
+    const customize = screen.getByRole("button", {name: /后台任务/});
+    expect(customize).toHaveAccessibleDescription(/整理资料/);
+    await userEvent.click(customize);
+    expect(screen.getByText(/整理资料/)).toBeVisible();
   });
 
   it("collapses by default showing inherited summary, expands Level 1 subset/default controls, and resets to node default", async () => {
