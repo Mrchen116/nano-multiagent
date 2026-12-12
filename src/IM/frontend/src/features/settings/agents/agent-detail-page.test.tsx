@@ -713,7 +713,10 @@ describe("agent behavior settings", () => {
     expect(screen.getByRole("button", { name: /Preview stable system prompt/i })).toBeDisabled();
   });
 
-  it("checks the saved engine before reconnecting and ignores late replies after cancellation", async () => {
+  it("checks the saved engine before reconnecting and ignores late replies after cancellation", async ({ onTestFinished }) => {
+    const original = useAuthStore.getState().user;
+    useAuthStore.setState({user: {id: "owner-1"} as never});
+    onTestFinished(() => act(() => useAuthStore.setState({user: original})));
     const user = userEvent.setup();
     const state = makeDetailState();
     apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global"}});
@@ -748,6 +751,8 @@ describe("agent behavior settings", () => {
     apiMocks.verify.mockResolvedValueOnce({status:"failed",code:"empty_response"});
     apiMocks.updateAgentConfigMock.mockRejectedValueOnce(new AgentConfigRequestError({
       detail:"busy",code:"agent_busy",method:"PATCH",path:"/config",status:409,
+    })).mockRejectedValueOnce(new AgentConfigRequestError({
+      detail:"profile_version conflict",method:"PATCH",path:"/config",status:409,
     })).mockImplementationOnce(async () => {
       const next = {...config,main_runtime:"acp:office",profile_version:2};
       apiMocks.getAgentDetailStateMock.mockResolvedValue({...state,config:next,capabilities});
@@ -768,6 +773,10 @@ describe("agent behavior settings", () => {
     await user.click(screen.getByRole("button",{name:"Verify again and save"}));
     expect((await screen.findAllByText(/still using Built-in API · old/i)).length).toBeGreaterThan(0);
     expect(selector).toHaveValue("acp:office");
+    await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
+    await save();
+    expect((await screen.findAllByText(/review the latest settings/i)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/still using Built-in API/i)).toBeNull();
     await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
     await save();
     expect(await screen.findByText(/Switched to Office/i)).toBeInTheDocument();

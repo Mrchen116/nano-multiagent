@@ -1133,6 +1133,11 @@ struct AgentConfigView: View {
                 self.error = agentError(error)
                 pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
                 if switching && !pending, let api = error as? APIError, api.status < 500 {
+                    if api.status == 409 && (api.code == nil || api.code == "profile_version_conflict") {
+                        self.error = L("设置已在其他位置更改，本次切换未提交。请核对最新设置。", "Settings changed elsewhere. This switch was not applied. Review the latest settings.")
+                        conflicted = true
+                        return .conflicted
+                    }
                     self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
                     if ["agent_busy", "runtime_verification_expired", "runtime_verification_failed"].contains(api.code ?? "") {
                         return .failed

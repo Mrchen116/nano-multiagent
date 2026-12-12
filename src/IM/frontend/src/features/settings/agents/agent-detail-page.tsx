@@ -1364,8 +1364,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
       if (next.runtime_verification) {
+        const code = error instanceof AgentConfigRequestError ? error.code : null;
+        if (status === 409 && (!code || code === "profile_version_conflict")) {
+          setErrorMessage(zh ? "设置已在其他位置更改，本次切换未提交。请核对最新设置。" : "Settings changed elsewhere. This switch was not applied. Review the latest settings.");
+          return;
+        }
         const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
-        const reason = recoveryError(error instanceof AgentConfigRequestError ? error.code : null);
+        const reason = recoveryError(code);
         setErrorMessage(status && status < 500
           ? (zh ? `切换未生效，仍使用 ${current}。` : `Switch declined. Still using ${current}. `) + reason
           : (zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check."));
