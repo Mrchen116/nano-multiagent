@@ -38,3 +38,32 @@ Issues Found，0 CRITICAL / 2 WARNING。
 
 - R1-W1 accepted。增量覆盖聊天三态 Requirement，明确一级同事目录例外并保留原场景。
 - R1-W2 accepted。Runbook 补充独立构建、回放、就绪、SQL 检查和回收入口。候选脚本等待帧并单独核对界面和请求。
+
+## Round 2
+
+### Metadata
+
+- reviewer target 为独立设计审查者 `/root/perf950_design`，复审 `90f4e9ae6`。
+- review_mode 为 closure。mode_reason 为仅澄清现有状态点条款的适用范围与验收方法。对比 `a8556ac92`，用户目标、架构、接口与 M1 未变，沿用 Round 1 的对应证据。
+- started_at 2026-12-13T07:08:55+09:00，completed_at 2026-12-13T07:09:19+09:00，duration 24s。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与历史问题闭环
+
+- **R1-W1，closed**。Author Resolution 接受并补齐异常状态 Requirement。核对 `specs/im/web-chat-ux.md:13-27`，仅一级 `/people` 排除状态点，保留聊天内联系人、选择器及设置页。两个 Scenario 与 `docs/specs/im/web-chat-ux.md:994` 起逐行对比无差异。
+- **R1-W2，closed**。Author Resolution 接受并更新 Runbook 与候选脚本。核对 `design.md:64-66` 和本机 `~/.cache/nano-evidence/journeys/perf-950/`。对比旧脚本，`measure.mts`、`small.mts` 均加载候选目录下的 dist，收到 120/60 帧后另查目录请求与所有状态点，继续记录重连与搜索。三个脚本均有临时库回收，`node --check` 通过，仓根可加载 tsx。目录 SQL 禁读 nodes 和 agent_health（含 JOIN）已明确交给 M1 测试，不使用基线脚本的单行查询匹配作证明。此处通过的是验收方案，尚未运行候选产品。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R2-R1**　`people.mts:7` 需要相对目录参数。复用候选构建时可直接运行 `node --import tsx "$E/people.mts" .`，对应 `$E/dist`。
+
+### Author Resolutions
+
+R2 无新问题。实际回放以脚本参数指向同一构建的证据子目录。
