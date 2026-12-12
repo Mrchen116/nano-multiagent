@@ -114,3 +114,8 @@ M2 依赖 M1。首轮分工为签名生成（Node、运行时）、Web 交互及
 - R8-C1：更新代建 options 的 configuration_fields 与 defaults，不提供可选审批模式；代管保留旧值可读，更新工具说明与随包 nano-agent-creation / nano-agent-management 的例子和清空规则。隔离 daily 真实 PA 对话，检查实际工具输入、options 输出、后续代建与持久值；要求换 CC，确认未改变；相邻改名仍成功。保存原始轨迹供 agent-context-review 和 product-journey-review 独立核验。另以 API 确定性拒绝测试补充。
 - R8-W1：补齐 iOS、网关 PA 和引擎切换契约，其他场景保留。
 - R8-W2：旧操作先按原候选比对恢复，默认值和拒绝只作用于新写。DSH 切到外部时旧表单带回与存量相同的审批字段按旧规则清除，不把它误判为显式选择；新选非空仍拒绝。覆盖历史待确认、普通更新、两个方向引擎转换。
+
+## M5 临时关闭单线程新建入口
+- 依赖 M4，复用原单元。TypeScript 用共享产品开关，iOS 创建控件同样保留在关闭分支。隐藏整组模式选择。单线程底层契约、模式分支、历史值、配置编辑、运行与旧操作回放保留。Web 表单依旧提交 global。
+- IM 新建验证在 agent-creation.ts 已有 pending 判断之后、新请求写入前；PA 创建 options 及 Skill 只推荐全局，代建在新 request_key 写入前也拒绝 single_thread。旧的本机助手注册和恢复不触发新建限制。Desktop 个人空间导入属于复制新建，在列表过滤并在 prepareSoloAgentClone 选择源后、任何副作用前拒绝单线程，不转换用户原有上下文。
+- [worker] 入口、新建拒绝、原单线程更新和克隆测试，组件/Swift 验证。 [reviewer] 合并 M4 closure 及 M5 change-code-review、frontend-experience-review、product-journey-review 与 agent-context-review，真实隔离站核实创建入口、原 PA 代建正常运行和 options，单线程请求用可控 API 验证。无运行引擎或持久数据迁移。
