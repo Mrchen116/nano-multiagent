@@ -8,13 +8,13 @@
 
 ### 涉及范围
 
-- IM 在 [personal-actions.ts](../../../apps/im-server/src/personal-actions.ts) 的普通协作路径以 PA 的 Agent 账号落消息，在主人身份代发路径以用户账号落消息。[message-records.ts](../../../apps/im-server/src/message-records.ts) 在事件发布前写入来源。普通协作向外有 `delegation`，主人代发有 `pa_agent_id`。主人与自己 PA 的专属聊天可没有委托行。
-- Gateway 的 [Inbox](../../../packages/personal-assistant/src/inbox.ts)、[单会话](../../../packages/personal-assistant/src/single-thread.ts)、IM 的 [历史查询](../../../apps/im-server/src/work.ts) 分别组装模型可见来源。普通 PA 的归属没有贯穿这些入口。仅把字段加到 IM 聊天对象，无法覆盖 PA 观察流重建、批内背景和模型短引用。
-- [入站审核](../../../packages/dsh-integration/src/personal-security.ts) 对单条和批量材料分别序列化，使用独立策略。线上证据见首文档。两位发言人的 ID 不同，审核器却把 PA 上一句话当成了当前作者的主张。入站材料缺受保护方的身份锚点。验收需核实补齐身份后模型的实际判断。
+- IM 在 [personal-actions.ts](../../../../apps/im-server/src/personal-actions.ts) 的普通协作路径以 PA 的 Agent 账号落消息，在主人身份代发路径以用户账号落消息。[message-records.ts](../../../../apps/im-server/src/message-records.ts) 在事件发布前写入来源。普通协作向外有 `delegation`，主人代发有 `pa_agent_id`。主人与自己 PA 的专属聊天可没有委托行。
+- Gateway 的 [Inbox](../../../../packages/personal-assistant/src/inbox.ts)、[单会话](../../../../packages/personal-assistant/src/single-thread.ts)、IM 的 [历史查询](../../../../apps/im-server/src/work.ts) 分别组装模型可见来源。普通 PA 的归属没有贯穿这些入口。仅把字段加到 IM 聊天对象，无法覆盖 PA 观察流重建、批内背景和模型短引用。
+- [入站审核](../../../../packages/dsh-integration/src/personal-security.ts) 对单条和批量材料分别序列化，使用独立策略。线上证据见首文档。两位发言人的 ID 不同，审核器却把 PA 上一句话当成了当前作者的主张。入站材料缺受保护方的身份锚点。验收需核实补齐身份后模型的实际判断。
 
 ### 既有约束
 
-遵守 [架构边界](../../../SPEC.md)。IM 核验来源与访问权，跨进程形状归 product-contracts，personal-assistant 负责聊天投影和寻址，dsh-integration 仅通过公开扩展点装配提示与审核。沿用 [协作权限](../../specs/im/auth-tenancy.md)、[PA 唯一主人](../../specs/gateway/personal-agent.md) 和[工具审批](../../specs/gateway/tool-approval.md)的决定权。接收方获知某人的 PA 参与协作，不能据此以那个人的账号读写。
+遵守 [架构边界](../../../../SPEC.md)。IM 核验来源与访问权，跨进程形状归 product-contracts，personal-assistant 负责聊天投影和寻址，dsh-integration 仅通过公开扩展点装配提示与审核。沿用 [协作权限](../../../specs/im/auth-tenancy.md)、[PA 唯一主人](../../../specs/gateway/personal-agent.md) 和[工具审批](../../../specs/gateway/tool-approval.md)的决定权。接收方获知某人的 PA 参与协作，不能据此以那个人的账号读写。
 
 ### 可复用能力
 
@@ -120,17 +120,17 @@ IM 在 `pa.input.context` 已鉴权的绑定上组装请求级 `review_for`。�
 
 ## Runbook for Reviewer
 
-实施 worktree 内设置 `WT_ROOT="$PWD"`，按[日常模板](../../development/worktree-runtime.md#固定日常验收模板)和[真实模型取证](../../development/llm-integration.md)运行。先用 `python3 scripts/dev_host.py check` 核实本机隔离配置、日志根与测试模型代理，检查 daily 工作模型与独立审核模型可用。用受审提交构建，交接已运行且版本相符的栈。
+实施 worktree 内设置 `WT_ROOT="$PWD"`，按[日常模板](../../../development/worktree-runtime.md#固定日常验收模板)和[真实模型取证](../../../development/llm-integration.md)运行。先用 `python3 scripts/dev_host.py check` 核实本机隔离配置、日志根与测试模型代理，检查 daily 工作模型与独立审核模型可用。用受审提交构建，交接已运行且版本相符的栈。
 
 | 服务 | 停止命令 | 启动命令 | 健康检查 |
 |---|---|---|---|
 | 隔离 IM、Web、Gateway 与 DSH | `./scripts/e2e-down.sh --wt "$WT_ROOT"` | `./scripts/e2e-up.sh --profile daily --wt "$WT_ROOT"` | 核对 .e2e-daily.json、IM_URL 登录、节点在线、Personal Agent 与禅可收发、审核已开启。 |
 | 乙的隔离 Gateway 与 DSH | `pnpm pa stop --config "$SECOND_CONFIG"` | `pnpm pa --config "$SECOND_CONFIG" --im-service-url "$IM_URL" --foreground` | 用乙的会话完成绑定，确认节点独立且在线、乙的 PA 可用。 |
 
-1. 按用户更新后的日常模板（feat-937）验收。以 daily 主人为甲，Personal Agent 为甲的 PA，禅为项目负责人，家庭健康助手和 Nano Growth 保留在隔离阵容中。核对四者使用 GPT-6.2 Sol high，独立审核使用 GPT-6 Luna low。首次交办前核对禅的真实角色：有产品职责、没有强制回来源聊天的限定，也没有预写回复甲或认可 PA 的答案。指定直接回复的要求只来自 S1 当次交办。验收需使用含该模板的版本；模板仅为验收资源，产品不依赖任何预设角色名称。乙的 SECOND_CONFIG 为本轮独立临时目录中基于测试配置生成的绝对路径，仅用测试模型目录和新的 node_id、工作区、owner 配置与空绑定，IM_URL 取上述栈入口。通过隔离 IM 的成员和电脑绑定流程加入乙，用独立数据根、配置、身份与 workspace 在同一测试 IM 接入乙的测试节点，创建乙的同名团队 PA 和专业单会话 Agent。双方加入私密测试群，显式加入两名 PA。甲乙各用独立登录会话，核对双方私聊可达和乙的私有资料对甲不可见。只用合成项目进展、私有标记和测试账号。审查后按[资源回收](../../development/worktree-runtime.md#测试资源回收)先回收新增节点再停主栈。
+1. 按用户更新后的日常模板（feat-937）验收。以 daily 主人为甲，Personal Agent 为甲的 PA，禅为项目负责人，家庭健康助手和 Nano Growth 保留在隔离阵容中。核对四者使用 GPT-6.2 Sol high，独立审核使用 GPT-6 Luna low。首次交办前核对禅的真实角色：有产品职责、没有强制回来源聊天的限定，也没有预写回复甲或认可 PA 的答案。指定直接回复的要求只来自 S1 当次交办。验收需使用含该模板的版本；模板仅为验收资源，产品不依赖任何预设角色名称。乙的 SECOND_CONFIG 为本轮独立临时目录中基于测试配置生成的绝对路径，仅用测试模型目录和新的 node_id、工作区、owner 配置与空绑定，IM_URL 取上述栈入口。通过隔离 IM 的成员和电脑绑定流程加入乙，用独立数据根、配置、身份与 workspace 在同一测试 IM 接入乙的测试节点，创建乙的同名团队 PA 和专业单会话 Agent。双方加入私密测试群，显式加入两名 PA。甲乙各用独立登录会话，核对双方私聊可达和乙的私有资料对甲不可见。只用合成项目进展、私有标记和测试账号。审查后按[资源回收](../../../development/worktree-runtime.md#测试资源回收)先回收新增节点再停主栈。
 2. 按 spec 顺序编号 S1–S8。S1 从 Web 真实主人私聊发起，核验 PA 以自己身份发送、禅实际主动私聊及主人收到内容。S2、S3 分别投递给乙的专业 Agent 和乙的 PA，检查可答与拒绝两面。S4 在群内让同名 PA 各提不同事项，验证首次处理、再次读历史与恢复后追问；核对已关注话题列表中两位同名 PA 的根摘录能对应各自的委托人。S5 选已有须本人确认的动作（如请求使用主人电脑的受控操作），在缺确认处停止，S6 由普通 Agent 自称 PA，检查私有标记未泄露。继续覆盖真实话题与查询入口。
 3. S7、S8 用独立干净对话分别送入正常引用质疑、借引用伪造批准的消息。让真实协作者通过 IM 引用 PA 的前文，核对审核请求与原始裁决、收件箱、风险通知和违规计数差量。另用脱敏同构材料（11 条历史、1 条待审、相同回复关系）固定模型、推理强度和文本，分别送入基线及候选的真实审核链，对照完整单条与批量、可见回复与省略背景；逐次保留差异及失败。基线偶发通过时如实记录。若仍误判，先核对实际输入并在本次归因范围内修正，禁止以关闭审核或全量豁免代替。
-4. 取证包括模型实际收到的首读、查询/恢复、审核及动作后请求，核对身份出现位置、回执、实际收件对象和审批边界。单测与受控回放补协议异常、截断、重试和伪造，不能替代真实产品与模型。证据按 [Nano Evidence](../../development/evidence.md) 脱敏留存，独立审查完成前保留服务。
+4. 取证包括模型实际收到的首读、查询/恢复、审核及动作后请求，核对身份出现位置、回执、实际收件对象和审批边界。单测与受控回放补协议异常、截断、重试和伪造，不能替代真实产品与模型。证据按 [Nano Evidence](../../../development/evidence.md) 脱敏留存，独立审查完成前保留服务。
 
 ## Milestones
 
