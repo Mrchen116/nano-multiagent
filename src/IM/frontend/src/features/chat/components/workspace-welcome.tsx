@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { AssistantIllustration, Avatar, agentAvatarId } from "./avatar";
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -17,9 +18,10 @@ export function WorkspaceWelcome({ assistant, setupPending, conversation, onStar
   onNewChat(): void;
 }) {
   const { t } = useTranslation();
+  const directory = useMentionDirectory();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const preview = conversation ? conversationPreview(conversation, t) : '';
+  const preview = conversation ? conversationPreview(conversation, t, directory) : '';
   const returning = !!conversation?.last_message_at;
   async function start(text: string) {
     setStarting(true); setError(null);

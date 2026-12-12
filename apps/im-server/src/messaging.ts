@@ -30,7 +30,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage, peoplePage } from './contacts.js';
+import { contactDetail, contactPage, mentionContactNames, peoplePage } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -74,10 +74,25 @@ import { WorkerPermissionCards } from './worker-permission-cards.js';
 import { InteractionBackground } from './interaction-background.js';
 import { attachHumanAvatars } from './human-avatar-projection.js';
 
-function readableMentions(content: string, members: Row[]): string {
-  const names = new Map(members.map(user => [user.id, user.display_name || user.id]));
-  return content.replace(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g,
-    (_tag, targetId: string) => `@${names.get(targetId) || 'unknown'}`);
+const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
+
+function readableMentions(content: string, members: Row[], directory?: ReadonlyMap<string, string>): string {
+  const names = new Map(members.map(user => [user.user_id ?? user.id, user.display_name || user.id]));
+  return content.replace(mentionTag,
+    (_tag, id: string) => `@${names.get(id) || directory?.get(id) || 'unknown'}`);
+}
+
+// Resolve only missing references, once per response. Never persist reader-specific names.
+function mentionDirectory(db: ImContext['db'], viewerId: string, items: {content: string; chat: Row}[]) {
+  const ids = new Set<string>();
+  for (const {content, chat} of items) {
+    if (!content.includes('<mention')) continue;
+    const members = new Set(chat.participant_ids);
+    for (const match of content.matchAll(mentionTag)) if (!members.has(match[1]!)) ids.add(match[1]!);
+  }
+  if (!ids.size) return;
+  const viewer = qualifiedUser(db, viewerId);
+  if (isHumanAccount(db, viewer)) return mentionContactNames(db, viewer, ids);
 }
 
 function findSnippetMatch(text: string, terms: readonly string[]): { index: number; length: number } | null {
@@ -294,6 +309,19 @@ export class Messaging {
    *   Conversation metadata with a reader-relative title and unchanged access flags.
    */
   conversation(id: string, userId: string, readerId = userId): Row {
+    return this.conversationRows([id], userId, readerId)[0]!;
+  }
+
+  private conversationRows(ids: string[], userId: string, readerId = userId): Row[] {
+    const rows = ids.map(id => this.conversationRow(id, userId, readerId));
+    const directory = readerId === userId ? mentionDirectory(this.db, userId, rows) : undefined;
+    return rows.map(({chat, content}) => {
+      if (content) chat.last_message_preview = readableMentions(content, chat.participants, directory).slice(0, 120);
+      return chat;
+    });
+  }
+
+  private conversationRow(id: string, userId: string, readerId: string) {
     const c = one(this.db, "SELECT * FROM conversations WHERE id=?", id)!;
     const access = c && conversationRowAccess(this.db,c,userId);
     if (!access) fail(404,"conversation_id not found");
@@ -310,7 +338,8 @@ export class Messaging {
     // Stored previews can end inside a mention tag. Resolve from the full message
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
-    const preview = lastMessage?.content ? readableMentions(lastMessage.content.trim(), members).slice(0, 120) || storedPreview : storedPreview;
+    const content = lastMessage?.content?.trim() ?? "";
+    const preview = content || storedPreview;
     const senderName = c.type === "group" && !lastMessage?.system_notice_json
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
@@ -323,7 +352,7 @@ export class Messaging {
         userId,
       ) ?? {};
     const agents = members.filter((u) => u.username.startsWith("agent:"));
-    return {
+    const chat: Row = {
       ...Object.fromEntries(
         [
           "id",
@@ -387,18 +416,19 @@ export class Messaging {
             )?.node_id ?? null)
           : null,
     };
+    return {chat, content};
   }
   conversations(userId: string, scope = "joined"): Row[] {
     if (!["joined","public"].includes(scope)) fail(400,"invalid scope");
     if (!qualifiedUser(this.db,userId)) fail(403,"account access required");
-    if (scope === "public") return all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC").filter(c=>conversationAccess(this.db,c.id,userId)).map(c=>this.conversation(c.id,userId));
-    return all(this.db, `SELECT c.id FROM conversations c
+    const rows = scope === "public" ? all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
+      : all(this.db, `SELECT c.id FROM conversations c
       LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
       WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR (c.type='direct' AND EXISTS (
         SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
         JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
-      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId)
-      .filter(c => conversationAccess(this.db,c.id,userId)).map(c => this.conversation(c.id,userId));
+      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId);
+    return this.conversationRows(rows.filter(c => conversationAccess(this.db,c.id,userId)).map(c => c.id), userId);
   }
 
   resolveParticipants(principal: Row, actors: Row[], ids: string[] = [], group = true, space?: string): string[] {
@@ -1499,14 +1529,18 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const { highlightTerms } = analyzeLexicalQuery(term);
     const matches = searchMessages(db, {targets, kind, viewerId: user.id, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
     const conversations = new Map<string, Row>();
-    const messages = matches.slice(0,limit).map(row => {
+    const hits = matches.slice(0,limit).map(row => {
       const message = s.message(row.id), id = message.conversation_id;
       let chat = conversations.get(id);
       if (!chat) {
         chat = s.conversation(id, user.id);
         conversations.set(id, chat);
       }
-      const readable = readableMentions(message.content, chat.participants.map((p: Row) => ({id:p.user_id ?? p.id, display_name:p.display_name})));
+      return {row, message, chat, content: message.content};
+    });
+    const directory = mentionDirectory(db, user.id, hits);
+    const messages = hits.map(({row, message, chat}) => {
+      const readable = readableMentions(message.content, chat.participants, directory);
       const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
         : readable;

@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -248,9 +249,10 @@ export function ConversationSidebar({
       .finally(() => { if (!signal?.aborted) setSearchLoading(false); });
   };
 
+  const directory = useMentionDirectory();
   const previews = useMemo(() => new Map(searchConversations.map(c =>
-    [c.id, conversationPreview(c, t)]
-  )), [searchConversations, t]);
+    [c.id, conversationPreview(c, t, directory)]
+  )), [searchConversations, t, directory]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

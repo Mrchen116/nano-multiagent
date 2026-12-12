@@ -25,6 +25,24 @@ it("resolves all preview mentions before truncation, including previously stored
   expect(messaging.message(message.id).content).toBe(content);
 });
 
+it("resolves a repeated non-member reference for the viewer only, without changing membership", () => {
+  const { db, ctx } = fixture();
+  ctx.gateway.broadcast = vi.fn();
+  const messaging = new Messaging(ctx);
+  db.exec("UPDATE users SET password_hash='registered' WHERE id IN ('u1', 'u2')");
+  const content = '<mention type="user" target_id="u2"/> '.repeat(100);
+  const msg = messaging.insertMessage("chat", "u1", "user", content);
+  const chat = () => messaging.conversations("u1").find(c => c.id === "chat")!;
+  const prepare = vi.spyOn(db, "prepare");
+  expect(chat().last_message_preview).toBe("@u2 ".repeat(30));
+  expect(prepare.mock.calls.filter(([sql]) => sql.includes("u.id IN (SELECT value FROM json_each"))).toHaveLength(1);
+  prepare.mockRestore();
+  expect(chat().participant_ids).not.toContain("u2");
+  db.exec("UPDATE users SET membership_status='none' WHERE id='u2'");
+  expect(chat().last_message_preview).toBe("@unknown ".repeat(14).slice(0,120));
+  expect(messaging.message(msg.id).content).toBe(content);
+});
+
 it("keeps empty conversations, ordinary text and attachment previews", () => {
   const { ctx } = fixture();
   ctx.gateway.broadcast = vi.fn();

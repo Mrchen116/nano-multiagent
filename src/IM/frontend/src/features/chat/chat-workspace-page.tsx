@@ -104,6 +104,7 @@ import {
 import { PersonPopover, type PersonPopoverAnchor } from "./components/person-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
 import { clearMessageTargetHighlight, flashMessageTarget, MessagePane } from "./components/message-pane";
+import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
@@ -445,7 +446,8 @@ export function ChatWorkspacePage() {
   const [groupPersonAnchor, setGroupPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
-  const selfUserId = useAuthStore((s) => s.user?.id ?? null);
+  const viewer = useAuthStore((s) => s.user);
+  const selfUserId = viewer?.id ?? null;
   const accessToken = useAuthStore((s) => s.accessToken);
   const sessionMode = useAuthStore((s) => s.sessionMode);
   const isOnlineAuth = Boolean(selfUserId && accessToken);
@@ -2086,6 +2088,7 @@ export function ChatWorkspacePage() {
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
   return (
+    <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
       {(workReturnUrl || visibleLocatorNotice || showContext) && <div className="im-work-chat-navigation" role="status">
@@ -2591,5 +2594,6 @@ export function ChatWorkspacePage() {
       )}
     </div>
     </AvatarIdentities>
+    </MentionDirectory>
   );
 }

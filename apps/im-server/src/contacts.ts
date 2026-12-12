@@ -24,7 +24,7 @@ function candidates(db: DatabaseSync, where: string, args: string[], limit = bat
     ORDER BY u.id LIMIT ?`, ...args, limit);
 }
 
-function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
+function visible(db: DatabaseSync, viewer: Row, rows: Row[], namesOnly = false): Row[] {
   const ownerIds = [...new Set(rows.filter(row => row.kind === 'agent').map(row => row.owner_id))];
   const owners = new Map<string, Row>();
   if (ownerIds.length) {
@@ -42,6 +42,7 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
     if (row.owner_id === viewer.owner_id) return canAccessSpace(viewer, row.space_id);
     return canCollaborateWithAgent(db, viewer, row);
   }).map(row => {
+    if (namesOnly) return {user_id: row.user_id, display_name: row.display_name};
     const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, ...contact} = row;
     if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null};
     const owner = owners.get(row.owner_id);
@@ -120,6 +121,25 @@ export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; 
   items.pop();
   const last = items[items.length - 1]!.person;
   return {items, next_cursor:Buffer.from(JSON.stringify({name:last.display_name, id:last.user_id})).toString('base64url')};
+}
+
+/** Resolve a page of distinct mention IDs under the viewer's directory permissions.
+ *
+ * Args:
+ *   db: IM database.
+ *   viewer: Current human reader.
+ *   ids: Referenced identities absent from their respective conversations.
+ * Returns:
+ *   Names visible to this viewer, without querying Agent health or returning profiles.
+ */
+export function mentionContactNames(db: DatabaseSync, viewer: Row, ids: Set<string>): Map<string, string> {
+  const names = new Map<string, string>();
+  if (ids.has(viewer.id)) names.set(viewer.id, viewer.display_name);
+  const other = [...ids].filter(id => id !== viewer.id);
+  if (!other.length) return names;
+  const rows = candidates(db, 'u.id IN (SELECT value FROM json_each(?))', [JSON.stringify(other)], other.length);
+  for (const row of visible(db, viewer, rows, true)) names.set(row.user_id, row.display_name);
+  return names;
 }
 
 /** Read one contact with the same visibility and projection as the directory.
