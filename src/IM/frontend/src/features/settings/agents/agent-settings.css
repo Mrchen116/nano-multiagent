@@ -656,7 +656,7 @@
 }
 /* Keep the whole card clickable, with a separate target for help. */
 .im-settings-feature { position: relative; }
-.im-settings-feature-name::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.im-settings-feature label.im-settings-feature-name::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
 .im-settings-feature .im-feature-checkbox, .planning-help-trigger { position: relative; z-index: 1; }
 .signature-info.planning-info {
   position: fixed; z-index: 100; width: min(310px, calc(100vw - 16px));
