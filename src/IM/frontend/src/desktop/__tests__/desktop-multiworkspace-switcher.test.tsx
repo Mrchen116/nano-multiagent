@@ -217,6 +217,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.click(within(dialog).getByRole("button", {name: "Alpha 研发团队的更多选项"}));
     expect(within(dialog).getByText("https://team-alpha.example.com")).toBeVisible();
     expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
+    await user.click(within(dialog).getByRole("button", {name: "返回"}));
     await user.click(within(dialog).getByRole("button", {name: "本机团队的更多选项"}));
     expect(within(dialog).queryByText("https://team-alpha.example.com")).toBeNull();
     expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
@@ -235,11 +236,13 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
 
     expect(within(dialog).queryByTestId("desktop-workspace-rename-https://team-alpha.example.com")).not.toBeInTheDocument();
 
+    await user.click(within(dialog).getByRole("button", {name: "返回"}));
     await user.click(within(dialog).getByRole("button", {name: "Beta 协作空间的更多选项"}));
     expect(within(dialog).getByRole("checkbox")).toBeChecked();
     await user.click(within(dialog).getByRole("button", {name: "从这台电脑移除"}));
     const confirmBox = within(dialog).getByTestId("desktop-workspace-remove-confirm-https://team-beta.example.com");
     expect(confirmBox).toHaveTextContent("不会退出团队");
+    expect(within(dialog).queryByTestId("desktop-workspace-list")).toBeNull();
     expect(confirmBox).toHaveTextContent("停止");
     await user.click(within(confirmBox).getByRole("button", {name: "取消"}));
     expect(calls.filter(call => call.url === "/desktop/v1/workspaces/manage")).toHaveLength(1);
@@ -247,6 +250,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.click(
       within(dialog).getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
     );
+    await within(dialog).findByTestId("desktop-workspace-list");
     await waitFor(() =>
       expect(
         within(dialog).queryByTestId("desktop-workspace-item-https://team-beta.example.com"),
@@ -275,6 +279,24 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.keyboard("{Escape}");
     expect(screen.queryByText(/不会退出团队/)).toBeNull();
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps local options accessible while joining the first remote crew", async () => {
+    const snapshot = makeWorkspacesFixture();
+    const solo = snapshot.items[0];
+    solo.is_active = true;
+    snapshot.items = [solo];
+    snapshot.active_storage_key = solo.storage_key;
+    setDesktopBootContextForTest({ imOrigin: solo.im_origin, workspaceMode: "solo", contextEpoch: 1, platform: "darwin-arm64" });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+    const input = await screen.findByRole("textbox");
+    await user.type(input, "https://crew.example.com");
+    await user.click(screen.getByRole("button", { name: "本机团队的更多选项" }));
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByRole("textbox")).toHaveValue("https://crew.example.com");
   });
 
   it("exposes 1-click saved workspace switching inside DesktopServerBar on unauthenticated screens", async () => {
@@ -359,6 +381,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     const user = userEvent.setup();
     render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
     await user.click(await screen.findByTestId("desktop-toggle-add-team"));
+    expect(screen.queryByTestId("desktop-workspace-list")).toBeNull();
     const input = screen.getByRole("textbox");
     await user.clear(input);
     await user.type(input,"https://invited.example.com/register?invite=ABCD-EFGH");

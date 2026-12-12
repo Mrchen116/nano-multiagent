@@ -1,6 +1,9 @@
 .team-join-mark { display:grid; place-items:center; width:36px; height:36px; flex:none; border-radius:10px; background:var(--im-accent-soft); color:var(--im-accent); font-size:13px; font-weight:650; }
 .team-join-invite-banner { display:flex; align-items:center; gap:12px; }
-.team-join-invite-banner strong { font-size:14px; font-weight:600; }
+.team-join-invite-banner .team-join-mark { background:#e2d8ff; color:#57408c; }
+.team-join-invite-banner > div { min-width:0; overflow-wrap:anywhere; }
+.team-join-invite-banner strong { font-weight:600; }
+.team-join-invite-banner small { display:block; color:var(--home-muted); font-size:12px; }
 .team-join-status { display:flex; align-items:center; gap:12px; padding:14px 16px; border:1px solid var(--im-border); border-radius:12px; background:var(--im-surface); }
 .team-join-status-meta { flex:1; min-width:0; }
 .team-join-status-meta strong { display:block; font-size:14px; font-weight:600; overflow-wrap:anywhere; }

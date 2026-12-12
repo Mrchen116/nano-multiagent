@@ -111,7 +111,7 @@ final class AuthPhase1Tests: XCTestCase {
     func testInvitationPreviewIsAnonymousAndJoinRequestPaginationAndReviewKeepTypedRoutes() async throws {
         let current = sampleUser()
         let transport = AuthPhase1StubTransport(routes: [
-            "/im/v1/auth/invite-preview": (200, Data(#"{"valid":true,"team_name":"Design Crew"}"#.utf8)),
+            "/im/v1/auth/invite-preview": (200, Data(#"{"valid":true,"team_name":"Design Crew","inviter_display_name":"Lin Yao"}"#.utf8)),
             "/im/v1/auth/refresh": (200, try TokenPair(access_token: "at", refresh_token: "rt", user: current).responseFixture()),
             "/im/v1/company/members": (200, Data(#"{"members":[],"next_cursor":"next-page"}"#.utf8)),
             "/im/v1/company/members/applicant/reject": (200, try wireFixture(current)),
@@ -119,6 +119,7 @@ final class AuthPhase1Tests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: current)), sendAttempts: attemptStore)
         let preview = try await session.previewInvite(code: "A_B-123")
         XCTAssertTrue(preview.valid)
+        XCTAssertEqual(preview.inviter_display_name, "Lin Yao")
         let client = IMClient(baseURL: origin, session: session)
         let page = try await client.settingsMembers(cursor: "page-2", status: "pending")
         XCTAssertEqual(page.next_cursor, "next-page")

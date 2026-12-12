@@ -579,8 +579,8 @@ export class Identity {
       userId,
     );
   }
-  /** Validate an invite code without consuming a use (used before sending verification email). */
-  checkInviteCode(rawCode: string | undefined | null): void {
+  /** Validate without consuming a use and return the invitation creator's ID. */
+  checkInviteCode(rawCode: string | undefined | null): string {
     const code = (rawCode ?? "").trim();
     if (!code) {
       throw new IdentityError(403, { code: "invite_required", message: "invite code required" });
@@ -595,6 +595,7 @@ export class Identity {
     ) {
       throw new IdentityError(403, { code: "invite_invalid", message: "invite code is invalid or expired" });
     }
+    return row.created_by;
   }
   private consumeInviteCode(rawCode: string | undefined | null): void {
     const code = (rawCode ?? "").trim();

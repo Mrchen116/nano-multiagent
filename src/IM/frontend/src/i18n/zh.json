@@ -3761,6 +3761,7 @@
     "applicationTitle": "申请加入 {{name}}",
     "invitedSubtitle": "创建账号后直接进入团队。",
     "applicationSubtitle": "提交后需团队管理员批准，批准后自动进入团队。",
+    "inviter": "邀请人：{{name}}",
     "invitationBanner": "你被邀请加入 {{name}}",
     "join": "加入团队",
     "apply": "提交申请",

@@ -954,9 +954,18 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: request => {
       identity.rateLimit('invite-preview:'+source(request),30,60);
       const input=decodeInput(identityHttp.invitePreview.query,query(request,identityHttp.invitePreview.route));
-      let valid=true;
-      try { identity.checkInviteCode(input.code); } catch(error) { if (!(error instanceof IdentityError)) throw error; valid=false; }
-      return identityHttp.invitePreview.response.parse({valid,team_name:identity.teamSettings().name});
+      const team_name = identity.teamSettings().name;
+      let creatorId: string;
+      try {
+        creatorId = identity.checkInviteCode(input.code);
+      } catch (error) {
+        if (!(error instanceof IdentityError)) throw error;
+        return identityHttp.invitePreview.response.parse({ valid: false, team_name });
+      }
+      const creator = identity.get("SELECT display_name FROM users WHERE id=?", creatorId);
+      return identityHttp.invitePreview.response.parse({
+        valid: true, team_name, inviter_display_name: creator?.display_name?.trim() || undefined,
+      });
     },
   });
   app.route({

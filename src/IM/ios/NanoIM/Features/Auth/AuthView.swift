@@ -634,7 +634,10 @@ struct AuthView: View {
                 Text(L("请向团队成员索取新的邀请链接。", "Ask a team member for a new invitation link."))
                     .font(.subheadline).foregroundStyle(NanoTheme.muted)
             } else if validInvite {
-                Label(L("受邀加入，无需审批", "Invited — no approval needed"), systemImage: "checkmark.seal.fill")
+                let invitation = invitePreview?.inviter_display_name.map { name in
+                    L("\(name) 邀请你加入，无需审批", "Invited by \(name) — no approval needed")
+                } ?? L("受邀加入，无需审批", "Invited — no approval needed")
+                Label(invitation, systemImage: "checkmark.seal.fill")
                     .font(.subheadline).foregroundStyle(NanoTheme.accent)
             } else if config.public_application_enabled {
                 Text(L("提交后需由管理员批准。已有邀请可直接加入。", "An administrator will review your request. An invitation lets you join directly."))

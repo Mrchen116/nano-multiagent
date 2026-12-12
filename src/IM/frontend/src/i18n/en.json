@@ -3786,6 +3786,7 @@
     "applicationTitle": "Apply to join {{name}}",
     "invitedSubtitle": "Create your account to enter the crew directly.",
     "applicationSubtitle": "An administrator must approve your application. You will enter automatically once approved.",
+    "inviter": "Invited by {{name}}",
     "invitationBanner": "You’re invited to {{name}}",
     "join": "Join crew",
     "apply": "Submit application",

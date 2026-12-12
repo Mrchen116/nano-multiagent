@@ -60,3 +60,21 @@ it('does not let another administrator suspend the team owner', async () => {
   expect(response.statusCode).toBe(409);
   expect((await request(owner.access_token,'GET','/im/v1/auth/me')).json()).toMatchObject({membership_status:'active',team_role:'owner'});
 });
+
+it('names only the creator of a usable invitation without consuming it', async () => {
+  const { app, register } = await createServerFixture();
+  await register('owner');
+  const creator = await register('lin', '林遥');
+  const { identity } = app.im;
+  const invite = identity.createInvite(creator.user.id, { maxUses: 1 }, 'http://localhost');
+  const preview = async (code: string) => (await app.inject({ url: '/im/v1/auth/invite-preview?code=' + code })).json();
+  const team_name = identity.teamSettings().name;
+  expect(await preview(invite.code)).toEqual({ valid: true, team_name, inviter_display_name: '林遥' });
+  expect(await preview(invite.code)).toEqual({ valid: true, team_name, inviter_display_name: '林遥' });
+  for (const field of ['expires_at = 1', 'revoked_at = 1', 'use_count = 1']) {
+    const other = identity.createInvite(creator.user.id, { maxUses: 1 }, 'http://localhost');
+    app.im.db.prepare(`UPDATE auth_invite_codes SET ${field} WHERE code = ?`).run(other.code);
+    expect(await preview(other.code)).toEqual({ valid: false, team_name });
+  }
+  expect(await preview('missing')).toEqual({ valid: false, team_name });
+});

@@ -45,7 +45,7 @@ export function RegisterPage() {
 
   const [step, setStep] = useState<RegistrationStep>("email");
   const [lastSentEmail, setLastSentEmail] = useState<string>("");
-  const [invitePreview, setInvitePreview] = useState<{code:string;valid:boolean;team_name:string} | null>(null);
+  const [invitePreview, setInvitePreview] = useState<({ code: string } & Awaited<ReturnType<typeof previewInvite>>) | null>(null);
   const [inviteError, setInviteError] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   useEffect(() => {
@@ -310,6 +310,7 @@ export function RegisterPage() {
       >
         {t("auth.register.loginLink")}
       </Link>
+      {invited && <DesktopServerBar />}
     </>
   );
 
@@ -322,13 +323,22 @@ export function RegisterPage() {
   const checkingRedirectPolicy = configLoading && (config.setup_required || (!invited && !config.public_application_enabled));
   if (!loadedConfig || checkingRedirectPolicy || (invited && invitePreview?.code !== inviteCode)) {
     return <AuthPageFrame intent="register" title={t("teamJoin.loadingTitle")} subtitle={t("teamJoin.loadingHint")} footer={footer}>
-      <DesktopServerBar />
+      {!invited && <DesktopServerBar />}
       {(configError || inviteError) ? <div className="im-auth-form"><AuthAlert>{t("auth.login.configError")}</AuthAlert><button type="button" className="im-auth-submit" onClick={() => {void retryConfig();setPreviewAttempt(value=>value+1);}}>{t("auth.common.retry")}</button></div> : <p role="status">{t("common.loading")}</p>}
     </AuthPageFrame>;
   }
   if (invited && !invitePreview?.valid) return <Navigate to="/join?reason=invalid" replace />;
   if (!invited && !config.public_application_enabled) return <Navigate to="/join" replace />;
-  const invitationBanner = invited ? <div className="im-auth-invite-banner team-join-invite-banner"><span className="team-join-mark" aria-hidden="true">{teamName.slice(0,2)}</span><strong>{t("teamJoin.invitationBanner",{name:teamName})}</strong></div> : null;
+  const inviter = invitePreview?.inviter_display_name;
+  const invitationBanner = invited ? (
+    <div className="im-auth-admin-notice team-join-invite-banner">
+      <span className="team-join-mark" aria-hidden="true">{Array.from(teamName).slice(0, 2).join("")}</span>
+      <div>
+        <strong>{t("teamJoin.invitationBanner", { name: teamName })}</strong>
+        {inviter && <small>{t("teamJoin.inviter", { name: inviter })}</small>}
+      </div>
+    </div>
+  ) : <DesktopServerBar />;
 
   if (emailRequired && !inEmailDetailsStep) {
     return (
@@ -338,7 +348,7 @@ export function RegisterPage() {
         subtitle={joiningSubtitle}
         footer={footer}
       >
-        <DesktopServerBar />
+        {invitationBanner}
         {configError && (
           <div className="im-auth-config-retry">
             <AuthAlert>{t("auth.login.configError")}</AuthAlert>
@@ -347,7 +357,6 @@ export function RegisterPage() {
             </button>
           </div>
         )}
-        {invitationBanner}
         <OAuthButtons
           providers={config.oauth_providers}
           mode="register"
@@ -413,7 +422,7 @@ export function RegisterPage() {
       subtitle={inEmailDetailsStep ? step2Subtitle : joiningSubtitle}
       footer={footer}
     >
-      <DesktopServerBar />
+      {invitationBanner}
       {configError && (
         <div className="im-auth-config-retry">
           <AuthAlert>{t("auth.login.configError")}</AuthAlert>
@@ -422,7 +431,6 @@ export function RegisterPage() {
           </button>
         </div>
       )}
-      {invitationBanner}
       {!inEmailDetailsStep && (
         <OAuthButtons
           providers={config.oauth_providers}

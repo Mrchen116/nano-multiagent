@@ -256,7 +256,7 @@ flowchart LR
 
 | 接口 | 用途 |
 |---|---|
-| `GET /im/v1/auth/invite-preview?code=` | 公开、受限流。返回 `{ valid, team_name }`，不区分失效原因 |
+| `GET /im/v1/auth/invite-preview?code=` | 公开、受限流。返回 `{ valid, team_name, inviter_display_name? }`。仅有效邀请可附创建者显示名，不区分失效原因 |
 | `GET / PUT /im/v1/team/settings` | 读写团队名与公开申请开关 |
 | `POST /im/v1/team/redeem-invite` | 已登录的 pending / rejected 账号兑现邀请 |
 | `GET /im/v1/company/members?status=pending` | 列出待审批申请 |
@@ -450,7 +450,7 @@ sequenceDiagram
 |---|---|---|---|---|
 | s1 申请注册页：标题含团队名、提交前说明需要批准、“提交申请” | must-match | `/register`（公开申请开启，无邀请） | 1280 / 390；含邮箱验证两步流程时的标题与按钮 | M2 `[reviewer]` 公开申请 Scenario 2 |
 | s1 持邀请：标题“加入 <团队名>”、邀请横幅、无审批说明、不显示邀请码输入框 | must-match | `/register?invite=` | 1280 / 390 | M2 `[reviewer]`（M1 仅验持邀请直入 `active` 的功能过渡态，视觉四态在 M2 兑现） |
-| s1 邀请横幅中“由谁分享” | out-of-scope | — | — | N/A（invite-preview 只返回团队名） |
+| s1 邀请横幅中邀请人的显示名 | must-match | 有效邀请的注册页 | 1280 / 390 和 Desktop | 复用浅紫色横幅与团队标记，次行标明邀请人。来源为邀请创建者（无法识别转发者），缺少显示名时省略次行。 |
 | s2 等待页：团队状态卡、自动进入说明、无团队内容、无刷新或继续个人使用 | must-match | 待审批账号登录后 | 1280 / 390；pending、批准过渡、拒绝 | M2 `[reviewer]` 公开申请 Scenario 2、4、5 |
 | s3 仅限邀请页与失效邀请页：粘贴链接（含跨源链接目标主机确认，不静默跳转）、登录入口、无注册表单 | must-match | `/join`、`/join?reason=invalid` | 1280 / 390；含同源与跨源链接粘贴 | M2 `[reviewer]` 访客指引、邀请失效、官网入口 |
 | `/join` 在公开申请开启时的形态（“加入 <团队名>”加“申请加入”主按钮，粘贴链接为次要）：原型未画，沿用 s3 版式 | may-adapt | `/join`（公开申请开启） | 1280 / 390 | M2 `[reviewer]` 官网入口、公开申请 Scenario 2 |
@@ -592,3 +592,9 @@ IM_PORT=18012 docker compose -p "$BLANK_PROJECT" -f docker-compose.yml -f "$BLAN
 |---|---|---|---|---|---|
 | M1 | 单层团队模型、基础准入与全端术语收敛 | — | A | `apps/im-server/**`（单层判定、`single-team-v1` 迁移、D13 `conversation_historical_readers` 与交接清理、`pending\|active\|rejected\|suspended` 状态与 `/company/join` 410、全模式邀请直入 `active`、`team_settings`、`/auth/config` 与 `/auth/me` 含 `pending_request_count`、停用全量吊销与受限会话、本机 bootstrap 命名团队、Docker 导出简化与 `.github/workflows/docker-im.yml` 同步、空白初始化团队名）；`packages/product-contracts/**` 与 `apps/desktop/src/generated_*`；`apps/desktop/src/{config,host_server,local_im}.rs`；`apps/node/src/{solo-bridge,local-admin-cli}.ts`；Web 全端术语、团队名、团队切换器、单人精简投影、团队设置、初始化页团队名及过渡态认证/状态页（`/register` 无视模式携带 `?invite=` 直入 `active`、`/membership` 移除申请/个人使用按钮并展示基础等待/停用态、`/settings/company` 保留批准入口）；iOS 成员判定、文案、团队名与基础状态页分流；`dsh-integration`（task-graphs 与 personal-security）、`evals/pa_disclosure_review`、`nanoassistant-docs`；`SPEC.md`、`vision.md`、运维文档、README 与依赖审批流的脚本（**`docs/specs/**` canonical 归并推迟至 M2 完成后统一执行**） | `[reviewer]` 仅验 M1 独立可运行的 Scenario 子集：① `全端以「团队」作为唯一的组织概念`（全 2 个 Scenario）；② `Desktop 首次开箱得到一个只有自己的本机托管团队`（全 2 个 Scenario，**真实 `Crewden.app` 主窗口**）；③ `邀请链接加入即成为成员` 第 1 个 Scenario（`持有效邀请链接注册直接进入团队`）；④ `公开申请在注册入口一步完成` 第 1 个 Scenario（`管理员开启或关闭公开申请` 生效，过渡期可经设置页完成审批）；⑤ `团队内的隐私只由助手可见范围与会话成员决定`（含 PA 两档可见性与 D13 交接历史只读边界）；⑥ `停用即退出团队访问`；⑦ `迁移与跨团队能力沿用团队语义`（全 3 个 Scenario，**真实 `Crewden.app` + 真实 Docker 容器/CI `docker-im.yml`**）。界面不再出现个人空间、公司、申请加入公司；`[worker]` im-server、contracts、Web、Desktop Rust、iOS XCTest、dsh-integration 测试全绿；`single-team-v1` 迁移副本（含双空间同对 `direct_key` 冲突与二次幂等重启）、隐私矩阵及 D13 四类节点交接测试通过；`.github/workflows/docker-im.yml`（或本地 Docker）容器冒烟通过；`rg 'personal:\|personal_space_enabled'` 只在迁移代码中命中；缓存前缀验证、披露审核评测和 PA 手册问答真实模型证据存入 evidence |
 | M2 | 加入体验重做（注册即申请、等待、聊天内审批、官网与跨源邀请）与契约归并 | M1 | A | im-server 的 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`；Web 替换 M1 过渡页为完整 `/register` 四态、`/join`（含官网/跨源邀请链接安全目标确认与失效态）、5 秒轮询等待与拒绝页（拒绝态粘贴邀请恢复）、聊天列表顶部待审批入口与浮层/底部抽屉（单人本机团队开启公开申请或有 pending 时不受精简隐藏）、官网首页下载加「加入团队」；Desktop 失焦每条申请提醒一次、粘贴邀请链接加入；iOS 等待/拒绝/停用状态页（含邮箱/OAuth 按状态分流与轮询）、聊天列表待审批 sheet、粘贴或通用链接加入；**全部 delta-spec 归并入 `docs/specs/**`** | `[reviewer]` 验 M2 Scenario 子集：① `邀请链接加入即成为成员` 第 2、3 个 Scenario（失效邀请页、Desktop/iOS 粘贴邀请链接加入）；② `公开申请在注册入口一步完成，并由管理员就地审批` 第 2~5 个 Scenario（注册即申请、聊天内审批/拒绝、获批自动进入、拒绝明确且可凭邀请恢复，含单人本机团队开启公开申请与关闭后留存 pending 情形）；③ `未开放加入方式时访客得到清晰指引`；④ `官网只负责下载，官方 IM 按团队规则加入`（全 2 个 Scenario，含从官网粘贴自部署团队邀请链接安全前往目标且不带官网凭据）。原型全部 `must-match` 行在 Web 1280/390 兑现且体验独立评价通过；三条关键旅程录屏完成（Desktop 录屏取自真实 `Crewden.app`）；`[worker]` im-server、Web、Desktop、iOS 测试全绿；保存原型对照截图并在 `review.md` 记录证据位置；`python3 scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 通过且 `docs/specs/**` 归并一致 |
+
+### PR 体验修订 · M2
+
+- 预检沿用邀请码校验、来源限流和不计次语义。校验通过后用已有 `created_by` 查显示名，只新增可选 `inviter_display_name`。失效邀请绝不带姓名。Web 与 Desktop 的邀请横幅紧接标题，Desktop 的服务切换和内网提醒保留在表单下方。iOS 沿用原生邀请提示并同步显示邀请人。
+- 桌面团队切换器遵循会话列表的布局。团队标记、名称和账号左对齐，当前团队以浅色底与对勾标识，其他团队统一「切换」。更多选项和移除确认分步呈现，取消可返回。保留已确认的保活和移除限制。
+- 验收沿用 G3 的真实邀请与两团队桌面现场，检查窄屏、宽屏、返回、移除取消和确认。iOS 为既有提示文案绑定，编译与契约测试。其他页面沿用原型对齐表。

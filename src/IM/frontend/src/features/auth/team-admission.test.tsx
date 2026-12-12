@@ -87,13 +87,16 @@ it.each([false, true])("joins by invite and opens the appropriate welcome (deskt
   if (desktop) setDesktopBootContextForTest({imOrigin:"https://design.example.com",contextEpoch:1,platform:"darwin-arm64"});
   let body:Record<string,unknown>|undefined;
   vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
-    if (String(input).includes("/invite-preview?")) return json({valid:true,team_name:"Design Crew"});
+    if (String(input).includes("/invite-preview?")) return json({valid:true,team_name:"Design Crew",inviter_display_name:"Lin Yao"});
     if (String(input).endsWith("/auth/register")) {body=JSON.parse(String(init?.body));return json({access_token:"joined",user:{...applicant,membership_status:"active",team_role:"member"}},201);}
     return json({},404);
   });
   mount("/register?invite=VALID-INVITE");
   expect(await screen.findByRole("heading",{name:"Join Design Crew"})).toBeVisible();
-  expect(screen.getByText("You’re invited to Design Crew")).toBeVisible();
+  const banner = screen.getByText("You’re invited to Design Crew").closest(".im-auth-admin-notice");
+  expect(banner).toBeVisible();
+  expect(banner).toHaveTextContent("Invited by Lin Yao");
+  expect(banner?.previousElementSibling).toHaveClass("crew-account-heading");
   expect(screen.queryByText(/administrator must approve/i)).toBeNull();
   expect(screen.queryByLabelText("Invite code")).toBeNull();
   await userEvent.type(screen.getByLabelText(/^Username/),"lin");

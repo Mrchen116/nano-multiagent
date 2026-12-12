@@ -266,7 +266,7 @@ const createInviteBody = z.object({
 export const identityHttp = {
   teamSettings: {route: route('/im/v1/team/settings','GET'), response: teamSettings},
   updateTeamSettings: {route: route('/im/v1/team/settings','PUT'), body: z.object({name: textField(1, 128).optional(), public_application_enabled: z.boolean().optional()}), response: teamSettings},
-  invitePreview: {route: route('/im/v1/auth/invite-preview','GET'), query: z.object({code:z.string().max(128)}), response:z.object({valid:z.boolean(),team_name:z.string()})},
+  invitePreview: {route: route('/im/v1/auth/invite-preview','GET'), query: z.object({code:z.string().max(128)}), response:z.object({valid:z.boolean(),team_name:z.string(),inviter_display_name:z.string().optional()})},
   redeemInvite: {route: route('/im/v1/team/redeem-invite','POST'), body:z.object({code:textField(1,128)}), response:identityUser},
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},

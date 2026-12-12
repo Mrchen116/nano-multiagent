@@ -268,6 +268,7 @@ struct IMInvitePreview: Codable, Sendable, Equatable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.identityInvitePreview]
     let valid: Bool
     let team_name: String
+    var inviter_display_name: String?
 }
 
 struct IMRedeemInviteBody: IMHTTPBody {
