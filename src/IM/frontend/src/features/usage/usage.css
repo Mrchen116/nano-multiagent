@@ -42,3 +42,5 @@
 @media(max-width:900px) {
   .onboarding-create-footer .onboarding-usage { order:-1; flex-basis:100%; margin:0; }
 }
+.desktop-bind-card .onboarding-usage { margin-top:12px; }
+.usage-consent .usage-preference + .usage-preference { margin-top:12px; }

@@ -105,7 +105,7 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
 }
 
 /** Manage one computer's services while keeping editable drafts independent of polling. */
-export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimaryActionChange, onEditingChange, onConnected, heading, children }: {
+export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimaryActionChange, onEditingChange, onConnectionBusy, onConnected, heading, children }: {
   node: OnboardingNode;
   initialAdd?: boolean;
   formId?: string;
@@ -113,6 +113,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   heading?: string;
   children?: ReactNode;
   onEditingChange?: (editing: boolean) => void;
+  onConnectionBusy?: (busy:boolean) => void;
   onConnected?: () => void;
 }) {
   const { t } = useTranslation();
@@ -126,7 +127,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   const [removing, setRemoving] = useState<{ service: ModelService; revision: string } | null>(null);
   const [error, setError] = useState<SetupError | null>(null);
   const [notice, setNotice] = useState('');
-  const [tracked, setTracked] = useState<{ id: string; action: SetupInput['action'] } | null>(null);
+  const [tracked, setTracked] = useState<{ id: string; action: SetupInput['action']; onConnected?: () => void } | null>(null);
   const [needsReview, setNeedsReview] = useState(false);
   const [comparison, setComparison] = useState<SetupStatus | null>(null);
   const [subscriptionFeedback, setSubscriptionFeedback] = useState(false);
@@ -153,11 +154,12 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   const conflict = !!draft && (needsReview || error?.code === 'conflict' || (data && draft.revision !== data.revision));
   const mutation = useMutation({
     mutationFn: (input: SetupInput) => setupNode(node.node_id, input),
-    onSuccess: (result, input) => {
+    onMutate: () => ({onConnected}),
+    onSuccess: (result, input, submitted) => {
       cache.setQueryData(queryKey, result);
       if (result.error) { setError(result.error); return; }
       setError(null);
-      if (result.operation && input.action !== 'cancel') setTracked({ id: result.operation.id, action: input.action });
+      if (result.operation && input.action !== 'cancel') setTracked({ id: result.operation.id, action: input.action, onConnected: submitted?.onConnected });
     },
     onError: () => {
       setError({ code: 'unavailable', message: text('节点尚未确认结果。草稿已保留，请检查连接后重试。', 'Your node has not confirmed the result. Your draft is preserved; check the connection and retry.') });
@@ -166,6 +168,10 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
     },
   });
   const busy = mutation.isPending || running;
+  useEffect(() => {
+    onConnectionBusy?.(busy);
+    return () => onConnectionBusy?.(false);
+  }, [busy, onConnectionBusy]);
   const canWrite = !!data && !offline && !busy;
   useDesktopUnsavedForm(Boolean(draft || removing));
   useEffect(() => { onEditingChange?.(!!draft || !!removing); }, [draft, removing, onEditingChange]);
@@ -186,7 +192,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
       setNotice(tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('连接验证成功，已保存。模型可在助手设置中选择。', 'Connection verified and saved. Models are available in assistant settings.'));
       void cache.invalidateQueries({ queryKey: ['settings'] });
       void cache.invalidateQueries({ queryKey: ['onboarding-capabilities'] });
-      if (tracked.action === 'save' || tracked.action === 'login') onConnected?.();
+      if (tracked.action === 'save' || tracked.action === 'login') tracked.onConnected?.();
     } else if (operation?.state === 'failed') {
       setError(operation.error ?? { code: 'connection_failed', message: text('测试未通过。请检查地址、API Key 和模型后重试，原连接保持可用。', 'The test failed. Check the URL, API key and models, then retry. Your previous connection is preserved.') });
     } else if (operation?.state === 'cancelled') {

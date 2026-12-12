@@ -22,8 +22,21 @@ it('distinguishes immature cohorts from zero retention and names observed counts
     dimensions:{channels:[],versions:[],platforms:[]},modes:{personal:3,team:1},multi_device_subjects:1,generated_at:'2026-12-11T00:00:00Z'}));
   render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
   await screen.findByText('观测设备');
-  const milestones=screen.getByText('同意后的使用里程碑（账号数）').closest('table')!;
+  const milestones=screen.getByText('同意后的使用里程碑（主体数）').closest('table')!;
   expect(milestones).not.toHaveTextContent('配置模型');
-  expect(screen.getByText('同意后成功配置模型的账号').closest('tr')).toHaveTextContent('3');
+  expect(screen.getByText('同意后成功配置模型的主体').closest('tr')).toHaveTextContent('3');
   expect(screen.getByText('0% · 0 / 3')).toBeInTheDocument();expect(screen.getByText('— 观察时间不足')).toBeInTheDocument();
+});
+it('counts only initially solo crews for conversion and separates installations from accounts',async()=>{
+  fetchMock.mockResolvedValue(Response.json({days:30,subjects:0,devices:0,active_subjects:0,weekly_active:0,downloads:0,
+    metrics:{},retention:[],daily:[],dimensions:{channels:[],versions:[],platforms:[]},modes:{personal:0,team:0},multi_device_subjects:0,generated_at:'2026-12-11T00:00:00Z',
+    installations:[{current:1,cumulative:2,active_7d:1,uses_local:true,switches:4,active_minutes:10,feedback_helpful:0,feedback_problem:0,model_ready:1,assistant_ready:1}],
+    teams:[[1,1],[1,3],[4,10]].map(([initial,peak])=>({initial,peak,members:initial,pending:0,new_members:0,invites:0,invite_joins:0,agents:1,nodes:1,dau:0,wau:0})),
+  }));
+  render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
+  await screen.findByText('每台电脑加入了多少个团队');
+  expect(screen.getByText('1 个团队').closest('tr')).toHaveTextContent('1 / 0 / 1');
+  expect(screen.getByText('达到 3 人').closest('tr')).toHaveTextContent('1 / 2 · 50.0%');
+  expect(screen.getByText('达到 10 人').closest('tr')).toHaveTextContent('0 / 2 · 0.0%');
+  expect(screen.queryByText('还没有可展示的统计')).toBeNull();
 });

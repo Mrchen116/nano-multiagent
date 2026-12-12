@@ -1,3 +1,4 @@
+import {useOnboardingUsage} from '../features/usage/usage-consent';
 import type { DesktopLocalInspectResponse } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -63,6 +64,7 @@ export function DesktopNodeOnboardingBanner({
   });
 
   const inspect = inspectQuery.data;
+  const usage = useOnboardingUsage(false, !inline && !dismissed && inspect?.ownership === 'unbound');
   useEffect(() => {
     if (inspect?.connected && inspect.ready) setBindingReceipt(null);
   }, [inspect?.connected, inspect?.ready]);
@@ -304,7 +306,7 @@ export function DesktopNodeOnboardingBanner({
         ) : (
           <div className="desktop-bind-choices">
             <button type="button" className="desktop-bind-choice" disabled={connectMutation.isPending}
-              aria-labelledby="desktop-chat-label" aria-describedby="desktop-chat-detail" onClick={dismissForSession}>
+              aria-labelledby="desktop-chat-label" aria-describedby="desktop-chat-detail" onClick={() => { usage.confirm(); dismissForSession(); }}>
               <MessageCircle aria-hidden="true" />
               <span>
                 <strong id="desktop-chat-label">{text("直接聊天", "Go straight to chat")}</strong>
@@ -316,7 +318,7 @@ export function DesktopNodeOnboardingBanner({
               <ChevronRight aria-hidden="true" />
             </button>
             <button type="button" className="desktop-bind-choice" disabled={connectMutation.isPending}
-              aria-labelledby="desktop-connect-label" aria-describedby="desktop-connect-detail" onClick={() => connectMutation.mutate(false)}>
+              aria-labelledby="desktop-connect-label" aria-describedby="desktop-connect-detail" onClick={() => { usage.confirm(); connectMutation.mutate(false); }}>
               <Monitor aria-hidden="true" />
               <span>
                 <strong id="desktop-connect-label">{connectLabel}</strong>
@@ -330,6 +332,7 @@ export function DesktopNodeOnboardingBanner({
           </div>
         )}
         {connectError && <p className="node-form-error" role="alert">{connectError}</p>}
+        {!inline && usage.choice}
         <p className="desktop-bind-note">{inline
           ? text("连接不会迁移其他团队的助手或聊天记录。", "Connecting won’t move assistants or chats from other crews.")
           : text("两种方式都不会迁移其他团队的助手或聊天记录。你也可以稍后在「节点管理」中连接电脑。",
