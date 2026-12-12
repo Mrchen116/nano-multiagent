@@ -95,3 +95,12 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - /tmp/942-m6-final-tests 39 文件 383 项通过，/tmp/942-m6-final-build 类型检查和构建通过，保留已有体积告警。55715 只更新静态前端，1280/390/320 在真实创建页核对头像、ID、角色、能力折叠和宽度；未写入该站助手。53662 保留隔离试用站和合成样本供用户复核。未操作原生桌面壳。
 - change-code-review（m2code）36dc6ff92 首轮 Changes Requested，断网后错误解锁由 e4dad4d57 修复，独立复现并验证目标与三次请求正文不变，Approved。frontend-experience-review、product-journey-review（m2ux）Approved。390 实际创建私有助手 agent-2ee10e28 后进入私聊和详情，核对名字、角色、签名、头像、协作范围及技能选择。1280 与 320 另核草稿，独立复核待确认故障。原件 /tmp/942-ux-m6.UiordF/。
 - 非阻塞文案问题已在 ea50a958e 关闭。提示复用打开聊天按钮译文。再跑新建与详情 50 项及构建通过。390 创建 agent-fa9a627a，浏览器仅中断首次私聊请求，详情提示与按钮名称一致，点按成功恢复到 c_5en8mw，见 /tmp/942-fallback.log。两站静态入口 index-CFpILe3_.js 一致。保留 active 供试用，未集成最新上游，未推送或合入。
+
+## M7 显示名与 ID
+
+基线 ceab9d12c，范围 8d8662b07..4c4016052。设计 R14。覆盖 Web 和桌面共用页面，不改原生 iOS 或 IM。由当前名字生成，手动编辑含清空后永久接管本次草稿，创建后不改。轻量字典有多音字歧义，不支持或分块失败可手填。
+- change-code-review（m2code）Approved 至 4c4016052。首轮两项发现已关闭。窄屏没有桌面侧栏时合并当前用户已有通讯录和助手列表缓存，无额外查重请求。自动生成主体取前 64 字符，为路径和数字后缀留空间。手填不改原协议。/tmp/942-m7cache-{red,green} 与 /tmp/942-m7last。
+- /tmp/942-m7vite 构建成功，原主 JS gzip 684.87 kB，现 685.55 kB，另有 3.88 kB 的按需拼音分块 index-Cft9OWSZ.js。TypeScript、文档与平台检查通过。原有打包体积提醒保留。55715 与 53662 均已加载 index-P7mXZHcB.js。55715 仅验草稿，输入英文未加载拼音，首次输入中文才请求分块。受控延迟加载期间旧 ID 清空，提交未发 POST，手改后晚到结果不覆盖，见 /tmp/942-m7slow.log。
+- 53662 初次等节点就绪 60 秒超时，重跑先填身份、提交前等节点。390 宽真实创建西瓜笔记，预览目录包含 xiguabiji，POST 使用 xiguabiji 并进入私聊 c_m217bz。1280 宽改名、聚焦、手改和清空均通过。/tmp/942-m7createb、/tmp/942-m7editb、/tmp/942-m7live1280。录屏 feat942/m7/id.mp4 已抽帧核对。
+- frontend-experience-review / product-journey-review（m2ux）Approved。1280/390 已知重名建议 daily-quality-2、手动接管、焦点提示、模拟分块延迟和 409 均通过，无自动重发。证据 /tmp/942-ux-m7.EnvGY4/。未单独运行桌面宿主。
+- 早期扩围 397/399，聊天根路由和编辑页找不到预期控件。中间复跑两文件通过，长名新增断言与当时已加载的旧实现不匹配。最终冻结版串行运行路由、编辑和三个创建测试文件，90/90 通过（/tmp/942-m7stable）。未重跑全部 40 文件。保留 active 和隔离试用站，未推送或合入。
