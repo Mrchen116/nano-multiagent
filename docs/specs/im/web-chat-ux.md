@@ -1,6 +1,6 @@
 # IM - Web Chat UX Specification
 
-> 对齐: feat-934、bugfix-943
+> 对齐: bugfix-943
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
