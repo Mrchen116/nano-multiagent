@@ -55,8 +55,13 @@ try {
     initializing.unsubscribe(observe);
   }
   app = await opening;
-  const { identity } = app.getDecorator<ImContext>('im');
+  const { identity, db, messaging } = app.getDecorator<ImContext>('im');
   const admin = await identity.setupInitialAdmin({username: 'ios-contract-admin', password: 'isolated-contract-password', displayName: 'Contract Admin', teamName: 'iOS Contract Crew'});
+  // A team-visible assistant must not make its owner's internal group public.
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO agent_profiles(agent_id,owner_id,display_name,collaboration_scope,created_at,updated_at)
+    VALUES('contract-planner',?,'Planner','team',?,?)`).run(admin.user.owner_id, now, now);
+  messaging.agentUser('contract-planner');
   identity.updateTeamSettings(identity.user(admin.user.id)!, {public_application_enabled: true});
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   const runner = spawn('xcodebuild', process.argv.slice(2), {
