@@ -459,3 +459,18 @@ Issues：无。Recommendations：无。
 - 核实 m13/Crewden-Compare.html 前三组为助手概览、等待授权与分派、个人助手。PDF 和交互册均以这三组原改后画面作为新基准，更新封面相关说明并保留第二组模拟数据标注，其余页不变。沿用真实宽窄屏与交互复核，实际长短签名、展开收起、翻页及对照文件一致性留待实施验收。
 
 历史问题已关闭。Issues：无。Recommendations：无。
+
+## Round 27
+
+- reviewer: Codex /root/m11design，target: 5af7e8d85..121e75ee7
+- review_mode: delta，mode_reason: M15 仅替换工作动态切换控件及对应 Compare 组，retained_from: Round 26，概览与其他页面未变。
+- started_at: 2026-12-13T07:17:39+09:00，completed_at: 2026-12-13T07:17:56+09:00，duration: 17s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立对照 feat942/m13/{before,after}/work-390.png。下拉版只显当前选项，另两个视图需先打开菜单。旧版窄屏已能同时容纳三个中文名称，新方案按钮直接切换、选中态明确，长状态可另起行。现有画面足以判断结构，无需新原型。
+- agent-detail-page.tsx:1696 与 agent-profile-page.tsx:135 共用 AgentWorkPanel。保留 agent-work-panel.tsx:267、338、497–509 的 continuous 和 nativeAvailable 条件，沿用 showRecords、showGraph 和 showNative 的目标执行选择。按钮不提交外层表单，重复点击当前项不重置位置。delta specs/im/agents-nodes.md:353 限可用视图，与 docs/specs/im/agent-work.md:83–87 的权限和返回约束一致。
+- 沿用实际宽窄屏、键盘和切换路径复核及录屏，需覆盖英文、外部执行差异与深链返回。Compare 第 7、8 页和交互册对应组以下拉版为前图。无协议、模型或迁移影响。
+
+历史问题已关闭。Issues：无。Recommendations：无。
