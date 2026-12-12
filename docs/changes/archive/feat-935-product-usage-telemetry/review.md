@@ -81,3 +81,7 @@ iOS 是模拟器；账号切换是实际 Session/IMClient 配合受控 HTTP tran
 开放问题：无。
 
 交付保留开发 worktree 供 PR 审查；已回收本轮源 IM/Node、接收端、故障代理和专用模拟器；停止后统计快照保留于 `/tmp/feat935-evidence/sender-usage.sqlite` 与 `receiver-usage.sqlite`，关键录屏另复制到本聊天 visualizations/feat935。临时构建缓存待本轮 CI 完成回收，owner 为本任务。不自动合并或部署。
+
+## PR 反馈修订验收
+
+先前默认关闭的截图与旅程描述仅对应旧版。增量 85df19b9d..f1b4fb328 独立代码与体验复核 Approved。实际引导组件使用受控数据，桌面布局 1100×760 与窄屏 390×844 均检查预选、详情、取消及明确确认。欢迎页无复选框。取消后普通创建没有授权 PATCH；确认后模拟授权 503，个人助手创建 POST 仍发出。账号设置折叠详情，保存失败可重试。此次预览未重复验证创建落库。前端相关 62 项通过，独立复跑 17 项通过。仅 Web/Desktop 引导和账号设置变更，iOS 仍按实际选择显示。
