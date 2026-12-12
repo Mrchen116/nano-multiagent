@@ -753,3 +753,36 @@ it("keeps the draft on the original page if the node goes offline", async () => 
   expect(name).toHaveValue("Offline draft");
   expect(patches()).toHaveLength(0);
 });
+
+it("treats cleared active hours like an untouched schedule without a cadence", async () => {
+  config.features = {heartbeat:true};
+  open();
+  await screen.findByLabelText("Display Name");
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  const start = await screen.findByTestId("heartbeat-active-hours-start");
+  fireEvent.change(start, {target:{value:"08:00"}});
+  expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled();
+  fireEvent.change(start, {target:{value:""}});
+  expect(screen.getByRole("button", {name:"Save Agent"})).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", {name:"Overview"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("does not promise to discard an accepted save after a failed receipt refresh", async () => {
+  let reads = 0;
+  save = () => {
+    pending = true;
+    settingsRead = async () => ++reads === 1 ? json(settings()) : json({detail:"unreachable"}, 503);
+    return json({detail:{code:"config_apply_pending",message:"Awaiting receipt"}},503);
+  };
+  open();
+  fireEvent.change(await screen.findByLabelText("Display Name"), {target:{value:"Pending name"}});
+  await userEvent.click(screen.getByRole("button",{name:"Save Agent"}));
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2), {timeout:5000});
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(/won’t cancel/);
+  await userEvent.click(within(dialog).getByRole("button",{name:"Leave for now"}));
+  expect(screen.queryByLabelText("Display Name")).toBeNull();
+  expect(patches()).toHaveLength(1);
+});

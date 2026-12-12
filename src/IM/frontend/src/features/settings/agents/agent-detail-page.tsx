@@ -99,7 +99,10 @@ function sameEditableConfig(
     const features = effectiveCapabilityFeatures(editable, catalog.features, catalog);
     const sameSignature = signatureIntent?.mode === signature_source &&
       (signatureIntent?.mode !== "manual" || signatureIntent.text === (signature ?? ""));
-    return {...editable, signatureIntent: sameSignature ? undefined : signatureIntent,
+    const {every, active_hours} = editable.heartbeat ?? {};
+    return {...editable,
+      heartbeat: every || active_hours ? {every: every || undefined, active_hours} : undefined,
+      signatureIntent: sameSignature ? undefined : signatureIntent,
       features: Object.entries(features).sort(), skills: [...editable.skills].sort(),
       tool_allowlist: [...editable.tool_allowlist].sort()};
   };
@@ -1365,7 +1368,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           setApplyPending(false);
           return;
         }
-        if (result.error && !isConfigApplyPendingError(result.error)) {
+        // A failed read cannot cancel a known server-side operation.
+        if (result.error && !result.data?.pendingOperation && !isConfigApplyPendingError(result.error)) {
           setApplyPending(false);
           setErrorMessage(getAgentConfigRequestDetail(result.error));
         }
@@ -1415,8 +1419,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     return view(currentLocation.search) !== view(nextLocation.search);
   });
   useEffect(() => {
-    if (saving && blocker.state === "blocked") blocker.reset();
-  }, [blocker, saving]);
+    if ((saving || !protectedEdit) && blocker.state === "blocked") blocker.reset();
+    if (!protectedEdit) setLeavingForChat(false);
+  }, [blocker, protectedEdit, saving]);
   useEffect(() => {
     if (!protectedEdit) return;
     function beforeUnload(event: BeforeUnloadEvent) {
@@ -2112,19 +2117,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           <Dialog.Overlay className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"}>
             <Dialog.Content className="chat-modal">
               <header className="chat-modal-header">
-                <Dialog.Title>{applyPending ? t("agents.detail.confirmingTitle") : t("agents.detail.leaveTitle", {
+                <Dialog.Title>{confirmationPending ? t("agents.detail.confirmingTitle") : t("agents.detail.leaveTitle", {
                   page: t(`agents.detail.editPages.${activeSection}`),
                 })}</Dialog.Title>
               </header>
               <div className="chat-modal-body">
-                <Dialog.Description>{t(applyPending ? "agents.detail.confirmingBody" : "agents.detail.leaveBody")}</Dialog.Description>
+                <Dialog.Description>{t(confirmationPending ? "agents.detail.confirmingBody" : "agents.detail.leaveBody")}</Dialog.Description>
               </div>
               <footer className="chat-modal-footer">
                 <button type="button" className="chat-modal-btn-primary" onClick={stay}>
-                  {t(applyPending ? "agents.detail.waitHere" : "agents.create.keepEditing")}
+                  {t(confirmationPending ? "agents.detail.waitHere" : "agents.create.keepEditing")}
                 </button>
                 <button type="button" className="chat-modal-btn-ghost" onClick={leave}>
-                  {t(applyPending ? "agents.detail.leavePending" : "agents.detail.discardAndLeave")}
+                  {t(confirmationPending ? "agents.detail.leavePending" : "agents.detail.discardAndLeave")}
                 </button>
               </footer>
             </Dialog.Content>
