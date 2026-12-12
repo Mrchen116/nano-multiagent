@@ -28,7 +28,7 @@
 
 | 审查编组 | 必须回答的问题 | 能力与所需证据 | 已有用户验收 / 证据定位与缺口 |
 |---|---|---|---|
-| 独立审查 | 回执与执行是否区分，是否会串会话或残留，提示是否轻量 | change-code-review、frontend-experience-review，完整 diff、受控事件及同版界面 | 用户待验收，未接入真实模型 |
+| 独立审查 | 回执与执行是否区分，是否会串会话或残留，提示是否轻量 | change-code-review、frontend-experience-review，完整 diff、受控事件及同版界面 | 用户已查看新版截图并验收，未接入真实模型 |
 
 ## 验证定位
 
@@ -37,4 +37,4 @@
 
 ## Canonical 文档影响
 
-增量见 [私聊状态](specs/im/conversations-messages.md)，待用户验收后归入 IM conversations-messages，并同步包入口。
+增量见 [私聊状态](specs/im/conversations-messages.md)，已归入 IM conversations-messages，并同步包入口。
