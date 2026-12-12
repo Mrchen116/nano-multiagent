@@ -16,6 +16,7 @@ import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-p
 import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -1139,7 +1140,8 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed") : null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed") : null);
   const [applyPending, setApplyPending] = useState(false);
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -1363,12 +1365,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       if (capabilityEditor.reject(error)) { setErrorMessage(null); return; }
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
+      const code = error instanceof AgentConfigRequestError ? error.code : null;
+      if (status === 409 && (code === "profile_version_conflict" || detail === "profile_version conflict")) {
+        setErrorMessage(zh ? "本次修改未保存，请核对最新设置。" : "Changes not saved. Review the latest settings.");
+        return;
+      }
       if (next.runtime_verification) {
-        const code = error instanceof AgentConfigRequestError ? error.code : null;
-        if (status === 409 && (!code || code === "profile_version_conflict")) {
-          setErrorMessage(zh ? "设置已在其他位置更改，本次切换未提交。请核对最新设置。" : "Settings changed elsewhere. This switch was not applied. Review the latest settings.");
-          return;
-        }
         const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
         const reason = recoveryError(code);
         setErrorMessage(status && status < 500
@@ -1423,7 +1425,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       });
     },
     onSuccess: async ({ id: conversationId }) => {
-      setErrorMessage(null);
+      setChatError(null);
       await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
       navigate(`/chat/${conversationId}`);
     },
@@ -1431,7 +1433,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       // R9-2: surface the failure prominently instead of swallowing it. Older
       // builds left the user staring at an unresponsive button after a 404 on
       // /im/v1/users; that "broken-feeling" silence is now an explicit banner.
-      setErrorMessage(
+      setChatError(
         error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "Open direct chat failed"
       );
     }
@@ -1534,7 +1536,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   let footerStatusClass = "im-agent-footer-status";
   let footerStatusText = t("agents.detail.noChanges");
   if (versionConflict) {
-    footerStatusClass = "im-agent-footer-status error";
     footerStatusText = t("agents.settings.conflict");
   } else if (errorMessage) {
     footerStatusClass = "im-agent-footer-status error";
@@ -1689,21 +1690,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 {openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
               </button>
               {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} active={!inactive} />}
-              {activeSection === "config" && isDirty && <span className="im-settings-save-state">{t("agents.detail.unsavedChanges")}</span>}
+              {activeSection === "config" && isDirty && !versionConflict && !errorMessage && <span className="im-settings-save-state">{t("agents.detail.unsavedChanges")}</span>}
             </div>
         </div>
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
         {!inactive && (currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
-        {errorMessage ? (
-          <p
-            data-testid={openDirectChatMutation.isError ? "open-chat-error" : "agent-save-error"}
-            role="alert"
-            className="im-agent-footer-status error"
-            aria-live="polite"
-          >
-            {errorMessage}
-          </p>
-        ) : null}
+        {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <nav
           className="im-agent-settings-tabs"
           aria-label={t("agents.detail.sections.navLabel")}
@@ -2082,27 +2074,66 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         >
           {switchEngine && !errorMessage && !confirmationPending && !versionConflict && !hasValidationErrors
             ? <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
-            : <p className={footerStatusClass}>{footerStatusText}</p>}
-          <div className="im-agent-footer-actions">
-            {isDirty && (
+            : <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>}
+          {versionConflict ? (
+            <Dialog.Root>
+              <Dialog.Trigger className="im-btn im-btn-muted">{zh ? "查看最新设置" : "View latest settings"}</Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Overlay className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"}>
+                  <Dialog.Content className="chat-modal">
+                    <header className="chat-modal-header">
+                      <Dialog.Title>{zh ? "核对设置" : "Review settings"}</Dialog.Title>
+                      <Dialog.Description>{zh ? "放弃草稿后，将载入最新设置。" : "Discarding your draft loads the latest settings."}</Dialog.Description>
+                    </header>
+                    <div className="chat-modal-body">
+                      {[savedConfig, normalizedDraft].map((value, index) => (
+                        <section key={index} className="py-1 text-sm [overflow-wrap:anywhere]">
+                          <h3 className="mb-1 text-xs text-[var(--im-text-muted)]">
+                            {index === 0 ? (zh ? "最新设置" : "Latest settings") : (zh ? "你的草稿" : "Your draft")}
+                          </h3>
+                          <div className="font-medium">{index === 0 ? current : target}</div>
+                          {savedConfig.display_name !== normalizedDraft.display_name && <div>{value.display_name}</div>}
+                          {savedConfig.reasoning_effort !== normalizedDraft.reasoning_effort && (
+                            <div>{zh ? "推理强度" : "Reasoning effort"} · {value.reasoning_effort || (zh ? "默认" : "Default")}</div>
+                          )}
+                          {savedConfig.description !== normalizedDraft.description && (
+                            <div className="whitespace-pre-wrap text-[var(--im-text-muted)]">{value.description || (zh ? "未填写描述" : "No description")}</div>
+                          )}
+                        </section>
+                      ))}
+                    </div>
+                    <footer className="chat-modal-footer">
+                      <Dialog.Close className="chat-modal-btn-ghost" disabled={readOnly || detailQuery.isFetching || mutation.isPending || check.busy} onClick={handleDiscard}>
+                        {zh ? "放弃草稿并载入" : "Discard draft and load"}
+                      </Dialog.Close>
+                      <Dialog.Close className="chat-modal-btn-primary">{zh ? "保留草稿" : "Keep draft"}</Dialog.Close>
+                    </footer>
+                  </Dialog.Content>
+                </Dialog.Overlay>
+              </Dialog.Portal>
+            </Dialog.Root>
+          ) : (
+            <div className="im-agent-footer-actions">
+              {isDirty && (
+                <button
+                  className="im-btn im-btn-muted"
+                  type="button"
+                  disabled={mutation.isPending || roleEditor.saving || applyPending || check.busy}
+                  onClick={handleDiscard}
+                >
+                  {t("agents.detail.discard")}
+                </button>
+              )}
               <button
-                className="im-btn im-btn-muted"
-                type="button"
-                disabled={mutation.isPending || roleEditor.saving || applyPending || check.busy}
-                onClick={handleDiscard}
+                className="im-btn im-btn-primary"
+                type="submit"
+                disabled={saveBlocked}
               >
-                {t("agents.detail.discard")}
+                {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : switchEngine && check.status?.phase === "failed"
+                  ? (zh ? "重新验证并保存" : "Verify again and save") : t("agents.detail.saveAgent")}
               </button>
-            )}
-            <button
-              className="im-btn im-btn-primary"
-              type="submit"
-              disabled={saveBlocked}
-            >
-              {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : switchEngine && check.status?.phase === "failed"
-                ? (zh ? "重新验证并保存" : "Verify again and save") : t("agents.detail.saveAgent")}
-            </button>
-          </div>
+            </div>
+          )}
         </footer>
       ) : null}
       {confirmingRuntimeSwitch && normalizedDraft && (

@@ -775,7 +775,7 @@ describe("agent behavior settings", () => {
     expect(selector).toHaveValue("acp:office");
     await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
     await save();
-    expect((await screen.findAllByText(/review the latest settings/i)).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/review the latest settings/i)).toBeVisible();
     expect(screen.queryByText(/still using Built-in API/i)).toBeNull();
     await waitFor(() => expect(screen.getByRole("button",{name:/Save Agent/i})).toBeEnabled());
     await save();

@@ -5,7 +5,8 @@ import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-d
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
-import { AgentHealthBanner } from "../../chat/components/agent-health-ui";
+import type { Message } from "../../chat/chat-types";
+import { AgentProcessingFailedNotice } from "../../chat/components/agent-health-ui";
 import { OnboardingPage } from "../../onboarding/onboarding-page";
 import * as onboardingApi from "../../onboarding/onboarding-api";
 import * as personalApi from "../../personal-agent/personal-agent-api";
@@ -140,32 +141,16 @@ describe("cli main runtime frontend UX", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("renders cli_auth_required and cli_rate_limited health banners with switch-engine link", () => {
-    render(
-      <MemoryRouter>
-        <AgentHealthBanner
-          agents={[
-            {
-              agent_id: "a1",
-              display_name: "Codex助手",
-              status: "online",
-              isOwner: true,
-              health: { state: "degraded", failure_category: "cli_auth_required", consecutive_failures: 1 },
-            },
-            {
-              agent_id: "a2",
-              display_name: "Claude助手",
-              status: "online",
-              isOwner: true,
-              health: { state: "degraded", failure_category: "cli_rate_limited", consecutive_failures: 2 },
-            },
-          ]}
-        />
-      </MemoryRouter>,
-    );
-    expect(screen.getByTestId("agent-health-banner-a1")).toHaveTextContent("本机 CLI 登录已失效");
-    expect(screen.getByTestId("agent-health-banner-a2")).toHaveTextContent("本机 CLI 触发订阅限流");
-    expect(screen.getAllByRole("link", { name: "切换引擎 / 检查配置" })).toHaveLength(2);
+  it.each([
+    ["cli_auth_required", "重新登录"], ["cli_rate_limited", "稍后重试"],
+  ])("keeps the recovery action for %s in the message menu", (category, hint) => {
+    const message = { id: "notice", system_notice: {
+      kind:"agent_processing_failed", agent_id:"a1", agent_display_name:"小助理", failure_category:category, can_retry:true,
+    }} as Message;
+    render(<MemoryRouter><AgentProcessingFailedNotice message={message} isDirectChat /></MemoryRouter>);
+    expect(screen.getByText(new RegExp(hint))).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name:"更多操作"}));
+    expect(screen.getByRole("link", {name:"切换引擎"})).toHaveAttribute("href", "/settings/agents/a1");
   });
 
   it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {

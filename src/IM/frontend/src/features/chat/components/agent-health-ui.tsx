@@ -1,255 +1,130 @@
-import { useState } from "react";
+import { Check, Ellipsis, FileText, Info, Settings2 } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { useTranslation } from "../../../i18n";
-import type { AgentHealthSummary, Message } from "../chat-types";
+import type { Message } from "../chat-types";
 import { failureCategoryLabel } from "../system-notice";
+import { bindAnchoredPopover } from "./bind-anchored-popover";
 
-export interface BannerAgentHealth {
-  agent_id: string;
-  display_name: string;
-  status: "online" | "offline";
-  health?: AgentHealthSummary | null;
-  isOwner: boolean;
-}
-
-/**
- * Top degraded health banner rendered in direct-agent and AI-collaboration chats
- * when at least one participating Agent is online but reporting degraded health.
- */
-export function AgentHealthBanner({ agents }: { agents: BannerAgentHealth[] }) {
+/** Keep management actions out of the timeline until the owner asks for them. */
+function FailureActions({ message }: { message: Message }) {
   const { t } = useTranslation();
-  const degraded = agents.filter(
-    (agent) => agent.status === "online" && agent.health?.state === "degraded",
-  );
-  if (degraded.length === 0) return null;
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const notice = message.system_notice!;
+  const { agent_id, failed_model, turn_id, detail, failure_category } = notice;
+  const config = agent_id && `/settings/agents/${encodeURIComponent(agent_id)}`;
+  const cli = failure_category === "cli_auth_required" || failure_category === "cli_rate_limited";
+  const label = t("chat.messagePane.failureNotice.more");
+
+  useLayoutEffect(() => {
+    if (!open || !trigger.current) return;
+    return bindAnchoredPopover(panel, trigger.current, event => {
+      setOpen(false);
+      if (event.type === "keydown") trigger.current?.focus();
+    }, undefined, undefined, "below");
+  }, [open]);
 
   return (
-    <div className="chat-agent-health-banner-stack" data-testid="agent-health-banner">
-      {degraded.map((agent) => {
-        const health = agent.health!;
-        const reason = failureCategoryLabel(t, health.failure_category);
-        const ownerView =
-          agent.isOwner ||
-          health.failed_model !== undefined ||
-          health.detail !== undefined;
-        const isCliHealth =
-          health.failure_category === "cli_auth_required" ||
-          health.failure_category === "cli_rate_limited";
-        const cliGuidance =
-          health.failure_category === "cli_auth_required"
-            ? t("chat.messagePane.agentHealth.cliAuthGuidance")
-            : health.failure_category === "cli_rate_limited"
-              ? t("chat.messagePane.agentHealth.cliRateLimitedGuidance")
-              : null;
-        const metaParts: string[] = [];
-        if (ownerView && cliGuidance) {
-          metaParts.push(cliGuidance);
-        }
-        if (ownerView && health.failed_model) {
-          metaParts.push(t("chat.messagePane.agentHealth.ownerMetaModel", { model: health.failed_model }));
-        }
-        if (ownerView && typeof health.consecutive_failures === "number" && health.consecutive_failures >= 2) {
-          metaParts.push(
-            t("chat.messagePane.agentHealth.ownerMetaFailures", { count: health.consecutive_failures }),
-          );
-        }
-        const configHref = `/settings/agents/${encodeURIComponent(agent.agent_id)}`;
-        const workHref = `/settings/agents/${encodeURIComponent(agent.agent_id)}?view=work`;
-
-        return (
-          <div
-            key={agent.agent_id}
-            className="chat-agent-health-banner"
-            role="status"
-            data-testid={`agent-health-banner-${agent.agent_id}`}
-          >
-            <div className="chat-agent-health-banner__main">
-              <span className="chat-agent-health-banner__dot" aria-hidden="true" />
-              <div className="chat-agent-health-banner__text">
-                <span className="chat-agent-health-banner__title">
-                  {ownerView
-                    ? t("chat.messagePane.agentHealth.ownerSummary", {
-                        agent: agent.display_name,
-                        reason,
-                      })
-                    : t("chat.messagePane.agentHealth.peerSummary", {
-                        agent: agent.display_name,
-                        reason,
-                      })}
-                </span>
-                {ownerView && metaParts.length > 0 && (
-                  <span className="chat-agent-health-banner__meta">{metaParts.join(" · ")}</span>
-                )}
+    <>
+      <button type="button" className="chat-failure-more" ref={trigger} aria-expanded={open}
+        aria-label={label} onClick={() => setOpen(!open)}>
+        <Ellipsis size={17} aria-hidden />
+      </button>
+      {open && createPortal(
+        <div className="chat-sidebar-context-menu chat-failure-menu" role="group" aria-label={label}
+          ref={panel} tabIndex={-1} onBlur={event => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) setOpen(false);
+          }}>
+          {config && (
+            <>
+              <Link className="chat-sidebar-context-menu-item" to={config} onClick={() => setOpen(false)}>
+                <Settings2 size={16} aria-hidden />
+                {t(cli ? "chat.messagePane.agentHealth.switchEngine" : "chat.messagePane.agentHealth.switchModel")}
+              </Link>
+              <Link className="chat-sidebar-context-menu-item" to={config + "?view=work"} onClick={() => setOpen(false)}>
+                <FileText size={16} aria-hidden />{t("chat.messagePane.agentHealth.openWork")}
+              </Link>
+            </>
+          )}
+          {(failed_model || turn_id || detail) && (
+            <details>
+              <summary className="chat-sidebar-context-menu-item">
+                <Info size={16} aria-hidden />{t("chat.messagePane.failureNotice.detailsToggle")}
+              </summary>
+              <div className="chat-failure-diagnostics" tabIndex={0}>
+                {failed_model && <div>{t("chat.messagePane.failureNotice.modelLabel")}: {failed_model}</div>}
+                {turn_id && <div>{t("chat.messagePane.failureNotice.turnLabel")}: {turn_id}</div>}
+                {detail && <div>{detail}</div>}
               </div>
-            </div>
-            {ownerView && (
-              <div className="chat-agent-health-banner__actions">
-                <Link className="chat-agent-health-banner__link" to={configHref}>
-                  {isCliHealth
-                    ? t("chat.messagePane.agentHealth.switchEngine")
-                    : t("chat.messagePane.agentHealth.switchModel")}
-                </Link>
-                <Link className="chat-agent-health-banner__link" to={workHref}>
-                  {t("chat.messagePane.agentHealth.openWork")}
-                </Link>
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
+            </details>
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 
-/**
- * Structured inline system notice for `agent_processing_failed`.
- * Server-side privacy projection strips owner-only fields (`failed_model`, `turn_id`,
- * `detail`) and sets `can_retry = false` for non-owners; this renderer honors that
- * projection and never renders management controls for non-owner viewers.
- */
+/** Render the original request's outcome independently of the avatar's current health. */
 export function AgentProcessingFailedNotice({
-  message,
-  onRetryProcessing,
+  message, isDirectChat, onRetryProcessing,
 }: {
   message: Message;
+  isDirectChat?: boolean;
   onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
-  const [retryError, setRetryError] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState(false);
   const notice = message.system_notice;
-  if (!notice || notice.kind !== "agent_processing_failed") return null;
+  if (notice?.kind !== "agent_processing_failed") return null;
 
-  const agentId = typeof notice.agent_id === "string" ? notice.agent_id : "";
-  const agentName =
-    (typeof notice.agent_display_name === "string" && notice.agent_display_name.trim()) ||
-    agentId ||
-    "Agent";
-  const reason = failureCategoryLabel(t, notice.failure_category);
-  const retryState = notice.retry_state ?? "failed";
-  const isRecovered = retryState === "recovered";
-  const isRetrying = submitting || retryState === "retrying";
+  // The server strips diagnostic fields and retry permission for other participants.
+  const owner = Boolean(notice.can_retry || notice.failed_model || notice.turn_id || notice.detail);
+  const recovered = notice.retry_state === "recovered";
+  const retrying = submitting || notice.retry_state === "retrying";
+  const agent = notice.agent_display_name?.trim();
+  function statusText() {
+    if (recovered) return t("chat.messagePane.failureNotice.retryDone");
+    if (retrying) return t("chat.messagePane.failureNotice.retrying");
+    if (notice?.retry_interrupted) return t("chat.messagePane.failureNotice.interrupted");
+    if (retryError) return t("chat.messagePane.failureNotice.retryFailed");
+    if (owner && notice?.failure_category === "cli_auth_required") return t("chat.messagePane.agentHealth.cliAuthGuidance");
+    if (owner && notice?.failure_category === "cli_rate_limited") return t("chat.messagePane.agentHealth.cliRateLimitedGuidance");
+    return failureCategoryLabel(t, notice?.failure_category);
+  }
 
-  const hasTechDetails = Boolean(notice.failed_model || notice.turn_id || notice.detail);
-  const isOwnerView = notice.can_retry === true || hasTechDetails;
-
-  const timeLabel = (() => {
-    const raw = notice.failed_at ?? message.created_at;
-    const d = new Date(raw);
-    return Number.isNaN(d.getTime())
-      ? ""
-      : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  })();
-
-  async function handleRetry() {
-    if (!onRetryProcessing || isRetrying || isRecovered) return;
+  async function retry() {
+    if (!onRetryProcessing || retrying || recovered) return;
     setSubmitting(true);
-    setRetryError(null);
+    setRetryError(false);
     try {
       await onRetryProcessing(message.id);
     } catch {
-      setRetryError(t("chat.messagePane.failureNotice.retryFailed"));
+      setRetryError(true);
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div
-      className={`chat-failure-notice${isRecovered ? " chat-failure-notice--recovered" : ""}`}
-      role="status"
-      data-testid={`agent-failure-notice-${message.id}`}
-      data-retry-state={retryState}
-    >
-      <div className="chat-failure-notice__header">
-        <span className="chat-failure-notice__title-row">
-          <span className="chat-failure-notice__dot" aria-hidden="true" />
-          <span>
-            {isRecovered
-              ? t("chat.messagePane.failureNotice.recovered", { agent: agentName })
-              : t("chat.messagePane.failureNotice.title", { agent: agentName })}
-          </span>
+    <div className="chat-failure-notice" data-testid={`agent-failure-notice-${message.id}`}
+      data-retry-state={notice.retry_state ?? "failed"}>
+      <span role="status">
+        {recovered && <Check className="chat-failure-check" size={14} aria-hidden />}
+        {!isDirectChat && agent && <>{agent} · </>}{statusText()}
+      </span>
+      {owner && !recovered && (
+        <span className="chat-failure-actions">
+          {!retrying && notice.can_retry && onRetryProcessing && (
+            <button type="button" className="chat-failure-retry" onClick={retry}>{t("chat.messagePane.failureNotice.retry")}</button>
+          )}
+          <FailureActions message={message} />
         </span>
-        {timeLabel && (
-          <time className="chat-failure-notice__time" dateTime={notice.failed_at ?? message.created_at}>
-            {timeLabel}
-          </time>
-        )}
-      </div>
-
-      {!isRecovered && (
-        <p className="chat-failure-notice__reason">
-          {notice.retry_interrupted && !isRetrying
-            ? t("chat.messagePane.failureNotice.interrupted")
-            : t("chat.messagePane.failureNotice.reason", { reason })}
-        </p>
-      )}
-
-      {hasTechDetails && (
-        <details className="chat-failure-notice__details">
-          <summary>{t("chat.messagePane.failureNotice.detailsToggle")}</summary>
-          <div className="chat-failure-notice__details-body">
-            {notice.failed_model && (
-              <span>
-                {t("chat.messagePane.failureNotice.modelLabel")}: {notice.failed_model}
-              </span>
-            )}
-            {notice.turn_id && (
-              <span>
-                {t("chat.messagePane.failureNotice.turnLabel")}: {notice.turn_id}
-              </span>
-            )}
-            {notice.detail && (
-              <span>
-                {t("chat.messagePane.failureNotice.detailLabel")}: {notice.detail}
-              </span>
-            )}
-          </div>
-        </details>
-      )}
-
-      {isOwnerView && (
-        <div className="chat-failure-notice__actions">
-          {!isRecovered && notice.can_retry && onRetryProcessing && (
-            <button
-              type="button"
-              className="chat-failure-notice__btn"
-              disabled={isRetrying}
-              onClick={() => void handleRetry()}
-            >
-              {isRetrying
-                ? t("chat.messagePane.failureNotice.retrying")
-                : t("chat.messagePane.failureNotice.retry")}
-            </button>
-          )}
-          {agentId && (
-            <>
-              {!isRecovered && (
-                <Link
-                  className="chat-failure-notice__link"
-                  to={`/settings/agents/${encodeURIComponent(agentId)}`}
-                >
-                  {notice.failure_category === "cli_auth_required" || notice.failure_category === "cli_rate_limited"
-                    ? t("chat.messagePane.agentHealth.switchEngine")
-                    : t("chat.messagePane.agentHealth.switchModel")}
-                </Link>
-              )}
-              <Link
-                className="chat-failure-notice__link"
-                to={`/settings/agents/${encodeURIComponent(agentId)}?view=work`}
-              >
-                {t("chat.messagePane.agentHealth.openWork")}
-              </Link>
-            </>
-          )}
-        </div>
-      )}
-
-      {retryError && (
-        <p className="chat-failure-notice__error" role="alert">
-          {retryError}
-        </p>
       )}
     </div>
   );

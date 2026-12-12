@@ -209,10 +209,18 @@ it("keeps a confirmed draft editable during a focus refresh but blocks save unti
 
 it("surfaces a version conflict without replacing the draft or its base version", async () => {
   const user = userEvent.setup();
-  save = () => json({detail: "profile_version conflict"}, 409);
+  save = () => { config = {...config, display_name: "Latest", profile_version: 13}; return json({detail: "profile_version conflict"}, 409); };
   open(); fireEvent.change(await screen.findByLabelText("Display Name"), {target: {value: "Draft"}});
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
-  expect(await screen.findByTestId("agent-save-error")).toHaveTextContent(/409.*profile_version conflict/i);
+  const review = await screen.findByRole("button", {name: "View latest settings"});
+  expect(screen.getAllByText(/Settings changed elsewhere/i)).toHaveLength(1);
+  expect(screen.getByTestId("agent-save-error").closest("footer")).not.toBeNull();
+  await user.click(review);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("Latest");
+  expect(dialog).toHaveTextContent("Draft");
+  await user.click(within(dialog).getByRole("button",{name:"Keep draft"}));
+  expect(patches()).toHaveLength(1);
   expect(screen.getByLabelText("Display Name")).toHaveValue("Draft");
   expect(screen.getByLabelText("Profile Version")).toHaveValue("v12");
 });
@@ -246,8 +254,9 @@ it("preserves a dirty draft through disconnect, delayed refresh and a remote ver
   await act(async () => {finish(json(settings()));});
   expect(screen.getByLabelText("Display Name")).toHaveValue("Unsubmitted draft");
   expect(screen.getByLabelText("Reasoning effort")).toHaveValue("max");
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(screen.getByText(/Settings changed elsewhere/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name:"View latest settings"}));
   await user.click(screen.getByRole("button", {name: /Discard/i}));
   expect(screen.getByLabelText("Display Name")).toHaveValue("Changed elsewhere");
   expect(screen.getByLabelText("Profile Version")).toHaveValue("v13");

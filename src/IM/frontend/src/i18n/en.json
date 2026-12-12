@@ -1418,7 +1418,7 @@
       "skillsUnknown": "Discovered skills unconfirmed",
       "inheritedUnknown": "Follow node; current value unavailable",
       "inheritedLastKnown": "Follow node · Last confirmed value",
-      "conflict": "Settings changed elsewhere. Discard this draft to load the latest version.",
+      "conflict": "Settings changed elsewhere. Your changes haven’t been saved.",
       "catalogUnavailable": "No longer available: {{names}}. Update these selections before saving.",
       "featureUnknown": "State unconfirmed"
     },
@@ -1598,40 +1598,33 @@
       "agentProjectRestrictedNotice": "This assistant is open only to members sharing an active private project group and is currently read-only.",
       "agentHealth": {
         "degradedLabel": "Degraded",
-        "ownerSummary": "{{agent}} is currently experiencing an issue: {{reason}}",
-        "ownerMetaModel": "Model: {{model}}",
-        "ownerMetaFailures": "{{count}} consecutive failures",
-        "peerSummary": "{{agent}} is currently unable to respond ({{reason}}). Please contact its owner.",
         "switchModel": "Switch model",
-        "switchEngine": "Switch engine / settings",
-        "cliAuthGuidance": "Sign in again in your computer’s terminal or switch the main runtime",
-        "cliRateLimitedGuidance": "Background schedules and proactive checks are paused until recovery; retry later or switch runtime",
+        "switchEngine": "Switch engine",
+        "cliAuthGuidance": "Sign in again on your computer, then retry",
+        "cliRateLimitedGuidance": "Usage limit reached. Background checks paused. Try again later.",
         "openWork": "View work",
         "category": {
           "model_unavailable": "Model service temporarily unavailable",
-          "auth_failed": "Model authentication failed",
+          "auth_failed": "Model sign-in failed",
           "rate_limited": "Model rate limit reached",
-          "cli_auth_required": "Local CLI sign-in expired",
-          "cli_rate_limited": "Local CLI subscription rate-limited",
+          "cli_auth_required": "Sign-in required",
+          "cli_rate_limited": "Usage limit reached",
           "context_overflow": "Context length exceeded",
-          "network_error": "Model network connection failed",
-          "execution_failed": "Internal runtime error"
+          "network_error": "Couldn’t reach the model service",
+          "execution_failed": "Couldn’t complete this request"
         }
       },
       "failureNotice": {
-        "preview": "{{agent}} couldn't process the message: {{reason}}",
-        "title": "{{agent}} couldn't process this message",
-        "reason": "Reason: {{reason}}",
-        "recovered": "{{agent}} reprocessed this message",
-        "retry": "Retry processing",
+        "preview": "{{agent}} · {{reason}}",
+        "retry": "Retry",
         "retrying": "Retrying…",
-        "retryDone": "Reprocessed",
-        "interrupted": "The retry was interrupted. Check the work record before trying again to avoid repeating actions.",
+        "retryDone": "Request completed",
+        "interrupted": "Retry interrupted. Check the work record first to avoid repeating actions.",
         "retryFailed": "Retry request failed. Please try again.",
         "detailsToggle": "Technical details",
         "modelLabel": "Model",
         "turnLabel": "Turn",
-        "detailLabel": "Error"
+        "more": "More actions"
       },
       "systemNotice": {
         "direct": {
