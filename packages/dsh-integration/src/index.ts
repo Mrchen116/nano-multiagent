@@ -1143,9 +1143,9 @@ export default class NanoRuntime {
         // A scheduled or proactive root can be running even when all child sessions are idle.
         const history = live.session.snapshotEvents();
         const lastEnd = history.findLast(event => event.type === 'turn/end')?.seq ?? -1;
-        const interactive = history.some(event => event.seq > lastEnd && event.type === 'user/message' &&
-          (isHumanSource(event.data.source) || (event.data.source.kind === 'nano-system' && event.data.source.channel === 'inbox')));
-        if (live.status === 'running' && !interactive) return busy;
+        const inputs = history.filter(event => event.type === 'user/message').filter(event => event.seq > lastEnd);
+        if (live.status === 'running' && (!inputs.length || inputs.some(({data: {source}}) =>
+          !isHumanSource(source) && !(source.kind === 'nano-system' && source.channel === 'inbox')))) return busy;
         const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
         if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
             disabled(sessionId) || Date.now() >= deadlineAt) return busy;

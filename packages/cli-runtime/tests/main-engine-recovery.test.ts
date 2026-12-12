@@ -55,6 +55,22 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   expect(f.rt.getSessionState('s')).toBe('running');
 });
 
+it('protects a turn containing both an Inbox wake and a scheduled followup', async () => {
+  const f = fixture();
+  f.mode('tool');
+  await f.start();
+  await f.submit('first');
+  const prompts = () => f.wire().filter(m => m.method === 'session/prompt');
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  await f.submit('next');
+  await f.submit('background', 'schedule');
+  f.mode('silent');
+  await waitFor(() => expect(prompts()).toHaveLength(2));
+  expect(JSON.stringify(prompts()[1])).toContain('background');
+  await expect(f.rt.recoverAgent('a', false)).rejects.toMatchObject({ code: 'agent_busy' });
+  expect(f.rt.getSessionState('s')).toBe('running');
+});
+
 const engines = ['codex', 'claude', 'antigravity', 'acp:lab'] as const;
 describe.each(engines)('%s main engine', runtime => {
   it('does not replay a crashed turn or reuse its process, even on immediate followup', async () => {

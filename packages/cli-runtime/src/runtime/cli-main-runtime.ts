@@ -105,7 +105,7 @@ interface LiveSessionSlot {
   agentId: string;
   conversationId: string;
   state: CliSessionLifecycleState;
-  activeTurn?: ActiveTurnContext;
+  activeTurn?: ActiveTurnContext & { hasBackgroundInput: boolean };
   activeTurnNumber: number;
   activeTurnId?: string;
   activeStreamChunkIndex?: number;
@@ -407,7 +407,7 @@ export class CliMainRuntime {
    */
   async recoverAgent(agentId: string, switching: boolean): Promise<void> {
     const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId);
-    if (slots.some(slot => (slot.activeTurn && slot.activeTurn.inputSource !== 'user') ||
+    if (slots.some(slot => slot.activeTurn?.hasBackgroundInput ||
         (switching && (slot.workers?.hasActiveWorkers() ||
           slot.queuedInputs.some(item => item.source.channel !== 'inbox'))))) {
       throw Object.assign(new Error('Agent has active workers or queued background inputs'), { code: 'agent_busy' });
@@ -1191,6 +1191,7 @@ export class CliMainRuntime {
     const runtime = this.runtimeOf(slot.agentId);
     if (slot.state === 'running') {
       if (runtime === 'codex' && mode === 'steer' && slot.driver && !slot.driver.ended) {
+        if (slot.activeTurn && srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
         if (srcInfo.isExternalEvent && slot.activeTurn) {
           slot.activeTurn.isExternalEvent = true;
         }
@@ -1305,6 +1306,7 @@ export class CliMainRuntime {
       isExternalEvent: boolean;
       ownerRequestId?: string;
       stagedMedia: StagedInboxMedia[];
+      hasBackgroundInput?: boolean;
       initialMessages?: ReadonlyArray<{
         inputId: string;
         source: Record<string, unknown>;
@@ -1329,6 +1331,8 @@ export class CliMainRuntime {
     slot.activeStreamChunkIndex = 0;
     slot.activeStreamStarted = false;
     slot.activeTurn = {
+      // Authority still comes from the first input. Recovery must protect the entire batch.
+      hasBackgroundInput: turnInput.hasBackgroundInput ?? (turnInput.inputSource !== 'user'),
       turnId,
       sessionId: slot.sessionId,
       conversationId: slot.conversationId,
@@ -1639,6 +1643,7 @@ export class CliMainRuntime {
       turnNumber: slot.activeTurnNumber,
       text: mergedText,
       inputSource: batch[0]!.inputSource,
+      hasBackgroundInput: batch.some(item => item.inputSource !== 'user'),
       interactive: anyInteractive,
       isExternalEvent: anyExternalEvent,
       ownerRequestId: firstOwnerReq,
