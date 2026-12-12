@@ -1,3 +1,4 @@
+import { agentMessageSources } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
@@ -290,7 +291,8 @@ export class Work {
           return { target: s.resolveTarget(p.agent_id, `agent:${sameOwnerAgent.agent_id}`, allowCreate) ?? null };
         }
         const matches=conversations().filter(r=>r.id===target || r.title===target || (r.type==="direct" && s.members(r.id).some(u=>u.id===target || u.display_name===target || u.username===`agent:${target}`)));
-        const resolvedMatches = matches.length > 1
+        // A PA can observe its owner's DMs. Addressing a peer from the PA account needs its own DM.
+        const resolvedMatches = matches.length > 1 || (allowCreate && matches[0]?.type === 'direct' && matches[0].id !== target)
           ? matches.filter(r => Boolean(conversationAccess(this.db, r.id, readerId)?.is_member))
           : matches;
         if (resolvedMatches.length === 1) {
@@ -548,7 +550,7 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
+    const projectItem = (m: ReturnType<typeof agentMessageSources>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
       const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
@@ -563,6 +565,7 @@ export class Work {
           name: externalHuman ? matchesById.get(m.id)?.sender_display_name || m.sender_source_id : m.sender.display_name,
           ...(personalFacts ? {is_owner:personalFacts.is_owner} : {}),
           kind: externalHuman ? "external" : m.sender_type,
+          ...("represents" in m.sender ? {represents: m.sender.represents} : {}),
           ...(externalHuman
             ? {
                 channel: messageConversation.external_source,
@@ -607,7 +610,7 @@ export class Work {
         part = 0;
         continue;
       }
-      const m = s.message(id);
+      const m = agentMessageSources(this.db, s.message(id));
       if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
@@ -643,7 +646,7 @@ export class Work {
     }
     let threadRootProjection: Row | undefined;
     if (p.action === "read" && effectiveThreadRoot && !p.cursor && !p.before_message_id && !p.around_message_id && !p.message_id) {
-      const rootMsg = s.message(effectiveThreadRoot);
+      const rootMsg = agentMessageSources(this.db, s.message(effectiveThreadRoot));
       const rootParts: Row[] = [];
       if (rootMsg.content) rootParts.push({ type: "text", text: rootMsg.content.slice(0, 24000) });
       rootParts.push(...rootMsg.attachments.map((a: Row) => ({ type: isRasterImageMime(a.content_type) ? "image" : "attachment", ...a })));

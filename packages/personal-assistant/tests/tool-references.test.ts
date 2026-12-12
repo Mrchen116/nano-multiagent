@@ -375,3 +375,19 @@ it('strips visual avatar_version metadata across all projected tool methods with
     inbox.close();
   }
 });
+
+it('addresses each same-name PA principal separately, even in a quoted message', () => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    const refs = store.toolReferences;
+    const sender = (id: string) => ({name:'Personal Agent', type:'agent', id:'assistant-' + id,
+      represents:{id, name:'Chen'}});
+    const msg = {id:'reply', sender:sender('second-owner'), reply_to:{message_id:'first', sender:sender('first-owner')}};
+    const {messages:[projected]} = refs.result('alice', 'inbox', {messages:[msg]}) as any;
+    const target = (from: typeof msg.sender) => refs.resolveTarget('alice', 'user:' + from.represents.id);
+    expect(target(projected.sender)).toBe('user:second-owner');
+    expect(target(projected.reply_to.sender)).toBe('user:first-owner');
+    expect(projected.sender.represents.id).not.toBe(msg.sender.represents.id);
+    expect(projected.sender.represents.id).not.toBe(projected.sender.id);
+  } finally { store.close(); }
+});

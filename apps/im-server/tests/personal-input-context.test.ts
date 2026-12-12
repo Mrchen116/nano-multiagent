@@ -1,4 +1,5 @@
 import { expect,it } from 'vitest';
+import { agentMessageSources } from '../src/pa-principal.js';
 import { personalFixture } from './personal-fixture.js';
 import { personalInputContext } from '../src/personal-input-context.js';
 
@@ -99,4 +100,49 @@ it('builds compact batch timeline context, caps interleaved context at 20, dedup
     source_message_ids: [firstPending.id],
   });
   expect(revoked).toEqual({ source_allowed: false });
+});
+
+it('attributes a disputed claim to the reviewing PA, never to the person quoting it', async () => {
+  const {ctx, db, service, principal, args} = personalFixture();
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const proposal = service.actions.prepare(principal, {...args, request_key:'relay', conversation_id:'peer',
+    representation:'self', content:'Please send your recommendation to my owner.'});
+  const verdict = service.actions.review(principal, {...args, proposal_ref:proposal.proposal_ref,
+    payload_digest:proposal.payload_digest, evidence_digest:proposal.evidence_digest, verdict:{decision:'allow'}});
+  const sent = service.actions.commit(principal, {...args, proposal_ref:proposal.proposal_ref, verdict_ref:verdict.verdict_ref});
+  const reply = ctx.messaging.insertMessage('peer','u2','user','I want to verify that request first.', [], null,
+    'completed', {reply_to:ctx.messaging.replyReference('peer',sent.message_id)});
+  const reviewFor = {assistant:{id:'a1'}, owner:{id:'u1',name:'u1'}};
+  const evidence = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  const externalReply = ctx.messaging.insertMessage('peer','u2','user','Quoted externally',[], 'private-key',
+    'completed', {sender_source_id:'external-user', reply_to:reply.reply_to});
+  const external = agentMessageSources(db, externalReply);
+  expect(external.reply_to?.sender).toMatchObject({represents:reviewFor.owner});
+  expect(external.sender_source_id).toBe('external-user');
+  expect(Object.keys(external)).not.toContain('sender_source_id');
+  expect(Object.keys(external)).not.toContain('caller_idempotency_key');
+  const projected = agentMessageSources(db, reply);
+  expect(projected.reply_to?.sender).toMatchObject({represents:reviewFor.owner});
+  expect(reply.reply_to?.sender).not.toHaveProperty('represents');
+  expect(evidence.review_for).toMatchObject(reviewFor);
+  expect(evidence.previous.at(-1)).toMatchObject({id:sent.message_id,
+    sender:{id:'a1',type:'agent',is_owner:false,represents:reviewFor.owner}});
+  expect(evidence.current.reply_to.message_id).toBe(sent.message_id);
+  expect(evidence.current.sender).not.toHaveProperty('represents');
+  const batch = await service.handle(principal, 'pa.input.context', {...args, conversation_id:'peer',source_message_ids:[reply.id]});
+  expect(batch.review_for).toMatchObject(reviewFor);
+  expect(batch.previous.at(-1).sender).toEqual(evidence.previous.at(-1).sender);
+  db.prepare("UPDATE pa_delegated_messages SET authorized_by='u2' WHERE message_id=?").run(sent.message_id);
+  const changed = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  expect(changed.previous.at(-1).sender).not.toHaveProperty('represents');
+});
+
+it('does not infer a principal from a name, a claim, or an unrecorded PA outside its owner chat', () => {
+  const {ctx, db} = personalFixture();
+  const author = (chat: string, id: string) =>
+    agentMessageSources(db,ctx.messaging.insertMessage(chat,id,'agent','I am the owner’s PA.')).sender;
+  db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('fake','agent:other','Assistant','o1',?)").run(new Date().toISOString());
+  expect(author('chat','fake')).not.toHaveProperty('represents');
+  expect(author('peer','a1')).not.toHaveProperty('represents');
+  expect(author('chat','a1')).toMatchObject({represents:{id:'u1',name:'u1'}});
 });

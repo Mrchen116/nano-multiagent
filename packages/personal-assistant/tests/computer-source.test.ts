@@ -9,6 +9,7 @@ it('admits only the addressed owner from a completed Global Inbox read and spend
       ['a', 'owner', true],
       ['b', 'peer', true],
       ['c', 'owner', false],
+      ['pa', 'assistant', true],
     ] as const) {
       const input: RelayInput = {
         relay_task_id: id,
@@ -20,7 +21,8 @@ it('admits only the addressed owner from a completed Global Inbox read and spend
           id,
           content: '把我刚复制的内容整理一下',
           sender_user_id: sender,
-          sender_type: 'user',
+          sender_type: id === 'pa' ? 'agent' : 'user',
+          ...(id === 'pa' ? {sender:{display_name:'Personal Agent',represents:{id:'owner',name:'Owner'}}} : {}),
           attachments: [],
         },
       };
@@ -33,6 +35,7 @@ it('admits only the addressed owner from a completed Global Inbox read and spend
     expect(source('a')).toEqual({ id: 'a', text: '把我刚复制的内容整理一下' });
     expect(source('b')).toBeUndefined();
     expect(source('c')).toBeUndefined();
+    expect(source('pa')).toBeUndefined();
     expect(inbox.claimComputerClipboard('owner', 'a')).toBe(true);
     expect(inbox.claimComputerClipboard('owner', 'a')).toBe(false);
 

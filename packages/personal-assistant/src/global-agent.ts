@@ -7,7 +7,7 @@ import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownl
 import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import type { AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
+import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
 import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
@@ -1107,10 +1107,11 @@ export class GlobalAgent {
                   ...(typeof event.delivery==='string'?{personal_delivery:event.delivery}:{}),
                   addressed_to_owner:event.addressed_to_owner,addressed_to_agent:event.addressed_to_agent,
                   ...(typeof event.agent_user_id==='string'?{agent_user_id:event.agent_user_id}:{}),
-                  ...(typeof message.thread_root_message_id==='string'?{thread_root_message_id:message.thread_root_message_id,thread_root_sender:event.thread_root_sender,thread_root_excerpt:event.thread_root_excerpt,thread_earlier:event.thread_earlier,thread_history_truncated:event.thread_history_truncated,...(event.thread_follow_reactivated?{thread_follow_reactivated:true}:{})}:{}),
+                  ...(typeof message.thread_root_message_id==='string'?{thread_root_message_id:message.thread_root_message_id,thread_root_sender:event.thread_root_sender,thread_root_represents:event.thread_root_represents,thread_root_excerpt:event.thread_root_excerpt,thread_earlier:event.thread_earlier,thread_history_truncated:event.thread_history_truncated,...(event.thread_follow_reactivated?{thread_follow_reactivated:true}:{})}:{}),
                   ...('provider_source_time' in event?{provider_source_time:event.provider_source_time}:{}),context_only:event.context_only,conversation_type:event.conversation_type,channel:event.channel,mentioned_agent_ids:event.mentioned_agent_ids,explicit_mentioned_agent_ids:event.explicit_mentioned_agent_ids,source_policy_revision:event.policy_revision},
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
+                  ...(message.pa_agent_id?{pa_agent_id:message.pa_agent_id}:{}),
                   ...(message.interactive?{interactive:message.interactive}:{}),
                   ...(message.task_cards?{task_cards:message.task_cards}:{}),
                   ...(message.system_notice?{system_notice:message.system_notice}:{})}};
@@ -2650,6 +2651,7 @@ export class GlobalAgent {
       sender_type: 'user' | 'agent' | 'system';
       sender_name: string;
       sender_id?: string;
+      represents?: PaPrincipal;
       is_owner?: boolean;
       time?: string;
       text: string;
@@ -2707,6 +2709,7 @@ export class GlobalAgent {
           sender_type: senderType,
           sender_name: senderName,
           ...(senderId ? { sender_id: senderId } : {}),
+          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: isOwner } : {}),
           ...(time ? { time } : {}),
           text: contentText.slice(0, 1600),
@@ -2724,6 +2727,7 @@ export class GlobalAgent {
           sender_type: senderType,
           sender_name: String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType),
           ...(senderId ? { sender_id: senderId } : {}),
+          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
           text: String(item.message.content ?? '').slice(0, 1600),
@@ -3042,11 +3046,13 @@ export class GlobalAgent {
     const lines: string[] = [
       `[Thread message | id=${shortMsgId} | sender=${displayName} (id=${shortSenderId}, ${actorKind}${ownerTag})${timeStr ? ` | time=${timeStr}` : ''}]`,
     ];
+    if (sender.represents) lines.push('Sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, sender.represents)));
     const replyCtx = input.message.reply_to ? projectChatReplyContext(input.message.reply_to) : undefined;
     if (replyCtx) {
       const replyId = refs.messageRef(config.agentId, replyCtx.message_id);
       const replySender = replyCtx.sender.name || 'unknown';
       const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : '';
+      if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
       lines.push(`[Replying to ${replyId} (${replySender}): ${excerpt}]`);
     }
     const rawBody = withInteractionContext(

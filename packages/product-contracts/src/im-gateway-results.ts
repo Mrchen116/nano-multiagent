@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {agentFailureCategorySchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
-import { chatHttp, decodeRelayInput } from './im-chat-http.js';
+import { chatHttp, decodeRelayInput, observationMessage } from './im-chat-http.js';
+import { paPrincipal, threadPrincipals } from './pa-principal.js';
 import { personalHttp, personalPolicy } from './im-personal-http.js';
 import { controlHttp } from './im-control-http.js';
 import {deviceHttp} from './im-device-http.js';
@@ -11,7 +12,8 @@ const record=z.record(text,z.unknown());
 const page={has_more:flag,next_cursor:text.nullable()};
 const sourceFacts=z.object({is_owner:flag,delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
   owner_direct:flag,owner_internal:flag,addressed_to_agent:flag,addressed_to_owner:flag,explicit_mentioned_agent_ids:strings});
-const actor=z.object({id:text,name:text,type:text,is_owner:flag});
+const reviewFor = z.object({assistant:paPrincipal,owner:paPrincipal}).optional();
+const actor=z.object({id:text,name:text,type:text,is_owner:flag,represents:paPrincipal.optional()});
 const compactEvidence=z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag});
 const evidence=z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape);
 const unavailable=z.union([z.object({message_id:id,reason:z.enum(['history_unavailable','reply_target_unavailable'])}),
@@ -34,8 +36,8 @@ const confirmed=paResult.extend({
   recipient_health_category:agentFailureCategorySchema.nullish(),
   unavailable_recipients:z.array(unavailableRecipientSchema).optional(),
 });
-const observation=z.object({event_id:integer,kind:id,policy_revision:integer,payload:record,created_at:text,
-  conversation_id:text.nullish(),message_id:text.nullish(),lifecycle_revision:integer,channel:text,message:z.lazy(()=>chatHttp.createMessage.response).nullable()});
+const observation=z.object({...threadPrincipals,event_id:integer,kind:id,policy_revision:integer,payload:record,created_at:text,
+  conversation_id:text.nullish(),message_id:text.nullish(),lifecycle_revision:integer,channel:text,message:z.lazy(()=>observationMessage).nullable()});
 const createStatus=z.discriminatedUnion('status',[
   z.object({status:z.enum(['not_started','pending','deleted']),request_key:id}),
   z.object({status:z.literal('rejected'),request_key:id,error:z.object({code:text,message:text})}),
@@ -51,7 +53,7 @@ const paResults = {
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
   'pa.source.admit':z.discriminatedUnion('allowed',[
     z.object({allowed:z.literal(false),scope_skipped:flag.optional()}),
-    sourceFacts.extend({allowed:z.literal(true),policy_revision:integer}),
+    sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
   'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
@@ -67,11 +69,13 @@ const paResults = {
 
 const personSummary=z.object({id,name:text,kind:text});
 const roomSummary=z.object({target:id,name:text,kind:text,channel:text,participants:z.array(personSummary)});
-const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
-const queryPart=z.object({message_id:id,sender:z.object({name:text,kind:text}),source_time:text,
+const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_represents:paPrincipal.optional(),root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
+const queryPart=z.object({reply_to:z.object({sender:z.object({represents:paPrincipal.optional()})}).optional(),
+  message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),source_time:text,
   source:z.object({channel:text,conversation_id:id,target:id,name:text,url:text}),part_key:text,total_parts:integer,
   content:z.array(z.object({type:text})),complete_message:flag});
-const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),history_scope:z.literal('im_history')});
+const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),
+  thread_root:queryPart.omit({part_key:true,total_parts:true,complete_message:true}).optional(),history_scope:z.literal('im_history')});
 const queryResults={
   resolve_target:z.object({target:text.nullable()}),
   info:z.object({target:id,name:text,type:text,channel:text,members:z.array(z.object({user_id:id,name:text,type:text,mention:text}))}),
@@ -266,9 +270,9 @@ const managementResults={
   get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
   update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
 };
-const singleContext=z.object({current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
+const singleContext=z.object({review_for:reviewFor,current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
 const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),
-  z.object({source_allowed:z.literal(true),unavailable_message_ids:strings,conversation:z.object({id,type:text,channel:text,delivery:text}),previous:z.array(compactEvidence),
+  z.object({source_allowed:z.literal(true),review_for:reviewFor,unavailable_message_ids:strings,conversation:z.object({id,type:text,channel:text,delivery:text}),previous:z.array(compactEvidence),
     timeline:z.array(compactEvidence),reply_targets:z.array(compactEvidence).optional(),omissions:z.array(unavailable)})]);
 
 const selectedResults = {

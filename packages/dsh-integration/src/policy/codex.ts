@@ -64,6 +64,7 @@ export class CodexApproval extends Service {
               id: msg.id,
               sender_type: msg.sender_type,
               sender_name: msg.sender_name,
+              ...(msg.represents ? { represents: msg.represents } : {}),
               ...(msg.sender_id ? { sender_id: msg.sender_id } : {}),
               ...(msg.is_owner !== undefined ? { is_owner: msg.is_owner } : {}),
               ...(msg.time ? { time: msg.time } : {}),

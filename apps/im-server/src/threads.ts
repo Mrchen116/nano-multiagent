@@ -1,3 +1,4 @@
+import { paPrincipal } from './pa-principal.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { UnreadThreadSummary } from '@nano/product-contracts';
 import { all, fail, now, one } from './context.js';
@@ -214,13 +215,14 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
   const earlier = earlierRows.map(row => {
     const item = excerpt(row.content);
     if (item.truncated) truncated = true;
-    return { id: row.id, sender: row.name, excerpt: item.text };
+    return { id: row.id, sender: row.name, represents: paPrincipal(db, message.conversation_id, row.id), excerpt: item.text };
   });
   const reactivated = agentId ? !!one(db, `SELECT 1 FROM thread_follows f JOIN users u ON u.id=f.user_id
     WHERE f.conversation_id=? AND f.root_message_id=? AND u.username=? AND f.reactivated_by_message_id=?`,
     message.conversation_id, message.thread_root_id, 'agent:' + agentId, messageId) : false;
   return {
     thread_root_message_id: message.thread_root_id,
+    thread_root_represents: paPrincipal(db, message.conversation_id, message.thread_root_id),
     thread_root_sender: root?.name ?? '',
     thread_root_excerpt: rootExcerpt.text,
     thread_earlier: earlier,
@@ -250,6 +252,7 @@ export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, 
     target: `${row.conversation_id}:${row.root_message_id}`,
     parent_target: String(row.conversation_id),
     root_message_id: String(row.root_message_id),
+    root_represents: paPrincipal(db, row.conversation_id, row.root_message_id),
     root_sender: String(row.root_sender ?? ''),
     root_excerpt: excerpt(row.root_content, 200).text,
     reply_count: Number(row.reply_count ?? 0),
