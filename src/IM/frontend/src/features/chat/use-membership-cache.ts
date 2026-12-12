@@ -75,8 +75,18 @@ export function useMembershipCache() {
         const patch = health === null || (health && typeof health === "object" && "state" in health)
           ? { health: health as AgentHealthSummary | null } : {};
         // The directory is also used outside Chat. Presence never grants access to a new row.
-        client.setQueriesData<Contact[]>({ queryKey: ["contacts", owner] }, rows => rows?.map(row =>
-          row.agent_id === agent_id ? { ...row, status, ...patch } : row));
+        const cache = client.getQueryCache();
+        for (const query of cache.findAll({ queryKey: ["contacts", owner] })) {
+          const applyStatus = () => client.setQueryData<Contact[]>(query.queryKey, rows => rows?.map(row =>
+            row.agent_id === agent_id ? { ...row, status, ...patch } : row));
+          const pending = query.state.fetchStatus !== "idle" ? query.promise : undefined;
+          applyStatus();
+          // An older directory snapshot can land after the live event, including on first load.
+          if (pending) void pending.then(() => {
+            if (!disposed && query.promise === pending && cache.get(query.queryHash) === query
+              && useAuthStore.getState().user?.id === owner) applyStatus();
+          }, () => {}); // A cancelled or failed read cannot overwrite the patch.
+        }
         return;
       }
       if (event.eventType === "conversation.preference_updated") {
