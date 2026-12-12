@@ -41,12 +41,11 @@ struct ManagementParityTests {
         #expect(update("failed").canStart)
     }
 
-    @Test func savingUnrelatedFieldsKeepsAnExplicitApprovalOverride() throws {
+    @Test func approvalIsNeverPartOfEditablePayload() {
         var draft = AgentDraft()
-        draft.approval_mode = "cc"
-        #expect(draft.payload(creating: true)["approval_mode"] == .null)
-        #expect(draft.payload(version: 2)["approval_mode"] == .string("cc"))
-        draft.approval_mode = ""
-        #expect(draft.payload(version: 2)["approval_mode"] == .null)
+        #expect(draft.payload(creating: true)["approval_mode"] == nil)
+        draft.switchMainRuntime(to: "codex")
+        draft.switchMainRuntime(to: "dsh")
+        #expect(draft.payload(version: 2)["approval_mode"] == nil)
     }
 }

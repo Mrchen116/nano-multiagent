@@ -66,10 +66,10 @@ describe("cli main runtime frontend UX", () => {
     expect(patchOnlyDsh).toMatchObject({
       main_runtime: "codex",
       model_fallbacks: [],
-      approval_mode: null,
       worker_policy: null,
       tool_allowlist: ["task_graph"],
     });
+    expect(patchOnlyDsh).not.toHaveProperty("approval_mode");
     expect(patchOnlyDsh.features?.plugin_management).toBeUndefined();
     expect(patchOnlyDsh.features?.dreaming).toBe(true);
 

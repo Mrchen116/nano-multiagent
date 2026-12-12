@@ -90,7 +90,7 @@ function sameEditableConfig(
   personal = false,
 ): boolean {
   const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, signature, signature_source, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
+    const {node_id, node_name, node_status, updated_at, profile_version, approval_mode, signature, signature_source, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
     return editable;
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
