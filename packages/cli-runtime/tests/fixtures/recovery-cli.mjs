@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// A controlled subprocess speaking the portions of all three transports used by a main turn.
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { join } from 'node:path';
+
+const log = data => appendFileSync(join(import.meta.dirname, 'wire'), JSON.stringify(data) + '\n');
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
+const sessionId = 'session';
+let promptId;
+log({ cwd: process.cwd(), args: process.argv.slice(2), pid: process.pid });
+
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  log(msg);
+  const { id, method, params } = msg;
+  const mode = readFileSync(join(import.meta.dirname, 'mode'), 'utf8');
+  if (mode === 'handshake') return;
+  if (method === 'session/cancel' && mode === 'permission') return;
+  const answer = result => send({ id, result });
+  const text = mode === 'empty' ? '' : 'READY';
+  const chunk = (sessionUpdate, value) => send({
+    method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text: value } } },
+  });
+  if (msg.type === 'control_request') {
+    return send({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'success' } });
+  }
+  if (method === 'config/read') return answer({ config: { mcp_servers: { external: {} } } });
+  if (method === 'initialize') return answer({
+    protocolVersion: 1,
+    agentCapabilities: mode === 'restore' ? { loadSession: true, sessionCapabilities: { resume: {} } } : {},
+  });
+  if (method === 'session/resume') return send({ id, error: { code: -32601, message: 'Method not found' } });
+  if (method === 'session/load') return answer({});
+  if (method === 'thread/start' || method === 'thread/resume') return answer({ thread: { id: sessionId } });
+  if (method === 'session/new') return answer({ sessionId, modes: { availableModes: [{ id: 'auto' }] } });
+  if (method === 'session/set_mode' || method === 'session/set_config_option') return answer({});
+  if (method === 'session/cancel') {
+    // Refuse to stop and try to complete the abandoned turn during cancellation.
+    if (mode === 'late') {
+      chunk('agent_message_chunk', 'STALE');
+      send({ id: promptId, result: { stopReason: 'end_turn' } });
+    }
+    return;
+  }
+  if (method !== 'turn/start' && method !== 'session/prompt' && msg.type !== 'user') return;
+  promptId = id;
+  if (method === 'turn/start') answer({ turn: { id: 't' } });
+  if (mode === 'crash') process.exit(9);
+  if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
+  if (mode === 'disconnect') {
+    process.stdout.end();
+    return;
+  }
+  if (mode === 'tool') {
+    send({ method: 'session/update', params: { sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId: 't', title: 'slow-tool', status: 'in_progress',
+    } } });
+    const pulse = setInterval(() => {
+      if (readFileSync(join(import.meta.dirname, 'mode'), 'utf8') === 'tool') {
+        chunk('agent_thought_chunk', 'PRIVATE_THOUGHT');
+        return;
+      }
+      clearInterval(pulse);
+      send({ method: 'session/update', params: { sessionId, update: {
+        sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'completed',
+      } } });
+      answer({ stopReason: 'end_turn' });
+    }, 40);
+    return;
+  }
+  if (mode === 'silent' || mode === 'late') return;
+  if (msg.type === 'user') {
+    send({ type: 'result', subtype: 'success', result: text });
+  } else if (method === 'turn/start') {
+    const items = [{ id: 'm', type: 'agentMessage', phase: 'final_answer', text }];
+    send({ method: 'turn/completed', params: { threadId: sessionId, turn: { id: 't', status: 'completed', items } } });
+  } else {
+    chunk('agent_thought_chunk', 'PRIVATE_THOUGHT');
+    if (mode === 'permission') {
+      send({ method: 'session/request_permission', id: 42, params: {
+        sessionId, toolCall: { toolCallId: 'a', title: 'bash', rawInput: { command: 'pwd' } },
+        options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+      } });
+      return;
+    }
+    chunk('agent_message_chunk', text);
+    answer({ stopReason: 'end_turn' });
+  }
+  if (mode === 'idle-exit') setTimeout(() => process.exit(1), 20);
+});

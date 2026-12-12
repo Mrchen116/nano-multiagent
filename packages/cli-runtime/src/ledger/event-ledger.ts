@@ -261,6 +261,34 @@ export class HostEventLedger {
     return Number(row.max_turn);
   }
 
+  /** Withdraw only unstarted Inbox notifications so a later turn cannot confer a false success. */
+  withdrawQueuedInbox(sessionId: string): void {
+    this.db.prepare(`
+      UPDATE inputs SET status = 'withdrawn'
+      WHERE session_id = ? AND status = 'accepted' AND seq IN (
+        SELECT seq FROM events WHERE session_id = ? AND type = 'agent/inbox/spliced'
+          AND json_extract(payload_json, '$.inserted[0].source.channel') = 'inbox'
+      )
+    `).run(sessionId, sessionId);
+  }
+
+  /** End started, unfinished turns once when rebuilding a cold session. Queued inputs have no turn/start. */
+  settleInterruptedTurns(sessionId: string): void {
+    this.withdrawQueuedInbox(sessionId);
+    const rows = this.db.prepare(`
+      SELECT turn FROM events WHERE session_id = ? AND type IN ('turn/start', 'turn/end')
+      GROUP BY turn HAVING SUM(type = 'turn/end') = 0
+    `).all(sessionId);
+    if (!rows.length) return;
+    const runs = this.listModelRuns(sessionId);
+    for (const { turn } of rows) {
+      const reason = { kind: 'interrupted' };
+      this.appendEvent(sessionId, Number(turn), 'turn/end', { turn, reason });
+      const run = runs.find(item => item.turn === turn);
+      if (run) this.upsertModelRun(sessionId, { ...run, state: 'completed', terminal: reason });
+    }
+  }
+
   /** Record durable input acceptance for idempotency (`session.lookup` / `session.submit`). */
   recordInput(params: {
     inputId: string;
@@ -508,14 +536,14 @@ export class HostEventLedger {
   }
 
   /** Build a bounded summary (<= maxBytes) of recent user/assistant/tool exchanges for handoff or rehydration. */
-  recentConversationSummary(sessionId: string, maxBytes = 6_000): string {
+  recentConversationSummary(sessionId: string, maxBytes = 6_000, beforeTurn = Number.MAX_SAFE_INTEGER): string {
     const rows = this.db
       .prepare(`
         SELECT seq, turn, time, type, payload_json FROM events
-        WHERE session_id = ? AND type IN ('user/message', 'assistant/message', 'tool/call')
+        WHERE session_id = ? AND turn < ? AND type IN ('user/message', 'assistant/message', 'tool/call')
         ORDER BY seq DESC LIMIT 60
       `)
-      .all(sessionId) as Array<{ seq: number; turn: number; time: number; type: string; payload_json: string }>;
+      .all(sessionId, beforeTurn) as Array<{ seq: number; turn: number; time: number; type: string; payload_json: string }>;
     rows.reverse();
     const lines: string[] = [];
     for (const r of rows) {
