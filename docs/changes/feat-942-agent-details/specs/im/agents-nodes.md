@@ -4,7 +4,7 @@
 
 前端在节点下创建 Agent(`POST /im/v1/nodes/{node_id}/agents`):IM 校验该节点已绑定、归属当前
 owner；经网关 `agent.create` 由节点分配或校验 workspace root，成功回传 canonical
-`workspace_root` 与 `workspace_is_default` 后 IM 才持久化 `AgentProfile`。创建页初态告知默认自动分配，可按需查看目标 Gateway 返回的真实默认路径，以当前 Agent ID 展开；用户不修改时不发送该展示路径。用户点击路径
+`workspace_root` 与 `workspace_is_default` 后 IM 才持久化 `AgentProfile`。创建页初态告知默认自动分配，可按需查看目标 Gateway 返回的真实默认路径，以当前 Agent ID 展开；用户不修改时不发送该展示路径。用户点击「自定义路径」
 后，页面原地显示预填该默认路径的自定义输入框，只有编辑态的非空输入才作为 custom root 原样发给
 Gateway。未知节点在 owner 门禁处 404，重复 `agent_id` 409。
 
@@ -32,8 +32,8 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 - **WHEN** 页面取得节点能力
 - **THEN** Workspace 区可展开查看 `default_workspace_template` 以 A 展开的真实默认路径，不显示默认/自定义
   模式选择器、重复节点 ID 或重复 outcome 文案
-- **WHEN** 用户点击路径或“修改”
-- **THEN** 原地显示自动聚焦的自定义路径输入框，且初始值为刚才显示的默认路径
+- **WHEN** 用户点击「自定义路径」
+- **THEN** 原地显示自动聚焦的自定义路径输入框，且初始值为该 ID 对应的默认路径
 
 #### Scenario: 在已知节点创建返回带 node_id+workspace_root 的配置
 - **GIVEN** 当前 owner 名下一个已知节点 `node-1`

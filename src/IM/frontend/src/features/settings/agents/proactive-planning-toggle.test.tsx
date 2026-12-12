@@ -284,6 +284,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const singleRadio = radios.find(el => (el as HTMLInputElement).value === "single_thread")!;
 
     // Switch global -> single_thread -> global: hides proactive_planning & nano-proactive-care in single_thread and restores in global
+    await userEvent.click(screen.getByRole("button", {name:"管理技能"}));
     expect(screen.getByText(/nano-proactive-care/)).toBeInTheDocument();
     await userEvent.click(singleRadio);
     expect(screen.queryByRole("checkbox", { name: "主动筹划" })).not.toBeInTheDocument();
