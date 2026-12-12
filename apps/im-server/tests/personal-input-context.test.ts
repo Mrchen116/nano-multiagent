@@ -1,4 +1,5 @@
 import { expect,it } from 'vitest';
+import { agentMessageSources } from '../src/pa-principal.js';
 import { personalFixture } from './personal-fixture.js';
 import { personalInputContext } from '../src/personal-input-context.js';
 
@@ -113,6 +114,9 @@ it('attributes a disputed claim to the reviewing PA, never to the person quoting
     'completed', {reply_to:ctx.messaging.replyReference('peer',sent.message_id)});
   const reviewFor = {assistant:{id:'a1'}, owner:{id:'u1',name:'u1'}};
   const evidence = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  const projected = agentMessageSources(db, reply);
+  expect(projected.reply_to?.sender).toMatchObject({represents:reviewFor.owner});
+  expect(reply.reply_to?.sender).not.toHaveProperty('represents');
   expect(evidence.review_for).toMatchObject(reviewFor);
   expect(evidence.previous.at(-1)).toMatchObject({id:sent.message_id,
     sender:{id:'a1',type:'agent',is_owner:false,represents:reviewFor.owner}});
@@ -124,4 +128,14 @@ it('attributes a disputed claim to the reviewing PA, never to the person quoting
   db.prepare("UPDATE pa_delegated_messages SET authorized_by='u2' WHERE message_id=?").run(sent.message_id);
   const changed = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
   expect(changed.previous.at(-1).sender).not.toHaveProperty('represents');
+});
+
+it('does not infer a principal from a name, a claim, or an unrecorded PA outside its owner chat', () => {
+  const {ctx, db} = personalFixture();
+  const author = (chat: string, id: string) =>
+    agentMessageSources(db,ctx.messaging.insertMessage(chat,id,'agent','I am the owner’s PA.')).sender;
+  db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('fake','agent:other','Assistant','o1',?)").run(new Date().toISOString());
+  expect(author('chat','fake')).not.toHaveProperty('represents');
+  expect(author('peer','a1')).not.toHaveProperty('represents');
+  expect(author('chat','a1')).toMatchObject({represents:{id:'u1',name:'u1'}});
 });
