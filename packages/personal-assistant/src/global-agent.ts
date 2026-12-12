@@ -7,7 +7,7 @@ import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownl
 import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import type { AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
+import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
 import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
@@ -2651,6 +2651,7 @@ export class GlobalAgent {
       sender_type: 'user' | 'agent' | 'system';
       sender_name: string;
       sender_id?: string;
+      represents?: PaPrincipal;
       is_owner?: boolean;
       time?: string;
       text: string;
@@ -2708,6 +2709,7 @@ export class GlobalAgent {
           sender_type: senderType,
           sender_name: senderName,
           ...(senderId ? { sender_id: senderId } : {}),
+          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: isOwner } : {}),
           ...(time ? { time } : {}),
           text: contentText.slice(0, 1600),
@@ -2725,6 +2727,7 @@ export class GlobalAgent {
           sender_type: senderType,
           sender_name: String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType),
           ...(senderId ? { sender_id: senderId } : {}),
+          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
           text: String(item.message.content ?? '').slice(0, 1600),

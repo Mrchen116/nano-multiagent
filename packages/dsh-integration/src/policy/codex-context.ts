@@ -322,6 +322,7 @@ function formatCodexRow(row: Row, index: number): { prefix: string; body: string
     const meta = [
       tm.sender_type ? `sender_type=${tm.sender_type}` : undefined,
       tm.sender_name ? `sender=${tm.sender_name}` : undefined,
+      tm.represents ? `represents=${JSON.stringify(tm.represents)}` : undefined,
       tm.sender_id ? `id=${tm.sender_id}` : undefined,
       typeof tm.is_owner === 'boolean' ? `is_owner=${tm.is_owner}` : undefined,
       tm.id ? `msg=${tm.id}` : undefined,

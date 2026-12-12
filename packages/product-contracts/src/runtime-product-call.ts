@@ -144,6 +144,7 @@ export const productCalls = {
       sender_type: z.enum(['user', 'agent', 'system']),
       sender_name: text,
       sender_id: text.optional(),
+      represents: z.object({id, name:text}).optional(),
       is_owner: bool.optional(),
       time: text.optional(),
       text: text,

@@ -1,5 +1,5 @@
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
-import type { MessageApprovalContext } from '@nano/product-contracts';
+import type { MessageApprovalContext, PaPrincipal } from '@nano/product-contracts';
 import type { AgentConfiguration } from '../index.js';
 import type { ApprovalSources } from './sources.js';
 import type { ReviewDecision } from './rules.js';
@@ -18,6 +18,7 @@ export interface ThreadReplyEvidence {
     sender_type: 'user' | 'agent' | 'system';
     sender_name: string;
     sender_id?: string;
+    represents?: PaPrincipal;
     is_owner?: boolean;
     time?: string;
     text: string;
