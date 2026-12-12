@@ -712,7 +712,6 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
-      ...(next.approval_mode !== undefined ? { approval_mode: next.approval_mode } : {}),
       ...(next.worker_policy !== undefined ? {worker_policy:next.worker_policy} : {}),
   }}));
   return normalizeAgentConfigResponse(raw);

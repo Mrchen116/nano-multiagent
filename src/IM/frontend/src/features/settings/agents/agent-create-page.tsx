@@ -11,7 +11,6 @@ import {
 import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capability-editor";
 import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
-import { ApprovalModeField } from "./approval-mode-field";
 import "./agent-settings.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
@@ -42,7 +41,6 @@ import {
   type CapabilitySnapshot,
   type NodeCreateState,
   createNodeAgent,
-  getNodeApprovalRules,
   getAgentConfigRequestDetail,
   getAgentConfigRequestStatus,
   isConfigApplyPendingError,
@@ -120,7 +118,6 @@ const EMPTY_DRAFT: CreateAgentFormState = {
   default_model: null,
   model_fallbacks: [],
   reasoning_effort: null,
-  approval_mode: null,
   worker_policy: null,
   workspace_root: null,
   confirm_existing_workspace: false
@@ -328,21 +325,6 @@ export function AgentCreatePage() {
         draft.agent_id.trim() || t("agents.form.workspaceCreate.agentIdPlaceholder"),
       )
     : null;
-  const approvalWorkspace = workspaceMode === "custom" ? (draft.workspace_root ?? "").trim()
-    : draft.agent_id.trim() ? resolvedDefaultWorkspacePath ?? "" : "";
-  const [settledApprovalWorkspace, setSettledApprovalWorkspace] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => setSettledApprovalWorkspace(approvalWorkspace), 300);
-    return () => clearTimeout(timer);
-  }, [approvalWorkspace]);
-  const approvalQuery = useQuery({
-    queryKey: ["settings", "nodes", selectedNodeId, "approval", approvalWorkspace],
-    queryFn: () => getNodeApprovalRules(selectedNodeId, approvalWorkspace),
-    enabled: isNodeOnline && !!approvalWorkspace && approvalWorkspace === settledApprovalWorkspace,
-    retry: false,
-  });
-  const inheritedApprovalRules = workspaceMode === "default" && !draft.agent_id.trim()
-    ? capabilities?.inherited_approval_rules : approvalQuery.data?.inherited_approval_rules;
   const defaultWorkspacePath =
     resolvedDefaultWorkspacePath ?? t("agents.form.workspaceCreate.defaultPathUnavailable");
   const queryErrorDetail =
@@ -878,13 +860,6 @@ export function AgentCreatePage() {
         {capabilityEditor.toast}
         <section className="im-agent-card">
           <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
-          {!isExternalCli && (
-            <ApprovalModeField
-              inheritedRules={inheritedApprovalRules}
-              value={draft.approval_mode}
-              onChange={approval_mode => editDraft({ approval_mode })}
-            />
-          )}
           <div className="im-agent-field">
             <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
             <textarea

@@ -16,7 +16,6 @@ const fields = {
   main_runtime:'Main execution engine: dsh (built-in LLM API runtime, default), codex, claude, antigravity, or a node-configured custom ACP engine acp:<slug>.',
   default_model:'A model name from capabilities.models (for dsh) or main_runtime CLI models, or null to inherit default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
-  approval_mode:'cc, codex, or null to follow the target computer.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
@@ -54,7 +53,7 @@ export class PersonalAgentCreation {
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaultScope = isSoloPersonalOnly(ctx) ? 'owner_only' : 'team';
       const defaults={main_runtime:'dsh',work_mode:'global',collaboration_scope:defaultScope,default_model:null,
-        model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
+        model_fallbacks:[],reasoning_effort:null,worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_denylist' as const,
         skills:[] as string[],
         tool_allowlist:sanitizeStaticToolAllowlist(

@@ -145,9 +145,9 @@ it("loads settings and saves edited profile, allowlists and the explicit model e
   const user = userEvent.setup(); open();
   const input = await screen.findByLabelText("Display Name");
   expect(screen.getByLabelText("Workspace Root")).toHaveValue(config.workspace_root);
-  expect(screen.getByRole("option", {name: "Follow node (Codex)"})).toBeInTheDocument();
+  expect(screen.queryByRole("option", {name: /Follow node/})).toBeNull();
   expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
-  await user.selectOptions(screen.getByLabelText("Approval strategy"), "codex");
+  expect(screen.queryByLabelText("Approval strategy")).toBeNull();
   await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
   fireEvent.change(input, {target: {value: "Core Planner X"}});
   await user.click(screen.getByRole("button", {name: "Capabilities"}));
@@ -158,7 +158,8 @@ it("loads settings and saves edited profile, allowlists and the explicit model e
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await user.click(screen.getByRole("button", {name: "Config"}));
   await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
+  expect(JSON.parse(patches()[0][1].body)).not.toHaveProperty("approval_mode");
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
 
 it("keeps saved settings readable and blocks editing when live capabilities are unavailable", async () => {

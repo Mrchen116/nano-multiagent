@@ -265,7 +265,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       default_model: b.default_model ?? null,
       model_fallbacks: b.model_fallbacks ?? [],
       reasoning_effort: b.reasoning_effort ?? null,
-      approval_mode: b.approval_mode ?? null,
+      approval_mode: b.approval_mode ?? (stored?.approval_mode === "codex" ? "codex" : null),
       work_mode: b.work_mode ?? "global",
       worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,

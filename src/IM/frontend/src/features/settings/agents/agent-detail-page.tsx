@@ -16,7 +16,6 @@ import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capa
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
 import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
-import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
@@ -1734,14 +1733,6 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
 
         <section className="im-agent-card" tabIndex={-1} data-group="behavior">
           <div><h3 className="im-agent-card-title">{zh?"协作与权限":t("agents.form.behavior.title")}</h3></div>
-          {!isExternalCli && (
-            <ApprovalModeField
-              inheritedRules={capabilities.inherited_approval_rules}
-              disabled={readOnly}
-              value={draft.approval_mode}
-              onChange={approval_mode => editDraft({ approval_mode })}
-            />
-          )}
           <CollaborationScopeField
             value={draft.collaboration_scope}
             savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}

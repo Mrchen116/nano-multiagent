@@ -240,15 +240,11 @@ describe("agent create workspace selection", () => {
 });
 
 
-it("confirms inheritance for the selected workspace and clears the previous label while changing it", async () => {
+it("does not fetch or offer approval overrides when choosing a workspace", async () => {
   const user = userEvent.setup();
-  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "cc" : "codex"}));
   renderCreatePage();
   await fillIdentity("approval-check");
-  await screen.findByRole("option", {name: "Follow node (Codex)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/agents/approval-check");
   await selectCustomPath(user, "/srv/custom-cc");
-  expect(screen.getByRole("option", {name: /Follow node/})).toHaveTextContent("strategy unconfirmed");
-  await screen.findByRole("option", {name: "Follow node (CC)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/custom-cc");
+  expect(screen.queryByLabelText("Approval strategy")).toBeNull();
+  expect(apiMocks.getNodeApprovalRulesMock).not.toHaveBeenCalled();
 });

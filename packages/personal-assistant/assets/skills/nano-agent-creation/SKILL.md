@@ -17,7 +17,8 @@ description: "仅主 PA：主人明确要求创建长期独立 Agent，或正在
    - 想知道共享与协作范围（`team` / `project` / `owner_only`）时，问“只给你自己用，还是打算拉家人/同事一起进群用？”；
    - 只有多台在线电脑且场景与某台电脑的文件或环境明显相关时，才顺口确认跑在哪台电脑，单机时不问；如果主人要求“和某个已有 Agent 跑在同一台电脑 / 用同一个代码仓”，先调用 `agent_management(action="list")`（或 `get`）直接查出该已有 Agent 的真实 `node_id` 与 `workspace_root`，不必反问主人或去私聊问对方；
    - 文件夹怎么分、命名规则等内部工作方式留给新 Agent 自己处理，不必提前替主人写死。
-2. **技术配置默认沿用 `options.defaults`，不逐项盘问。** 调用 `action="options"` 取得本人在线电脑与 `defaults`（`node_id` 省略时推荐并使用你所在电脑；选定电脑不可用时说明原因，不能静默换机；换电脑后重新取得其选项，不沿用另一电脑的模型、路径或工具目录）。工作模式、主运行引擎（`main_runtime`，默认为 `dsh`；当目标电脑零 LLM API 且已有就绪本机外部 CLI 如 `codex`/`claude`/`antigravity` 或主人主动指定时，可选用对应外部 CLI 及其探测模型/推理强度）、主/备用模型与推理强度、Skills、工具、运行 Features、自动审批、Worker 策略和工作目录默认直接采用 `defaults`：
+2. **技术配置默认沿用 `options.defaults`，不逐项盘问。** 调用 `action="options"` 取得本人在线电脑与 `defaults`（`node_id` 省略时推荐并使用你所在电脑；选定电脑不可用时说明原因，不能静默换机；换电脑后重新取得其选项，不沿用另一电脑的模型、路径或工具目录）。工作模式、主运行引擎（`main_runtime`，默认为 `dsh`；当目标电脑零 LLM API 且已有就绪本机外部 CLI 如 `codex`/`claude`/`antigravity` 或主人主动指定时，可选用对应外部 CLI 及其探测模型/推理强度）、主/备用模型与推理强度、Skills、工具、运行 Features、Worker 策略和工作目录默认直接采用 `defaults`：
+   - 内置助手默认采用 Codex 审批规则。审批策略不可选择，不传 `approval_mode`。
    - 选用外部 CLI 作为 `main_runtime` 时，不设置 `model_fallbacks`、`approval_mode`、`plugin_management` 或 `dsh` 后台 Worker，并了解外部 CLI 主 Agent 禁用原生 Subagent（长任务统一通过 `delegate_worker` 派工）且不支持原生 DSH 轨迹与工作区插件；
    - 只在主人主动指定，或从使用场景明显看出默认项不合理时调整并简要说明（例如明确需要定时提醒但默认未开 Cron、私密个人用途不应默认团队公开、需长期沉淀跨会话资料时开启对应记忆能力）；
    - 不要为了“更稳妥”擅自裁剪默认工具组，不要把主人明确提出的需求降级成缩水验证版；主人已经拍板的方向（例如坚持共享、不拆多个助手）尊重决定，不反复劝退。

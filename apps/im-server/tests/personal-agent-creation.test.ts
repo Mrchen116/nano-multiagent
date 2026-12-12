@@ -42,6 +42,8 @@ it('queries real owner-scoped options and creates one durable independently usab
   const options=await f.call({action:'options'});
   expect(options).toMatchObject({node_id:'n',recommended_node_id:'n',capabilities:{platform_default_model:'model'}});
   expect(options.configuration_fields).toHaveProperty('initial_role');
+  expect(options.configuration_fields).not.toHaveProperty('approval_mode');
+  expect(options.defaults).not.toHaveProperty('approval_mode');
   // The PA-facing recommendation must match the creation default users get.
   expect(options.defaults).toMatchObject({work_mode:'global', skills_selection_mode:'explicit_denylist', skills:[]});
   expect(options.configuration_fields.skills).toMatch(/denylist/i);
@@ -56,6 +58,7 @@ it('queries real owner-scoped options and creates one durable independently usab
   const repeated=await f.call(f.create);
   expect(repeated.agent.agent_id).toBe(created.agent.agent_id);
   expect(f.receipts.size).toBe(1);
+  expect(f.intents[0].agent.approval_mode).toBe("codex");
   expect(f.intents[0].initial_role).toBe(configuration.initial_role);
   expect(f.intents[0].agent).not.toHaveProperty('initial_role');
   expect(created.agent).not.toHaveProperty('initial_role');

@@ -158,3 +158,18 @@ Issues：无。Recommendations：无。M3 实施与验收按冻结设计执行�
 - **R8-W2 新提交锁定和旧操作恢复的先后需明确。** `apps/im-server/src/control-routes.ts:586–595` 已区分从 DSH 切到外部时旧表单回显的相同非空值与用户新提交的外部非法字段。`agent-creation.ts:244–292` 先比较旧候选指纹才恢复无 operation id 的创建，`control.ts:444–458` 在确认已受理更新前调用 `candidateFor`；若此处直接套上新默认或新拒绝规则，旧 `null` 候选会指纹不匹配，旧已受理策略变更也可能在恢复前直接抛错。请在设计收口旧候选识别、已受理恢复与新候选规则的边界。验收含旧表单合法切外部、显式为外部选策略仍失败、以及至少一个策略锁定上线前已受理操作按原值恢复。
 
 历史问题仅涉及前序 milestone，沿用 Round 6、7。Recommendations：无。
+
+## Round 9
+
+- reviewer: Codex /root/m3design；target: 4f94efc4b；previous_target: 8ca609564；intermediate_target: 329397685
+- review_mode: closure；mode_reason: 仅核验 M4 的三项原问题。本轮中补齐原审批条目中的失败与恢复场景，M1–M3 沿用既有结论。
+- started_at: 2026-12-13T03:49:57+09:00；completed_at: 2026-12-13T03:50:32+09:00；duration: 35s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R8-C1 — Author Resolution 见 `design.md:114`。代建的 `configuration_fields`、`defaults`，代管工具说明和两份随包 Skill 均纳入。隔离站真实 PA 从主人对话执行代建，以及在既有助手上被要求改策略和正常改名，验收包含实际工具输入、`options` 结果、后续模型动作与持久值。原始轨迹供 `agent-context-review` 和 `product-journey-review` 独立观察，非法 API 请求另测。closed。
+- R8-W1 — Author Resolution 见 `specs/im/agents-nodes.md:164–176`、`specs/im/ios-client.md:3–9`、`specs/gateway/personal-agent.md:3–23`、`specs/gateway/agent-capabilities.md:3–35`。逐项与现行正文和场景对照，新增的锁定范围覆盖跨端与 PA，进行中的整轮、已发出的人工审批、历史聊天、离线／版本冲突／未确认和恢复语义均保留。iOS 其他管理动作、PA 放宽协作与 ROLE 改动仍有原确认机制，外部字段拒绝和热切换保护仍在。closed。
+- R8-W2 — Author Resolution 见 `design.md:116`。已受理操作基于原候选比对并恢复，新默认与新拒绝作用于其后的新提交。DSH 切出时与旧值相同的表单回显仍被清理，显式新选非空字段仍被拒绝。计划覆盖历史待确认、普通更新以及两个方向的引擎转换。closed。
+
+Issues：无。Recommendations：无。本轮结论限设计与契约，产品和模型旅程由 M4 实施后验收。

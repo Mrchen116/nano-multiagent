@@ -231,7 +231,7 @@ describe("agent create page", () => {
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
     await user.click(screen.getByRole("button", { name: /^read$/i }));
     await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
-    await user.selectOptions(screen.getByLabelText("Approval strategy"), "cc");
+    expect(screen.queryByLabelText("Approval strategy")).toBeNull();
     const scope = screen.getByLabelText("Collaboration scope");
     expect(scope).toHaveValue("team");
     await user.selectOptions(scope, "owner_only");
@@ -265,7 +265,6 @@ describe("agent create page", () => {
         default_model: null,
         model_fallbacks: [],
         reasoning_effort: "max",
-        approval_mode: "cc",
         work_mode: workMode,
         worker_policy: null,
         workspace_root: null,

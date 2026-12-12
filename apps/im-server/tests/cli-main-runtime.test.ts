@@ -299,6 +299,10 @@ it('validates explicit DSH-only fields on external CLI agents and auto-normalize
   expect(invalidEdit.json()).toMatchObject({
     detail: { code: 'unsupported_for_main_runtime' },
   });
+  const back = await app.inject({method:'PATCH',url:'/im/v1/agents/eng/config', headers,
+    payload:{profile_version:2, display_name:'Engineer', main_runtime:'dsh', approval_mode:null}});
+  expect(back.statusCode,back.body).toBe(200);
+  expect(back.json()).toMatchObject({main_runtime:'dsh',approval_mode:'codex'});
 });
 
 it('retires ordinary global_main on runtime_switch and returns 409 trajectory_unsupported_for_runtime for CLI sessions while preserving retired DSH trajectories', async () => {

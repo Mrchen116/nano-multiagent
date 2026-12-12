@@ -381,9 +381,6 @@ struct IMQuery: Sendable {
     static func controlSettings(view: String? = nil) -> Self {
         Self([("view", view)])
     }
-    static func controlNodeApproval(workspace_root: String) -> Self {
-        Self([("workspace_root", workspace_root)])
-    }
     static func chatListContacts(q: String? = nil, kind: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("kind", kind), ("cursor", cursor)])
     }
