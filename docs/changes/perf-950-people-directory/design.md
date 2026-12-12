@@ -63,6 +63,8 @@ People 输入 → 当前账号和已稳定搜索词 → 按人分页 → 仅显�
 
 沿 docs/development/worktree-runtime.md 用回环随机端口、临时 IM、独立测试成员和受控节点。Chromium 登录后用实际页面，复用基线录屏并录制修改后的同事浏览、搜索与打开助手。按同一 30 人 60 助手和 60 人 120 助手各一次重连与每助手一次异常上报，保留请求、状态帧和 SQLite 计数。复核撤权、PA、项目和设置页面的可见结果。保留原始产物到独立审查结束，关闭服务浏览器并删除临时库。
 
+基线测量位于本机证据根 nano-evidence/journeys/bugfix-949/traffic，候选使用独立 perf-950 目录 E。仓根先构建 @nano/product-contracts，Web 下执行 npx tsc -b 和 npx vite build --outDir "$E/dist"。在仓根运行 node --import tsx "$E/measure.mts" 及 small.mts，加载本次 E/dist。两个脚本等待用户流收到对应 120 或 60 条状态帧，另断言同事页面无圆点、无额外目录请求。以同事列表可见和 WS 就绪确认登录，重连后检查同步完成。目录测试遍历 SQL 语句来源，含 JOIN 在内不应命中 agent_health 或 nodes。用同一构建重放 people.mts 与设置旅程，检查截图及详情。脚本 finally 关闭浏览器、IM 并删除各自临时 SQLite 目录。
+
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
