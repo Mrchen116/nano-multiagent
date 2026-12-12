@@ -24,6 +24,9 @@ export function projectWorkEvent(sessionId: string, event: RuntimeEvent, events:
     };
   }
   const turn = typeof event.data.turn === 'number' ? event.data.turn : events.findLast(candidate => candidate.seq < event.seq && candidate.type === 'turn/start')?.data.turn as number | undefined;
+  if (event.type === 'system/notice' && event.data.kind === 'session_rehydrated' && typeof event.data.message === 'string') {
+    return {type:'message',turn,payload:{role:'system',text:event.data.message}};
+  }
   if (event.type === 'turn/start') {
     const nextEnd = events.find(candidate => candidate.seq > event.seq && candidate.type === 'turn/end')?.seq ?? Infinity;
     const source = events.find(candidate => candidate.seq > event.seq && candidate.seq < nextEnd && candidate.type === 'user/message')?.data.source as { kind: string; channel?: string; scheduleId?: string; triggerKind?: string } | undefined;
