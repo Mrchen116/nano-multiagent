@@ -1,0 +1,67 @@
+# feat-940: 模型 API 网络代理引导
+
+> 对齐: spec.md v1
+
+## Changelog
+
+## 现状分析
+
+首次 OnboardingPage 与 ModelsPage 均按节点挂载 ModelServicesPanel。前者把主按钮提到页脚，绑定目标离线可能退回上一步。后者默认选择列表首项。编辑状态内含未提交的密钥。当前 ModelServiceEditor 的获取模型错误只剩文本，验证则保留错误码。电脑高级设置中的 DesktopLocalComputerCard 调用本机 inspect/config，config 为完整运行设置替换，节点 local-admin 校验 owner、运行中任务，失败回滚。代理环境独立于 modelRevision。桌面首次绑定、接管、停止和远端并非等价状态。
+
+## 架构总览
+
+在共享 API 表单中按需打开单一对话框，复用 desktop-api 和 product-contracts。无需首次设置路由跳转、页面级草稿缓存或新代理协议。保留原本机高级设置。模型可见信息、内置工具及手册所述能力无变化，无迁移。
+
+## 关键决策与接口数据流
+
+- 常态与 network_unreachable 的验证、发现提示调用同一入口，发现保留结构化错误码。其他失败无额外归因。API 测试与获取中禁止改代理。在表单外使用模态焦点、Esc 取消与焦点归还，阻止提交串到 API。
+- 仅 Desktop 打开时读取 inspect。当前账号 owner_id、所选 node_id、desktop_managed 与 managed_online 且运行状态匹配才可保存。网页或远端指明目标节点所在电脑的桌面端「节点管理 → 本机节点 → 高级运行设置」或请维护者处理，接管、停止、未绑定、无权限按实际状态指路。读取失败可重试。
+- 启用开关、HTTP(S) 地址及 NO_PROXY 沿用配置语义，显示作用于本机节点助手和 CLI、保存重启。禁止新输入含账号密码的代理 URL，已有敏感值不明文展示。无新增凭据持久化、日志、URL 或外发，代理窗口不接收模型草稿。保存前重新 inspect，校验目标和权限，使用最新运行引擎、环境、审核模型，代理被并发改动则要求重新读取。任务在途时同窗等待或明确确认，处理服务端 active_tasks_running 竞争，仅确认时发送 confirm_restart。失败给安全反馈并保留输入。
+- 保存中防重入。节点离线期间保留所选节点、引导步骤和编辑树，避免按在线优先级换节点。代理保存后清除过期网络错误，刷新本机和 IM 状态，等待同一节点 setup status 成功再允许主动测试，等待过久可手动重查，不自动提交 API。仅消除本次重启导致的临时离线提示，保留真实版本冲突或先前未确认的写入。配置失败、取消不清空原表单。
+
+## 前端原型与体验依据
+
+346275498 的隔离实页见 ~/.cache/nano-evidence/journeys/feat-940/before-{first,daily}[-small].png。引导已有两排选项，紧凑窗口日常表单首屏到密钥为止。舍弃新增说明卡或页脚入口，沿用现有组件无需另做原型。
+
+    API Key                         配置网络代理
+    [粘贴 API Key                              ]
+    网络代理 · 研发电脑
+    [启用]  [地址]  [直连排除地址]    取消  保存并重启
+
+保持字段左对齐、文字操作居右、反馈就近，窄屏允许折行。沿用系统字体与 Inter、12–13px 链接、17px 弹窗标题、现有 6–12px 圆角及焦点样式。继承页面变量（白 #ffffff、正文 #30263e、次要 #6d6676、紫 #6b43d8、边线 #e9e6ec、错误 #c44747）。实际画面对照检查不挤压主操作，避免重复弹窗。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 验证投影 |
+|---|---|---|
+| Web | shared | Chromium 实页指路及表单 |
+| Desktop (macOS) | shared | 共享页面及既有宿主契约，隔离节点 |
+| Desktop (Windows) | shared | 同一 WebView 页面，用受控 Windows 启动上下文，不宣称真机 |
+| iOS | platform-exempt | 独立原生页面，无协议变化 |
+| Node (macOS / Windows / Linux) | platform-exempt | 既有本机代理与重启契约未变，隔离 macOS 节点联调 |
+
+## 本次审查安排
+
+| 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
+|---|---|---|---|
+| 共享表单 | 五个场景、节点权限、保存边界和契约是否成立，体验是否清楚协调 | change-code-review、frontend-experience-review、product-journey-review 实施后 | 同一独立审查者核对冻结 diff、测试、真实 Web 操作和下述活栈，检查两种宽度的前后完整画面和重试结果 |
+
+关键旅程录屏在 Chromium 1344×900 连续记录首次网络失败到配置、重连、重试。日常新增、编辑和 840×680 另用实页截图对照。
+
+## 契约层增量 (delta-spec)
+
+specs/im/agents-nodes.md 增加共享表单入口、节点限定及恢复保证，其他端与接口不变。
+
+## 风险与回退
+
+完整运行配置写入与提交之间存在既有竞争窗口，提交前复核并复用宿主串行写入。回退此界面提交即可，既有代理仍由本机高级设置管理。
+
+## Runbook for Reviewer
+
+使用本工作树构建 pnpm build 后，以临时空模型配置运行 ./scripts/e2e-up.sh --wt /tmp/crewden-940/run --vite --main-config /tmp/crewden-940/empty.yaml。现场已启动，从其 .e2e-ports.env 读取 UI_URL，核验登录 nano 测试用户和研发电脑在线。用 Chromium 访问 /onboarding 与 /settings/models，确认 Web 指路。桌面共享页面由 Playwright 提供受控启动上下文和宿主 HTTP 转接，调用真实隔离 local-admin inspect/config、真实 IM 与 Gateway、仅回环监听的测试代理和受控模型响应。查代理请求和重启前后状态，验证实际模型验证请求走代理。无真实账户、付费模型或原生壳要求。脚本与日志在 /tmp/crewden-940，画面同上。仅 owner 在审查收口后关闭测试代理和浏览器，运行 ./scripts/e2e-down.sh --wt /tmp/crewden-940/run，核对重启后实际 PID 和端口。
+
+## Milestones
+
+| ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
+|---|---|---|---|---|---|
+| M1-proxy | 表单代理引导 | 无 | 单组 | frontend 的 models、onboarding、样式与相关测试 | [reviewer] 五场景和两种窗口交互、目标与重试证据成立。[worker] 窄测、前端构建、隔离实页和实际代理请求、截图录屏、契约同步。 |
