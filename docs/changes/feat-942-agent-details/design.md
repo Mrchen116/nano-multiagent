@@ -20,8 +20,8 @@
 | Web | shared | 实际路由，宽窄屏 |
 | Desktop (macOS) | shared | 复用 Web，桌面侧栏与草稿测试 |
 | Desktop (Windows) | shared | 同一前端，无宿主改动，非真机 |
-| iOS | platform-exempt | 原生页面无 Web 布局复用，接口、权限和操作结果不变 |
-| Node (macOS / Windows / Linux) | platform-exempt | 无节点配置含义和执行变动 |
+| iOS | platform-exempt | 原生不复用 Web 布局，旧描述保留，签名为可选增量，更新生成校验器 |
+| Node (macOS / Windows / Linux) | shared | M2 角色版本与隔离生成，macOS 实测 |
 
 ## 契约层增量 (delta-spec)
 
@@ -33,6 +33,7 @@
 |---|---|---|
 | 结构与回归 | change-code-review | 两条详情路由、保存与权限分支及 delta，diff 和测试 |
 | 页面体验 | frontend-experience-review、product-journey-review | 真实宽窄页面，主次、可达性和草稿，浏览器实操及录屏 |
+| 签名生成 | agent-context-review | M2 真实模型、角色来源、隔离和拒绝边界 |
 
 ## Runbook for Reviewer
 
@@ -47,3 +48,18 @@
 ### 工作页与草稿
 
 AgentProfilePage 用 ref 连接已挂载的主人编辑器选择方法。工作页侧栏复用此方法，编辑器隐藏期间用 portal 将原确认框呈现在可见层。工作深链尚未挂载编辑器时直接进新概览。验证改名→工作→另选助手→取消并返回检查草稿→确认放弃到新概览。使用 scripts/e2e-up.sh --vite 的隔离 nano 和受邀测试成员，结束执行 scripts/e2e-down.sh。
+
+## M2 追加设计（替代 M1 中仅前端、无模型调用的范围）
+
+1. IM 保留旧 description 的兼容语义；独立持久化签名来源、正文、名字、已处理的 ROLE 摘要和选择代次。旧非空描述仅主人看到，不追溯公开。create/config PATCH 仅明确传 signature_mode=manual 时以 description 写公开签名（含空），auto 则请求重生成。意图跟随已有候选和配置事务，操作重放不重复。绑定本人、当前设备和有效普通助手，删除清理，未授权不可读。只把 signature 加到过滤后的联系人投影，owner 配置另返回 signature_mode、signature、signature_status。后台不写配置版本或 description，避免污染草稿。保留原 PA 及旧客户端写入语义。独立表由现有 schema 初始化，无生产一次性迁移。
+2. 节点用既有 Agent Home ROLE 读取规则异步定期比对实际文件内容，随心跳附非 PA Global 的角色版本摘要（不传正文），覆盖首次、改名、助手自主更改与重启。IM 每个节点限量调度独立异步 node.agent.signature.request，只有 role 摘要或名字变动、显式 AI 重试才生成，短间隔合并，有限超时退避，节点不支持则不调。结果提交前节点复核 ROLE，IM 重核名字、选择代次、所有者、在线绑定、运行资格；过期结果丢弃。无 ROLE 时不生成，不将读失败当空。失败保留旧值，显式重试可恢复。
+3. Context 影响：此前 ROLE 供助手角色使用，新增单次签名生成，唯一用户资料为已保存名字与 ROLE 内容，不可信输入以数据分隔。系统要求仅概括可公开职责，禁原文、专名、内部项目、个人信息、凭据、路径、链接、命令与提示，输出一句约 30 字，材料不适合公开时留空。输出上限与敏感模式过滤，空或不安全丢弃。内置用 dsh-integration 的公开无工具模型调用；外部走对应外部主引擎短期、无主会话上下文调用，临时空目录，关闭工具及会话复用，不满足隔离则拒绝生成。不在用户聊天插入消息，不加载记忆，不修改权限、模型、已有应用运行提示或技能。保留原角色管理与应用边界，不改变助手工具契约。
+4. 保留 M1 概览插画，简介位改为签名，配置与创建显示可见范围、AI 入口与来源；PA 不渲染。直接私聊标题第二行、头像状态详情、目录、资料共用已授权字段，沿用无头像窄屏和身份过滤，无数据时无占位。后台结果在既有联系人/配置刷新后可见，不覆盖编辑。无需新页面，以实测交付。
+
+### 平台和验证增补
+
+沿用 Web、两桌面 shared；矩阵 Node 改为 shared（同一 TypeScript 实现，macOS 实机，Windows/Linux 不宣称实测），原生 iOS 本轮 platform-exempt（本 unit 限 Web/桌面 UI，旧字段保留，新增可选，更新生成校验器）。独立 code review 覆盖契约与并发，frontend-experience-review + product-journey-review 覆盖浏览器与真实节点，agent-context-review 覆盖真实模型、外部引擎输入和隔离。复用隔离栈脚本另开临时目录及独立前端 dist，避免替换用户运行中的产物。实测 owner、访客、私聊与头像，手填清空和 ROLE 更新；验证老数据、PA、旧回复与失败；录屏主要用户路径。回退代码时保留独立表。
+
+### M2 实施与退出
+
+M2 依赖 M1。首轮分工为签名生成（Node、运行时）、Web 交互及 IM 与公共契约集成。[reviewer] 核对上述触发、体验、隐私与失败恢复。[worker] 契约生成、构建、窄测试和真实模型与浏览器证据。继续保留 active。
