@@ -1,0 +1,244 @@
+import { describe, expect, it, vi } from 'vitest';
+import { taskHttp } from '@nano/product-contracts/im-task-http';
+import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from '@nano/product-contracts/task-graphs';
+import type { AgentConfiguration } from '@nano/product-contracts';
+import { cliMainCatalogToolsForConfig } from '../src/runtime/catalog-inspector.js';
+import { SecretRedactionCore } from '../src/credentials/redaction-core.js';
+import { HostMcpGateway, type HostMcpGatewayOptions } from '../src/mcp/host-gateway.js';
+
+function fixture(options: Partial<HostMcpGatewayOptions> = {}) {
+  const onProductCall = vi.fn<HostMcpGatewayOptions['onProductCall']>().mockResolvedValue({ ok: true });
+  const onToolTrace = vi.fn();
+  const gateway = new HostMcpGateway({
+    agentId: 'pa', sessionId: 's', mode: 'global', personal: true, agentHome: '.', workspace: '.',
+    isToolAllowed: () => true, getActiveTurn: () => undefined, requestHumanApproval: async () => 'rejected',
+    redaction: new SecretRedactionCore(), onProductCall, onToolTrace, ...options,
+  });
+  const tools = gateway.listHostTools();
+  const call = (name: string, args: Record<string, unknown>) =>
+    gateway.dispatchToolCall(name, args, 'call1', new AbortController().signal);
+  return { tools, call, onProductCall, onToolTrace };
+}
+
+const create = { action: 'create', title: 'Monitor reply', request_key: 'k1', target: 'c1' };
+const update = { op: 'update_task', node_id: 'n1', patch: { status: 'done' } };
+const apply = { action: 'apply', request_key: 'k2', graph_id: 'g1', base_revision: 1, change_note: '', operations: [update] };
+
+describe('CLI main task_graph', () => {
+  it('exposes the IM mutation fields, editable patch, wait semantics and action requirements to MCP clients', () => {
+    const schema = fixture().tools.find(t => t.name === 'task_graph')!.inputSchema;
+    const props = schema.properties as Record<string, { description?: string; enum?: string[] }>;
+    expect(schema.additionalProperties).toBe(false);
+    expect(props.action.enum?.toSorted()).toEqual(['apply', 'create', 'delete', 'get', 'list']);
+    for (const contract of [taskHttp.create, taskHttp.apply, taskHttp.delete]) {
+      for (const field of Object.keys(contract.bodySchema.shape)) {
+        if (!['conversation_id', 'thread_root_id'].includes(field)) expect(props).toHaveProperty(field);
+      }
+    }
+    expect(props.status.enum).toEqual(TASK_STATUSES);
+    expect(props.mode.enum).toEqual(TASK_MODES);
+    const visible = JSON.stringify(schema);
+    for (const term of [...TASK_WAIT_KINDS, 'member', 'asked_user_id', 'request_key', 'base_revision',
+      'change_note', 'update_task', 'patch', 'set_assignee', 'client_ref', '@A', 'from', 'to']) {
+      expect(visible).toContain(term);
+    }
+    for (const operation of taskHttp.apply.bodySchema.shape.operations.element.options) {
+      const op = operation.shape.op;
+      for (const name of 'options' in op ? op.options : [op.value]) expect(visible).toContain(name);
+    }
+    expect(visible).not.toContain('owner_agent_id');
+  });
+
+  it('puts required write fields in the short tool discovery description', () => {
+    const { tools } = fixture();
+    const { description } = tools.find(tool => tool.name === 'task_graph')!;
+    for (const key of ['request_key', 'base_revision', 'change_note', 'update_task', 'patch']) {
+      expect(description).toContain(key);
+    }
+  });
+
+  it.each([
+    [{ ...create, request_key: undefined, goal_summary: 'wrong' }, 'request_key'],
+    [{ ...create, goal_summary: 'wrong' }, 'goal_summary'],
+    [{ ...create, target: undefined }, 'target'],
+    [{ ...create, status: 'waiting' }, 'wait'],
+    [{ ...create, status: 'proposed', description: ' ' }, 'description'],
+    [{ ...apply, base_revision: undefined }, 'base_revision'],
+    [{ ...apply, change_note: undefined }, 'change_note'],
+    [{ ...apply, operations: [{ op: 'update', node_id: 'n1' }] }, 'op'],
+    [{ ...apply, operations: [{ ...update, patch: { assignee: null } }] }, 'patch'],
+    [{ ...apply, operations: [{ ...update, patch: {} }] }, 'patch'],
+    [{ ...apply, operations: [{ op: 'set_assignee', node_id: 'n1' }] }, 'assignee'],
+    [{ action: 'get', graph_id: 'g1', target: 'c1' }, 'target'],
+    [{ action: 'delete', graph_id: 'g1', base_revision: 0, request_key: 'k3' }, 'base_revision'],
+  ] as const)('reports invalid arguments before dispatch (%s)', async (args, field) => {
+    const { call, onProductCall } = fixture();
+    const result = await call('task_graph', args);
+    expect(onProductCall).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(String(result.content[0].text))).toMatchObject({
+      ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining(field) },
+    });
+  });
+
+  it('passes through valid actions unchanged including an empty change_note and an event cue outside the task chat', async () => {
+    const { call, onProductCall } = fixture({ mode: 'single_thread' });
+    for (const args of [
+      { action: 'list', target: 'c1', statuses: 'waiting,doing' }, { action: 'get', graph_id: 'g1' },
+      { action: 'create', title: 'Follow up', request_key: 'k1', status: 'waiting',
+        wait: { reason: 'Check other chat', kind: 'event_cue', condition: 'Bob replies', source_message_ids: ['abcdef12'] } },
+      { ...create, mode: 'dag', operations: [{ op: 'add_task', container_id: 'n1', client_ref: 'A', title: 'First' }] },
+      apply, { action: 'delete', graph_id: 'g1', base_revision: 2, request_key: 'k3' },
+    ]) {
+      expect((await call('task_graph', args)).isError).toBeUndefined();
+      expect(onProductCall).toHaveBeenLastCalledWith('task_graph', args, 'call1', expect.any(AbortSignal));
+    }
+  });
+
+  it.each(['revision_conflict', 'invalid_arguments', 'write_outcome_unknown'])('retains %s and never resends', async code => {
+    const { call, onProductCall, onToolTrace } = fixture();
+    const receipt = { ok: false, error: { code, message: 'IM detail', request_key: 'k2' } };
+    onProductCall.mockResolvedValue(receipt);
+    const result = await call('task_graph', apply);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(String(result.content[0].text))).toEqual(receipt);
+    expect(onToolTrace).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'end', isError: true }));
+    expect(onProductCall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, null, new Error('connection lost')])('does not synthesize write success without a receipt', async value => {
+    const { call, onProductCall } = fixture();
+    if (value instanceof Error) onProductCall.mockRejectedValue(value);
+    else onProductCall.mockResolvedValue(value);
+    const result = await call('task_graph', apply);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(String(result.content[0].text))).toMatchObject({
+      ok: false, error: { code: 'write_outcome_unknown', request_key: 'k2' },
+    });
+    expect(onProductCall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CLI main Host tool availability and receipts', () => {
+  it('does not dispatch hidden tools even when a client skips tools/list', async () => {
+    const { call, tools, onProductCall } = fixture({ mode: 'single_thread', personal: false });
+    expect(tools.map(t => t.name).sort()).toEqual(['download_attachment', 'read_messages', 'search_messages', 'send_message', 'task_graph']);
+    for (const tool of ['inbox', 'events', 'propose_event_source', 'personal_sources', 'agent_creation', 'send_user_message']) {
+      expect((await call(tool, { action: 'list' })).isError).toBe(true);
+    }
+    expect(onProductCall).not.toHaveBeenCalled();
+  });
+
+  it.each(['held_for_revalidation', 'unknown', 'not_sent', 'thread_delegated', 'sent'])('reports message status %s exactly', async status => {
+    const { call, onProductCall } = fixture();
+    onProductCall.mockResolvedValue({ status, operation_id: 'receipt' });
+    const result = await call('send_message', { target: 'c1', text: 'Hello' });
+    expect(Boolean(result.isError)).toBe(status !== 'sent');
+    expect(JSON.parse(String(result.content[0].text))).toEqual({ status, operation_id: 'receipt' });
+  });
+
+  it('does not confuse a generic acknowledgement with confirmed message delivery', async () => {
+    const { call, onProductCall } = fixture();
+    onProductCall.mockResolvedValue({ ok: true });
+    expect((await call('send_message', { target: 'c1', text: 'hello' })).isError).toBe(true);
+  });
+
+  it('distinguishes the private Global maintenance receipt from a delivered reply', async () => {
+    const onMemoryMaintenance = async () => ({ status: 'completed', changedPaths: ['MEMORY.md'] });
+    for (const mode of ['global', 'single_thread'] as const) {
+      const { call } = fixture({ mode, personal: mode === 'global', onMemoryMaintenance });
+      const receipt = await call('memory_maintenance', { action: 'run', request_ref: 'owner' });
+      expect(String(receipt.content[0].text).includes('send_message')).toBe(mode === 'global');
+    }
+  });
+
+  it('retains memory skip reasons and distinguishes duplicate requests from missing authority', async () => {
+    const onMemoryMaintenance = vi.fn()
+      .mockResolvedValueOnce({ status: 'skipped', reason: 'invalid_request_ref' })
+      .mockResolvedValueOnce({ status: 'skipped', reason: 'already_processed' });
+    const { call } = fixture({ onMemoryMaintenance });
+    const action = { action: 'run', request_ref: 'real-message' };
+    const denied = await call('memory_maintenance', action);
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain('invalid_request_ref');
+    const duplicate = await call('memory_maintenance', action);
+    expect(duplicate.isError).toBeUndefined();
+    expect(duplicate.content[0].text).toContain('already_processed');
+  });
+
+  it('keeps credentials redacted on failed commands and preserves native MCP errors', async () => {
+    const redaction = new SecretRedactionCore();
+    redaction.registerValues(['fake-value']);
+    const { call } = fixture({
+      redaction, requestHumanApproval: async () => 'allowed-once',
+      getActiveTurn: () => ({
+        turnId: 't', sessionId: 's', conversationId: 'c1', inputSource: 'user', interactive: true,
+        isExternalEvent: false, hasDirectOwnerRequest: true, unattendedFallback: 'deny', ownerRequestRefs: new Set(),
+      }),
+      credentials: { runControlledCli: async () => ({ exit_code: 1, stderr: 'fake-value' }) } as unknown as HostMcpGatewayOptions['credentials'],
+      dynamicMcp: {
+        listTools: () => [{ qualifiedName: 'mcp__demo__read', description: 'demo', inputSchema: { type: 'object' } }],
+        callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'failed fake-value' }] }),
+      } as unknown as HostMcpGatewayOptions['dynamicMcp'],
+    });
+    for (const result of [await call('external_credential', { action: 'run_cli' }), await call('mcp__demo__read', {})]) {
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('[redacted]');
+      expect(result.content[0].text).not.toContain('fake-value');
+    }
+  });
+
+  it('flags scheduler denials but preserves successfully inspected worker failure reports', async () => {
+    const { call } = fixture({
+      scheduler: { create: vi.fn(), view: vi.fn(), list: vi.fn(), edit: async () => ({ id: '1', code: 'schedule_conflict' }) },
+      workers: { delegate: vi.fn(), read: async () => ({ worker_id: 'w1', state: 'failed' }) },
+    });
+    expect((await call('schedule_edit', { id: '1', action: 'pause' })).isError).toBe(true);
+    expect((await call('read_worker', { worker_id: 'w1' })).isError).toBeUndefined();
+  });
+});
+
+describe('Host tools/list', () => {
+  const dynamicMcp = {
+    listTools: () => [{ qualifiedName: 'mcp__demo__ping', inputSchema: { type: 'object' }, description: 'ping' }],
+    callTool: vi.fn(),
+  } as unknown as HostMcpGatewayOptions['dynamicMcp'];
+  const bridges = {
+    scheduler: { create: vi.fn(), view: vi.fn(), list: vi.fn(), edit: vi.fn() },
+    workers: { delegate: vi.fn(), read: vi.fn() },
+    onMemoryMaintenance: vi.fn(), credentials: {} as HostMcpGatewayOptions['credentials'], dynamicMcp,
+  };
+
+  it.each([
+    ['global', true], ['global', false], ['single_thread', false],
+  ] as const)('advertises only the configured Host tools for %s personal=%s', (mode, personal) => {
+    const { tools } = fixture({ mode, personal, ...bridges });
+    const expected = cliMainCatalogToolsForConfig({ mode, personal: personal ? {} : undefined } as AgentConfiguration)
+      .filter(name => !['computer_use', 'read', 'skill'].includes(name));
+    expect(tools.map(t => t.name).sort()).toEqual([...expected, 'mcp__demo__ping'].sort());
+    for (const tool of tools) {
+      expect(tool.description.trim()).not.toBe('');
+      expect(tool.inputSchema.type).toBe('object');
+    }
+  });
+
+  it('hides mounted tools when the proxy is disabled, including direct invocation', async () => {
+    const { call, tools } = fixture({ dynamicMcp, isToolAllowed: name => name !== 'dynamic_mcp' });
+    expect(tools.map(t => t.name)).not.toContain('mcp__demo__ping');
+    expect((await call('mcp__demo__ping', {})).isError).toBe(true);
+    expect(dynamicMcp!.callTool).not.toHaveBeenCalled();
+  });
+
+  it('describes model-supplied inputs without host-resolved URLs, rejected local files or ignored worker flags', () => {
+    const { tools } = fixture(bridges);
+    const props = (name: string) => tools.find(t => t.name === name)!.inputSchema.properties;
+    expect(props('download_attachment')).not.toHaveProperty('attachment_url');
+    expect(props('inbox')).toHaveProperty('limit.maximum', 20);
+    expect(props('send_user_message')).not.toHaveProperty('local_files');
+    expect(props('send_message')).toHaveProperty('task_cards.items.required', ['graph_id', 'node_id']);
+    expect(props('send_message')).toHaveProperty('interactive.properties.catalog_version.enum', ['nano-iui-1']);
+    expect(props('read_worker')).not.toHaveProperty('include_details');
+    expect(props('propose_event_source')).toHaveProperty('draft.required', ['source_type', 'display_name']);
+    expect(props('external_credential')).toHaveProperty('fields.items.properties.secret.type', 'boolean');
+  });
+});
