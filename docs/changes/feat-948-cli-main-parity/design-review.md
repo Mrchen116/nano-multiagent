@@ -37,3 +37,29 @@
 - R1-C1 accepted。核对了 Global 同步和 MemoryDocuments.apply 的代际参数，设计「接口与数据流」和 M1 增加共用实例与撤权回归。
 - R1-W1 accepted。明确 M1 独占整理接线，M2 处理通用反馈；补 participant 短引用与 observer 负例。
 - R1-W2 accepted。按聊天可见行为补充 Web 录屏，覆盖 M4–M5。
+
+## Round 2
+
+- reviewer 为独立审查者 `/root/design948`，target 为 `codex/feat-948-cli-main-parity@bad9ee52699efe65f8416c0d62f77f59450a4440`。
+- review_mode 为 delta。mode_reason 为新增 CLI 内部的来源复核方案及整理接口分工，并调整同一旅程的证据要求。对比 `a5cd134be..bad9ee526`，三处修订未改变用户目标、跨包契约、里程碑划分或依赖。
+- started_at 为 2026-12-13T06:12:57+09:00，completed_at 为 2026-12-13T06:13:24+09:00，duration 为 27 秒。
+- **Verdict 为 Approved，0 CRITICAL / 0 WARNING。**
+
+### Coverage 与证据
+
+- retained_from: Round 1。差异仅有设计与审查记录，保留原始配对事实、用户约束、运行时分区、M3 上下文、两项 gateway delta、骨架及迁移判断。未变更共用 Worker 或 DSH 入口。
+- 本轮沿 M1 自动与手动整理两条路径检查来源状态、模型可见引用及 M2 接口分工。沿 M4 至 M5 检查聊天发件人如何验收。设计第 65、86–90 行仍要求同一隔离现场真实双引擎轨迹、IM、Work 与文件，足以承接 Agent Context 和产品旅程实施审查。本轮结论仅适用于设计。
+
+### 历史问题闭环
+
+- **R1-C1 · closed**。作者接受共用实例及撤权回归。设计第 49、97 行明确从当前同步快照选取合格会话，待同步不采用历史授权，按取材代际复核发布，失效中止且不推进进度。核对 `cli-main-runtime.ts:420–432,844–853` 和 `memory-documents.ts:253–268,816–826`，共用缓存对象与传入 generation 能让发布看到同步状态与资格变化。M1 同时验证已读后排除及发布前撤权。
+- **R1-W1 · closed**。作者将整理声明、校验与派发交给 M1。设计第 38、47、97–98 行对齐 `host-gateway.ts:78,341–350,724–727` 至 `cli-main-runtime.ts:1709–1716` 的两端，明确 action、signal 与 request_ref 的传递。participant 中真人消息的短引用可见，PA 另限主人，observer 等不获资格。M2 只审计该工具并处理通用反馈，专属回调归属唯一。
+- **R1-W2 · closed**。作者补录屏计划。设计第 67、100–101 行在 M5 留存最终版 Web 1440×900 从主人交办到测试收件端确认助手身份的旅程。无布局改版，无需前后视觉对比，后台另查轨迹与回执。
+
+### Issues
+
+无未关闭或新增问题。
+
+### Recommendations
+
+无额外建议。
