@@ -6,6 +6,7 @@ export { UserStreamRecoveryError } from "./canonical-event";
 
 export interface UserStreamEvent {
   eventType: string;
+  contactDelta?: import('@nano/product-contracts/im-chat-http').ContactDelta;
   payload: Record<string, unknown>;
   eventId?: number;
   notificationHint?: UserStreamNotificationHint;
@@ -19,6 +20,7 @@ export class UserStreamCooldownError extends Error {
 
 export interface UserStreamSync {
   maxEventId: number;
+  contactsRevision?: string;
   executionCleanupRevisions?: Readonly<Record<string, number>>;
 }
 
@@ -460,10 +462,12 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     if (latest.userId !== readiness.userId || latest.accessToken !== readiness.accessToken) return;
 
     const initialCursor = readCursor(readiness.userId);
+    let contactsRevision: string | undefined;
     try {
       // Refresh membership on every connection before any event replay can render
       // a conversation that was removed while this device was disconnected.
       const baseline = await dependencies.sync();
+      contactsRevision = baseline.contactsRevision;
       if (currentGeneration !== generation || subscribers.size === 0) return;
       if (!baselinedCursorUsers.has(readiness.userId) && initialCursor === 0) replaceCursor(readiness.userId, baseline.maxEventId);
       baselinedCursorUsers.add(readiness.userId);
@@ -497,7 +501,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       setConnectionStatus(null);
       setReadContinuity(readiness.userId);
       nextSocket.send(
-        JSON.stringify(userResume(readCursor(readiness.userId)))
+        JSON.stringify(userResume(readCursor(readiness.userId), contactsRevision))
       );
       pingTimer = window.setInterval(() => {
         if (currentGeneration === generation && nextSocket.readyState === SOCKET_OPEN) {

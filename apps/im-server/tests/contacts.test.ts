@@ -1,5 +1,8 @@
+import {captureContactChanges, contactsRevision} from '../src/contacts.js';
+import {Gateway} from '../src/gateway.js';
+import {userEventFrame, userResume, userControl} from '@nano/product-contracts/im-chat-http';
 import Fastify from 'fastify';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
 
@@ -116,4 +119,60 @@ it('pages by human, searches unseen owners by username or visible assistant, and
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id='p54'").run();
   expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual([]);
   expect((await get('/im/v1/people?cursor=invalid')).statusCode).toBe(400);
+});
+
+it('scopes new, renamed and withdrawn Agent rows, never revealing a private ID to a stranger', () => {
+  const {ctx,db,agent}=setup();
+  ctx.gateway = new Gateway(ctx);
+  for (const userId of ['u1','u2']) ctx.gateway.browsers.add({userId,ready:true} as never);
+  const broadcast=vi.spyOn(ctx.gateway,'broadcast').mockImplementation(() => {});
+  const capture=()=>captureContactChanges(ctx,{agentIds:['private']});
+  const create=capture();
+  agent('private','company:default','o1','owner_only');
+  create();
+  expect(broadcast).toHaveBeenCalledTimes(1);
+  const [audience,frame]=broadcast.mock.calls[0]!;
+  expect(audience).toEqual(['u1']);
+  expect(userEventFrame(frame)?.contactDelta?.upserts[0]).toMatchObject({user_id:'private',kind:'agent'});
+  expect(userEventFrame({op:'event',event_type:'contacts.changed',data:{}})?.contactDelta).toBeUndefined();
+  expect(()=>userEventFrame({...frame, contact_delta:{upserts:[{}]}})).toThrow();
+  const rename=capture();
+  db.exec("UPDATE agent_profiles SET display_name='Renamed' WHERE agent_id='private'");
+  rename();
+  expect(broadcast.mock.calls[1]).toMatchObject([['u1'],{contact_delta:{upserts:[{display_name:'Renamed'}]}}]);
+  const remove=capture();
+  db.exec("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='private'");
+  remove();
+  expect(broadcast.mock.calls[2]).toEqual([['u1'],{op:'event',event_type:'contacts.changed',data:{},contact_delta:{upserts:[],removed_user_ids:['private']}}]);
+  expect(broadcast).toHaveBeenCalledTimes(3);
+});
+
+it('detects access changes between sync and resume but leaves continuous recovery alone',async () => {
+  const {ctx,db,get}=setup();
+  const gateway = new Gateway(ctx);
+  ctx.gateway = gateway;
+  const sync = (await get('/im/v1/sync?view=cursor')).json();
+  const resume=userControl(userResume(sync.max_event_id,sync.contacts_revision));
+  if(resume?.op!=='resume') throw Error('missing resume');
+  const frames: any[]=[];
+  const reader={userId:'u1',cursor:0,socket:{readyState:1,send:(s:string)=>frames.push(JSON.parse(s))},ready:false} as never;
+  expect(resume.contacts_revision).toBe(contactsRevision(db));
+  gateway.replay(reader,0,resume.contacts_revision);
+  expect(frames.filter(f=>f.event_type==='contacts.changed')).toHaveLength(0);
+  const commit=captureContactChanges(ctx,{memberId:'u2'});
+  db.exec("UPDATE users SET membership_status='suspended' WHERE id='u2'");
+  commit();
+  gateway.replay(reader,0,resume.contacts_revision);
+  expect(frames.filter(f=>f.event_type==='contacts.changed')).toEqual([{op:'event',event_type:'contacts.changed',data:{}}]);
+});
+
+it('keeps preferences private and still broadcasts a combined title and preference edit', async () => {
+  const {ctx,app}=setup();
+  const broadcast=vi.fn();ctx.gateway.broadcast=broadcast;
+  const patch=(payload:object)=>app.inject({method:'PATCH',url:'/im/v1/conversations/chat',payload});
+  expect((await patch({is_pinned:true,is_muted:true})).statusCode).toBe(200);
+  expect(broadcast.mock.calls).toMatchObject([[['u1'],{event_type:'conversation.preference_updated',data:{is_muted:true,is_pinned:true}}]]);
+  broadcast.mockClear();
+  expect((await patch({title:'New title',is_muted:false})).statusCode).toBe(200);
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.membership_changed','conversation.preference_updated']));
 });

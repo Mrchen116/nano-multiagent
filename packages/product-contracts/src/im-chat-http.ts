@@ -1,9 +1,11 @@
+import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
+export type {ContactDelta} from './im-contacts.js';
 import {encodeImQuery} from './im-http-query.js';
 import {eventProposal} from './event-sources.js';
 import {chatCredentialRequestSchema, credentialHandoffEnvelopeSchema} from './credential-requests.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
-import {agentFailureCategorySchema, agentHealthSummarySchema, agentRetryStateSchema} from './agent-health.js';
+import {agentFailureCategorySchema, agentRetryStateSchema} from './agent-health.js';
 import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
@@ -158,19 +160,6 @@ function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['m
 ) { return {route:{url,method},response,body,query}; }
 
 const none = z.undefined(), empty = z.strictObject({});
-// LEFT JOINs leave node_name and owner_display_name nullable for unbound or retired agent nodes.
-const contactKind = z.enum(['human','agent']);
-const contactBase = z.object({
-  user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
-  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
-  owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
-  status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
-  collaboration_scope:z.enum(['team','project','owner_only']).optional(),
-  health:agentHealthSummarySchema.nullish(),
-});
-const humanContact = contactBase.extend({kind:z.literal('human'),username:string});
-const agentContact = contactBase.extend({kind:z.literal('agent'),agent_id:string});
-const contact = z.discriminatedUnion('kind',[humanContact,agentContact]);
 const peoplePage = z.object({
   items: z.array(z.object({person:humanContact, agents:z.array(agentContact)})),
   next_cursor: string.nullable(),
@@ -272,7 +261,7 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
 }
 
 const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
-const syncCursor = z.looseObject({max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const syncCursor = z.looseObject({contacts_revision:string.optional(),max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
 const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
 const mirroredMessage = z.looseObject({
   content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),

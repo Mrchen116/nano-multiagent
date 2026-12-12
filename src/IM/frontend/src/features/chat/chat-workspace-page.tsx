@@ -1447,7 +1447,7 @@ export function ChatWorkspacePage() {
         queryClient.removeQueries({queryKey: ["chat", "message-context", conversationIdRef.current]});
         await recheckActiveMembership();
         void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
-        await queryClient.invalidateQueries({ queryKey: ["contacts"] });
+        // The account-wide membership subscriber restores contacts on this same recovery.
         // A cold node command catalog can take minutes. It is independent of
         // the membership check that must finish before live messages resume.
         void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });

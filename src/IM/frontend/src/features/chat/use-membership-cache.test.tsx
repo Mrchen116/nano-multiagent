@@ -153,6 +153,7 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
     client.setQueryData(k, { cached: true });
   }
   client.setQueryData(["chat", "conversations"], []);
+  client.setQueryData(["contacts", "owner"], [{user_id:"owner",display_name:"Owner",kind:"human"}]);
 
   act(() => {
     subscriber.onEvent({
@@ -169,8 +170,8 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
     display_name: "Owner Renamed",
     avatar_version: "ff00aa11bb22",
   });
+  expect(client.getQueryData(["contacts", "owner"])).toMatchObject([{user_id:"owner",display_name:"Owner Renamed",avatar_version:"ff00aa11bb22"}]);
   for (const k of [
-    ["contacts", "owner"],
     ["settings", "account"],
     ["chat", "conversations"],
     ["chat", "messages", "c1"],
@@ -203,4 +204,35 @@ it.each([
   expect(client.getQueryData(people)).toBeUndefined();
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);
+});
+
+it('keeps additions and revocations local to loaded account directories even during a stale read', async () => {
+  const {client}=fixture();
+  const mine=['contacts','owner'];
+  const agent={kind:'agent' as const, agent_id:'pa',user_id:'agent',display_name:'PA'};
+  const other=['contacts','other'];
+  client.setQueryData(mine,[agent]);client.setQueryData(other,[agent]);
+  client.setQueryData([...mine,'agents'],[agent]);
+  client.setQueryData([...mine,'humans'],[]);
+  let finish!: (v: unknown)=>void;
+  const late=client.fetchQuery({queryKey:mine,staleTime:0,queryFn:()=>new Promise(resolve=>{finish=resolve})}).catch(()=>{});
+  act(()=>subscriber.onEvent({eventType:'contacts.changed',payload:{},contactDelta:{
+    upserts:[{kind:'human',user_id:'new',display_name:'Lin',username:'lin'}],removed_user_ids:['agent']}}));
+  expect(client.getQueryData(mine)).toMatchObject([{user_id:'new'}]);
+  expect(client.getQueryData([...mine,'agents'])).toEqual([]);
+  expect(client.getQueryData([...mine,'humans'])).toMatchObject([{user_id:'new'}]);
+  expect(client.getQueryData(other)).toEqual([agent]);
+  finish([agent]);await late;
+  expect(client.getQueryData(mine)).toMatchObject([{user_id:'new'}]);
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('updates preference order and active detail without a membership refresh', () => {
+  const {client}=fixture(), detail=['chat','conversation-detail','a','owner'];
+  client.setQueryData(key,[{id:'b',is_pinned:false},{id:'a',is_pinned:false}]);
+  client.setQueryData(detail,{id:'a',is_muted:false});
+  act(()=>subscriber.onEvent({eventType:'conversation.preference_updated',payload:{conversation_id:'a',is_muted:true,is_pinned:true}}));
+  expect(client.getQueryData(key)).toMatchObject([{id:'a',is_muted:true,is_pinned:true},{id:'b'}]);
+  expect(client.getQueryData(detail)).toMatchObject({is_muted:true,is_pinned:true});
+  expect(list).not.toHaveBeenCalled();
 });

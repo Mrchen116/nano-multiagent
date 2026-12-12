@@ -1,3 +1,4 @@
+import { contactUpdates } from "./contact-updates";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { subscribeUserStream } from "../../realtime/user-stream";
@@ -18,19 +19,9 @@ export function useMembershipCache() {
     let disposed = false;
     let invalidateOnFailure = false;
     let running: Promise<void> | undefined;
-    let directoryResetQueued = false;
-    function resetVisibleContacts() {
-      // IM can announce several affected chats in the same permission transition.
-      if (directoryResetQueued) return;
-      directoryResetQueued = true;
-      queueMicrotask(() => {
-        directoryResetQueued = false;
-        const userId = useAuthStore.getState().user?.id;
-        if (disposed || !userId) return;
-        void client.resetQueries({queryKey:["contacts", userId]});
-        void client.resetQueries({queryKey:["people-directory", userId]});
-      });
-    }
+    const directory = contactUpdates(client);
+    let supportsDeltas = false;
+    function resetVisibleContacts() { directory.apply(); }
     function refresh(fromEvent = false): Promise<void> {
       pending = true;
       invalidateOnFailure ||= fromEvent;
@@ -68,11 +59,27 @@ export function useMembershipCache() {
     }
     const unsubscribe = subscribeUserStream({ onRecovery: snapshot => {
       for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) retireChatReadCache(client, id, revision);
+      supportsDeltas = !!snapshot?.contactsRevision;
+      directory.cancel();
       resetFailedAvatarBlobs();
       void client.resetQueries({ queryKey: ["people-directory", useAuthStore.getState().user?.id] });
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {
+      if (event.eventType === "conversation.preference_updated") {
+        const {conversation_id, is_pinned, is_muted} = event.payload;
+        if (typeof conversation_id !== "string" || typeof is_pinned !== "boolean" || typeof is_muted !== "boolean") return;
+        const patch = (chat: Conversation) => chat.id === conversation_id ? {...chat, is_pinned, is_muted} : chat;
+        client.setQueryData<Conversation[]>(["chat","conversations"], rows => rows?.map(patch).sort((a,b) =>
+          Number(b.is_pinned) - Number(a.is_pinned) || (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)));
+        client.setQueryData<Conversation>(["chat","conversation-detail",conversation_id,useAuthStore.getState().user?.id],
+          chat => chat && patch(chat));
+        return;
+      }
+      if (event.eventType === "contacts.changed" && event.contactDelta) {
+        directory.apply(event.contactDelta);
+        return;
+      }
       if (event.eventType === "contacts.changed") {
         resetVisibleContacts();
         return;
@@ -95,9 +102,10 @@ export function useMembershipCache() {
             });
             void client.invalidateQueries({ queryKey: ["settings", "account"] });
           }
+          directory.apply({user_id:uid,
+            ...(nextName !== undefined ? {display_name:nextName} : {}),
+            ...(nextAvatar !== undefined ? {avatar_version:nextAvatar} : {})});
           for (const prefix of [
-            ["contacts"],
-            ["people-directory", current?.id],
             ["chat", "conversations"],
             ["chat", "conversation-detail"],
             ["chat", "messages"],
@@ -138,10 +146,10 @@ export function useMembershipCache() {
       if (typeof id !== "string") return;
       const activeUserId = useAuthStore.getState().user?.id;
       if (activeUserId) void removeConversationFromCache(activeUserId, id);
-      resetVisibleContacts();
+      if (!supportsDeltas) resetVisibleContacts();
       retireChatReadCache(client, id);
       void refresh(true).catch(() => {});
     } });
-    return () => { disposed = true; unsubscribe(); };
+    return () => { disposed = true; directory.cancel(); unsubscribe(); };
   }, [client]);
 }

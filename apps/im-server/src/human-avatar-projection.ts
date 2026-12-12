@@ -1,3 +1,4 @@
+import {markContactsChanged} from './contacts.js';
 import type { DatabaseSync } from "node:sqlite";
 import { all, one, type ImContext, type Row } from "./context.js";
 import { conversationAccess } from "./conversation-access.js";
@@ -68,6 +69,7 @@ export function canReadUserAvatar(db: DatabaseSync, viewer: Row, target: Row | u
 
 /** Broadcast cursor-free `user.profile_updated` to currently connected human sessions eligible to see `user`. */
 export function broadcastUserProfileUpdated(ctx: ImContext, user: Row): void {
+  markContactsChanged(ctx.db);
   if (!ctx.gateway?.browsers?.size || isReservedRuntimeUsername(user.username)) return;
   const candidateIds = new Set<string>();
   for (const browser of ctx.gateway.browsers) {

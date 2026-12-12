@@ -30,7 +30,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage, peoplePage } from './contacts.js';
+import { captureContactChanges, contactsRevision, contactDetail, contactPage, peoplePage } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -152,6 +152,13 @@ function assertProjectAgentCrossGroupShare(
         'This global project assistant already participates in another private group with different external members. Confirm sharing its global memory and workspace context across groups.',
     });
   }
+}
+
+function projectContactChanges(ctx: ImContext, groupId: string) {
+  const ids = all(ctx.db, `SELECT ap.agent_id FROM conversation_participants p JOIN users u ON p.user_id=u.id
+    JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
+    WHERE p.conversation_id=? AND ap.collaboration_scope='project'`, groupId);
+  if (ids.length) return captureContactChanges(ctx, {agentIds:ids.map(a => a.agent_id)});
 }
 
 function broadcastRestoredProjectDirects(db: ImContext['db'], groupId: string, s: Messaging): void {
@@ -545,6 +552,8 @@ export class Messaging {
       }
     }
     const id = chatId("c_");
+    const publishContacts = b.type === 'group' && hasProjectAgent
+      ? captureContactChanges(this.ctx, {agentIds:profiles.filter(row => row.collaboration_scope === 'project').map(row => row.agent_id)}) : undefined;
     const effectiveVisibility = b.type === "group" && space === "company:default" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? "public" : "private";
     transaction(this.db, () => {
       this.db
@@ -570,6 +579,7 @@ export class Messaging {
           .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
           .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
     });
+    publishContacts?.();
     this.membership(id, ids);
     if (b.type === "group" && effectiveVisibility === "private" && hasProjectAgent) {
       broadcastRestoredProjectDirects(this.db, id, this);
@@ -1317,6 +1327,7 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c?.can_write) fail(404,"conversation_id not found");
     if (c.creator_id !== userId) fail(403,"only creator can delete group");
+    const publishContacts = projectContactChanges(this.ctx, id);
     const {value: graphIds, effects: projectEffects, notices} = changeGroupMembership(this.db, c, userId, undefined, () => {
       const at = now();
       this.db.prepare("UPDATE conversations SET dissolved_at=? WHERE id=?").run(at,id);
@@ -1324,6 +1335,7 @@ export class Messaging {
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
       return graphIds;
     });
+    publishContacts?.();
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
     if (notices.length) this.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -1558,7 +1570,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (cursorOnly && !qualifiedUser(db, p.id)) fail(403, "account access required");
     const max_event_id = one(db, "SELECT COALESCE(MAX(event_id),0) AS n FROM conversation_events")!.n;
     const cleanup = all(db,'SELECT * FROM conversation_execution_cleanup').filter(row=>conversationAccess(db,row.conversation_id,p.id));
-    const snapshot = {max_event_id,...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
+    const snapshot = {max_event_id, contacts_revision:contactsRevision(db),...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
     return cursorOnly ? chatRelayHttp.syncCursor.response.parse(snapshot) : chatRelayHttp.sync.response.parse(attachHumanAvatars(db,{items:s.conversations(p.id),...snapshot}));
   } });
   app.route({ ...chatRoute('getConversation'), handler: (req) => {
@@ -1610,10 +1622,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         db.prepare(
           `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
         ).run(b[key] ? 1 : 0, id, p.id);
-    s.membership(
-      id,
-      s.members(id).map((u) => u.id),
-    );
+    if (!prefsOnly) s.membership(id, s.members(id).map(u => u.id));
     const updated = s.conversation(id, p.id);
     if (prefChanged) {
       ctx.gateway.broadcast([p.id], {
@@ -1707,11 +1716,15 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         : canActorAccess(db, m.id, c.space_id);
       if (!allowedInSpace) fail(404, "participant not found");
     }
+    const projects = [...existingProjectAgents, ...incomingProjectAgents];
+    const publishContacts = projects.length && newlyAddedMembers.length
+      ? captureContactChanges(ctx, {agentIds: projects.map(m => m.agent_id)}) : undefined;
     const internalAgentsBefore = currentMembers.filter(m => m.agent_id && isOwnerInternalConversation(db, id, m.agent_owner_id));
     for (const uid of ids)
       db.prepare(
         "INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)",
       ).run(id, uid);
+    publishContacts?.();
     for (const agentMember of internalAgentsBefore) {
       if (!isOwnerInternalConversation(db, id, agentMember.agent_owner_id) && agentMember.node_id) {
         ctx.gateway.send(agentMember.node_id, {
@@ -1737,10 +1750,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const recipients = s.members(id).map((u) => u.id);
     const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
+    const publishContacts = projectContactChanges(ctx, id);
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
     });
+    publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
       publishCollaborationScopeTransitionEffects(ctx, agentId, `participant-removed:${id}:${uid}:${agentId}`, effects);
