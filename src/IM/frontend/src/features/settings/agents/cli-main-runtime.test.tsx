@@ -1,3 +1,5 @@
+import * as desktop from "../../../desktop/desktop-api";
+import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
@@ -48,6 +50,7 @@ describe("cli main runtime frontend UX", () => {
   });
 
   afterEach(() => {
+    setDesktopBootContextForTest(undefined);
     vi.restoreAllMocks();
   });
 
@@ -167,7 +170,7 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.getAllByRole("link", { name: "切换引擎 / 检查配置" })).toHaveLength(2);
   });
 
-  it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {
+  function renderSetup(runtimes: WorkerRuntimeCatalogItem[]) {
     useAuthStore.setState({
       user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice" } as any,
       accessToken: "tok",
@@ -183,7 +186,7 @@ describe("cli main runtime frontend UX", () => {
       services: [],
       models: [],
       catalog: [],
-      main_runtimes: [READY_CODEX, UNAUTH_CLAUDE],
+      main_runtimes: runtimes,
       default_model: "",
       workspace_base: "/tmp",
     } as any);
@@ -214,6 +217,64 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
+    return { setupSpy, createPaSpy, client };
+  }
+
+  it("keeps installation and login instructions separate from optional Web proxy guidance", async () => {
+    const {setupSpy} = renderSetup([{...READY_CODEX, available:false, ready_for_main:false, unready_reason:"not_installed"}, UNAUTH_CLAUDE]);
+    await screen.findByTestId("onboarding-cli-panel");
+    expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveTextContent("未安装");
+    expect(screen.getByTestId("onboarding-cli-option-claude")).toHaveTextContent("未登录");
+    expect(screen.queryByText(/检查网络/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("MacBook");
+    expect(screen.queryByLabelText("代理地址")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"返回"}));
+    expect(setupSpy.mock.calls.some(([,input]) => input.action === "refresh_cli")).toBe(false);
+  });
+
+  it("waits for the same computer, refreshes CLI once after proxy save and retries without leaving setup", async () => {
+    setDesktopBootContextForTest({platform:"win32-x64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
+    const local = {
+      ownership:"managed_online" as const, node_id:"n1", node_name:"MacBook", owner_id:"o1", desktop_managed:true,
+      running:true, environment:[], worker_runtimes:["dsh" as const], tool_approval_model:null,
+      proxy:{enabled:false, url:"", no_proxy:"localhost"},
+    };
+    vi.spyOn(desktop,"inspectDesktopLocalNode").mockResolvedValue(local);
+    const save = vi.spyOn(desktop,"saveDesktopLocalNodeConfig").mockResolvedValue({...local,restarted:true});
+    const pending: WorkerRuntimeCatalogItem = {...READY_CODEX,auth_status:"unknown",ready_for_main:false,unready_reason:"auth_probe_failed",model_probe_status:"unavailable"};
+    const {setupSpy, createPaSpy} = renderSetup([pending, UNAUTH_CLAUDE]);
+    const status = {revision:"r1",services:[],models:[],catalog:[],default_model:"",workspace_base:"/tmp",main_runtimes:[pending,UNAUTH_CLAUDE]};
+    let attempts = 0, connected = false;
+    setupSpy.mockImplementation(async (id,input) => {
+      if (input.action === "refresh_cli") {
+        expect(id).toBe("n1");
+        if (++attempts === 1) return {...status,error:{code:"network_unreachable",message:"offline"}};
+        status.main_runtimes = [READY_CODEX,UNAUTH_CLAUDE];
+      } else if (save.mock.calls.length && !connected) throw new Error("reconnecting");
+      return {...status};
+    });
+    await screen.findByTestId("onboarding-cli-panel");
+    expect(await screen.findByText("检测未通过")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    const input = await screen.findByLabelText("代理地址");
+    fireEvent.change(input,{target:{value:"http://localhost:7890"}});
+    fireEvent.click(screen.getByRole("button",{name:"保存并返回"}));
+    await screen.findByText(/正在重新连接/);
+    expect(attempts).toBe(0);
+    connected = true;
+    fireEvent.click(screen.getByRole("button",{name:"重新检查连接"}));
+    await screen.findByText(/无法连接到 CLI 服务/);
+    expect(attempts).toBe(1);
+    expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected","true");
+    fireEvent.click(screen.getByTestId("onboarding-cli-refresh"));
+    await waitFor(()=>expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked","true"));
+    expect(attempts).toBe(2);
+    expect(createPaSpy).not.toHaveBeenCalled();
+  });
+
+  it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {
+    const {setupSpy, createPaSpy} = renderSetup([READY_CODEX, UNAUTH_CLAUDE]);
     // A ready runtime already satisfies model setup; navigate back to inspect it.
     await screen.findByTestId("onboarding-pa-cli-risk-notice");
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
