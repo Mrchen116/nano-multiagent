@@ -104,6 +104,7 @@ describe("cli main runtime frontend UX", () => {
     );
     expect(screen.getByTestId("main-runtime-select")).toHaveValue("codex");
     expect(screen.getByTestId("main-runtime-select")).toHaveAccessibleDescription(/对话.*任务/);
+    expect(screen.getByTestId("external-cli-runtime-note")).toHaveTextContent(/常规工具.*高风险.*人工确认/);
     expect(screen.getByTestId("external-cli-runtime-note")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /备用/ })).not.toBeInTheDocument();
     expect(screen.getByRole("option", { name: /GPT-5\.4/ })).toBeInTheDocument();
