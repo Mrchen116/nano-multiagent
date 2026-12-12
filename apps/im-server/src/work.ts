@@ -291,7 +291,8 @@ export class Work {
           return { target: s.resolveTarget(p.agent_id, `agent:${sameOwnerAgent.agent_id}`, allowCreate) ?? null };
         }
         const matches=conversations().filter(r=>r.id===target || r.title===target || (r.type==="direct" && s.members(r.id).some(u=>u.id===target || u.display_name===target || u.username===`agent:${target}`)));
-        const resolvedMatches = matches.length > 1
+        // A PA can observe its owner's DMs. Addressing a peer from the PA account needs its own DM.
+        const resolvedMatches = matches.length > 1 || (allowCreate && matches[0]?.type === 'direct' && matches[0].id !== target)
           ? matches.filter(r => Boolean(conversationAccess(this.db, r.id, readerId)?.is_member))
           : matches;
         if (resolvedMatches.length === 1) {

@@ -350,7 +350,7 @@ it('evaluates batch input timelines with dedicated allow|deny policy, 1..k short
     conversation: { id: 'c_grp', type: 'group', delivery: 'participant', channel: 'web' },
     previous,
     timeline,
-    reply_targets: [{ id: 'reply-old', sender: { id: 'u1', type: 'user', is_owner: true }, content: 'Old baseline' }],
+    reply_targets: [{ id: 'reply-old', sender: { id: 'pa', type: 'agent', is_owner: false }, content: 'Old baseline' }],
     omissions: [],
   });
   expect(batchRes.decision).toBe('allow');
@@ -363,6 +363,8 @@ it('evaluates batch input timelines with dedicated allow|deny policy, 1..k short
   expect(requests[0].maxTokens).toBe(4096);
   const sentPayload = JSON.parse(requests[0].messages[0].content[0].text);
   expect(sentPayload.review_for).toEqual(reviewFor);
+  expect(sentPayload.reply_targets[0].sender.is_reviewed_pa).toBe(true);
+  expect(sentPayload.timeline[0].sender).not.toHaveProperty('is_reviewed_pa');
   expect(sentPayload.timeline.filter((x: any) => 'item' in x).map((x: any) => [x.item, x.id])).toEqual([[1, 'msg-uuid-a'], [2, 'msg-uuid-b']]);
   expect(sentPayload.timeline.find((x: any) => x.id === 'msg-owner-ctx')).toMatchObject({ needs_decision: false, attachments: [{ content_type: 'image/png', file_name: 'arch.png' }] });
   expect(sentPayload.omissions.some((o: any) => o.reason === 'history_budget')).toBe(true);
