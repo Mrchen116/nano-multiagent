@@ -253,3 +253,29 @@ it('freezes desktop grants across solo restarts until the host confirms and pres
  await (u as any).request('flush',[]);
  expect(sent).toEqual([account.generation]);
 });
+
+it('delivers independent account rows even when an older receiver rejects local agent fields',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'usage-legacy-'));
+ const accepted:string[]=[],rejected:string[]=[];
+ const sink=createHttpServer(async(req,res)=>{
+  let body='';for await(const part of req)body+=part;
+  const rows=JSON.parse(body).records;
+  const legacy=rows.every((r:any)=>!r.source);
+  (legacy?accepted:rejected).push(...rows.map((r:any)=>r.subject_id));
+  res.writeHead(legacy?200:422);res.end('{}');
+ });
+ await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));
+ const {Usage}=await import('../src/usage.js');
+ const u=new Usage({mode:'personal',receiverUrl:'http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest',allowPrivateHttp:true},join(dir,'usage.sqlite'),()=>true,()=>'owner');
+ try{
+  await u.setDesktop(randomUUID());
+  const desktop=u.factState('owner');
+  u.metric('owner','agents_created');
+  const account=await u.consent('owner',true);
+  await (u as any).request('flush',[]);
+  expect(accepted).toEqual([account.generation]);
+  expect(rejected).toEqual([desktop.generation]);
+ }finally{
+  u.close();await new Promise<void>(resolve=>sink.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});
+ }
+});

@@ -84,7 +84,13 @@ export class UsageStore {
   if(row&&p.kind==='active'){const minute=Math.floor((Date.now()%DAY)/60000);if(!row.value.active_buckets.includes(minute))row.value.active_buckets.push(minute);row.value.revision++;this.db.prepare('UPDATE outgoing SET payload=? WHERE key=?').run(JSON.stringify(row.value),row.key);}
   if(row&&!row.value.client_ids.includes(p.client_id)&&row.value.client_ids.length<64){row.value.client_ids.push(p.client_id);row.value.devices=row.value.client_ids.length;row.value.revision++;this.db.prepare('UPDATE outgoing SET payload=? WHERE key=?').run(JSON.stringify(row.value),row.key);}
  }
- pending():UsageDaily[]{return (this.db.prepare('SELECT payload FROM outgoing WHERE json_extract(payload,\'$.revision\')>sent_revision ORDER BY sent_at,day LIMIT 50').all() as {payload:string}[]).map(r=>usageDaily.parse(JSON.parse(r.payload)));}
+ pending(local?:boolean,limit=50):UsageDaily[]{
+  const rows=this.db.prepare(`SELECT payload FROM outgoing
+    WHERE json_extract(payload,'$.revision')>sent_revision
+    AND (? IS NULL OR (owner GLOB 'desktop:*')=?)
+    ORDER BY sent_at,day LIMIT ?`).all(local===undefined?null:Number(local),Number(!!local),limit);
+  return rows.map(r=>usageDaily.parse(JSON.parse(String(r.payload))));
+ }
  sent(rows:UsageDaily[]){for(const r of rows)this.db.prepare('UPDATE outgoing SET sent_revision=MAX(sent_revision,?),sent_at=? WHERE key=?').run(r.revision,Date.now(),this.key(r));}
  ingest(records:UsageDaily[]|UsageSnapshot[]){
   if(records.length&&'kind' in records[0])return ingestSnapshots(this.db,records as UsageSnapshot[]);

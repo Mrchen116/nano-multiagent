@@ -13,8 +13,9 @@ let nextTeam=0;
 const desktopPrefix='desktop:';
 let desktop:string|undefined;
 
-let inFlight:{controller:AbortController; subjects:Set<string>}|undefined;
-let retryAt=0,failures=0;
+type Delivery={flight?:{controller:AbortController;subjects:Set<string>};retryAt:number;failures:number};
+const accounts:Delivery={retryAt:0,failures:0};
+const localAgents:Delivery={retryAt:0,failures:0};
 let suspended=new Set<string>();
 try {store=new UsageStore(config.path,config.receiver,config.channel,config.mode);team=new TeamUsage(store,config.source);
  const states=store.states();
@@ -26,7 +27,7 @@ function suspend(owner:string) {
  const subject=store.state(owner).generation;
  if(!subject)return;
  suspended.add(subject);
- if(inFlight?.subjects.has(subject))inFlight.controller.abort(withdrawn);
+ for(const {flight} of [accounts,localAgents])if(flight?.subjects.has(subject))flight.controller.abort(withdrawn);
 }
 // Only the managed child's pipe can reactivate a persisted desktop grant.
 function setDesktop(id:string|undefined){
@@ -57,21 +58,29 @@ async function flushTeam(){
  }catch{/* The next sample replaces this snapshot. */}
  finally{clearTimeout(timeout);teamFlight=undefined;}
 }
+// An older receiver may reject local_agent. Keep its retries out of account delivery.
 async function flush(){
- if(inFlight||!config.receiver||Date.now()<retryAt)return;
- let rows:UsageDaily[];try {rows=store.pending().filter(r=>!suspended.has(r.subject_id));}catch{return;}
+ if(!config.receiver)return;
+ try{
+  const local=desktop?store.pending(true,10):[];
+  const personal=store.pending(false,50-local.length);
+  await Promise.all([deliver(accounts,personal),deliver(localAgents,local)]);
+ }catch{/* Read failures drop this tick only. */}
+}
+async function deliver(batch:Delivery,pending:UsageDaily[]){
+ if(batch.flight||Date.now()<batch.retryAt)return;
+ const rows=pending.filter(r=>!suspended.has(r.subject_id));
  if(!rows.length)return;
- // Share the existing 50-row budget across accounts; revisions make an aborted batch safe to retry.
  while(rows.length>1&&Buffer.byteLength(JSON.stringify(rows))>120_000)rows.pop();
- const controller=new AbortController();inFlight={controller,subjects:new Set(rows.map(r=>r.subject_id))};
+ const controller=new AbortController();batch.flight={controller,subjects:new Set(rows.map(r=>r.subject_id))};
  const timeout=setTimeout(()=>controller.abort(),3000);
  try {
   const request=usageHttp.ingest.request({body:{schema_version:1,records:rows}});
   const response=await fetchImHttp(config.receiver,{...request.init,headers:{...request.init.headers,authorization:`Bearer ${config.token}`},redirect:'error',signal:controller.signal});
   if(!response.ok)throw new Error('usage_delivery_failed');
-  await response.body?.cancel();store.sent(rows);failures=0;retryAt=Date.now()+300_000;
- }catch {if (controller.signal.reason === withdrawn) return; failures++;retryAt=Date.now()+Math.min(3_600_000,30_000*2**Math.min(failures,7))*(0.8+Math.random()*0.4);}
- finally{clearTimeout(timeout);inFlight=undefined;}
+  await response.body?.cancel();store.sent(rows);batch.failures=0;batch.retryAt=Date.now()+300_000;
+ }catch {if (controller.signal.reason === withdrawn) return; batch.failures++;batch.retryAt=Date.now()+Math.min(3_600_000,30_000*2**Math.min(batch.failures,7))*(0.8+Math.random()*0.4);}
+ finally{clearTimeout(timeout);batch.flight=undefined;}
 }
 const timer=setInterval(()=>{try{store.prune();void flush();void flushTeam();}catch{/* Statistics must never become a business dependency. */}},30_000);timer.unref();
 port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
