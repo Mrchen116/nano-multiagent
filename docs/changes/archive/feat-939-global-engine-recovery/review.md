@@ -3,8 +3,8 @@
 ## 范围与版本
 
 - 针对 [需求 A–H](spec.md) 和 [设计及 P0 补充](design.md)，含先验证后切换、故障中恢复、卡片终态及跨端交互。
-- executed_base 为 346275498，初审 validated_at 为 9045f0919，集成复审 914be3400。最终 effective_base 为 a7445c067，effective_through 为 e085b5e65。
-- effective_through: `e085b5e65`
+- executed_base 为 346275498，初审 validated_at 为 9045f0919，集成复审 914be3400。最终 effective_base 为 a7445c067，产品代码为 e085b5e65，测试补验至 6b1e26c91。
+- effective_through: `6b1e26c91`
 - 整体结论 Approved。此结论为工程与专项审查，用户仅确认方案，尚未亲自验收产品。
 
 ## 审查结果
@@ -18,6 +18,7 @@
 | F–H 当前与候选、失败和撤销 | frontend-experience-review、product-journey-review 独立 journey | pass | Web 1280×850 和 390×844，握手后拒绝、延迟放行已验证响应、超时改选、拒绝无效凭据、真实 409、创建预告、原配置实际回复。独立核看 PA iOS 连续截图与测试结果。 |
 | 平台与回归 | 主实施者自检和独立复核 | pass | [M1 证据](milestones/M1-recovery/progress.md)。Desktop 共用 Web 视图，未启动两端原生壳。iOS 26.4 模拟器验收重连，未单独操作并发冲突。其他系统按共享实现和契约核对。 |
 | 当前行为与镜像 | change-code-review 独立 code_review，corrected delta | aligned | 限定同源凭据沿用，区分 Global 有界交接与 SingleThread 既有等待。4 份镜像归并到 gateway、im。 |
+| 桌面单人模式首次创建 | change-code-review 独立 code_review，6b1e26c91 测试复查 | pass | 首轮远端 Web 仅此旧夹具未模拟验证接口。补齐后验证打开免试答、创建只试答一次且提交对应票据，保留首次创建次数和 owner_only 断言。Solo 与 onboarding 回归 39/39。 |
 
 ## Findings 与关闭
 
@@ -32,7 +33,7 @@
 - 重要目标和关键设计覆盖 A–H。边界为隔离实测和回归，未推断内网首发原因。
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对 aligned。
-- 版本变化后保留依据为 6d894d01c 真实上下文及 PA 截图，同步预览分支后复跑后端和 Web。914be3400 录制，后续混合轮、能力请求分别实测，e085b5e65 重录并发拒绝，最后仅文档归档。
+- 版本变化后保留依据为 6d894d01c 真实上下文及 PA 截图，同步预览分支后复跑后端和 Web。914be3400 录制，后续混合轮、能力请求分别实测，e085b5e65 重录并发拒绝。随后仅改 Solo 测试及归档，产品和上下文结论保留。
 - 关键旅程录屏为 01 自定义 ACP 切换、02 设置重连与旧卡结算（914be3400）、03 并发编辑应用被拒（Web e085b5e65）。
 - 测试资源已回收，三个隔离栈和受控 API 监听已关闭，独立模拟器已删除。保留仓外验收证据及未合入的开发 worktree。
 - 交付范围为指向 preview/desktop-solo-all-phases 的草稿 PR，无合并与部署。
