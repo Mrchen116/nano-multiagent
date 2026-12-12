@@ -2,6 +2,7 @@ import {encodeImQuery} from './im-http-query.js';
 import {eventProposal} from './event-sources.js';
 import {chatCredentialRequestSchema, credentialHandoffEnvelopeSchema} from './credential-requests.js';
 import { z } from 'zod';
+import { paPrincipal, threadPrincipals } from './pa-principal.js';
 import {replyProcessItem} from './chat-codec.js';
 import {agentFailureCategorySchema, agentHealthSummarySchema, agentRetryStateSchema} from './agent-health.js';
 import type { RelayInput } from './index.js';
@@ -111,7 +112,6 @@ const message = z.object({
     cache_read_tokens:number.optional(),cache_total_input_tokens:number.optional()}).nullish(),
   system_notice:notice.nullish(),pa_agent_id:string.optional(),delegation:z.object({agent_id:string,authorized_by:string,display_name:string,label:string}).nullish(),
 });
-export const paPrincipal = z.object({id: string.min(1), name: string});
 const relayActor = actor.extend({represents: paPrincipal.optional()});
 const relayQuote = message.shape.reply_to.unwrap().extend({sender: relayActor}).optional();
 export const observationMessage = message.extend({sender: relayActor, reply_to: relayQuote});
@@ -120,7 +120,7 @@ const relayMessage = message.pick({
   task_cards:true,system_notice:true,pa_agent_id:true,
 }).extend({created_at:string.optional(),timezone:text,reply_to:relayQuote,sender:z.object({display_name:string.optional(),represents:paPrincipal.optional()}).optional()});
 const relayMetadata = z.looseObject({
-  thread_root_represents:paPrincipal.optional(),
+  ...threadPrincipals,
   node_epoch:z.int().optional(),conversation_type:string.optional(),context_only:bool.optional(),agent_receipt:bool.optional(),
   addressed_to_agent:bool.optional(),project_allowed:bool.optional(),mentioned_agent_ids:z.array(string).optional(),participant_agent_ids:z.array(string).optional(),
   interaction_contexts:z.array(z.object({source_message_id:string,state:record,source_summary:string,agent_id:string,fields:z.array(draftField),interacted_at:number.optional()})).optional(),

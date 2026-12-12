@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {paPrincipal} from './pa-principal.js';
 import {isRasterImageMime} from './chat.js';
 import {bool,count,dataObject,id,ids,rpc,text} from './runtime-rpc-schema.js';
 import {
@@ -144,7 +145,7 @@ export const productCalls = {
       sender_type: z.enum(['user', 'agent', 'system']),
       sender_name: text,
       sender_id: text.optional(),
-      represents: z.object({id, name:text}).optional(),
+      represents: paPrincipal.optional(),
       is_owner: bool.optional(),
       time: text.optional(),
       text: text,
