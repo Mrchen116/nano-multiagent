@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import { useMembershipCache } from "./use-membership-cache";
 import { ChatWorkspacePage } from "./chat-workspace-page";
 // Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
 import "./interactive/interactive-card";
@@ -334,7 +335,13 @@ function mockFetch(opts: {
   return fn;
 }
 
-function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient) {
+// App owns directory recovery, so include its subscriber in stream recovery scenarios.
+function RecoveringChat() {
+  useMembershipCache();
+  return <ChatWorkspacePage />;
+}
+
+function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient, Page = ChatWorkspacePage) {
   const client = queryClient ?? createTestQueryClient();
   return render(
     withMemoryRouter(
@@ -342,7 +349,7 @@ function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>
       <Routes>
         <Route path="/settings/agents/a-planner" element={<h1>Planner configuration</h1>} />
         <Route path="/chat" element={<ChatWorkspacePage />} />
-        <Route path="/chat/:conversationId" element={<ChatWorkspacePage />} />
+        <Route path="/chat/:conversationId" element={<Page />} />
       </Routes>,
       { initialEntries: [initial] },
     )
@@ -1211,7 +1218,7 @@ describe("ChatWorkspacePage — integration", () => {
       if (reconnecting && String(input).includes("/im/v1/contacts?")) return refreshContacts();
       return fetchSpy(input, init);
     });
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(requestCommands).toHaveBeenCalled());
 
@@ -1664,7 +1671,7 @@ describe("ChatWorkspacePage — integration", () => {
       }
     });
 
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(capturedResyncHandler).not.toBeNull());
     expect(document.querySelector(".chat-pane-header [aria-label=online]")).not.toBeNull();
@@ -2189,7 +2196,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("bugfix-405: agent.status_changed offline event resolves agent→node and patches nodes cache", async () => {
     // Page opens; node-prod starts online (default fixture).
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await waitFor(() => expect(document.querySelector(".chat-pane-header [aria-label=online]")).not.toBeNull());
 
     // SSE event arrives for the agent rather than the node directly.

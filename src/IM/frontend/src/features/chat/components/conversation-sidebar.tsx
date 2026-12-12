@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -205,6 +206,7 @@ export function ConversationSidebar({
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [distillMode, filter, searchActive, searchMessages]);
 
+  const directory = useMentionDirectory();
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -226,7 +228,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -249,8 +251,8 @@ export function ConversationSidebar({
   };
 
   const previews = useMemo(() => new Map(searchConversations.map(c =>
-    [c.id, conversationPreview(c, t)]
-  )), [searchConversations, t]);
+    [c.id, conversationPreview(c, t, directory)]
+  )), [searchConversations, t, directory]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

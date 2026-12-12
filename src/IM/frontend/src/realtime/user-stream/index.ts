@@ -55,7 +55,7 @@ const runtime = createUserStreamRuntime({
     if (!Number.isFinite(result.max_event_id) || result.max_event_id < 0) {
       throw new Error("GET /im/v1/sync returned an invalid max_event_id");
     }
-    return { maxEventId: result.max_event_id, executionCleanupRevisions: result.execution_cleanup_revisions };
+    return { maxEventId: result.max_event_id, contactsRevision: result.contacts_revision, executionCleanupRevisions: result.execution_cleanup_revisions };
   },
   reportError: (error) => console.error("user stream runtime error", error),
   onMembershipChanged: () => {

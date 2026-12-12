@@ -1,4 +1,4 @@
-import { broadcastContactDirectoryChange } from './contacts.js';
+import { captureContactChanges } from './contact-changes.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
@@ -799,12 +799,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...identityHttp.changeMember.route,
     handler: async (request) => {
       const actor = admin(request), { user_id, action } = params(request);
+      const publishContacts = captureContactChanges(ctx, {memberId: user_id});
       const user = identity.transition(actor.id, user_id, action);
+      publishContacts();
       if (action === "suspend") {
         await ctx.gateway.closeUser(user_id);
         if (!user.personal_space_enabled) await ctx.gateway.revokeOwner(user_id);
       }
-      broadcastContactDirectoryChange(ctx);
       return identityHttp.changeMember.response.parse(user);
     },
   });

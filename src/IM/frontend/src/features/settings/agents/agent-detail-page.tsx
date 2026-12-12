@@ -1312,8 +1312,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
       void queryClient.invalidateQueries({ queryKey: ["chat"] });
       void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
-      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
-      void queryClient.invalidateQueries({ queryKey: ["public-agents"] });
     },
     onError: (error) => {
       setSaved(false);

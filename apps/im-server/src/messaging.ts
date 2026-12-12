@@ -1,3 +1,4 @@
+import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
 import {
@@ -30,7 +31,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage, peoplePage } from './contacts.js';
+import { contactDetail, contactPage, mentionContactNames, peoplePage } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -74,10 +75,32 @@ import { WorkerPermissionCards } from './worker-permission-cards.js';
 import { InteractionBackground } from './interaction-background.js';
 import { attachHumanAvatars } from './human-avatar-projection.js';
 
-function readableMentions(content: string, members: Row[]): string {
-  const names = new Map(members.map(user => [user.id, user.display_name || user.id]));
-  return content.replace(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g,
-    (_tag, targetId: string) => `@${names.get(targetId) || 'unknown'}`);
+const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
+
+function readableMentions(content: string, members: Row[], directory?: ReadonlyMap<string, string>): string {
+  const names = new Map(members.map(user => [user.user_id ?? user.id, user.display_name || user.id]));
+  return content.replace(mentionTag,
+    (_tag, id: string) => `@${names.get(id) || directory?.get(id) || 'unknown'}`);
+}
+
+// Resolve only missing references, once per response. Never persist reader-specific names.
+function mentionDirectory(db: ImContext['db'], viewerId: string, items: {content: string; chat: Row}[]) {
+  const ids = new Set<string>();
+  for (const {content, chat} of items) {
+    if (!content.includes('<mention')) continue;
+    const members = new Set(chat.participant_ids);
+    for (const match of content.matchAll(mentionTag)) if (!members.has(match[1]!)) ids.add(match[1]!);
+  }
+  if (!ids.size) return;
+  const viewer = qualifiedUser(db, viewerId);
+  if (isHumanAccount(db, viewer)) return mentionContactNames(db, viewer, ids);
+}
+
+function readableConversation(db: ImContext['db'], id: string, userId: string) {
+  const c = one(db, "SELECT * FROM conversations WHERE id=?", id);
+  const access = c && conversationRowAccess(db, c, userId);
+  if (!c || !access) fail(404, "conversation_id not found");
+  return {c, access};
 }
 
 function findSnippetMatch(text: string, terms: readonly string[]): { index: number; length: number } | null {
@@ -152,6 +175,13 @@ function assertProjectAgentCrossGroupShare(
         'This global project assistant already participates in another private group with different external members. Confirm sharing its global memory and workspace context across groups.',
     });
   }
+}
+
+function projectContactChanges(ctx: ImContext, groupId: string) {
+  const ids = all(ctx.db, `SELECT ap.agent_id FROM conversation_participants p JOIN users u ON p.user_id=u.id
+    JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
+    WHERE p.conversation_id=? AND ap.collaboration_scope='project'`, groupId);
+  if (ids.length) return captureContactChanges(ctx, {agentIds:ids.map(a => a.agent_id)});
 }
 
 function broadcastRestoredProjectDirects(db: ImContext['db'], groupId: string, s: Messaging): void {
@@ -294,9 +324,20 @@ export class Messaging {
    *   Conversation metadata with a reader-relative title and unchanged access flags.
    */
   conversation(id: string, userId: string, readerId = userId): Row {
-    const c = one(this.db, "SELECT * FROM conversations WHERE id=?", id)!;
-    const access = c && conversationRowAccess(this.db,c,userId);
-    if (!access) fail(404,"conversation_id not found");
+    return this.conversationRows([id], userId, readerId)[0]!;
+  }
+
+  private conversationRows(ids: string[], userId: string, readerId = userId): Row[] {
+    const rows = ids.map(id => this.conversationRow(id, userId, readerId));
+    const directory = readerId === userId ? mentionDirectory(this.db, userId, rows) : undefined;
+    return rows.map(({chat, content}) => {
+      if (content) chat.last_message_preview = readableMentions(content, chat.participants, directory).slice(0, 120);
+      return chat;
+    });
+  }
+
+  private conversationRow(id: string, userId: string, readerId: string) {
+    const {c, access} = readableConversation(this.db, id, userId);
     const members = this.members(id);
     const lastMessage = c.last_message_at ? one(this.db,
       `SELECT m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
@@ -310,7 +351,8 @@ export class Messaging {
     // Stored previews can end inside a mention tag. Resolve from the full message
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
-    const preview = lastMessage?.content ? readableMentions(lastMessage.content.trim(), members).slice(0, 120) || storedPreview : storedPreview;
+    const content = lastMessage?.content?.trim() ?? "";
+    const preview = content || storedPreview;
     const senderName = c.type === "group" && !lastMessage?.system_notice_json
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
@@ -323,7 +365,7 @@ export class Messaging {
         userId,
       ) ?? {};
     const agents = members.filter((u) => u.username.startsWith("agent:"));
-    return {
+    const chat: Row = {
       ...Object.fromEntries(
         [
           "id",
@@ -387,18 +429,19 @@ export class Messaging {
             )?.node_id ?? null)
           : null,
     };
+    return {chat, content};
   }
   conversations(userId: string, scope = "joined"): Row[] {
     if (!["joined","public"].includes(scope)) fail(400,"invalid scope");
     if (!qualifiedUser(this.db,userId)) fail(403,"account access required");
-    if (scope === "public") return all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC").filter(c=>conversationAccess(this.db,c.id,userId)).map(c=>this.conversation(c.id,userId));
-    return all(this.db, `SELECT c.id FROM conversations c
+    const rows = scope === "public" ? all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
+      : all(this.db, `SELECT c.id FROM conversations c
       LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
       WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR (c.type='direct' AND EXISTS (
         SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
         JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
-      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId)
-      .filter(c => conversationAccess(this.db,c.id,userId)).map(c => this.conversation(c.id,userId));
+      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId);
+    return this.conversationRows(rows.filter(c => conversationAccess(this.db,c.id,userId)).map(c => c.id), userId);
   }
 
   resolveParticipants(principal: Row, actors: Row[], ids: string[] = [], group = true, space?: string): string[] {
@@ -545,6 +588,8 @@ export class Messaging {
       }
     }
     const id = chatId("c_");
+    const publishContacts = b.type === 'group' && hasProjectAgent
+      ? captureContactChanges(this.ctx, {agentIds:profiles.filter(row => row.collaboration_scope === 'project').map(row => row.agent_id)}) : undefined;
     const effectiveVisibility = b.type === "group" && space === "company:default" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? "public" : "private";
     transaction(this.db, () => {
       this.db
@@ -570,6 +615,7 @@ export class Messaging {
           .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
           .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
     });
+    publishContacts?.();
     this.membership(id, ids);
     if (b.type === "group" && effectiveVisibility === "private" && hasProjectAgent) {
       broadcastRestoredProjectDirects(this.db, id, this);
@@ -1317,6 +1363,7 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c?.can_write) fail(404,"conversation_id not found");
     if (c.creator_id !== userId) fail(403,"only creator can delete group");
+    const publishContacts = projectContactChanges(this.ctx, id);
     const {value: graphIds, effects: projectEffects, notices} = changeGroupMembership(this.db, c, userId, undefined, () => {
       const at = now();
       this.db.prepare("UPDATE conversations SET dissolved_at=? WHERE id=?").run(at,id);
@@ -1324,6 +1371,7 @@ export class Messaging {
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
       return graphIds;
     });
+    publishContacts?.();
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
     if (notices.length) this.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -1499,14 +1547,21 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const { highlightTerms } = analyzeLexicalQuery(term);
     const matches = searchMessages(db, {targets, kind, viewerId: user.id, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
     const conversations = new Map<string, Row>();
-    const messages = matches.slice(0,limit).map(row => {
+    const hits = matches.slice(0,limit).map(row => {
       const message = s.message(row.id), id = message.conversation_id;
       let chat = conversations.get(id);
       if (!chat) {
-        chat = s.conversation(id, user.id);
+        // Search needs the title and members, not a separately resolved latest-message preview.
+        const {c} = readableConversation(db, id, user.id);
+        const members = s.members(id);
+        chat = {title: conversationName(c, members, user.id), participants: members, participant_ids: members.map(m => m.id)};
         conversations.set(id, chat);
       }
-      const readable = readableMentions(message.content, chat.participants.map((p: Row) => ({id:p.user_id ?? p.id, display_name:p.display_name})));
+      return {row, message, chat, content: message.content};
+    });
+    const directory = mentionDirectory(db, user.id, hits);
+    const messages = hits.map(({row, message, chat}) => {
+      const readable = readableMentions(message.content, chat.participants, directory);
       const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
         : readable;
@@ -1558,7 +1613,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (cursorOnly && !qualifiedUser(db, p.id)) fail(403, "account access required");
     const max_event_id = one(db, "SELECT COALESCE(MAX(event_id),0) AS n FROM conversation_events")!.n;
     const cleanup = all(db,'SELECT * FROM conversation_execution_cleanup').filter(row=>conversationAccess(db,row.conversation_id,p.id));
-    const snapshot = {max_event_id,...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
+    const snapshot = {max_event_id, contacts_revision:contactsRevision(db),...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
     return cursorOnly ? chatRelayHttp.syncCursor.response.parse(snapshot) : chatRelayHttp.sync.response.parse(attachHumanAvatars(db,{items:s.conversations(p.id),...snapshot}));
   } });
   app.route({ ...chatRoute('getConversation'), handler: (req) => {
@@ -1610,10 +1665,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         db.prepare(
           `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
         ).run(b[key] ? 1 : 0, id, p.id);
-    s.membership(
-      id,
-      s.members(id).map((u) => u.id),
-    );
+    if (!prefsOnly) s.membership(id, s.members(id).map(u => u.id));
     const updated = s.conversation(id, p.id);
     if (prefChanged) {
       ctx.gateway.broadcast([p.id], {
@@ -1707,11 +1759,15 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         : canActorAccess(db, m.id, c.space_id);
       if (!allowedInSpace) fail(404, "participant not found");
     }
+    const projects = [...existingProjectAgents, ...incomingProjectAgents];
+    const publishContacts = projects.length && newlyAddedMembers.length
+      ? captureContactChanges(ctx, {agentIds: projects.map(m => m.agent_id)}) : undefined;
     const internalAgentsBefore = currentMembers.filter(m => m.agent_id && isOwnerInternalConversation(db, id, m.agent_owner_id));
     for (const uid of ids)
       db.prepare(
         "INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)",
       ).run(id, uid);
+    publishContacts?.();
     for (const agentMember of internalAgentsBefore) {
       if (!isOwnerInternalConversation(db, id, agentMember.agent_owner_id) && agentMember.node_id) {
         ctx.gateway.send(agentMember.node_id, {
@@ -1737,10 +1793,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const recipients = s.members(id).map((u) => u.id);
     const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
+    const publishContacts = projectContactChanges(ctx, id);
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
     });
+    publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
       publishCollaborationScopeTransitionEffects(ctx, agentId, `participant-removed:${id}:${uid}:${agentId}`, effects);

@@ -78,6 +78,8 @@ final class ChatStore {
     var errors: [String: String] = [:]
     /// Cached agent contacts keyed by agent_id so chat list rows and conversation health banners stay live.
     private(set) var agentContacts: [String: Contact] = [:]
+    @ObservationIgnored private var agentContactRead: UUID?
+    @ObservationIgnored private var agentContactRefresh: Task<Void, Never>?
     struct ComposeRequest: Identifiable {
         let id = UUID()
         let target: String
@@ -617,6 +619,8 @@ final class ChatStore {
 
     func stop() {
         epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
+        agentContactRead = nil
+        agentContactRefresh?.cancel(); agentContactRefresh = nil
         foregroundCorrection?.cancel(); foregroundCorrection = nil; foregroundCorrectionID = nil
         continuitySuspended = true
         cancelContinuityDeadline()
@@ -656,7 +660,7 @@ final class ChatStore {
         pendingThreadTarget = nil; notifiedDedupeKeys = []
         listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil
         cursor = nil; needsList = false; dirtyChats = []
-        errors = [:]; preferenceOwners = [:]
+        errors = [:]; preferenceOwners = [:]; agentContacts = [:]
         continuity = ChatConnectionContinuity()
         latestReadResult = [:]
         cancelContinuityDeadline()
@@ -862,11 +866,11 @@ final class ChatStore {
                 guard !connection.requiresSignOut else { return }
                 // A content snapshot cannot prove that the real-time stream is usable.
                 fullSyncSucceeded(request)
-                NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
+                contactsChanged(nil)
                 notificationFloor = sync.max_event_id
                 if cursor == nil { cursor = sync.max_event_id }
                 correctForegroundContent(epoch: token)
-                let events = try await stream.connect(after: cursor ?? sync.max_event_id)
+                let events = try await stream.connect(after: cursor ?? sync.max_event_id, contactsRevision: sync.contacts_revision)
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
                 for try await event in events {
@@ -1360,12 +1364,40 @@ final class ChatStore {
         reconcileConfirmedMessages(page.items.compactMap(\.message))
     }
 
+    private func contactsChanged(_ delta: ContactDelta?) {
+        let needsRead = delta == nil || agentContactRead != nil || agentContactRefresh != nil
+        if let delta {
+            let removed = Set(delta.removed_user_ids)
+            agentContacts = agentContacts.filter { !removed.contains($0.value.id) }
+            for contact in delta.upserts {
+                if let id = contact.agent_id { agentContacts[id] = contact }
+            }
+        } else {
+            agentContacts.removeAll()
+        }
+        if needsRead {
+            agentContactRead = nil
+            agentContactRefresh?.cancel()
+            agentContactRefresh = Task {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                agentContactRefresh = nil
+                await loadAgentHealthContacts()
+            }
+        }
+        NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client, userInfo: delta.map { ["delta": $0] })
+    }
+
     func loadAgentHealthContacts() async {
+        agentContactRefresh?.cancel(); agentContactRefresh = nil
+        let owner = UUID()
+        agentContactRead = owner
+        defer { if agentContactRead == owner { agentContactRead = nil } }
         do {
             var next: [String: Contact] = [:]
             var cursor: String? = nil
             repeat {
                 let page = try await client.contactPage(kind: "agent", search: "", cursor: cursor)
+                guard !Task.isCancelled, agentContactRead == owner else { return }
                 for contact in page.items {
                     if let aid = contact.agent_id, !aid.isEmpty { next[aid] = contact }
                 }
@@ -1420,7 +1452,8 @@ final class ChatStore {
                  }) async {
         let data = event.data ?? .null
         if event.event_type == "contacts.changed" {
-            NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
+            contactsChanged(event.contact_delta)
+            return
         }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
             applyAgentStatusEvent(data)
@@ -1510,6 +1543,9 @@ final class ChatStore {
                 }
             }
             let update = UserProfileUpdate(viewerUserID: user.id, userID: uid, displayName: nextName, avatarVersion: nextAvatar, hasAvatarVersion: hasAvatarKey)
+            for id in agentContacts.keys where (agentContacts[id]?.owner_user_id ?? agentContacts[id]?.owner_id) == uid {
+                update.apply(to: &agentContacts[id]!)
+            }
             NotificationCenter.default.post(name: UserProfileUpdate.notification, object: client, userInfo: ["update": update])
             return
         }

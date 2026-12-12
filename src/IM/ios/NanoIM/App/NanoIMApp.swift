@@ -546,16 +546,17 @@ private struct RootTabs: View {
             guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? UserProfileUpdate,
                   update.viewerUserID == user.id else { return }
             avatarImages.evict(userID: update.userID, keepingVersion: update.hasAvatarVersion ? update.avatarVersion : nil)
-            if var existing = avatarContacts[update.userID] {
-                if let nextName = update.displayName { existing.display_name = nextName }
-                if update.hasAvatarVersion { existing.avatar_version = update.avatarVersion }
-                avatarContacts[update.userID] = existing
-            }
+            for id in avatarContacts.keys { update.apply(to: &avatarContacts[id]!) }
             if update.userID == user.id { accountUpdated() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { event in
             guard event.object as? IMClient === client else { return }
-            avatarContacts.removeAll()
+            if let delta = event.contactDelta {
+                delta.apply(to: &avatarContacts)
+                for id in delta.removed_user_ids { avatarImages.evict(userID: id, keepingVersion: nil) }
+            } else {
+                avatarContacts.removeAll()
+            }
             avatarImages.resetFailures()
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
