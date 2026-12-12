@@ -3,19 +3,25 @@ import { createContext, useContext, useMemo, useLayoutEffect, useState, useSyncE
 import { resolveAgentPresenceStatus, type AgentHealthSummary } from "@nano/product-contracts/agent-health";
 import { AssistantPortrait } from "./assistant-portrait";
 import { markAvatarBlobBroken, useUserAvatarUrl } from "./avatar-blob-store";
+import { contactPresence } from "../agent-presence";
+import type { Contact } from "../contacts-api";
 import type { Actor, Conversation } from "../chat-types";
 
 export type AvatarStatus = "online" | "degraded" | "offline" | "running";
 
-/** Derive 3-state presence dot status from node connectivity and optional agent health. */
+/** Derive three-state presence from node connectivity and the latest health snapshot. */
 export function agentPresenceStatus(
   nodeStatus: string | null | undefined,
-  health?: Pick<AgentHealthSummary, "state"> | null,
+  health: Pick<AgentHealthSummary, "state"> | null,
 ): "online" | "degraded" | "offline" {
   return resolveAgentPresenceStatus(nodeStatus, health) ?? "offline";
 }
 
-
+/** Keep the device and health of the same contact together at every avatar entry point. */
+export function contactPresenceStatus(contact: Contact) {
+  const { node_status, health } = contactPresence(contact);
+  return agentPresenceStatus(node_status, health);
+}
 
 /** Deterministic color from a curated palette, seeded by the full display name. */
 export function colorForAgentSeed(seed: string): string {

@@ -2,9 +2,12 @@ import type { ReactNode } from "react";
 import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
+import type { AgentPresence } from "../../chat/agent-presence";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
-type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status" | "health"> & { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
+type AgentListItem = AgentPresence &
+  Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name"> &
+  { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
 
 /** Online when the agent's owning node reports online, degraded when online with latest turn degraded. */
 export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "degraded" | "offline" {

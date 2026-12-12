@@ -6,7 +6,7 @@ import { AgentRow, nodeLabelOf, statusOf } from "./agent-row";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 import { agentNode } from "../../../test/agent-settings-fixtures";
 
-const AGENT: AgentSummary = {
+const AGENT = {
   agent_id: "agent-1",
   owner_id: "owner-1",
   display_name: "Planner",
@@ -16,8 +16,9 @@ const AGENT: AgentSummary = {
   workspace_root: null,
   workspace_is_default: null,
   node_id: "node-1",
-  node_status: "online"
-};
+  node_status: "online" as const,
+  health: null
+} satisfies AgentSummary;
 
 const NODES: NodeSummary[] = [
   agentNode({ node_name: "mac-mini", last_heartbeat_at: "2026-08-18T00:00:00Z", agent_count: 1 })
