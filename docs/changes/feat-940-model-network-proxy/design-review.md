@@ -74,3 +74,28 @@ R1-R1 accepted，现有 `model-proxy-dialog.tsx` 的 guide 已采用「头像 �
 ### Author Resolutions
 
 - R2-W1 accepted。修订增量契约「按节点管理」以区分首次、日常与在途任务的提示。
+
+## Round 3
+
+### Metadata
+
+- reviewer: Codex /root/design_review（独立设计复审）
+- target: 73261a446，相对 598913918
+- review_mode: closure
+- mode_reason: 仅修改 R2-W1 对应的「按节点管理」条款及审查记录，其余设计、架构、场景与验收安排未变。
+- retained_from: Round 2
+- started_at: 2026-12-12T18:51:52+09:00
+- completed_at: 2026-12-12T18:52:04+09:00
+- duration: 12 s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### 历史问题闭环与证据
+
+- **R2-W1 · closed**。Author Resolution 为 accepted。核对两版 diff 及 `specs/im/agents-nodes.md:9-11`，首次提示已明确本机 Crewden 自动重连并保留输入，日常管理说明重启影响。两处如有运行中任务都须提醒中断风险并得到明确确认才能重启。与 `design.md:21,37` 和修订后的验收场景一致，同机托管及网页只指路的边界保留。实施完成后按 M1 同步 `docs/specs/im/agents-nodes.md` 的既有条款，实际画面和旅程仍由实施审查验收。
+
+### Issues
+
+无。
