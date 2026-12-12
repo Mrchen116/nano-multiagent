@@ -4,7 +4,9 @@
 
 - 需求和设计见同目录 spec.md、design.md 及 specs/im/agents-nodes.md。范围限首次与日常模型 API 配置。
 - executed_base / effective_base 为 origin/preview/desktop-solo-all-phases 的 3462754985958bdcbcef85ce6795fd1cd37c41e0。
-- 首轮 e0508fe9fac758cb2cfb08439d662d73eb6d5d2f，validated_at / effective_through 为 46485dcfc95ecc669953697de96a9d850ba8f99c。后续仅契约归并与归档。
+- 首轮受审提交 `e0508fe9fac758cb2cfb08439d662d73eb6d5d2f`，后续仅焦点修复、契约归并与归档。
+- validated_at: `46485dcfc95ecc669953697de96a9d850ba8f99c`
+- effective_through: `46485dcfc95ecc669953697de96a9d850ba8f99c`
 
 - 整体结论：Approved。
 
