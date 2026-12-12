@@ -396,3 +396,19 @@ Recommendations：无。
 - R21-W1 — Author Resolution 见 145889c8f。核对 specs/im/agents-nodes.md:7–8，双语入口简述登录态与独立浏览器的区别，连接前弹窗完整说明后台操作、读取、截图和会话复用。与 design.md:168–169 一致，安装引导、密钥提交和断开条件保留。closed。
 
 Issues：无。Recommendations：无。
+
+## Round 23
+
+- reviewer: Codex /root/m11design，target: ce2a927b5..cbdbae36f
+- review_mode: delta，mode_reason: M12 限连接提示、名字与固定模式文案、详情操作栏、自动化及本机排查。retained_from: Round 22，Chrome 引导不变。
+- started_at: 2026-12-13T06:27:28+09:00，completed_at: 2026-12-13T06:28:00+09:00，duration: 32s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 对照 feat942/m10/final-390-grid.png，重试倒计时、标题连接未确认、只读条同时出现。App.tsx:34 已挂载唯一全局通知，connection-notice.tsx 的逐秒状态只用于文案，use-agent-settings-state.ts:65–92 已订阅相同连接状态。按共同原因合并展示即可，不必改变断线保护、刷新或限流。docs/specs/im/web-chat-ux.md 当前连续性要求的六个场景均已保留。隔离核对连接上限与本机原因归属须分开，本轮未判定本机根因。
+- feat942/m3/tryout-1280-automation.png 空计划缺少下一步，未编辑时底部仍有禁用保存栏。final-390-events.png 两组同义动作纵向重复。按需展示保存栏、单组接入入口和按已生效能力安排计划的决定充分，沿用现有界面即可实施。名字与模式改文案，不动 ID 规则、旧单会话和新建操作。
+- agent-detail-page.tsx:1690、1936 共用 CronCard。按 spec.md M12 限定，仅自动化实例传入安排入口，概览实例维持原样。用已生效配置判断开启，不能用会在放弃后撤回的草稿承诺可安排。复用 :1440–1453 的 openChat，确认离开前不会创建聊天。事件源原写入、授权与重试仍归原面板。
+- 沿用 design.md:35 的 frontend-experience-review、product-journey-review 和关键路径录屏，实测宽窄屏编辑、恢复及从自动化进入聊天，受控异常补充分支。未改模型上下文、协议或部署，无迁移。
+
+历史问题已于 Round 22 关闭。Issues：无。Recommendations：无。
