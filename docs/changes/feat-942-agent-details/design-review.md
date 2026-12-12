@@ -489,3 +489,18 @@ Issues：无。Recommendations：无。
 - 沿用实际宽窄屏与操作复核，核对两入口折叠、展开、搜索、只看已启用、独立开关和只读查看，确认详情跳转保留未保存保护。对照册替换第 9–12 页。无模型输入或迁移变化。
 
 历史问题已关闭。Issues：无。Recommendations：无。
+
+## Round 29
+
+- reviewer: Codex /root/m11design，target: 9cfce2d5b
+- review_mode: delta，mode_reason: M17 只移除新建页默认路径折叠，retained_from: Round 28，技能、工具与其余页面未变。
+- started_at: 2026-12-13T07:22:52+09:00，completed_at: 2026-12-13T07:23:07+09:00，duration: 15s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- feat942/m13/after/create-path-390.png 中自动创建、收起路径、自定义路径挤在同一行，实际路径已能换行展示。保留自定义动作及可复制的路径正文即可，无需新原型。
+- agent-create-page.tsx:332–336、867–883 已有当前电脑模板与草稿 ID 的派生值，去掉 showWorkspacePath 后仍以模板和非空 ID 为条件，避免显示占位符。:158–159、285–289 的默认预览及提交不传路径，自定义预填、目录确认保持独立。对照 docs/specs/im/agents-nodes.md:280–312 与 delta :7、30–36，用户要求与直接展示、原地自定义一致。
+- 沿用真实创建页宽窄屏及交互复核，检查未解析、切换电脑、自动与手改 ID、自定义和还原，仅更新 Compare 工作区组。无协议或迁移影响。
+
+历史问题已关闭。Issues：无。Recommendations：无。
