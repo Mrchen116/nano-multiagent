@@ -7,6 +7,9 @@ import {discoverNative} from '../../../scripts/contract-inventory/native.js';
 import {compareDesktopHttpRoutes} from '../../../scripts/contract-inventory/desktop-http.js';
 
 it('encodes the loopback operations on their declared wire', () => {
+  expect(desktopRequest('usageEvent', {context_epoch:1, kind:'entered'})).toMatchObject({
+    path:'/desktop/v1/usage/event', init:{method:'POST', body:'{"context_epoch":1,"kind":"entered"}'},
+  });
   expect(desktopRequest('internalReload')).toEqual({path:'/desktop/internal/reload-assets', init:{method:'POST'}});
   expect(desktopRequest('updaterCheck')).toMatchObject({path:'/desktop/v1/updater/check', init:{method:'POST'}});
   expect(desktopRequest('workspaceOpen', {agent_id:'a',path:'.',action:'reveal'})).toMatchObject({

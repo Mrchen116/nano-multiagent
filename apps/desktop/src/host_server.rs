@@ -51,6 +51,8 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 
 #[path = "generated_desktop_http.rs"]
 pub(crate) mod desktop_http;
+#[path = "usage.rs"]
+mod usage;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
@@ -123,6 +125,7 @@ pub struct HostSharedState {
     pub seed_status: RwLock<SeedPreparationState>,
     pub solo_status: RwLock<SoloStartupState>,
     pub solo_im: Mutex<Option<ManagedSoloImProcess>>,
+    pub(crate) usage: usage::Usage,
     pub tailscale_served_port: Mutex<Option<u16>>,
     pub solo_transition_lock: tokio::sync::Mutex<()>,
     pub solo_start_cancel: Mutex<Option<watch::Sender<bool>>>,
@@ -667,6 +670,7 @@ pub async fn start_host_server_full(
 
     let state = Arc::new(HostSharedState {
         paths: paths.clone(),
+        usage: usage::Usage::load(&paths, seed_archives_dir.as_deref(), &host_cfg, &sessions, dev_repo_root.as_deref()),
         seed_archives_dir,
         dev_repo_root,
         port,
@@ -739,6 +743,7 @@ pub async fn start_host_server_full(
         spawn_solo_workspace_startup(state.clone());
     }
 
+    state.usage.resume(&state);
     spawn_notification_daemon(state.clone(), session_rx);
     crate::updater::spawn_updater_daemon(state.clone());
 
@@ -1779,6 +1784,7 @@ async fn handle_post_workspaces_manage(
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
                 }
             }
+            state.usage.invalidate(&target_key);
             let _ = write_host_state_snapshot(&state);
             Json(build_workspaces_snapshot(&state).await).into_response()
         }
@@ -3716,6 +3722,7 @@ pub(crate) fn persist_auth_session_from_im(
     updated.by_origin.insert(storage_key.to_string(), entry.clone());
     write_private_json(&state.paths.sessions_path(), &updated)?;
     *sessions = updated;
+    if user["membership_status"] != "active" { state.usage.invalidate(storage_key); }
     if replaces_active {
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
@@ -3762,6 +3769,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
         let _ = state.read_history.lock().unwrap().forget_identity(&HistoryScope::new(storage_key, &old.user_id));
     }
     sessions.by_origin.remove(storage_key);
+    state.usage.invalidate(storage_key);
     let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
     // A late rejection still removes the old service's credentials, but must
     // leave the newly selected service's WebView and pending refresh intact.
@@ -4202,7 +4210,13 @@ async fn handle_im_http_proxy(
                 let mut sessions = state.sessions.write().unwrap();
                 if let Some(entry) = sessions.by_origin.get_mut(&storage_key) {
                     if parsed["id"].as_str() == Some(entry.user_id.as_str()) {
+                        if parsed["membership_status"].as_str().is_some_and(|status| status != "active") {
+                            state.usage.invalidate(&storage_key);
+                        }
                         if let Some(cached) = entry.cached_user.as_mut().and_then(Value::as_object_mut) {
+                            if let Some(status) = parsed.get("membership_status") {
+                                cached.insert("membership_status".to_string(), status.clone());
+                            }
                             cached.insert("team".to_string(), parsed["team"].clone());
                             let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
                         }
@@ -4374,7 +4388,7 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>) -> String {
+fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>, app_version: Option<&str>) -> String {
     let storage_key = cfg.storage_key();
     let (has_stored_session, cached_user) = {
         let sessions = state.sessions.read().unwrap();
@@ -4386,6 +4400,7 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
     let solo_state = state.effective_solo_state(cfg);
     let mut payload = json!({
         "bundleSha": bundle_sha,
+        "appVersion": app_version,
         "imOrigin": cfg.im_origin,
         "contextEpoch": cfg.context_epoch,
         "platform": current_desktop_platform_id(),
@@ -4932,7 +4947,7 @@ async fn handle_static_or_spa(
         return (StatusCode::NOT_FOUND, "Frontend index.html missing").into_response();
     };
     crate::updater::remember_served_ui(&state.paths, &storage_key, &bundle);
-    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref());
+    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref(), Some(&bundle.version));
     if crate::updater::read_ui_active_file(&state.paths).previous_ui.contains_key(&storage_key) {
         if let Some(sha) = bundle.sha256 {
             let check_state = state.clone();
@@ -6107,8 +6122,10 @@ mod tests {
         };
 
         // 1. No stored session -> hasStoredSession: false, cachedUser: null
-        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, Some("archive-digest"), Some("1.2.3"));
         let empty_boot = extract_boot(&empty_html);
+        assert_eq!(empty_boot["appVersion"], "1.2.3");
+        assert_eq!(empty_boot["bundleSha"], "archive-digest");
         assert_eq!(empty_boot["hasStoredSession"], json!(false));
         assert_eq!(empty_boot["cachedUser"], Value::Null);
 
@@ -6142,7 +6159,7 @@ mod tests {
         assert!(persisted_user.get("access_token").is_none());
         assert!(persisted_user.get("refresh_token").is_none());
 
-        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let authed_boot = extract_boot(&authed_html);
         assert_eq!(authed_boot["hasStoredSession"], json!(true));
         assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
@@ -6180,7 +6197,7 @@ mod tests {
         let legacy_file: StoredSessionsFile = serde_json::from_value(legacy_json).unwrap();
         assert!(legacy_file.by_origin.get(origin).unwrap().cached_user.is_none());
         *host.state.sessions.write().unwrap() = legacy_file;
-        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let legacy_boot = extract_boot(&legacy_html);
         assert_eq!(legacy_boot["hasStoredSession"], json!(true));
         assert_eq!(legacy_boot["cachedUser"], Value::Null);
@@ -6194,14 +6211,14 @@ mod tests {
             .get_mut(origin)
             .unwrap()
             .cached_user = Some(json!({ "id": 12345, "broken": true }));
-        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let corrupt_boot = extract_boot(&corrupt_html);
         assert_eq!(corrupt_boot["hasStoredSession"], json!(true));
         assert_eq!(corrupt_boot["cachedUser"], Value::Null);
 
         // 5. Clearing the session removes cached_user and injects hasStoredSession: false.
         clear_auth_session_for_origin(&host.state, origin, None);
-        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let cleared_boot = extract_boot(&cleared_html);
         assert_eq!(cleared_boot["hasStoredSession"], json!(false));
         assert_eq!(cleared_boot["cachedUser"], Value::Null);

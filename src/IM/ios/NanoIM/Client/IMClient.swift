@@ -26,12 +26,72 @@ struct UserProfileUpdate: Sendable {
 /// Typed feature operations share this authenticated transport rather than managing tokens.
 actor IMClient {
     nonisolated let baseURL: URL
+    private var usageGate = UsageActivityGate()
+    private var usageUserID: String?
     nonisolated let session: Session
     init(baseURL: URL, session: Session? = nil) {
         self.baseURL = baseURL
         self.session = session ?? Session(baseURL: baseURL)
     }
     func serverURL() -> URL { baseURL }
+    /// Refreshes consent without changing authentication state; failures leave collection disabled.
+    func refreshUsageConsent() async -> UsageConsent? {
+        let userID = await session.currentUser()?.id
+        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
+        let revision = usageGate.revision
+        do {
+            let (data, response) = try await session.usageRequest(operation: .usageConsent, expectedUserID: userID)
+            try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "GET", operations: [.usageConsent], status: response.statusCode)
+            let consent = try JSONDecoder().decode(UsageConsent.self, from: data)
+            guard let userID, await session.currentUser()?.id == userID else { return nil }
+            usageUserID = userID
+            usageGate.update(enabled: consent.enabled && !consent.suspended, generation: consent.generation, expectedRevision: revision)
+            return UsageConsent(enabled: consent.enabled, available: consent.available, receiver: consent.receiver,
+                                policy_version: consent.policy_version, retention_days: consent.retention_days,
+                                scope: consent.scope, generation: consent.generation,
+                                suspended: consent.suspended || usageGate.suspended)
+        } catch {
+            usageGate.update(enabled: false, generation: "", expectedRevision: revision)
+            return nil
+        }
+    }
+    func setUsageConsent(_ input: UsageConsentInput) async throws -> UsageConsent {
+        let userID = await session.currentUser()?.id
+        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
+        usageGate.beginChange(enabled: input.enabled)
+        let encoded = try JSONEncoder().encode(input)
+        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: userID)
+        try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "PATCH", operations: [.usageSetConsent], status: response.statusCode)
+        let result = try JSONDecoder().decode(UsageConsent.self, from: data)
+        guard let userID, await session.currentUser()?.id == userID else { throw CancellationError() }
+        usageUserID = userID
+        usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
+        if !result.enabled, let user = await session.currentUser() {
+            UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id))
+        }
+        return result
+    }
+    private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + baseURL.absoluteString + "." + userID }
+    /// Only a foreground touch/text edit calls this; failed delivery is intentionally dropped.
+    func recordUsageInteraction() async {
+        guard usageGate.interaction(at: Date().timeIntervalSince1970) else { return }
+        let generation = usageGate.generation
+        guard let user = await session.currentUser(), user.accountEnabled, user.id == usageUserID, usageGate.enabled, usageGate.generation == generation else { return }
+        let key = usageIdentityKey(user.id)
+        let previous = UserDefaults.standard.dictionary(forKey: key)
+        let clientID: String
+        if previous?["generation"] as? String == generation, let saved = previous?["id"] as? String, UUID(uuidString: saved) != nil { clientID = saved }
+        else {
+            clientID = UUID().uuidString.lowercased()
+            UserDefaults.standard.set(["generation": generation, "id": clientID], forKey: key)
+        }
+        let rawVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let version = rawVersion.range(of: "^[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil ? rawVersion : "unknown"
+        let body = UsageActivityInput(kind: "active", client_id: clientID, generation: generation, version: version)
+        guard let encoded = try? JSONEncoder().encode(body) else { return }
+        _ = try? await session.usageRequest(operation: .usageActivity, body: .json(encoded), expectedUserID: user.id)
+    }
+
     /// Report each foreground activation because another device may have updated the account.
     func syncTimeZone() async throws {
         let timezone = TimeZone.autoupdatingCurrent.identifier

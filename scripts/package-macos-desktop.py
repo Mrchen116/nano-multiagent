@@ -76,6 +76,16 @@ def main() -> None:
         action="store_true",
         help="Only buildarchives without repacking DMG (for v2 update test)",
     )
+    parser.add_argument(
+        "--usage-receiver-url", default=os.environ.get("CREWDEN_USAGE_RECEIVER_URL", "")
+    )
+    parser.add_argument(
+        "--usage-channel", default=os.environ.get("CREWDEN_USAGE_CHANNEL", "official")
+    )
+    parser.add_argument("--usage-allow-private-http", action="store_true")
+    parser.add_argument(
+        "--usage-write-token", default=os.environ.get("CREWDEN_USAGE_WRITE_TOKEN", "")
+    )
     args = parser.parse_args()
 
     out_dir = args.out_dir.resolve()
@@ -127,9 +137,22 @@ def main() -> None:
             archive_cmd.extend(["--base-url", args.base_url])
         if args.default_im_origin:
             archive_cmd.extend(["--default-im-origin", args.default_im_origin])
+        if args.usage_receiver_url:
+            archive_cmd.extend(
+                [
+                    "--usage-receiver-url",
+                    args.usage_receiver_url,
+                    "--usage-channel",
+                    args.usage_channel,
+                ]
+            )
+        if args.usage_allow_private_http:
+            archive_cmd.append("--usage-allow-private-http")
         if args.extra_app_note:
             archive_cmd.extend(["--extra-app-note", args.extra_app_note])
-        subprocess.run(archive_cmd, cwd=ROOT, check=True)
+        archive_env = dict(os.environ)
+        archive_env["CREWDEN_USAGE_WRITE_TOKEN"] = args.usage_write_token
+        subprocess.run(archive_cmd, cwd=ROOT, check=True, env=archive_env)
 
         if args.skip_dmg:
             return

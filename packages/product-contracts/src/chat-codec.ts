@@ -69,7 +69,7 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
   const row = object(value);
   fields(row, ['node_id', 'run_id', 'session_id', 'agent_id', 'request_id'], 'string'); fields(row, ['lifecycle_revision'], 'number', true);
   if (row.kind === 'turn_start') {
-    required(row, 'agent_id'); fields(row, ['agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply', 'thread_root_message_id'], 'string');
+    required(row, 'agent_id'); fields(row, ['source_message_id', 'agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply', 'thread_root_message_id'], 'string');
     if (!row.conversation_id && !row.to_user_id) throw new Error('chat target required');
     if (row.background_returns !== undefined && !Array.isArray(row.background_returns)) throw new Error('invalid chat background_returns');
     if (row.reply_process_transition !== undefined) {
@@ -91,6 +91,8 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
     switch (row.kind) {
       case 'message_delta': fields(row, ['delta_text', 'idempotency_key'], 'string'); break;
       case 'message_completed':
+        if(row.execution_outcome!==undefined&&!['completed','failed','cancelled'].includes(String(row.execution_outcome)))throw new Error('invalid execution outcome');
+        if(row.execution_error!==undefined&&!['network','auth','limit','other'].includes(String(row.execution_error)))throw new Error('invalid execution error');
         fields(row, ['final_content', 'idempotency_key', 'resolved_model'], 'string'); fields(row, ['kernel_message_id','external_reply'], 'string', true); fields(row, ['elapsed_ms'], 'number', true);
         if (row.attachments != null) chatAttachments(row.attachments);
         if (row.token_usage != null) fields(object(row.token_usage),['context_used','context_window','output','total','cache_read_tokens','cache_total_input_tokens'],'number');

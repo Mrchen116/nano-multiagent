@@ -1022,6 +1022,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const actor = admin(request), { user_id, action } = params(request);
       const user = identity.transition(actor.id, user_id, action);
       if (action === "suspend") {
+        ctx.usage?.revoke(user.owner_id);
         await ctx.gateway.closeUser(user_id);
         await ctx.gateway.revokeOwner(user_id);
       }

@@ -121,7 +121,9 @@ it.each(['direct', 'group'] as const)('confirms %s delivery from each real recip
 });
 
 it.each(['turn_end','message_sent'])('ties direct handling to the exact running Inbox turn until %s', async finish => {
-  const f = await start(), g = await bind(f);
+  const receiver='http://127.0.0.1:1/im/v1/usage/ingest';
+  const f = await start(undefined,{IM_USAGE_RECEIVER_URL:receiver,IM_USAGE_ALLOW_PRIVATE_HTTP:'1'}), g = await bind(f);
+  expect((await f.http('PATCH','/im/v1/usage/consent',{enabled:true,receiver,policy_version:'1'},f.tokens.alice)).status).toBe(200);
   const chat = (await f.http('POST', '/im/v1/conversations', {
     title: 'Private', type: 'direct', participants: [{ type: 'agent', id: 'global' }],
   }, f.tokens.alice)).body.id;
@@ -165,7 +167,14 @@ it.each(['turn_end','message_sent'])('ties direct handling to the exact running 
     expect((await message()).agent_handling).toBe('thinking');
     await append('message_sent', {call_id:'reply', conversation_id:chat, message_id:reply.payload.message_id});
     expect((await message()).agent_handling).toBeUndefined();
-  } else await append('turn_end', {completed:true});
+  }
+  await append('turn_end', {completed:true});
+  const stats=new DatabaseSync(f.dbPath+'.usage.sqlite',{readOnly:true});
+  try {
+    const metrics=()=>stats.prepare('SELECT payload FROM outgoing').all().map(row=>JSON.parse(String(row.payload)).metrics);
+    await expect.poll(()=>metrics().some(m=>m.runs_completed===1)).toBe(true);
+    expect(metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
+  } finally { stats.close(); }
   expect((await history()).agent_handling).toBeUndefined();
   await receipt('completed');
   expect((await history()).agent_handling).toBeUndefined();

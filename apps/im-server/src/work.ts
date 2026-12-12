@@ -126,8 +126,9 @@ export class Work {
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
-    const {ack, appliedRoots, changedChats} = this.records.append(node, batch, historical);
+    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical);
     for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
+    for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
     for (const root of appliedRoots) this.notifyUpdated(root, node);
     return ack;
   }

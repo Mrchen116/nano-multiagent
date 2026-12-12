@@ -125,6 +125,7 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
 
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
+        "GET /im/v1/usage/summary": .init(required: [], optional: ["days", "channel", "version", "platform"]),
         "GET /im/v1/auth/invite-preview": .init(required: ["code"], optional: []),
         "GET /im/v1/company/members": .init(required: [], optional: ["cursor", "status"]),
         "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
@@ -193,6 +194,10 @@ extension IMHTTPRoute {
         .init("/im/v1/sync", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/uploads", ["POST": .binary]),
+        .init("/im/v1/usage/consent", ["GET": .none, "HEAD": .none, "PATCH": .json]),
+        .init("/im/v1/usage/activity", ["POST": .json]),
+        .init("/im/v1/usage/ingest", ["POST": .json]),
+        .init("/im/v1/usage/summary", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/audio/transcriptions", ["POST": .binary]),
         .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
@@ -457,6 +462,9 @@ struct IMQuery: Sendable {
 }
 
 extension IMNativeOperation {
+    static let usageConsent = Self("usage.consent", "GET", "/im/v1/usage/consent")
+    static let usageSetConsent = Self("usage.setConsent", "PATCH", "/im/v1/usage/consent")
+    static let usageActivity = Self("usage.activity", "POST", "/im/v1/usage/activity")
     static let eventsList = Self("events.list", "GET", "/im/v1/agents/:agent_id/event-sources")
     static let eventsUpdate = Self("events.update", "PUT", "/im/v1/agents/:agent_id/event-sources/:source_id")
     static let eventsRemove = Self("events.remove", "DELETE", "/im/v1/agents/:agent_id/event-sources/:source_id")

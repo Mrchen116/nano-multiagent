@@ -1,3 +1,4 @@
+import { useOnboardingUsage } from '../usage/usage-consent';
 import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
 
@@ -35,7 +36,7 @@ import { bindingTargetKey } from './binding-target';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
 import './onboarding.css';
 
-type CreationSubmission = {userId: string; bindingId?: string; input: CreatePersonalAgent};
+type CreationSubmission = {userId: string; bindingId?: string; ready?: () => void; input: CreatePersonalAgent};
 
 function isPendingConfirmation(error: unknown) {
   const http = error as {status?: number; code?: string} | null;
@@ -95,7 +96,7 @@ export function OnboardingPage() {
         cache.invalidateQueries({ queryKey: ['onboarding', user.id] }),
         cache.invalidateQueries({ queryKey: ['desktop', 'solo-bridge-assets'] }),
       ]);
-      setViewStep(2);
+      modelConnected();
     } catch (err) {
       setSoloImportError(err instanceof Error ? err.message : text('导入本机团队模型服务失败', 'Could not import models from local crew'));
     } finally {
@@ -265,7 +266,8 @@ export function OnboardingPage() {
       } : {}),
     };
     const bindingId = existingAgent?.node_id === node.node_id && pending?.request_key === key ? existingAgent.binding_id : undefined;
-    create.mutate({userId: user.id, bindingId, input});
+    const ready = usage.milestone('assistant_ready');
+    create.mutate({userId: user.id, bindingId, input, ready});
   }
   const create = useMutation({
     mutationFn: async ({input}: CreationSubmission) => {
@@ -293,13 +295,21 @@ export function OnboardingPage() {
         return cache.invalidateQueries({queryKey:['personal-agent', userId]});
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (_result, {ready}) => {
+      ready?.();
       await Promise.all([cache.invalidateQueries({queryKey:['personal-agent']}),cache.invalidateQueries({queryKey:['onboarding',user.id]}),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']})]);
     },
   });
   const rawStep = !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
+  const [connectingModel, setConnectingModel] = useState(false);
+  const usage = useOnboardingUsage(step === 2 && !existingAgent && !personal.data?.creation && !create.isPending,
+    step === 1 && !existingAgent && !personal.data?.creation, connectingModel || importingSoloModels);
+  function modelConnected() {
+    usage.milestone('model_ready')();
+    setViewStep(2);
+  }
   const submitted = create.variables;
   const following = !!submitted && submitted.userId === user.id && (step === 2 || step === 3)
     && node?.status === 'online' && currentNodeId === submitted.input.node_id && personal.isSuccess && state.isSuccess;
@@ -399,7 +409,7 @@ export function OnboardingPage() {
           '节点尚未确认创建结果。名称已保留，重试会核对同一助手。',
           'Your node has not confirmed creation. Your name is preserved; retry checks the same assistant.',
         );
-  const next = (index: number, disabled = false) => <button type="button" className="onboarding-primary" disabled={disabled} onClick={() => setViewStep(index)}>{text('继续', 'Continue')}</button>;
+  const next = (index: number, disabled = false) => <button type="button" className="onboarding-primary" disabled={disabled} onClick={() => step === 1 ? modelConnected() : setViewStep(index)}>{text('继续', 'Continue')}</button>;
   const step1RightAction = activeStep2Tab === 'api' && editingModel
     ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null)
     : (!soloMode || activeStep2Tab === 'cli' || step2CanContinue ? next(2, !step2CanContinue || working || node?.status !== 'online') : null);
@@ -722,7 +732,7 @@ export function OnboardingPage() {
                 )}
               </div>
             ) : (
-              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />
+              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnectionBusy={setConnectingModel} onConnected={modelConnected} />
             )}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>
@@ -782,8 +792,8 @@ export function OnboardingPage() {
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
-          {step === 1 && showStep1Footer && <div className="onboarding-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{step1RightAction}</div>}
-          {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
+          {step === 1 && (showStep1Footer || usage.choice) && <div className="onboarding-footer onboarding-create-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{usage.choice}{step1RightAction}</div>}
+          {step === 2 && <div className="onboarding-footer onboarding-create-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button>{usage.choice}<button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
           {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 
           </>}

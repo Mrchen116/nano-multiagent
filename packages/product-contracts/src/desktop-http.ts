@@ -15,6 +15,7 @@ import {controlHttp} from './im-control-http.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import type { CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
+import { usageHttp } from './im-usage-http.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
 import { identityHttp, type LoginInput, type PairRedeemInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
 
@@ -31,6 +32,9 @@ function jsonRoute<const M extends Method, const P extends `/desktop/v1/${string
   return {method, path, body, response} as const;
 }
 const ok = z.object({ok: z.literal(true)});
+const usagePreference = z.object({
+  available:z.boolean(), receiver:z.string(), decision:z.enum(['undecided','accepted','declined']), suspended:z.boolean(),
+});
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
@@ -147,6 +151,9 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  usagePreference: jsonRoute('GET', '/desktop/v1/usage/preference', 'none', usagePreference),
+  setUsagePreference: jsonRoute('POST', '/desktop/v1/usage/preference', 'json', usagePreference),
+  usageEvent: jsonRoute('POST', '/desktop/v1/usage/event', 'json', z.object({ok:z.boolean()})),
   readHistorySocket: route('GET', '/desktop/ws/read-history', 'none'),
   readHistoryState: jsonRoute('GET', '/desktop/v1/read-history/state', 'none',
     historyResult.extend({usage_known:z.boolean().optional(), user_id:z.string(), im_origin:z.string(), conversations:z.array(historyConversation)})),
@@ -223,6 +230,7 @@ function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)
 
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
+  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method),
   health: upstream('/health', 'GET'),
   soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
   soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
@@ -247,6 +255,8 @@ export const desktopUpstreamHttp = {
 type EmptyAction = Record<string, never>;
 type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
 interface Bodies {
+  setUsagePreference: {enabled:boolean;receiver:string;context_epoch:number};
+  usageEvent: {kind:'entered'|'active'|'model_ready'|'assistant_ready'|'feedback_helpful'|'feedback_problem';context_epoch:number};
   internalDeepLink: {url?: string | null; route?: string};
   internalAttention: Attention;
   attention: Attention;

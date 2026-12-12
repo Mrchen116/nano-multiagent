@@ -20,6 +20,7 @@ export interface ConfigurationDependencies {
   db: DatabaseSync;
   request: ConfigurationRequest;
   deliverLifecycle(agentId: string): void;
+  observeCommitted?(agentId:string, created:boolean,at:string):void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -620,6 +621,7 @@ export class ConfigOperations {
     });
     if (scopeEffects) this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, scopeEffects);
     this.dependencies.deliverLifecycle(op.agent_id);
+    this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);
     return profileResponse(readAgentProfile(db, op.agent_id)!);
   }
 }

@@ -7,6 +7,7 @@ import {ConfigOperations, type ConfigurationDependencies} from './control.js';
 export function configurationDependencies(ctx: ImContext): ConfigurationDependencies {
   return {
     db: ctx.db,
+    observeCommitted: (agent, created,at) => ctx.usageFacts?.snapshot(agent, created,Date.parse(at)),
     request: (node, command, payload) => ctx.gateway.request(node, command, payload),
     deliverLifecycle: agent => new AgentLifecycles(ctx).deliver(lifecycle(ctx.db, agent)),
     publishScopeTransition: (agent, operationId, effects) =>

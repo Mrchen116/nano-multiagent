@@ -12,6 +12,8 @@ import type { Mailer } from './mailer.js';
 import type { OAuthClient } from './oauth.js';
 export type Row = Record<string, any>;
 export interface ImContext {
+  usage?: import('./usage.js').Usage;
+  usageFacts?: import('./usage-facts.js').UsageFacts;
   db: DatabaseSync;
   dbPath: string;
   publicUrl: string;
