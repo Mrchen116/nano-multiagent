@@ -2,16 +2,27 @@ import { QueryClient } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { i18n } from "../../../i18n";
 import { applyAgentStatusEvent } from "../../settings/agents/agent-status-ws-consumer";
 import type { Conversation, Message } from "../chat-types";
 import { formatSystemNotice } from "../system-notice";
-import { AgentHealthBanner, AgentProcessingFailedNotice } from "./agent-health-ui";
+import type { AgentRowProps } from "../../settings/agents/agent-row";
+import type { NewGroupModalProps } from "./new-group-modal";
+import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
 import { Avatar, ConversationAvatar, agentPresenceStatus } from "./avatar";
 
 describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
+  it("requires complete presence inputs even when transport fields are optional", () => {
+    type Row = AgentRowProps["agent"];
+    type GroupEntry = NewGroupModalProps["agents"][number];
+    expectTypeOf<Parameters<typeof agentPresenceStatus>["length"]>().toEqualTypeOf<2>();
+    expectTypeOf<Row>().toMatchTypeOf<{ node_status: string | null; health: { state: string } | null }>();
+    expectTypeOf<BannerAgentHealth>().toMatchTypeOf<{ health: { state: string } | null }>();
+    expectTypeOf<{ kind: "agent"; agent_id: string; display_name: string }>().not.toMatchTypeOf<GroupEntry>();
+  });
+
   it("resolves 3-state presence dot with offline > degraded > online precedence and keeps PairAvatar dot-free", () => {
     expect(agentPresenceStatus("offline", { state: "degraded" })).toBe("offline");
     expect(agentPresenceStatus("online", { state: "degraded" })).toBe("degraded");
@@ -261,6 +272,14 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     expect(offlineDetail?.ready).toBe(false);
     expect(offlineDetail?.liveCapabilities).toBe(false);
     expect(offlineDetail?.config.node_status).toBe("offline");
+    expect(offlineDetail?.config).toMatchObject({ health: { state: "degraded" } });
+    applyAgentStatusEvent(qc, {
+      eventType: "agent.status_changed",
+      payload: { agent_id: "pa", status: "online", health: null },
+    });
+    expect(qc.getQueryData(["settings", "agents", "pa", "detail-state"])).toMatchObject({
+      config: { node_status: "online", health: null },
+    });
   });
 
   it("formats agent_processing_failed sidebar preview without leaking model details", () => {

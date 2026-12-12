@@ -6,7 +6,7 @@ import type { MessageSearchResult } from '../chat-api';
 import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
-import { Avatar, ConversationAvatar, agentPresenceStatus, type AvatarStatus } from "./avatar";
+import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -340,7 +340,7 @@ export function ConversationSidebar({
         <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
           onClick={() => openContactChat(contact)}>
           <SidebarRowContents
-            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? agentPresenceStatus(contact.status, contact.health) : contact.status) : undefined} />}
+            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}

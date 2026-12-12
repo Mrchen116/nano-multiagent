@@ -25,7 +25,7 @@ import { InAppToast } from "./components/in-app-toast";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
-import { AvatarIdentities, agentPresenceStatus } from "./components/avatar";
+import { AvatarIdentities, contactPresenceStatus } from "./components/avatar";
 import {
   getConversation,
   getMessageDetail,
@@ -763,7 +763,7 @@ export function ChatWorkspacePage() {
     agentId: string | null;
     nodeName: string | null;
     nodeStatus: "online" | "offline";
-    health?: AgentHealthSummary | null;
+    health: AgentHealthSummary | null;
     nodeId?: string | null;
     nodeUpdate?: NodeUpdateView;
   }>(() => {
@@ -2139,7 +2139,7 @@ export function ChatWorkspacePage() {
               status={(() => {
                 if (!personalBinding?.agent_id) return null;
                 const paContact = publicAgents.find(a => a.agent_id === personalBinding.agent_id);
-                return paContact ? agentPresenceStatus(paContact.status, paContact.health) : null;
+                return paContact ? contactPresenceStatus(paContact) : null;
               })()}
               pending={personalSetupPending}
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
@@ -2174,7 +2174,7 @@ export function ChatWorkspacePage() {
           onEnterDistillMode={enterDistillMode}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
-          agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: agentPresenceStatus(a.status, a.health) }))}
+          agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: contactPresenceStatus(a) }))}
         />
       )}
       {isMobile && conversationId && !threadLocator && <button className="chat-pane-back chat-workspace-back" type="button"
@@ -2377,7 +2377,9 @@ export function ChatWorkspacePage() {
           isBusy={createGroupMutation.isPending}
           error={createGroupMutation.isError && !pendingProjectContextShare}
           agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || (c.owner_user_id ?? c.owner_id) === selfUserId)).map(c => ({
-            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.kind === "agent" ? agentPresenceStatus(c.status, c.health) : c.status, space_id: c.space_id, collaboration_scope: c.collaboration_scope
+            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username,
+            node_name: c.node_name, space_id: c.space_id, collaboration_scope: c.collaboration_scope,
+            ...(c.kind === "agent" ? { kind: c.kind, status: contactPresenceStatus(c) } : { kind: c.kind, status: c.status }),
           }))}
           onClose={() => { setPendingProjectContextShare(null); setShowNewGroup(false); }}
           onCreate={(payload) => createGroupMutation.mutate(payload)}

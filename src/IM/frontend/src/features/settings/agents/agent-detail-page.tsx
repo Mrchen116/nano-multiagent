@@ -1564,7 +1564,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               ‹
             </button>
           )}
-          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />
+          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="im-agent-panel-title-line">
               <h2 className="im-agent-panel-title">{draft.display_name || draft.agent_id}</h2>
