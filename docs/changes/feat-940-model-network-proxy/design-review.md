@@ -40,3 +40,37 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 - R1-R1 accepted。核对 user-menu.tsx 与 zh.json，指路采用「头像 → 节点 → 本机节点 → 高级运行设置」。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design_review（独立设计复审）
+- target: 598913918，相对 #720 的 166361c42
+- review_mode: full
+- mode_reason: 用户补充首次引导的明确体验要求，影响视觉、操作和提示适用条件。重核完整目标、两入口、契约及 M1 安排。
+- started_at: 2026-12-12T18:50:29+09:00
+- completed_at: 2026-12-12T18:51:26+09:00
+- duration: 57 s
+
+### Verdict
+
+Issues Found · 0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- **frontend-experience-review（设计）**。独立查看 `~/.cache/nano-evidence/journeys/feat-940/sync/after-proxy.png` 与 `after-return.png`。旧白色浮窗盖在黑边双栏上，按钮形状、颜色和投影都与底部「验证并继续」不同。用户须先读重启影响、开关与排除项才能找到要填的地址。返回图中右侧尚需测试，左侧却已显示模型就绪。对照 `onboarding-page.tsx` 的 configured、右栏与独立页脚，`model-proxy-dialog.tsx` 的默认 Portal 和 `models.css` 的固定居中样式，修订明确沿用原右栏、标题和页脚，直填地址、折叠排除项，已启用时明示关闭，仅说明本机 Crewden 重连、草稿保留和继续验证。左侧跟随所选路径，解决原画面两处冲突。现有实页和右栏示意可指导实施；另见契约问题 R2-W1。
+- **架构与保护**。沿用共享 ModelServicesPanel、同一编辑器和现有宿主接口。首次保留挂载、单独切换右栏，日常仍可使用原弹窗。重核 `model-proxy-dialog.tsx` 的 editableProxy、sameProxy、save、active_tasks_running，修订保留同一电脑、账号及托管状态校验、完整配置提交前重读、敏感值保护与单独确认。只改变呈现，不改变运行时重启、任务中断风险或手动验证的前提。网页与远端仍只指路。测试与发现继续按错误码分流。
+- **product-journey-review（设计）**。M1 仍覆盖首次与日常新增编辑、失败与权限、取消、任务保护和重连重试，五端边界和既有宿主接口未变。重新录制真实隔离代理链路并核对两种尺寸的右栏、取消焦点和提交，可以覆盖本次修订。旧截图仅证明问题，不能代替新实页。受控 Windows 上下文不证明原生宿主或真机。未启动资源或复跑实施验收。
+
+### 历史问题闭环
+
+R1-R1 accepted，现有 `model-proxy-dialog.tsx` 的 guide 已采用「头像 → 节点 → 本机节点 → 高级运行设置」，closed。
+
+### Issues
+
+- **R2-W1**　`specs/im/agents-nodes.md:9-11` 的「按节点管理」仍对所有打开场景统一要求沿用本机管理的重启提示，已归并的 `docs/specs/im/agents-nodes.md:935` 同样如此。按此验收会把 `design.md:21,37` 中首次无任务时只告知本机 Crewden 自动重连、保留填写内容的实现判为缺少重启提示，旧版管理文案反而满足该条。请在增量契约区分首次普通状态与日常管理的提示要求，保留两处实际存在运行任务时的风险说明和明确确认，归并时同步已有条款。无需固化右栏样式或按钮措辞。
+
+### Author Resolutions
+
+- R2-W1 accepted。修订增量契约「按节点管理」以区分首次、日常与在途任务的提示。
