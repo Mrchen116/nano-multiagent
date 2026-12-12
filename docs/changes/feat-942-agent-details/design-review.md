@@ -246,3 +246,22 @@ Issues：无。Recommendations：无。本轮结论限设计与契约。
 - R12-W3 — Author Resolution 见 `design.md:129–130`。Global 创建成功维持先开私聊，再从聊天的头像／名字入口进入详情核对身份和配置；私聊失败仍落详情提示。对照 `agent-create-page.tsx:380–403` 以及 `message-pane.tsx:1233`、`agent-activity-popover.tsx:102–103` 的现有路径可以实施。隔离宽窄产品旅程与录屏覆盖该实际去向。closed。
 
 Issues：无。Recommendations：无。本轮结论限设计与契约。
+
+## Round 14
+
+- reviewer: Codex /root/m3design；target: 70dc8f2c3；intermediate_target: e331f079b；previous_target: 8d8662b07
+- review_mode: delta；mode_reason: M7 仅改变 M6 两个共用创建入口的 ID 输入顺序、自动建议和手动接管。同轮纳入自动值在拼音加载时的补正。
+- started_at: 2026-12-13T04:32:51+09:00；completed_at: 2026-12-13T04:34:20+09:00；duration: 1m29s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立打开 55715 的真实 M6 创建页，在 1280 与 390 宽度输入「小麦」。名字实时更新封面，两种宽度都仍需点「生成 ID」或手填，宽屏将 ID 与名字并排强调，窄屏的 ID 行保留同样醒目的按钮。基线原图 `/tmp/942-m7-design-1280-baseline.png`、`/tmp/942-m7-design-390-baseline.png`。在名字下一行降低 ID 的视觉优先级，去掉显式生成步骤，并保留直接编辑、标签、错误及焦点，足以表达本轮局部变化，无需额外原型。真实动态输入由实施验收。
+- `router.tsx:123–142` 两个 Web/桌面入口共用 `AgentCreatePage`。`agent-create-page.tsx:99–108、327–331、569–592` 让 ID 由同一草稿流入校验、默认目录预览和创建载荷。现有联系人目录投影可从当前会话已有缓存读取，缺失时仍由服务端判定；无需增加目录请求。`new` 是同一组路由中的静态保留页。碰撞建议限自动值及首次明确冲突，无自动重发。原已受理请求的节点和载荷维持 `agent-create-page.tsx:468–473` 的固定重试路径。
+- [tiny-pinyin npm 包说明](https://www.npmjs.com/package/tiny-pinyin/v/1.3.2) 公布版本与本地转写接口相符。复用本地动态分块、中文与英文样例以及无法得到合法 ID 时可手填，满足轻量改动。组件、构建体积和真实浏览器证据已入计划，复核应确认英文路径不加载该分块。没有运行时模型输入、协议或 iOS 变化。
+
+### 本轮补正闭环
+
+- 最初 `e331f079b` 对晚到结果有限制，但未禁止汉字转写未完成时用旧的非空 ID 通过普通校验。`70dc8f2c3` 的 `design.md:136` 要求同次名字编辑即清除自动旧值，未取得合法结果时禁止用空值提交并允许手填；晚到结果仍须匹配当前名字且未切到手填。加入延迟后立即提交、中文快速改英文及手动抢占三项验收。closed。
+
+Issues：无。Recommendations：无。M6 记录沿用，本轮结论限设计与契约。

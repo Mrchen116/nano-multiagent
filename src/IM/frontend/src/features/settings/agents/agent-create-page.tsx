@@ -1,3 +1,5 @@
+import { useAuthStore } from "../../auth/auth-store";
+import type { Contact } from "../../chat/contacts-api";
 import { randomUuid } from "../../../random-uuid";
 import { AgentCover } from "./agent-cover";
 import { AssistantPortrait } from "../../chat/components/assistant-portrait";
@@ -208,6 +210,9 @@ export function AgentCreatePage() {
     collaboration_scope: isSoloPersonalOnly ? "owner_only" : EMPTY_DRAFT.collaboration_scope,
     avatar_variant: avatarVariantFor(randomUuid()),
   }));
+  // Each name edit owns one suggestion. Manual input permanently releases it.
+  const automaticId = useRef<{base: string} | null>({base: ""});
+  const takenIds = useRef(new Set(["new"]));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -426,6 +431,18 @@ export function AgentCreatePage() {
         return;
       }
       const detail = getAgentConfigRequestDetail(error);
+      if (!applyPending && status === 409 && detail === "agent_id already exists") {
+        if (automaticId.current) {
+          takenIds.current.add(draft.agent_id);
+          const next = availableId(automaticId.current.base);
+          setDraft(current => ({...current, agent_id: next}));
+          setErrorMessage(zh ? "原 ID 已被使用，请确认新 ID 后再创建。" : "That ID is taken. Check the suggested ID before creating.");
+        } else {
+          setErrorMessage(zh ? "这个 ID 已被使用，请换一个。" : "This ID is taken. Choose another.");
+        }
+        requestAnimationFrame(() => document.getElementById("agent-id")?.focus());
+        return;
+      }
       const code =
         error instanceof Error && "code" in error && typeof error.code === "string"
           ? error.code
@@ -561,6 +578,40 @@ export function AgentCreatePage() {
     setDraft({ ...draft, ...patch });
   }
 
+  function availableId(base: string) {
+    const self = useAuthStore.getState().user?.id;
+    const contacts = queryClient.getQueryData<Contact[]>(["contacts", self, "agents"]);
+    let id = base;
+    for (let n = 2; takenIds.current.has(id) || contacts?.some(c => c.agent_id === id); n++) {
+      id = base + "-" + n;
+    }
+    return id;
+  }
+
+  function editName(display_name: string) {
+    if (!automaticId.current) {
+      editDraft({display_name});
+      return;
+    }
+    const suggestion = {base: ""};
+    automaticId.current = suggestion;
+    editDraft({display_name, agent_id: ""});
+    function apply(text: string) {
+      if (automaticId.current !== suggestion) return;
+      suggestion.base = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      if (!suggestion.base) return;
+      const agent_id = availableId(suggestion.base);
+      setDraft(current => ({...current, agent_id}));
+    }
+    if (/\p{Script=Han}/u.test(display_name)) {
+      void import("tiny-pinyin").then(({default: pinyin}) => {
+        if (pinyin.isSupported()) apply(pinyin.convertToPinyin(display_name, "", true));
+      }).catch(() => { /* Keep ID editable if the local chunk cannot load. */ });
+    } else {
+      apply(display_name);
+    }
+  }
+
   const portrait = draft.avatar_variant ?? avatarVariantFor(draft.agent_id);
   const createPanel = (
     <form
@@ -605,48 +656,42 @@ export function AgentCreatePage() {
             <AvatarPicker value={portrait} onChange={avatar_variant => editDraft({avatar_variant})} />
           </AgentCover>
           <section className="im-agent-card">
-            <div className="im-agent-card-grid-2">
-              <div className="im-agent-field">
-                <Label.Root htmlFor="display-name">{t("agents.form.identity.displayNameRequired")}</Label.Root>
+            <div className="im-agent-field">
+              <Label.Root htmlFor="display-name">{t("agents.form.identity.displayNameRequired")}</Label.Root>
+              <input
+                id="display-name"
+                className="im-input"
+                value={draft.display_name}
+                aria-invalid={Boolean(shouldShowError("display_name"))}
+                placeholder={t("agents.form.identity.displayNamePlaceholder")}
+                onBlur={() => markTouched("display_name")}
+                onChange={event => editName(event.target.value)}
+              />
+              {shouldShowError("display_name") ? (
+                <p className="im-agent-field-error">{validationErrors.display_name}</p>
+              ) : null}
+              <div className="create-id">
+                <Label.Root htmlFor="agent-id">Agent ID</Label.Root>
                 <input
-                  id="display-name"
-                  className="im-input"
-                  value={draft.display_name}
-                  aria-invalid={Boolean(shouldShowError("display_name"))}
-                  placeholder={t("agents.form.identity.displayNamePlaceholder")}
-                  onBlur={() => markTouched("display_name")}
-                  onChange={event => editDraft({ display_name: event.target.value })}
+                  id="agent-id"
+                  value={draft.agent_id}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  aria-required="true"
+                  aria-invalid={Boolean(shouldShowError("agent_id"))}
+                  aria-describedby="agent-id-help"
+                  placeholder={automaticId.current && !draft.display_name.trim()
+                    ? (zh ? "根据显示名自动生成" : "Generated from the display name")
+                    : (zh ? "请输入 ID" : "Enter an ID")}
+                  onBlur={() => markTouched("agent_id")}
+                  onChange={event => {
+                    automaticId.current = null;
+                    editDraft({agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "")});
+                  }}
                 />
-                {shouldShowError("display_name") ? (
-                  <p className="im-agent-field-error">{validationErrors.display_name}</p>
-                ) : null}
               </div>
-              <div className="im-agent-field">
-                <Label.Root htmlFor="agent-id">{t("agents.form.identity.agentIdRequired")}</Label.Root>
-                <div className="create-id">
-                  <input
-                    id="agent-id"
-                    className="im-input im-agent-input-mono"
-                    value={draft.agent_id}
-                    aria-invalid={Boolean(shouldShowError("agent_id"))}
-                    aria-describedby="agent-id-help"
-                    placeholder={t("agents.form.identity.agentIdPlaceholder")}
-                    onBlur={() => markTouched("agent_id")}
-                    onChange={event => editDraft({ agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })}
-                  />
-                  {!draft.agent_id && (
-                    <button type="button" onClick={() => editDraft({agent_id: "agent-" + randomUuid().slice(0, 8)})}>
-                      {zh ? "生成 ID" : "Generate ID"}
-                    </button>
-                  )}
-                </div>
-                <p id="agent-id-help" className="im-agent-field-help">
-                  {t("agents.redesign.createIdHelp")}
-                </p>
-                {shouldShowError("agent_id") ? (
-                  <p className="im-agent-field-error">{validationErrors.agent_id}</p>
-                ) : null}
-              </div>
+              <p id="agent-id-help" className="im-agent-field-help">{t("agents.redesign.createIdHelp")}</p>
+              {shouldShowError("agent_id") && <p className="im-agent-field-error">{validationErrors.agent_id}</p>}
             </div>
             <div className="im-agent-field">
               <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>

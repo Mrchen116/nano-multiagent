@@ -31,7 +31,7 @@ vi.mock("./im-agent-config-api", () => ({
     return match ? Number(match[1]) : null;
   },
   getAgentConfigRequestDetail: (error: unknown) =>
-    error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed",
+    error instanceof Error && "detail" in error ? error.detail : error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed",
 }));
 
 vi.mock("../../chat/contacts-api", async importOriginal => ({
@@ -136,16 +136,69 @@ describe("agent create page", () => {
     await user.click(screen.getByRole("button", {name:"Sky"}));
     const choice = screen.getByRole("button", {name:"Note"}).querySelector("svg")!;
     expect(document.querySelector(".agent-cover-face svg")).toHaveAttribute("data-avatar", choice.dataset.avatar);
-    await user.click(screen.getByRole("button", { name: "Generate ID" }));
+    expect(screen.queryByRole("button", {name: "Generate ID"})).toBeNull();
     const id = screen.getByLabelText(/^Agent ID/);
-    expect((id as HTMLInputElement).value).toMatch(/^agent-[a-f0-9]{8}$/);
-    await user.clear(id);
-    await user.type(id, "meadow");
+    const name = screen.getByLabelText(/^Display Name/);
     expect(id).toHaveValue("meadow");
+    await user.click(id);
+    fireEvent.change(name, {target: {value: "Code Reviewer"}});
+    expect(id).toHaveValue("code-reviewer");
+    fireEvent.change(name, {target: {value: "小麦"}});
+    await waitFor(() => expect(id).toHaveValue("xiaomai"));
+    await user.clear(id);
+    await user.type(id, "my_id");
+    fireEvent.change(name, {target: {value: "Renamed"}});
+    expect(id).toHaveValue("my_id");
+    await user.clear(id);
+    fireEvent.change(name, {target: {value: "Another name"}});
+    expect(id).toHaveValue("");
     const options = (await screen.findByTestId("pill-selector-tools-toggle")).closest("details");
     expect(options?.open).toBe(false);
     await user.click(options!.querySelector("summary")!);
     expect(options?.open).toBe(true);
+  });
+
+  it("keeps manual edits safe from late pinyin and offers no random fallback", async () => {
+    mockNodes();
+    mockCreateState();
+    renderCreatePage();
+    const name = await screen.findByLabelText(/^Display Name/);
+    const id = screen.getByLabelText(/^Agent ID/);
+    fireEvent.change(name, {target: {value: "Before"}});
+    fireEvent.change(name, {target: {value: "小麦"}});
+    expect(id).toHaveValue("");
+    fireEvent.submit(screen.getByTestId("agent-create"));
+    expect(apiMocks.createNodeAgentMock).not.toHaveBeenCalled();
+    fireEvent.change(name, {target: {value: "After"}});
+    await act(async () => { await import("tiny-pinyin"); });
+    expect(id).toHaveValue("after");
+    fireEvent.change(name, {target: {value: "🌸"}});
+    expect(id).toHaveValue("");
+    fireEvent.change(name, {target: {value: "小麦"}});
+    fireEvent.change(id, {target: {value: "manual"}});
+    await act(async () => { await import("tiny-pinyin"); });
+    expect(id).toHaveValue("manual");
+  });
+
+  it("skips known IDs and leaves a server collision for the user to confirm", async () => {
+    mockNodes();
+    mockCreateState();
+    mockAgentSummaries();
+    apiMocks.createNodeAgentMock.mockRejectedValue(Object.assign(new Error("POST failed: 409"), {detail:"agent_id already exists"}));
+    renderCreatePage();
+    await screen.findByText("Existing Agent");
+    const name = screen.getByLabelText(/^Display Name/);
+    const id = screen.getByLabelText(/^Agent ID/);
+    fireEvent.change(name, {target: {value: "Existing Agent"}});
+    expect(id).toHaveValue("existing-agent-2");
+    const submit = screen.getByRole("button", {name:/^Create agent$/i});
+    await userEvent.click(submit);
+    await waitFor(() => expect(id).toHaveValue("existing-agent-3"));
+    expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(id, {target: {value: "mine"}});
+    await userEvent.click(submit);
+    await waitFor(() => expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2));
+    expect(id).toHaveValue("mine");
   });
 
   it("retries node options as well as capabilities after a reconnect", async () => {
