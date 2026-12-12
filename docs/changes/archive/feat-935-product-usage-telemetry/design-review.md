@@ -131,3 +131,70 @@
 补充原型观察：`.playwright-cli/page-2026-12-11T14-56-24-662Z.png` 为 390×844 保存失败态；提示明确区分当前暂停与未保存，重试按钮就地可见，没有遮住账号设置主内容。
 
 资源回收：本轮独立浏览器会话 `feat935-review` 已关闭；未关闭作者原型服务或作者浏览器。只修改本报告，未提交。
+
+## Round 3
+
+- reviewer: Codex /root/install_design（独立接手），target: 5ad142d8a，base: a7445c067，PR #715
+- review_mode: full，mode_reason: 安装、账号和团队的授权边界、接收契约与 M1 发生实质变化。以 spec/design 末尾新决定为准。
+- started_at: 2026-12-12T19:52:55+09:00，completed_at: 2026-12-12T19:53:55+09:00，duration: 60s
+- Verdict: Issues Found，1 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- Desktop 在 host_server.rs:924、987 已有上下文、当前身份及 storage_key 校验，local_im.rs:1632 有发行配置来源。Rust 保管跨团队选择、只发计数，能避免把安装关系和令牌给远端。onboarding-page.tsx:789 的创建栏可兜底，desktop-node-onboarding-banner.tsx:282–310 有受邀选择。两处沿用既有控件，不要求另造页面。此轮只判断入口与告知范围，不宣称实测新版。
+- IM server.ts:328–335 组装 Usage 与 UsageFacts，usage-store.ts:71–81 有账号前台样本。独立实例日快照、版本分型与保留规则可复用 worker，避免业务等待。团队活跃仅能计算 IM 自己收到的获准成员样本，不能从安装数反推成员。无需生产迁移或 Agent Context 变更。
+- M1 保留 product-journey-review、frontend-experience-review 与录屏。实施时用冻结构建的实际桌面产物验证发行配置、两条入口与下面的撤回恢复，结合接收请求、实际 IM 数据、宽窄屏看板核对分母，Windows 编译仅算编译证据。
+- 历史闭环 retained_from: Round 2。R1-C1 暂停与持久化区分、R1-W1 执行归属、R1-W2 原有四份 delta 与 R1-W3 旧原型均按该轮 Author Resolutions 及闭环表 closed。新增授权同步与新旧条款冲突另列。
+
+### Issues
+
+- R3-C1 — design.md:194–195。本机 Agent 授权与账号授权如何独立撤回未闭合。切远端且未保活时 host_server.rs:1995–2003 会停本机 IM，此时撤回无法靠即时同步写回。重启时 usage.ts:33–41 自动恢复有效成员授权，usage-store.ts:18、44–49 只有按 owner 的一个开关，无法区分原有 Web 授权和宿主开启的授权。可能在撤回后重发，或误关独立账号授权。明确授权来源与优先级、本机停机时撤回如何在下次恢复发送前生效、同步失败时设置显示，以及首次详情告知本机 Agent 范围。覆盖保活/停机、既有账号授权与无授权两种情况。
+- R3-W1 — specs/im/desktop-client.md 首次引导旧 Scenario 仍要求仅点击创建才能申请开启，新增条款与之并存，specs/im/usage-telemetry.md 首次创建规则也未区分客户端。按新决定在模型页完成选择且创建页不重复，会被旧条款误判。直接限定旧条款到适用入口，保留 Web、创建兜底及拒绝继续的保证，归并时同步 canonical。
+
+### Recommendations
+
+无。
+
+### Author Resolutions R3
+- R3-C1 接受，design.md 末节指定宿主文件、来源隔离、停机重启校验和失败语义。
+- R3-W1 接受，两份 delta 已限定创建兜底及模型页时机，canonical 随实现归并。
+
+## Round 4
+
+- reviewer: Codex /root/install_design，target: 5ad142d8a 工作区 design.md 1d8936341、desktop-client.md 39ce18687、usage-telemetry.md fd8636c6d
+- review_mode: closure，mode_reason: 仅核 R3 授权恢复与两份 delta，其他证据沿用 Round 3。
+- started_at: 2026-12-12T19:56:28+09:00，completed_at: 2026-12-12T19:56:45+09:00，duration: 17s
+- Verdict: Issues Found，1 CRITICAL / 0 WARNING
+
+### Coverage 与历史闭环
+
+- R3-W1 accepted → closed。两份 delta 分别明确模型连接/继续提交、已有模型未决定的创建兜底、Web 创建，拒绝仍可继续。
+- R3-C1 accepted → still-open（R4-C1）。design.md 末节以独立来源、账号优先、启动前核对文件及授权 UUID 解决停机撤回和重复问题，详情与设置范围已清楚。保活时保存失败仍有缺口。
+
+### Issues
+
+- R4-C1 — design.md「R3 授权来源与恢复」与 usage-telemetry.md「关闭与接收方变化」。若目录只读，拒绝写入和移除旧授权都会失败，但旧文件仍可读且 accepted。宿主暂停后，保活 IM worker 监听、轮询和发送前检查仍全部读到有效旧值，会在本次运行继续发送本机 Agent 指标。补充独立于写盘的运行期暂停通知，只暂停安装来源，覆盖当前运行内子进程重启；保留保存失败提示，不要求跨宿主重启保证。用旧文件可读且目录不可写验证。
+
+### Recommendations
+
+无。
+R4-C1 接受，见 design.md R4，运行期以既有子进程管道为准。
+
+## Round 5
+
+- reviewer: Codex /root/install_design，target: 5ad142d8a 工作区 design.md 49bac6ef3
+- review_mode: closure，mode_reason: 仅核 R4-C1，其他结论沿用 Round 4。
+- started_at: 2026-12-12T19:57:13+09:00，completed_at: 2026-12-12T19:57:23+09:00，duration: 10s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史闭环
+
+R4-C1 accepted → closed。design.md「R4 运行期通知」替代文件监听。local_im.rs:1624、1650、1668 已创建并保存子进程 stdin，main.ts:151–153 已监听 EOF，可复用同一管道。宿主先在内存暂停并通知 off，再尝试写盘。即使旧文件可读且目录只读，保活 IM 也不再读取旧授权；同一宿主内重启的 IM 在指令前冻结安装来源，随后接收内存暂停状态。关闭或授权变化中止并清除旧来源，保留独立账号授权与未保存提示。设计已列只读目录、保活及重启验证，此轮未执行产品测试。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
