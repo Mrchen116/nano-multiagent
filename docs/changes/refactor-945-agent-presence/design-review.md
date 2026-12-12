@@ -43,3 +43,38 @@ Issues Found — 0 CRITICAL / 1 WARNING
 ### Author Resolutions
 
 - R1-W1 accepted。已核对两个组件的输入和生产组装点，当前传值正确但均可删除。design 的关键决策和 M1 加入横幅必传 health、新群 Agent 必传 status、删除反例与人类无状态对照。无协议或交互变化。
+
+## Round 2
+
+- reviewer: Codex /root/design_review，独立设计复审
+- target: develop fb12e9112，motivation 37cf3a5f3，design fb12e9112
+- review_mode: delta
+- mode_reason: R1-W1 涉及两个前端内部消费契约及其反例，M1 范围、依赖、产品要求和共享协议未变。复核新增约束、生产组装点与退出条件。
+- started_at: 2026-12-13T03:52:55+09:00
+- completed_at: 2026-12-13T03:53:15+09:00
+- duration: 20s
+- retained_from: Round 1。e41423940..fb12e9112 仅变更设计和审查记录，保留 R1 对两处设置入口、共享判定、缓存与补丁边界、平台、录屏、CI 接线及 no spec delta 的证据和判断。
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+核对 design.md:33,67 与实际代码。横幅在 message-pane.tsx:1183-1205 组装后由 agent-health-ui.tsx:8-24 按在线及异常筛选。无联系人或顶栏无记录的情况可明确归为 null。新群选择器在 chat-workspace-page.tsx:2387-2393 区分 Agent 和人类，new-group-modal.tsx:7-19,119 消费状态。要求 Agent 行交出三态值仍可保留人类无状态。两个约束均能在原消费类型和组装点实现，无需修改服务端、判断规则或事件语义。
+
+### 历史问题闭环
+
+**R1-W1 — closed**。Author Resolutions 接受两处遗漏风险。设计已纳入横幅必传 health、新群 Agent 必传 status、分别从上述生产组装点删除字段应出现编译错误、合法空态应继续通过。M1 已覆盖两项契约与反例。R1 内存对照支持方案可行，最终代码的编译和回归结果留待 M1 实证。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+R2 无新问题。已核实范围与生产调用一致，按受审版本进入实施。
