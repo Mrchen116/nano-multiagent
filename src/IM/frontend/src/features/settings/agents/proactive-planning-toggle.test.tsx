@@ -303,3 +303,10 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     expect(screen.getByTestId("settings-availability")).toHaveTextContent("节点离线 · 只读");
   });
 });
+
+
+// Keep exercising the dormant selector so enabling it again preserves dependency semantics.
+vi.mock("@nano/product-contracts/capabilities", async importOriginal => ({
+  ...await importOriginal<typeof import("@nano/product-contracts/capabilities")>(),
+  singleThreadCreationEnabled: true,
+}));

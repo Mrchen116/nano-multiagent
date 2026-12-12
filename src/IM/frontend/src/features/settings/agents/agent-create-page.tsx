@@ -2,6 +2,7 @@ import { randomUuid } from "../../../random-uuid";
 import { AvatarPicker, avatarVariantFor } from "../../chat/components/avatar-picker";
 import { createConversation } from "../../chat/chat-api";
 import {
+  singleThreadCreationEnabled,
   changeCapability,
   effectiveCapabilityFeatures,
   effectiveSelectedTools,
@@ -662,7 +663,7 @@ export function AgentCreatePage() {
             </button>
           </section>
         )}
-        <section className="im-agent-card">
+        {singleThreadCreationEnabled && <section className="im-agent-card">
           <h3 className="im-agent-card-title">{t("agents.redesign.workMode")}</h3>
           <div className="im-create-modes">
             {(["global", "single_thread"] as const).map(mode => <label key={mode} className="im-create-mode">
@@ -714,7 +715,7 @@ export function AgentCreatePage() {
             </label>)}
           </div>
           <p className="im-agent-field-help">{t("agents.redesign.modeFixed")}</p>
-        </section>
+        </section>}
 
         <section className="im-agent-card">
           <h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3>

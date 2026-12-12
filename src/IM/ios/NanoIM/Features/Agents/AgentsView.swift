@@ -478,6 +478,7 @@ struct CreationNodeDirectory {
 }
 
 struct AgentCreateView: View {
+    private static let singleThreadCreationEnabled = false
     let client: IMClient
     var nodeID: String? = nil
     @Environment(\.dismiss) private var dismiss
@@ -757,25 +758,27 @@ struct AgentCreateView: View {
                                 autocapitalization: .never,
                                 autocorrectionDisabled: true
                             )
-                            CrewdenDivider()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(L("工作模式", "Work mode"))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(NanoTheme.muted)
-                                CrewdenSegmentControl(
-                                    options: [
-                                        CrewdenSegmentOption(value: "global", title: L("全局模式", "Global")),
-                                        CrewdenSegmentOption(value: "single_thread", title: L("单会话", "Single chat")),
-                                    ],
-                                    selection: $draft.work_mode
-                                )
-                                Text(L("工作模式和目录在创建后固定。", "Work mode and directory are fixed after creation."))
-                                    .font(.caption)
-                                    .foregroundStyle(NanoTheme.muted)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            if Self.singleThreadCreationEnabled {
+                                CrewdenDivider()
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(L("工作模式", "Work mode"))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(NanoTheme.muted)
+                                    CrewdenSegmentControl(
+                                        options: [
+                                            CrewdenSegmentOption(value: "global", title: L("全局模式", "Global")),
+                                            CrewdenSegmentOption(value: "single_thread", title: L("单会话", "Single chat")),
+                                        ],
+                                        selection: $draft.work_mode
+                                    )
+                                    Text(L("工作模式和目录在创建后固定。", "Work mode and directory are fixed after creation."))
+                                        .font(.caption)
+                                        .foregroundStyle(NanoTheme.muted)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
 
+                            }
                             CrewdenDivider()
                             CrewdenToggleRow(
                                 title: L("自定义工作目录", "Custom working directory"),

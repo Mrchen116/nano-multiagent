@@ -173,3 +173,40 @@ Issues：无。Recommendations：无。M3 实施与验收按冻结设计执行�
 - R8-W2 — Author Resolution 见 `design.md:116`。已受理操作基于原候选比对并恢复，新默认与新拒绝作用于其后的新提交。DSH 切出时与旧值相同的表单回显仍被清理，显式新选非空字段仍被拒绝。计划覆盖历史待确认、普通更新以及两个方向的引擎转换。closed。
 
 Issues：无。Recommendations：无。本轮结论限设计与契约，产品和模型旅程由 M4 实施后验收。
+
+## Round 10
+
+- reviewer: Codex /root/m3design；target: b55b1aaa4；previous_target: 169b5fcb9
+- review_mode: full；mode_reason: 新增 M5，完整检查新建表单、创建与恢复边界、PA 模型上下文及桌面克隆。M1–M4 结论沿用。
+- started_at: 2026-12-13T03:59:59+09:00；completed_at: 2026-12-13T04:01:12+09:00；duration: 1m13s
+- Verdict: Issues Found，1 CRITICAL / 2 WARNING
+
+### Coverage 与证据
+
+- Web `agent-create-page.tsx:116、668–685` 与 iOS `AgentModels.swift:149、255`、`AgentsView.swift:763–773` 的真实创建表单默认 Global。移除选择行有明确的前后对照和正常创建结果，无需独立原型。M3 已有单线程详情和会话视图。iOS 已有模式标识与按模式决定入口，见 `AgentsView.swift:383–417`。本轮仅审设计，真实宽窄界面、iOS 表单和 Desktop 宿主克隆投影由实施验收覆盖。
+- `apps/im-server/src/agent-creation.ts:229–297` 的操作记录分支与全新候选分离。已有助手模式仍由保存值决定，更新要求模式不变；`packages/product-contracts/src/configuration.ts:47`、`apps/node/src/configuration.ts:375` 与 `apps/im-server/src/gateway.ts:594–605` 保留缺字段的历史单线程解释及旧节点注册。将限制放产品新建而保留解析、配置和运行逻辑符合临时关闭要求。对 PA 已冻结业务请求与真正新写的区分仍需补明，见 R10-W1。
+- `src/IM/frontend/src/desktop/solo-to-team-bridge-dialog.tsx` 接现有来源列表，`apps/desktop/src/host_server.rs:2825–2862` 先调用本地预备。`apps/node/src/solo-bridge.ts:982–993、1383–1414` 可用已有工作模式投影筛选，从实际源对象确认为单线程后在导入模型、工作区或记忆前拒绝。保留旧源，Global 继续通过原有新建路径复制。复用这两处边界，不需要修改产品共用运行模式枚举或底层配置。
+- agent-context-review 设计推演。真实 `agent_creation.options` 当前将 `single_thread` 列作合法选择，`nano-agent-creation` Skill 以 options 为候选权威。M5 修改这些材料会改变 PA 收到明确单线程需求时的决定，见 R10-C1。其余 owner 授权、权限确认、Skills 与普通代建流程沿用 M4。
+
+### Issues
+
+- **R10-C1 PA 收到明确单线程要求的真实旅程被归入 API 验证。** M5 的 `design.md` 约定真实 PA 走正常代建并核对 options，单线程请求仅用可控 API 验证。模型侧仍须看见 Global 是当前唯一允许的新建模式，并在主人确实要求单线程时说明暂不可用，避免静默改成会跨聊天工作的新 Global。请在 options／随包 Skill 明定这种呈现，加入隔离站真实主人对话中明确要求单线程的样本，保存实际模型输入、options 与后续行为，并核对没有误创建；直接 API 明确拒绝仍独立验证。
+- **R10-W1 原 PA 请求已冻结而配置 operation 尚未落库的恢复边界未闭合。** `apps/im-server/src/personal-agent-creation.ts:84–103` 先写入 `pa_agent_creations.configuration_json` 与原 `request_key`，后走 `createAgent`，两者之间可以已有冻结记录而没有配置 operation。M5 在代建新 key 上加拒绝、共用 `createAgent` 又对其看见的无配置 operation 请求拒绝，会使已有冻结单线程请求用原 key 重试时直接失败。请定义并贯通已有 PA 冻结请求的恢复：仍以原 key、原候选及原授权检查重试，`status` 在没有配置 operation 时保持现有查询边界；新增一个代表性重试或明确记录已受理定义与受影响边界。
+- **R10-W2 受影响的现行入口契约仍承诺单线程新建或克隆。** 当前 delta 更新了主要创建模式 Requirement，但 `docs/specs/im/agents-nodes.md:1079–1082` 仍明确新建页可切单线程并抹去主动筹划，`:1426–1437` 仍包含 SingleThread 新建表单；`docs/specs/im/desktop-client.md:306–327` 仍给普通数字员工克隆入口并保留来源模式。请在这些既有条目收窄适用条件，保留已有单线程的能力编辑、引擎编辑与旧底层逻辑。Desktop 条目保留 Global 克隆的工作目录、记忆和不复制聊天等场景。主要 delta 的拒绝句区分 IM 拒绝和 Desktop 宿主在副作用前拒绝，两条入口都清楚可验。
+
+历史问题沿用 Round 9。Recommendations：无。
+
+## Round 11
+
+- reviewer: Codex /root/m3design；target: b2464e5b3；previous_target: b55b1aaa4
+- review_mode: closure；mode_reason: 核验 M5 已有 PA 创建恢复、适用契约及明确单线程请求的验收补正。M1–M4 结论沿用。
+- started_at: 2026-12-13T04:01:29+09:00；completed_at: 2026-12-13T04:01:57+09:00；duration: 28s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R10-C1 — Author Resolution 见 `design.md:125`。明确请求单线程时 PA 告知暂不可用，未经主人改口不代为新建 Global。两种主人请求均纳入真实 PA 对话，使用合成输入，沿用 `design.md:114、121` 的真实模型、隔离环境、实际 options 与独立轨迹审查口径。直接 API 拒绝作为另一条验证路径。closed。
+- R10-W1 — Author Resolution 见 `design.md:124`。`pa_agent_creations` 已冻结而底层配置 operation 尚未写入时，允许同一原 key、候选及授权重试。`apps/im-server/src/personal-agent-creation.ts:84–103` 提供已持久化的内部 operation ID，`control-routes.ts:410–416` 的普通创建不接收该参数。新记录仍先执行模式限制，原权限与幂等条件继续适用。closed。
+- R10-W2 — Author Resolution 见 `specs/im/agents-nodes.md:200–245`、`specs/im/desktop-client.md:3–24`。与现行三个 Requirement 对照，主动筹划和引擎编辑规则适用于已有单线程助手；Global 创建保留原能力选择；Desktop 来源仅列普通 Global，原工作目录、记忆隔离和聊天边界均保留。设计仍要求本地预备在副作用前拒绝单线程。closed。
+
+Issues：无。Recommendations：无。本轮结论限设计与契约。

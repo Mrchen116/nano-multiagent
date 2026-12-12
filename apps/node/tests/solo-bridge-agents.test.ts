@@ -241,6 +241,10 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
       ),
     ).rejects.toMatchObject({ status: 403, errorCode: 'personal_agent_export_forbidden' });
 
+    await expect(prepareSoloAgentClone(
+      {source_agent_id:'writer',collaboration_scope:'team',workspace_strategy:'new_isolated',memory_strategy:'empty'},opts,
+    )).rejects.toMatchObject({status:422,errorCode:'single_thread_creation_disabled'});
+
     // Clone reviewer with memory snapshot & custom workspace reuse.
     const prepared = await prepareSoloAgentClone(
       { source_agent_id: 'reviewer', display_name: 'Team PR Reviewer', collaboration_scope: 'project', workspace_strategy: 'reuse_source', memory_strategy: 'copy_snapshot' },
@@ -319,13 +323,15 @@ it('rejects oversized ROLE.md (> 2000 UTF-16 chars), finalizes custom_knowledge,
   const ctx = await createBridgeFixture();
   const opts = { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath };
   try {
-    await writeFile(join(ctx.writerHome, 'ROLE.md'), '责'.repeat(2001));
+    const originalRole = await readFile(join(ctx.reviewerHome, 'ROLE.md'), 'utf8');
+    await writeFile(join(ctx.reviewerHome, 'ROLE.md'), '责'.repeat(2001));
     await expect(
       prepareSoloAgentClone(
-        { source_agent_id: 'writer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'empty' },
+        { source_agent_id: 'reviewer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'empty' },
         opts,
       ),
     ).rejects.toMatchObject({ status: 422, errorCode: 'role_too_long' });
+    await writeFile(join(ctx.reviewerHome, 'ROLE.md'), originalRole);
 
     const prepared = await prepareSoloAgentClone(
       { source_agent_id: 'reviewer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'copy_snapshot' },

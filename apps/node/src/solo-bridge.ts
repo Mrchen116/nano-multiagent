@@ -11,6 +11,7 @@ import {
   effectiveCapabilityFeatures,
   featureClosure,
   validateCapabilities,
+  singleThreadCreationEnabled,
 } from '@nano/product-contracts/capabilities';
 import { canonicalAgentConfiguration } from '@nano/product-contracts/configuration';
 import type {
@@ -1392,6 +1393,9 @@ export async function prepareSoloAgentClone(
     );
   }
 
+  if (!singleThreadCreationEnabled && sourceAgent.work_mode !== 'global') {
+    throw new LocalAdminHttpError(422, 'single_thread_creation_disabled', '暂时只能导入全局助手');
+  }
   const soloAgentHome = resolveSoloAgentHome(soloConfig, sourceAgent.agent_id);
   const initialRole = await readVisibleRole(soloAgentHome);
   if (initialRole.length > ROLE_LIMIT) {

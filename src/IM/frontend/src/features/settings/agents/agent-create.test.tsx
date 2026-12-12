@@ -136,7 +136,7 @@ describe("agent create page", () => {
     expect(await screen.findByRole("option", { name: /MacBook.*online/i })).toBeInTheDocument();
   });
 
-  it.each(["single_thread", "global"] as const)("creates a %s agent from selected node capabilities and opens its settings", async (workMode) => {
+  it("creates a global agent without offering a mode switch and opens chat", async () => {
     const user = userEvent.setup();
     mockNodes();
     const nodes = await apiMocks.listNodesMock();
@@ -209,17 +209,10 @@ describe("agent create page", () => {
     expect(screen.getByLabelText(/Owning Node/i)).toBeInTheDocument();
     expect(await screen.findByLabelText(/^Initial role agreement/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
-    if (workMode === "global") {
-      await user.click(screen.getByRole("radio", { name: /Global mode/ }));
-      await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-2");
-      await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-1");
-      expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
-    } else {
-      await user.click(screen.getByRole("radio", { name: /Single thread/ }));
-      expect(screen.getByRole("radio", { name: /Single thread/ })).toBeChecked();
-      expect(screen.queryByText("Generate with AI")).toBeNull();
-    }
+    expect(screen.queryByRole("radio",{name:/Single thread/i})).toBeNull();
+    await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-2");
+    await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-1");
+    expect(document.querySelector('[name="work_mode"]')).toBeNull();
 
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-new" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
@@ -237,8 +230,7 @@ describe("agent create page", () => {
     await user.selectOptions(scope, "owner_only");
     expect(screen.getByText(/Hidden from teammates; collaborates only with you and your own assistants/i)).toBeInTheDocument();
 
-    if (workMode === "global") {
-      await user.click(screen.getByRole("radio", { name: /Global mode/ }));
+    {
       for (const tool of ["inbox", "conversations", "read_messages", "search_messages", "threads", "send_message", "download_attachment", "delegate_worker", "read_worker"]) expect(screen.getByRole("button", { name: tool })).toHaveAttribute("aria-pressed", "true");
       await user.click(screen.getByRole("button", { name: "delegate_worker" }));
       expect(screen.getByRole("button", { name: "delegate_worker" })).toHaveAttribute("aria-pressed", "true");
@@ -265,7 +257,7 @@ describe("agent create page", () => {
         default_model: null,
         model_fallbacks: [],
         reasoning_effort: "max",
-        work_mode: workMode,
+        work_mode: "global",
         worker_policy: null,
         workspace_root: null,
         confirm_existing_workspace: false
@@ -273,8 +265,8 @@ describe("agent create page", () => {
     });
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(workMode === "global" ? "/chat/new-direct-chat" : "/settings/agents/agent-new");
-      if (workMode === "global") expect(apiMocks.createConversationMock).toHaveBeenCalledWith({type:"direct",title:"Agent New",participants:[{type:"agent",id:"agent-new"}]});
+      expect(router.state.location.pathname).toBe("/chat/new-direct-chat");
+      expect(apiMocks.createConversationMock).toHaveBeenCalledWith({type:"direct",title:"Agent New",participants:[{type:"agent",id:"agent-new"}]});
     });
 
     expect(queryClient.getQueryData(["settings", "agents"])).toEqual([
