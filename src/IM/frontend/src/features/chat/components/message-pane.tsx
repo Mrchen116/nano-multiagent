@@ -61,6 +61,7 @@ import {
 } from "../chat-types";
 import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
+import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -326,6 +327,7 @@ export function MessagePane({
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
   const {session:desktopHistory} = useDesktopHistory();
+  const directory = useMentionDirectory();
   const optimisticOwner = selfUserId ?? "";
   const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id);
   const confirmedMessageKeys = useMemo(() => {
@@ -1189,7 +1191,7 @@ export function MessagePane({
       const status: "online" | "offline" = contact
         ? (contact.status === "online" ? "online" : "offline")
         : (kind === "direct-agent" ? nodeStatus : "offline");
-      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth : null);
+      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth ?? null : null);
       const isOwner = Boolean(
         selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
       );
@@ -1478,7 +1480,7 @@ export function MessagePane({
                     quote={projected.reply_to ? (
                       <div className="chat-message-quote">
                         <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
-                        <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
+                        <span>{replyPreview(projected.reply_to, conversation.participants, zh, directory)}</span>
                       </div>
                     ) : undefined}
                     body={
@@ -1533,7 +1535,7 @@ export function MessagePane({
           mentionCandidates={mentionCandidates}
           slashSkills={slashSkills}
           slashCommands={slashCommands}
-          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh)}
+          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh, directory)}
           onDraftPatch={editDraft}
           onAddFiles={handleAdd}
           onRemovePending={url => editDraft({ pending: pending.filter(value => value.url !== url) })}
@@ -1653,7 +1655,7 @@ export function MessagePane({
           onCopyRequest={requestCopy}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           renderAvatar={message => renderMessageAvatar(message, "thread")}
-          renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
+          renderQuote={quote => replyPreview(quote, conversation.participants, zh, directory)}
           renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
             bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
             availableMessageIds={context?.availableMessageIds}
@@ -1752,8 +1754,8 @@ export function flashMessageTarget(element: HTMLElement, root: ParentNode | null
   }, MESSAGE_TARGET_HIGHLIGHT_MS);
 }
 
-function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean):string {
-  return mentionPlainText(content, mentionNameMap(participants))
+function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):string {
+  return mentionPlainText(content, mentionNameMap(participants), directory)
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => alt.trim() || (zh ? "[图片]" : "[Image]"))
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -1766,8 +1768,8 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
     .trim();
 }
 
-function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean):React.ReactNode {
-  const text=plainQuoteText(reply.content,participants,zh);
+function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
+  const text=plainQuoteText(reply.content,participants,zh,directory);
   return text ? text.slice(0,180)
     : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
 }
@@ -2065,6 +2067,7 @@ function MessageBubble({
   }): void;
 }) {
   const { t } = useTranslation();
+  const directory = useMentionDirectory();
   const isSystem = message.sender.type === "system";
   const isHuman = message.sender.type === "user";
   const isUser = isHuman && (message.sender.id === selfUserId || message.sender_user_id === selfUserId);
@@ -2155,7 +2158,7 @@ function MessageBubble({
               flashMessageTarget(original);
             }}>
             <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
-            <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复')}</span>
+            <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复',directory)}</span>
           </Link>}
           <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
             participants={participants} onActorClick={onActorClick} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
@@ -2211,6 +2214,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   const {t} = useTranslation();
   const pressAt = useRef<{x:number; y:number} | null>(null);
   const thread = message.thread!;
+  const directory = useMentionDirectory();
   const names = mentionNameMap(participants);
   const unreadCount = Math.max(0, thread.unread_count ?? 0);
   const hasUnread = unreadCount > 0;
@@ -2235,7 +2239,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
       }}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
-        <span>{plainPreviewText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
+        <span>{plainPreviewText(reply.preview, names, directory) || t("chat.messagePane.threadMessage")}</span>
       </span>)}
       <span className="chat-thread-entry-label">
         {expanded && <PanelRight size={13} aria-hidden="true" />}
@@ -2383,7 +2387,10 @@ function MentionChip({ targetId, displayName, participants, onMentionClick, onAc
   onMentionClick?(targetId: string, element: HTMLElement): void;
   onActorClick?(actor: Actor, element: HTMLElement): void;
 }) {
+  const directory = useMentionDirectory();
   if (displayName === "unknown") {
+    const name = directory.get(targetId);
+    if (name) return <span className="chat-mention-chip">@{name}</span>;
     return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
   }
   const actor = !onMentionClick && onActorClick ? resolveMentionActor(targetId, displayName, participants) : null;

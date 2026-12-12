@@ -1,5 +1,9 @@
+import {broadcastContactDirectoryChange, captureContactChanges, contactsRevision} from '../src/contact-changes.js';
+import {Gateway} from '../src/gateway.js';
+import {userEventFrame, userResume, userControl} from '@nano/product-contracts/im-chat-http';
 import Fastify from 'fastify';
-import { afterEach, expect, it } from 'vitest';
+import { StatementSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
 
@@ -17,6 +21,44 @@ function setup() {
   };
   return {...f,app,get,agent};
 }
+
+it('keeps names private to each reader of the same group without changing the message or audience', async () => {
+  const {app, ctx, db, agent} = setup();
+  ctx.gateway.broadcast = () => {};
+  agent('private', 'company:default', 'o1', 'owner_only');
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')").run();
+  const text = 'Review <mention type="user" target_id="private"/>';
+  const message = ctx.messaging.insertMessage('chat', 'u1', 'user', text);
+  for (const [viewer, expected] of [['u1','Review @Älpha private'], ['u2','Review @unknown'], ['u1','Review @Älpha private']] as const) {
+    const get = (url: string) => app.inject({method:'GET',url,headers:{'x-user':viewer}});
+    const list = (await get('/im/v1/conversations')).json();
+    expect(list.items.find((c: {id:string}) => c.id === 'chat').last_message_preview).toBe(expected);
+    const detail = (await get('/im/v1/conversations/chat')).json();
+    expect(detail.last_message_preview).toBe(expected);
+    expect(detail.participant_ids).not.toContain('private');
+    const results = (await get('/im/v1/messages/search?q=Review')).json();
+    expect(results.messages[0].snippet).toBe(expected);
+  }
+  expect(ctx.messaging.message(message.id).content).toBe(text);
+});
+
+it('batches names across search hits without rendering the latest preview of every hit chat', async () => {
+  const {db, ctx, get} = setup();
+  ctx.gateway.broadcast = () => {};
+  for (const id of ['first', 'second', 'third']) {
+    db.prepare("INSERT INTO conversations(id,title,created_at) VALUES(?,?,datetime('now'))").run(id,id);
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,'u1')").run(id);
+    ctx.messaging.insertMessage(id, 'u1', 'user', 'Review <mention type="user" target_id="u2"/>');
+  }
+  const calls = vi.spyOn(StatementSync.prototype, 'all');
+  try {
+    const result = (await get('/im/v1/messages/search?q=Review')).json();
+    expect(result.messages.map((m: {snippet: string}) => m.snippet)).toEqual(Array(3).fill('Review @u2'));
+    expect(calls.mock.contexts.filter(stmt => stmt.sourceSQL.includes('u.id IN (SELECT value FROM json_each'))).toHaveLength(1);
+  } finally {
+    calls.mockRestore();
+  }
+});
 
 it('paginates visible contacts without gaps across hidden candidates and keeps Unicode search and detail aligned', async () => {
   const {get,agent} = setup();
@@ -116,4 +158,102 @@ it('pages by human, searches unseen owners by username or visible assistant, and
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id='p54'").run();
   expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual([]);
   expect((await get('/im/v1/people?cursor=invalid')).statusCode).toBe(400);
+});
+
+it('scopes new, renamed and withdrawn Agent rows, never revealing a private ID to a stranger', () => {
+  const {ctx,db,agent}=setup();
+  ctx.gateway = new Gateway(ctx);
+  for (const userId of ['u1','u2']) ctx.gateway.browsers.add({userId,ready:true} as never);
+  const broadcast=vi.spyOn(ctx.gateway,'broadcast').mockImplementation(() => {});
+  const capture=()=>captureContactChanges(ctx,{agentIds:['private']});
+  const create=capture();
+  agent('private','company:default','o1','owner_only');
+  create();
+  expect(broadcast).toHaveBeenCalledTimes(1);
+  const [audience,frame]=broadcast.mock.calls[0]!;
+  expect(audience).toEqual(['u1']);
+  expect(userEventFrame(frame)?.contactDelta?.upserts[0]).toMatchObject({user_id:'private',kind:'agent'});
+  expect(userEventFrame({op:'event',event_type:'contacts.changed',data:{}})?.contactDelta).toBeUndefined();
+  expect(()=>userEventFrame({...frame, contact_delta:{upserts:[{}]}})).toThrow();
+  const rename=capture();
+  db.exec("UPDATE agent_profiles SET display_name='Renamed' WHERE agent_id='private'");
+  rename();
+  expect(broadcast.mock.calls[1]).toMatchObject([['u1'],{contact_delta:{upserts:[{display_name:'Renamed'}]}}]);
+  const remove=capture();
+  db.exec("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='private'");
+  remove();
+  expect(broadcast.mock.calls[2]).toEqual([['u1'],{op:'event',event_type:'contacts.changed',data:{},contact_delta:{upserts:[],removed_user_ids:['private']}}]);
+  expect(broadcast).toHaveBeenCalledTimes(3);
+});
+
+it('detects access changes between sync and resume but leaves continuous recovery alone',async () => {
+  const {ctx,db,get}=setup();
+  const gateway = new Gateway(ctx);
+  ctx.gateway = gateway;
+  const sync = (await get('/im/v1/sync?view=cursor')).json();
+  const resume=userControl(userResume(sync.max_event_id,sync.contacts_revision));
+  if(resume?.op!=='resume') throw Error('missing resume');
+  const frames: any[]=[];
+  const reader={userId:'u1',cursor:0,socket:{readyState:1,send:(s:string)=>frames.push(JSON.parse(s))},ready:false} as never;
+  expect(resume.contacts_revision).toBe(contactsRevision(db));
+  gateway.replay(reader,0,resume.contacts_revision);
+  expect(frames.filter(f=>f.event_type==='contacts.changed')).toHaveLength(0);
+  const commit=captureContactChanges(ctx,{memberId:'u2'});
+  db.exec("UPDATE users SET membership_status='suspended' WHERE id='u2'");
+  commit();
+  gateway.replay(reader,0,resume.contacts_revision);
+  expect(frames.filter(f=>f.event_type==='contacts.changed')).toEqual([{op:'event',event_type:'contacts.changed',data:{}}]);
+});
+
+it('keeps preferences private and still broadcasts a combined title and preference edit', async () => {
+  const {ctx,app}=setup();
+  const broadcast=vi.fn();ctx.gateway.broadcast=broadcast;
+  const patch=(payload:object)=>app.inject({method:'PATCH',url:'/im/v1/conversations/chat',payload});
+  expect((await patch({is_pinned:true,is_muted:true})).statusCode).toBe(200);
+  expect(broadcast.mock.calls).toMatchObject([[['u1'],{event_type:'conversation.preference_updated',data:{is_muted:true,is_pinned:true}}]]);
+  broadcast.mockClear();
+  expect((await patch({title:'New title',is_muted:false})).statusCode).toBe(200);
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.membership_changed','conversation.preference_updated']));
+});
+
+it('keeps ownership and shared-project visibility separate without querying once per reader', () => {
+  const {ctx,db,agent}=setup();
+  ctx.gateway = new Gateway(ctx);
+  agent('design','company:default','o1');
+  db.exec(`INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2'),('chat','design')`);
+  for (const userId of ['u1','u2']) ctx.gateway.browsers.add({userId,ready:true} as never);
+  const insert=db.prepare("INSERT INTO users(id,username,display_name,owner_id,membership_status,created_at,password_hash) VALUES(?,?,?,?,'active','now','fixture')");
+  for(let i=0; i<200; i++) {
+    const id='unrelated-'+i;
+    insert.run(id,id,id,id);
+    ctx.gateway.browsers.add({userId:id,ready:true} as never);
+  }
+  const broadcast=vi.spyOn(ctx.gateway,'broadcast').mockImplementation(() => {});
+  const gets=vi.spyOn(StatementSync.prototype,'get');
+  try {
+    const publish=captureContactChanges(ctx,{agentIds:['design']});
+    db.exec("UPDATE agent_profiles SET collaboration_scope='project' WHERE agent_id='design'");
+    publish();
+    expect(gets.mock.calls.length).toBeLessThan(50);
+  } finally { gets.mockRestore(); }
+  const received=(user:string)=>broadcast.mock.calls.find(([audience])=>audience.includes(user))?.[1]?.contact_delta;
+  expect(received('u2').upserts[0]).toMatchObject({user_id:'design',collaboration_scope:'project'});
+  expect(received('unrelated-1')).toEqual({removed_user_ids:['design'],upserts:[]});
+  broadcast.mockClear();
+  const leave=captureContactChanges(ctx,{agentIds:['design']});
+  db.exec("DELETE FROM conversation_participants WHERE conversation_id='chat' AND user_id='u2'");
+  leave();
+  expect(received('u2')).toEqual({removed_user_ids:['design'],upserts:[]});
+  expect(received('unrelated-1')).toBeUndefined();
+  expect(received('u1')).toBeUndefined();
+});
+
+it('excludes suspended accounts with a legacy personal flag from team invalidations', () => {
+  const {ctx, db} = setup();
+  db.exec("UPDATE users SET membership_status='suspended', personal_space_enabled=1 WHERE id='u2'");
+  ctx.gateway = new Gateway(ctx);
+  for (const userId of ['u1', 'u2']) ctx.gateway.browsers.add({userId, ready:true} as never);
+  const broadcast = vi.spyOn(ctx.gateway, 'broadcast').mockImplementation(() => {});
+  broadcastContactDirectoryChange(ctx);
+  expect(broadcast.mock.calls).toEqual([[['u1'], {op:'event', event_type:'contacts.changed', data:{}}]]);
 });

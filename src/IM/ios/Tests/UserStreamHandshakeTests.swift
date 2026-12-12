@@ -14,9 +14,32 @@ extension ChatLocalFirstTests {
         }
         await fulfillment(of: [completed], timeout: 3)
         XCTAssertTrue(socket.receiveRegistered)
-        XCTAssertEqual(socket.resumeFrame, #"{"op":"resume","after_event_id":42}"#)
+        let resume = try JSONDecoder().decode(JSONValue.self, from: Data(try XCTUnwrap(socket.resumeFrame).utf8))
+        XCTAssertEqual(resume, .object(["op": .string("resume"), "after_event_id": .number(42)]))
         connect.cancel(); await stream.stop(); await connect.value
         fixture.resetProjection(); try await fixture.repository?.close()
+    }
+
+    func testResumeForwardsSyncRevisionAndAcceptsBothFormsOfContactsChanged() async throws {
+        let (store, _) = try await makeStore()
+        let sync = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"items":[],"max_event_id":9,"contacts_revision":"opaque"}"#.utf8))
+        let socket = ReadDrivenHandshakeSocket(autoPong: true)
+        let stream = UserStream(client: store.client, makeSocket: { _ in socket })
+        let events = try await stream.connect(after: sync.max_event_id, contactsRevision: sync.contacts_revision)
+        let resume = try JSONDecoder().decode(JSONValue.self, from: Data(try XCTUnwrap(socket.resumeFrame).utf8))
+        XCTAssertEqual(resume["contacts_revision"], .string("opaque"))
+        var iterator = events.makeAsyncIterator()
+        socket.enqueue(.string(#"{"op":"event","event_type":"contacts.changed","data":{},"contact_delta":{"upserts":[{"kind":"agent","user_id":"u1","agent_id":"a","display_name":"New"}],"removed_user_ids":[]}}"#))
+        let first = try await iterator.next()
+        await store.consume(try XCTUnwrap(first))
+        XCTAssertEqual(store.agentContacts["a"]?.display_name, "New")
+        socket.enqueue(.string(#"{"op":"event","event_type":"contacts.changed","data":{}}"#))
+        let second = try await iterator.next()
+        await store.consume(try XCTUnwrap(second))
+        XCTAssertTrue(store.agentContacts.isEmpty)
+        await stream.stop()
+        store.resetProjection()
+        try await store.repository?.close()
     }
 
     func testEarlyBusinessEventIsBufferedUntilPongConfirmsReadiness() async throws {

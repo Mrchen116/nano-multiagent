@@ -54,8 +54,8 @@ export function parseMentions(content: string): Segment[] {
 }
 
 /** Resolve mention names consistently across rich text and plain previews. */
-export function mentionDisplayName(targetId: string, names: ReadonlyMap<string, string>): string {
-  return names.get(targetId) || "unknown";
+export function mentionDisplayName(targetId: string, names: ReadonlyMap<string, string>, directory?: ReadonlyMap<string, string>): string {
+  return names.get(targetId) || directory?.get(targetId) || "unknown";
 }
 
 /** Build the same current participant dictionary used by message bubbles. */
@@ -64,15 +64,15 @@ export function mentionNameMap(participants: readonly { id: string; user_id?: st
 }
 
 /** Plain-text surfaces cannot render chips, but must never show wire tags. */
-export function mentionPlainText(content: string, names: ReadonlyMap<string, string>): string {
+export function mentionPlainText(content: string, names: ReadonlyMap<string, string>, directory?: ReadonlyMap<string, string>): string {
   return parseMentions(content).map((segment) => segment.kind === "text"
     ? segment.text
-    : `@${mentionDisplayName(segment.target_id, names)}`).join("");
+    : `@${mentionDisplayName(segment.target_id, names, directory)}`).join("");
 }
 
 /** Format plain-text message previews by resolving mentions and unwrapping task/web markdown links (including truncated tails). */
-export function plainPreviewText(content: string, names: ReadonlyMap<string, string>): string {
-  return mentionPlainText(content, names)
+export function plainPreviewText(content: string, names: ReadonlyMap<string, string>, directory?: ReadonlyMap<string, string>): string {
+  return mentionPlainText(content, names, directory)
     .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$/g, "$1")
     .replace(/<mention\b[^>]*$/g, "")

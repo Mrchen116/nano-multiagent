@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -6,7 +7,7 @@ import type { MessageSearchResult } from '../chat-api';
 import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
-import { Avatar, ConversationAvatar, agentPresenceStatus, type AvatarStatus } from "./avatar";
+import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -219,6 +220,7 @@ export function ConversationSidebar({
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [distillMode, filter, searchActive, searchMessages]);
 
+  const directory = useMentionDirectory();
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -240,7 +242,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -263,8 +265,8 @@ export function ConversationSidebar({
   };
 
   const previews = useMemo(() => new Map(searchConversations.map(c =>
-    [c.id, conversationPreview(c, t)]
-  )), [searchConversations, t]);
+    [c.id, conversationPreview(c, t, directory)]
+  )), [searchConversations, t, directory]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -354,7 +356,7 @@ export function ConversationSidebar({
         <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
           onClick={() => openContactChat(contact)}>
           <SidebarRowContents
-            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? agentPresenceStatus(contact.status, contact.health) : contact.status) : undefined} />}
+            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}

@@ -1,4 +1,3 @@
-import { broadcastContactDirectoryChange } from './contacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { classifyChatDelivery, type ChatMessage } from '@nano/product-contracts';
 import { all, fail, now, one, transaction, type ImContext, type Row } from './context.js';
@@ -485,7 +484,6 @@ export function publishCollaborationScopeTransitionEffects(
   operationId: string,
   effects: ScopeTransitionEffects,
 ): void {
-  broadcastContactDirectoryChange(ctx);
   for (const ev of effects.discardedEvents) {
     if (ev.kind === 'discarded') {
       ctx.messaging?.event(ev.conversationId, null, 'message.discarded', ev.payload, 'completed');

@@ -10,12 +10,11 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
 import { createConversation } from "../../chat/chat-api";
-import { Avatar, agentPresenceStatus } from "../../chat/components/avatar";
+import { Avatar, contactPresenceStatus } from "../../chat/components/avatar";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
 import { getAgentConfig } from "./im-agent-config-api";
-import type { listPublicAgents } from "./public-agents";
 import "../../people/people-directory.css";
 
 /** Public profile and Work never load another person's writable configuration. */
@@ -32,7 +31,7 @@ export function AgentProfilePage() {
   const workRequested = params.get("view") === "work";
   const [detailsOpened, setDetailsOpened] = useState(!workRequested);
   useEffect(() => { if (!workRequested) setDetailsOpened(true); }, [workRequested]);
-  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: () => listContacts("", "agent"), refetchInterval: 3000 });
+  const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: ({signal}) => listContacts("", "agent", signal) });
   const agent = query.data?.find(a => a.agent_id === agentId);
   const isOwner = Boolean(agent && (agent.owner_user_id ?? agent.owner_id) === self);
   const ownerConfigQuery = useQuery({
@@ -44,7 +43,7 @@ export function AgentProfilePage() {
   const isExternalCli = (ownerConfigQuery.data?.main_runtime ?? "dsh") !== "dsh";
   const humansQuery = useQuery({
     queryKey: ["contacts", self, "humans"],
-    queryFn: () => listContacts("", "human"),
+    queryFn: ({signal}) => listContacts("", "human", signal),
     enabled: Boolean(self && agent && !isOwner),
     staleTime: 10_000
   });
@@ -74,9 +73,9 @@ export function AgentProfilePage() {
     && (managing.current === agentId || !!agent && isOwner);
   useEffect(() => {
     if (!returnToList) return;
-    client.setQueryData<Awaited<ReturnType<typeof listPublicAgents>>>(["public-agents", self],
+    client.setQueryData<Contact[]>(["contacts", self, "agents"],
       agents => agents?.filter(item => item.agent_id !== agentId));
-    for (const key of [["settings", "agents"], ["contacts"], ["public-agents"], ["chat", "agents"], ["chat", "conversations"], ["agent-work", agentId]]) {
+    for (const key of [["settings", "agents"], ["chat", "agents"], ["chat", "conversations"], ["agent-work", agentId]]) {
       void client.invalidateQueries({ queryKey: key });
     }
     navigate("/settings/agents", { replace: true });
@@ -122,7 +121,7 @@ export function AgentProfilePage() {
               <span aria-hidden="true">‹</span>
             </Link>
           )}
-          <Avatar id={agent.user_id} size={32} status={agentPresenceStatus(agent.status, agent.health)} />
+          <Avatar id={agent.user_id} size={32} status={contactPresenceStatus(agent)} />
           <div className="min-w-0 flex-1">
             <h2 className="im-agent-panel-title">{agent.display_name}</h2>
             <p className="im-agent-panel-subtitle im-agent-panel-node-line">

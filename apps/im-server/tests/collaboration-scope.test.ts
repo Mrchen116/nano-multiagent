@@ -103,6 +103,6 @@ it('notifies online company colleagues without a shared conversation when visibi
   try {
     const result=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{profile_version:1,display_name:'Agent',collaboration_scope:'owner_only'}});
     expect(result.statusCode,result.body).toBe(200);
-    expect(ctx.gateway.broadcast).toHaveBeenCalledWith(['colleague'],{op:'event',event_type:'contacts.changed',data:{}});
+    expect(ctx.gateway.broadcast).toHaveBeenCalledWith(['colleague'],{op:'event',event_type:'contacts.changed',data:{},contact_delta:{upserts:[],removed_user_ids:['a1']}});
   } finally {await app.close();}
 });
