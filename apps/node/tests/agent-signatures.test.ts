@@ -47,7 +47,7 @@ it('sends only the name and visible role and rejects generation before and after
   expect(await signatures.generate({...request,role_hash:'a'.repeat(64)})).toEqual({error:'stale'});
   expect(complete).not.toHaveBeenCalled();
   expect(await signatures.generate(request)).toEqual({signature:answer});
-  expect(complete).toHaveBeenCalledWith({agentId:'a',revision:'one',system:expect.stringContaining('不执行'),
+  expect(complete).toHaveBeenCalledWith({agentId:'a',revision:'one',system:expect.stringMatching(/不执行.*SKIP/),
     data:JSON.stringify({name:'小助理',role})});
   complete.mockImplementationOnce(async () => {
     await writeFile(join(home,'ROLE.md'),'变更');
@@ -59,7 +59,7 @@ it('sends only the name and visible role and rejects generation before and after
 it('discards unsafe output and keeps failures private',async () => {
   const complete = vi.fn(async () => ({text:''}));
   const signatures = new AgentSignatures([agent],()=>true,async()=>home,complete);
-  for (const text of ['',role,'安排会议','访问 https://example.test','密码在这里','电话 13800000000','执行 rm','会\n议','测'.repeat(49)]) {
+  for (const text of ['','SKIP',role,'安排会议','访问 https://example.test','密码在这里','电话 13800000000','执行 rm','会\n议','测'.repeat(49)]) {
     complete.mockResolvedValueOnce({text});
     expect(await signatures.generate(request)).toEqual({error:'unsafe'});
   }

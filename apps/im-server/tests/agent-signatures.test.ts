@@ -124,3 +124,21 @@ it('does not interpret a client echoing a complete read as publication intent',a
  expect(generate).toHaveBeenCalledOnce();
  expect(contact()?.signature).toBe('帮你把想法变成计划');
 });
+it('does not dispatch a generation request for a runtime without tool isolation',async()=>{
+ const {db,run,generate,read,app}=setup();
+ db.prepare("UPDATE agent_profiles SET main_runtime='codex'").run();
+ await run();
+ expect(generate).not.toHaveBeenCalled();
+ expect(await read()).toMatchObject({signature_source:'manual'});
+ const res=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Agent',profile_version:1,signature_mode:'auto'}});
+ expect(res.statusCode).toBe(422);
+});
+it('never schedules automatic retries of an unsafe result for the same material',async()=>{
+ const {run,db,generate,contact}=setup();
+ generate.mockResolvedValueOnce({error:'unsafe'});
+ await run();
+ expect(db.prepare('SELECT retry_at FROM agent_signatures').get()).toMatchObject({retry_at:0});
+ await run();expect(generate).toHaveBeenCalledOnce();
+ expect(contact()?.signature).toBeUndefined();
+ await run('c'.repeat(64));expect(generate).toHaveBeenCalledTimes(2);
+});

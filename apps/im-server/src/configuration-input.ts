@@ -75,7 +75,7 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   if (p.description != null && typeof p.description !== 'string') fail(422, 'description must be text');
   const mode=p.signature_mode;
   if (mode !== undefined && mode !== 'manual' && mode !== 'auto') fail(422,'invalid signature mode');
-  if (mode === 'manual' && (typeof p.description !== 'string' || [...p.description].length>80 || /[\r\n]/.test(p.description))) fail(422,'invalid signature');
+  if (mode === 'manual' && (typeof p.description !== 'string' || [...p.description].length>80 || /[\r\n\u2028\u2029]/.test(p.description))) fail(422,'invalid signature');
   if (mode === 'auto' && p.work_mode && p.work_mode !== 'global') fail(422,'automatic signatures require a global agent');
   let fields: AgentConfigurationFields;
   try { fields = parseAgentConfigurationFields({...p,work_mode:p.work_mode ?? undefined,features:p.features ?? undefined}); }

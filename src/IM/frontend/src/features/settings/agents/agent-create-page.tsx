@@ -29,7 +29,7 @@ import {
   isStaleReasoningEffort,
   normalizeReasoningEffort,
 } from "./model-reasoning-field";
-import { AgentSignatureField, invalidSignature } from "./agent-signature-field";
+import { AgentSignatureField, supportsSignatureGeneration, invalidSignature } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
@@ -584,7 +584,8 @@ export function AgentCreatePage() {
           }
         }
         setWorkspaceError(null);
-        mutation.mutate(normalizedDraft);
+        mutation.mutate(!supportsSignatureGeneration(normalizedDraft) && normalizedDraft.signature_mode === "auto"
+          ? {...normalizedDraft, signature_mode: undefined} : normalizedDraft);
       }}
     >
       <header className="im-agent-panel-header">
@@ -636,7 +637,7 @@ export function AgentCreatePage() {
           </div>
           <AvatarPicker value={draft.avatar_variant ?? avatarVariantFor(draft.agent_id)}
             onChange={value => { setDraft({...draft,avatar_variant:value}); setIsDirty(true); }} disabled={applyPending} />
-          <AgentSignatureField global={draft.work_mode === "global"} disabled={applyPending || mutation.isPending}
+          <AgentSignatureField canGenerate={supportsSignatureGeneration(draft)} disabled={applyPending || mutation.isPending}
             intent={draft.signature_mode === "manual" ? {mode: "manual", text: draft.description} : draft.signature_mode && {mode: "auto"}}
             onChange={intent => editDraft({signature_mode: intent.mode, description: intent.mode === "manual" ? intent.text : ""})} />
           <div className="im-agent-field">

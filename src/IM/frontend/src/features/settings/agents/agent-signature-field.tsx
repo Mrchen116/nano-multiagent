@@ -8,10 +8,15 @@ export function invalidSignature(text: string) {
   return Array.from(text).length > 80 || /[\r\n\u2028\u2029]/.test(text);
 }
 
-export function AgentSignatureField({ saved, intent, global, disabled, onChange }: {
+/** Only these main engines can run without the assistant's tools and conversation. */
+export function supportsSignatureGeneration(agent: Pick<AgentConfig, "main_runtime" | "work_mode">) {
+  return agent.work_mode === "global" && ["dsh", "claude"].includes(agent.main_runtime ?? "dsh");
+}
+
+export function AgentSignatureField({ saved, intent, canGenerate, disabled, onChange }: {
   saved?: AgentConfig;
   intent?: SignatureIntent;
-  global: boolean;
+  canGenerate: boolean;
   disabled: boolean;
   onChange(value: SignatureIntent): void;
 }) {
@@ -19,7 +24,7 @@ export function AgentSignatureField({ saved, intent, global, disabled, onChange 
   const zh = i18n.language.startsWith("zh");
   const legacy = !intent && saved?.signature_source === "legacy" && saved.description;
   const value = intent?.mode === "manual" ? intent.text : saved?.signature ?? "";
-  const auto = global && (intent?.mode ?? saved?.signature_source ?? "auto") === "auto";
+  const auto = canGenerate && (intent?.mode ?? saved?.signature_source ?? "auto") === "auto";
   const status = auto && !intent ? saved?.signature_status : undefined;
   const manual = (text: string) => onChange({ mode: "manual", text });
   const invalid = invalidSignature(value);
@@ -27,7 +32,7 @@ export function AgentSignatureField({ saved, intent, global, disabled, onChange 
     <div className="im-agent-field">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <label htmlFor="description">{zh ? "个性签名" : "Signature"}</label>
-        {global && (
+        {canGenerate && (
           <button type="button" className="inline-flex items-center gap-1 text-xs text-im-accent disabled:opacity-50"
             disabled={disabled || intent?.mode === "auto"} onClick={() => onChange({ mode: "auto" })}>
             <Sparkles size={14} aria-hidden="true" />
@@ -48,9 +53,9 @@ export function AgentSignatureField({ saved, intent, global, disabled, onChange 
           </button>
         </p>}
         <p>{zh ? "能看到这位助手的人都能看到签名。" : "Anyone who can see this assistant can see its signature."}</p>
-        {global && <p>{zh ? "AI 根据名字和角色约定自动更新，手写或清空后停止。" : "AI updates it from the name and role. Writing or clearing it turns updates off."}</p>}
+        {canGenerate && <p>{zh ? "AI 根据名字和角色约定自动更新，手写或清空后停止。" : "AI updates it from the name and role. Writing or clearing it turns updates off."}</p>}
         <div aria-live="polite">
-          {intent?.mode === "auto" && (saved
+          {canGenerate && intent?.mode === "auto" && (saved
             ? zh ? "保存后开启自动生成，未写角色约定时留空。" : "Save to turn on AI. Without a role, the signature stays blank."
             : zh ? "创建后自动生成，未写角色约定时留空。" : "Generated after creation if a role is set.")}
           {status === "pending" && (zh ? "正在生成签名…" : "Generating signature…")}

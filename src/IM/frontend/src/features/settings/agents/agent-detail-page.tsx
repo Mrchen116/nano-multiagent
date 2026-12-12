@@ -34,7 +34,7 @@ import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
 } from "./model-reasoning-field";
-import { AgentSignatureField, invalidSignature, type SignatureIntent } from "./agent-signature-field";
+import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
@@ -1329,7 +1329,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
       } = next;
       return updateAgentConfig(agentId, {
         ...payload,
-        ...(signatureIntent && !personal ? { signature_mode: signatureIntent.mode } : {}),
+        ...(signatureIntent && !personal && (signatureIntent.mode === "manual" || supportsSignatureGeneration(next)) ? { signature_mode: signatureIntent.mode } : {}),
         description: signatureIntent?.mode === "manual" && !personal ? signatureIntent.text.trim() : next.description,
       });
     },
@@ -1693,7 +1693,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
               ) : null}
             </div>
             {!personal && <AgentSignatureField saved={detailQuery.data?.config} intent={draft.signatureIntent}
-              global={draft.work_mode === "global"} disabled={readOnly || mutation.isPending}
+              canGenerate={supportsSignatureGeneration(draft)} disabled={readOnly || mutation.isPending}
               onChange={signatureIntent => editDraft({signatureIntent})} />}
           </div>
           {canManageRole && <AgentRoleEditor editor={roleEditor} />}

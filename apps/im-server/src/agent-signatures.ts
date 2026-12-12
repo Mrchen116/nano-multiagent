@@ -9,7 +9,8 @@ import type {ConfigurationCandidate} from './configuration-input.js';
 export function signatureView(db: DatabaseSync, profile: Row) {
   if (isPersonalAgent(db, profile.agent_id)) return {};
   const saved = one(db,'SELECT * FROM agent_signatures WHERE agent_id=? AND owner_id=?',profile.agent_id,profile.owner_id);
-  const fallback = profile.description?.trim() ? 'legacy' : profile.work_mode === 'global' ? 'auto' : 'manual';
+  const automatic = profile.work_mode === 'global' && ['dsh','claude'].includes(profile.main_runtime ?? 'dsh');
+  const fallback = profile.description?.trim() ? 'legacy' : automatic ? 'auto' : 'manual';
   return {signature:saved?.signature ?? '', signature_source:saved?.mode ?? fallback, signature_status:saved?.status ?? 'empty'};
 }
 
@@ -37,7 +38,7 @@ export class SignatureJobs {
         s.attempts,s.retry_at,s.generation
       FROM agent_profiles p LEFT JOIN agent_signatures s ON s.agent_id=p.agent_id AND s.owner_id=p.owner_id
       WHERE p.agent_id=? AND p.node_id=? AND p.owner_id=? AND p.work_mode='global' AND p.is_stale=0
-      AND p.pending_create_operation_id IS NULL
+      AND COALESCE(p.main_runtime,'dsh') IN ('dsh','claude') AND p.pending_create_operation_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM personal_agent_bindings WHERE agent_id=p.agent_id)
       AND NOT EXISTS(SELECT 1 FROM agent_lifecycle WHERE agent_id=p.agent_id AND desired!='enabled')
       AND NOT EXISTS(SELECT 1 FROM agent_config_operations WHERE agent_id=p.agent_id AND status IN ('pending','gateway_applied','compensating'))`,
@@ -53,7 +54,9 @@ export class SignatureJobs {
       const row=this.current(c,id);
       if (!row) continue;
       const same=row.source_name===row.display_name && row.role_hash===hash;
-      if (same && (row.status==='ready'||row.status==='empty'||(row.status==='failed' && row.attempts>=3)||row.retry_at>Date.now())) continue;
+      // Only transient failures schedule another attempt. A safety refusal is final for this source.
+      const due = row.status==='failed' && row.retry_at>0 && row.retry_at<=Date.now();
+      if (same && row.status!=='pending' && !due) continue;
       if (same && this.busy.has(c.node_id)) continue;
       const generation=randomUUID();
       const dispatch=!!hash && !this.busy.has(c.node_id);
@@ -68,9 +71,11 @@ export class SignatureJobs {
       if (!dispatch) continue;
       this.busy.add(c.node_id);
       let text='';
+      let transient=true;
       try {
         const result=await gateway.request(c.node_id,'node.agent.signature.request',
           {agent_id:id,display_name:row.display_name,role_hash:hash});
+        transient='error' in result && result.error!=='unsafe';
         if ('signature' in result && [...result.signature].length<=80 && !/[\r\n]/.test(result.signature))
           text=result.signature.trim();
       } catch { /* Offline nodes retry on a later heartbeat. */ }
@@ -78,7 +83,7 @@ export class SignatureJobs {
       const latest=this.current(c,id);
       if (latest?.generation===generation && latest.display_name===row.display_name) {
         db.prepare(`UPDATE agent_signatures SET status=?,signature=COALESCE(NULLIF(?,''),signature),retry_at=?
-          WHERE agent_id=? AND generation=?`).run(text?'ready':'failed',text,text?0:Date.now()+attempts*60_000,id,generation);
+          WHERE agent_id=? AND generation=?`).run(text?'ready':'failed',text,transient && attempts<3 ? Date.now()+attempts*60_000 : 0,id,generation);
       }
       return;
     }

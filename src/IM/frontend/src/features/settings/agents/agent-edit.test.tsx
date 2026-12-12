@@ -627,3 +627,11 @@ it("accepts a delayed signature receipt without replaying the request", async ()
   expect(button).toBeDisabled();
   expect(patches()).toHaveLength(1);
 });
+
+it("offers manual signatures without an unusable generation action on Codex", async () => {
+  config = {...config, work_mode: "global", main_runtime: "codex", signature_source: "auto"};
+  open();
+  expect(await screen.findByLabelText("Signature")).toBeInTheDocument();
+  expect(screen.queryByText("Generate with AI")).toBeNull();
+  expect(screen.queryByText(/AI updates it/)).toBeNull();
+});
