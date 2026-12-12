@@ -1154,6 +1154,19 @@ export class Messaging {
     for (const node of new Set(relays.map(task=>String(task.target_node_id)))) sent=this.delivery.drain(node)||sent;
     return sent;
   }
+  /** End current retry cards inside the lifecycle transaction. Publish only after commit. */
+  interruptRetries(agentId: string): MessageEventFrame[] {
+    const retries = all(this.db, `SELECT notice_message_id,active_retry_relay_id FROM agent_failure_notices
+      WHERE failed_agent_id=? AND active_retry_relay_id IS NOT NULL`, agentId);
+    return retries.map(({notice_message_id: id, active_retry_relay_id: relay}) => {
+      this.db.prepare("UPDATE relay_tasks SET status='cancelled',receipt_detail='agent_disabled',updated_at=? WHERE relay_task_id=?").run(now(), relay);
+      this.db.prepare("UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?").run(now(), id);
+      this.db.prepare(`UPDATE messages SET system_notice_json=json_set(system_notice_json,
+        '$.retry_state','failed','$.retry_interrupted',json('true')) WHERE id=?`).run(id);
+      const message = this.message(id);
+      return this.records.event(message.conversation_id, id, 'message.reconciled', {...message,message_id:id}, 'completed', false);
+    });
+  }
   /** Owner-only idempotent retry for an agent_processing_failed system notice without duplicating source bubbles. */
   retryFailedProcessing(viewer: Row, conversationId: string, noticeMessageId: string): ChatMessage {
     this.access(viewer, conversationId, undefined, 'read');
@@ -1239,6 +1252,7 @@ export class Messaging {
         );
       const nextNotice = {
         ...freshNotice,
+        retry_interrupted: undefined,
         retry_state: 'retrying',
         retry_count: nextRetryCount,
       };
