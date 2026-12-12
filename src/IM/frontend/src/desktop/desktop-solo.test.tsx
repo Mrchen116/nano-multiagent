@@ -1,8 +1,11 @@
 import "fake-indexeddb/auto";
-import { screen, waitFor, within } from "@testing-library/react";
+import { renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useSoloWorkspaceState } from "./solo-mode";
+import { useAuthStore } from "../features/auth/auth-store";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "../features/auth/use-auth-config";
 import { appRoutes } from "../app/router";
 import {
   composerStoreFor,
@@ -17,9 +20,9 @@ import { renderRouter } from "../test/render-router";
 import { desktopScopedKey, setDesktopBootContextForTest } from "./desktop-context";
 
 const SOLO_USER = testAuthUser("user-solo-local", "local", "我", {
-  membership_status: "none",
-  is_company_admin: false,
-  personal_space_enabled: true,
+  team: {name:"My Crew", active_member_count:1, invite_enabled:false, public_application_enabled:false, pending_request_count:0},
+  membership_status: "active",
+  team_role: "owner" as const, is_company_admin: false,
   default_entry_node_id: "node-solo-1",
   owned_node_ids: ["node-solo-1"],
 });
@@ -284,4 +287,22 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
     await waitFor(() => expect(createdPaPayloads).toHaveLength(1));
     expect(createdPaPayloads[0]?.collaboration_scope).toBe("owner_only");
   });
+});
+
+
+it.each([
+  { public_application_enabled: false, pending_request_count: 0, invite_enabled: false, expected: true },
+  { public_application_enabled: true, pending_request_count: 0, invite_enabled: false, expected: false },
+  { public_application_enabled: false, pending_request_count: 2, invite_enabled: false, expected: false },
+  { public_application_enabled: false, pending_request_count: 0, invite_enabled: true, expected: false },
+])("projects single-member navigation from shared team state: %j", ({expected, ...team}) => {
+  setDesktopBootContextForTest(undefined);
+  setAuthConfigCacheForTest({...DEFAULT_AUTH_CONFIG, solo_mode:true});
+  useAuthStore.getState().setSession({access_token:"paired", user:{...SOLO_USER,
+    team_role:"owner", team:{name:"My Crew", active_member_count:1, ...team}}});
+  const {result, unmount} = renderHook(() => useSoloWorkspaceState());
+  expect(result.current.isSoloOwnerSession).toBe(true);
+  expect(result.current.isSoloPersonalOnly).toBe(expected);
+  unmount();
+  setAuthConfigCacheForTest(null);
 });

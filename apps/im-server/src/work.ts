@@ -126,11 +126,9 @@ export class Work {
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
-    const before = one(this.db, 'SELECT through_seq FROM agent_work_journals WHERE node_id=? AND journal_id=?', node, batch.journal_id)?.through_seq ?? 0;
-    const {ack, appliedRoots} = this.records.append(node, batch, historical);
-    if (!historical) for (const event of batch.events) if (event.seq > before && event.seq <= ack.through_seq && one(this.db,'SELECT 1 FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?',node,batch.journal_id,event.seq)) {
-      this.ctx.usageFacts?.work(node, batch.journal_id, event);
-    }
+    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical);
+    for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
+    for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
     for (const root of appliedRoots) this.notifyUpdated(root, node);
     return ack;
   }
@@ -141,7 +139,7 @@ export class Work {
     if (!profile) return;
     const users = all(this.db,
       `SELECT u.* FROM users u WHERE u.id IN (SELECT value FROM json_each(?))
-       AND (u.personal_space_enabled=1 OR u.membership_status='active') AND ${humanUserSql('u')}`, JSON.stringify(connected),
+       AND u.membership_status='active' AND ${humanUserSql('u')}`, JSON.stringify(connected),
     ).filter(u => canViewAgentWork(this.db, u, profile)).map(u => u.id);
     this.ctx.gateway.broadcast(users, {
       op: "event", event_type: "agent.work.updated",

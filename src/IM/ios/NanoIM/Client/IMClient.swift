@@ -76,7 +76,7 @@ actor IMClient {
     func recordUsageInteraction() async {
         guard usageGate.interaction(at: Date().timeIntervalSince1970) else { return }
         let generation = usageGate.generation
-        guard let user = await session.currentUser(), user.id == usageUserID, usageGate.enabled, usageGate.generation == generation else { return }
+        guard let user = await session.currentUser(), user.accountEnabled, user.id == usageUserID, usageGate.enabled, usageGate.generation == generation else { return }
         let key = usageIdentityKey(user.id)
         let previous = UserDefaults.standard.dictionary(forKey: key)
         let clientID: String

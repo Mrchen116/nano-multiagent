@@ -62,7 +62,7 @@ export class UsageStore {
   const meta={platform:p.platform,version:p.version,mode};
   const kind=p.kind==='active'?'active_minutes':p.kind;
   // Minute buckets deduplicate multiple tabs/devices for the same user's foreground activity.
-  const unique=p.kind==='active'?`active:${Math.floor(Date.now()/60_000)}:${p.platform}:${p.version}`:`${p.kind}:${p.kind.startsWith('feedback')?date():''}`;
+  const unique=p.kind==='active'?`active:${Math.floor(Date.now()/60_000)}:${p.platform}:${p.version}:${mode}`:`${p.kind}:${p.kind.startsWith('feedback')?date():''}`;
   this.metric(owner,kind,1,unique,meta);
   this.metric(owner,kind,0,undefined,meta);
   const rows=this.db.prepare('SELECT key,payload FROM outgoing WHERE owner=? AND day=?').all(owner,date()) as {key:string;payload:string}[];
@@ -96,7 +96,7 @@ export class UsageStore {
   const metrics:UsageSummary['metrics']={};
   const activeBuckets=new Set<string>();
   const milestones=new Map<UsageMetric,Set<string>>();const snapshots=new Map<string,{day:string;revision:number;value:number}>();const daily=new Map<string,{active:Set<string>;observed:Set<string>}>();const modes={personal:new Set<string>(),team:new Set<string>()};
-  for(const r of selected){for(const minute of r.active_buckets)activeBuckets.add(`${r.subject_id}:${r.day}:${minute}`);let sub=subjects.get(r.subject_id);if(!sub){sub={first:r.first_day,days:new Set(),devices:new Set()};subjects.set(r.subject_id,sub);}if((r.metrics.active_minutes??0)>0)sub.days.add(r.day);for(const id of r.client_ids)sub.devices.add(id);modes[r.mode].add(r.subject_id);
+  for(const r of selected){for(const minute of r.active_buckets)activeBuckets.add(`${r.subject_id}:${r.day}:${minute}`);let sub=subjects.get(r.subject_id);if(!sub){sub={first:r.first_day,days:new Set(),devices:new Set()};subjects.set(r.subject_id,sub);}if((r.metrics.active_minutes??0)>0)sub.days.add(r.day);for(const id of r.client_ids)sub.devices.add(id);if(r.active_buckets.length)modes[r.mode].add(r.subject_id);
    let d=daily.get(r.day);if(!d){d={active:new Set(),observed:new Set()};daily.set(r.day,d);}d.observed.add(r.subject_id);if((r.metrics.active_minutes??0)>0)d.active.add(r.subject_id);
    for(const [raw,v] of Object.entries(r.metrics)){const k=raw as UsageMetric;
     if(['consent_started','model_ready','assistant_ready','request_started','first_success'].includes(k)){if(v>0){const set=milestones.get(k)??new Set<string>();set.add(r.subject_id);milestones.set(k,set);}continue;}

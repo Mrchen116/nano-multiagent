@@ -18,19 +18,33 @@ final class SessionTests: XCTestCase {
     private func pair(_ user: AuthUser, token: String = "rotated") throws -> Data {
         try TokenPair(access_token: "access-" + token, refresh_token: token, user: user).responseFixture()
     }
-    func testPersonalAccountRemainsUsableIndependentlyOfTeamMembership() throws {
+    func testOnlyActiveMembershipUnlocksProductAndTeamRoles() throws {
         var value = user()
-        for status in ["none", "pending", "suspended"] {
+        value.team_role = "owner"
+        for status in ["pending", "rejected", "suspended"] {
             value.membership_status = status
-            value.personal_space_enabled = true
             let restored = try JSONDecoder().decode(AuthUser.self, from: JSONEncoder().encode(value))
-            XCTAssertTrue(restored.accountEnabled)
-            value.personal_space_enabled = nil
-            let legacy = try JSONDecoder().decode(AuthUser.self, from: JSONEncoder().encode(value))
-            XCTAssertFalse(legacy.accountEnabled)
+            XCTAssertFalse(restored.accountEnabled)
+            XCTAssertFalse(restored.canManageTeam)
         }
         value.membership_status = "active"
         XCTAssertTrue(value.accountEnabled)
+        XCTAssertTrue(value.canManageTeam)
+        value.team_role = "member"
+        XCTAssertFalse(value.canManageTeam)
+    }
+
+    func testSoloSimplificationNeverHidesOpenApplicationsOrPendingRequests() {
+        let solo = IMTeamProjection(name: "My Crew", active_member_count: 1, invite_enabled: false,
+                                    public_application_enabled: false, pending_request_count: 0)
+        XCTAssertTrue(solo.isSimplified(soloMode: true))
+        XCTAssertFalse(solo.isSimplified(soloMode: false))
+        for team in [
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: false, public_application_enabled: true, pending_request_count: 0),
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: false, public_application_enabled: false, pending_request_count: 1),
+            IMTeamProjection(name: "Crew", active_member_count: 2, invite_enabled: false, public_application_enabled: false, pending_request_count: 0),
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: true, public_application_enabled: false, pending_request_count: 0),
+        ] { XCTAssertFalse(team.isSimplified(soloMode: true)) }
     }
     func testOptionalUsageCannotRefreshOrInvalidateAuthentication() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()), usageStatus: 401)
@@ -183,13 +197,12 @@ final class SessionTests: XCTestCase {
         let applicant = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let registered = try await applicant.login(username: username, password: password, displayName: "iOS applicant")
         let applicantClient = IMClient(baseURL: base, session: applicant)
-        let joined = try await applicantClient.joinCompany()
-        XCTAssertEqual(joined.id, registered.id)
-        XCTAssertEqual(joined.membership_status, "pending")
+        XCTAssertEqual(registered.membership_status, "pending")
+        XCTAssertFalse(registered.accountEnabled)
 
         let admin = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let adminUser = try await admin.login(username: "ios-contract-admin", password: "isolated-contract-password")
-        XCTAssertTrue(adminUser.is_company_admin)
+        XCTAssertTrue(adminUser.canManageTeam)
         let adminClient = IMClient(baseURL: base, session: admin)
         let approved = try await adminClient.changeSettingsMember(registered.id, approve: true)
         XCTAssertEqual(approved.membership_status, "active")
@@ -215,12 +228,33 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(suspended.membership_status, "suspended")
         do {
             _ = try await applicantClient.protectedResource(attachment.url)
-            XCTFail("The old company session still read its protected attachment after suspension")
+            XCTFail("The old team session still read its protected attachment after suspension")
         } catch let error as APIError {
             XCTAssertEqual(error.status, 401)
         }
         let signedInAgain = try await applicant.login(username: username, password: password)
         XCTAssertEqual(signedInAgain.membership_status, "suspended")
+        let invite = try await adminClient.createCompanyInvite(note: "iOS join recovery", maxUses: 1)
+        do {
+            let _: AuthUser = try await applicantClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+            XCTFail("Suspended users must not recover access with an invitation")
+        } catch let error as APIError { XCTAssertEqual(error.status, 409) }
+
+        let rejectedSession = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
+        let rejectedUser = try await rejectedSession.register(username: "ios-rejected-" + UUID().uuidString.lowercased(), password: password)
+        let rejectedClient = IMClient(baseURL: base, session: rejectedSession)
+        let pendingPage = try await adminClient.settingsMembers(status: "pending")
+        XCTAssertTrue(pendingPage.members.contains { $0.id == rejectedUser.id })
+        let rejected = try await adminClient.reviewJoinRequest(rejectedUser.id, approve: false)
+        XCTAssertEqual(rejected.membership_status, "rejected")
+        let preview = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertTrue(preview.valid)
+        let recovered: AuthUser = try await rejectedClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+        XCTAssertTrue(recovered.accountEnabled)
+        let refreshed = try await rejectedSession.updateUser()
+        XCTAssertTrue(refreshed.accountEnabled)
+        let consumed = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertFalse(consumed.valid)
     }
 
     func testForegroundClientAutomaticallyReportsSystemTimezoneOnEachActivation() async throws {

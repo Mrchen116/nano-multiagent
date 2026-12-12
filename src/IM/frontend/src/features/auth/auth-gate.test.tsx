@@ -114,6 +114,34 @@ describe("auth gate", () => {
     expect(router.state.location.pathname).toBe("/login");
   });
 
+  it("does not replay logout when the account provider remounts on the next login", async () => {
+    const calls: string[] = [];
+    vi.mocked(fetch).mockImplementation(async url => {
+      calls.push(String(url));
+      if (String(url).endsWith("/login")) return Response.json({ access_token: "new", user: SAMPLE_USER });
+      if (String(url).endsWith("/config")) return Response.json(DEFAULT_AUTH_CONFIG);
+      return Response.json({ ok: true });
+    });
+    useAuthStore.getState().setSession({ access_token: "loaded", user: SAMPLE_USER });
+    const router = createMemoryRouter([
+      { path: "/login", element: <LoginPage /> },
+      { path: "/chat", element: <RequireAuth><ProtectedHello /></RequireAuth> },
+    ], { initialEntries: [{ pathname: "/login", state: { signOut: true } }] });
+    function AccountRouter() {
+      const id = useAuthStore(s => s.user?.id);
+      return <RouterProvider key={id ?? ""} router={router} />;
+    }
+    render(<AccountRouter />);
+    await waitFor(() => expect(calls.some(url => url.endsWith("/logout"))).toBe(true));
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/^username/i), "alex");
+    await user.type(screen.getByLabelText(/^password/i), "valid-password");
+    await user.click(screen.getByRole("button", {name: /^(sign in|log in)$/i}));
+    expect(await screen.findByTestId("protected")).toBeVisible();
+    expect(useAuthStore.getState().user?.id).toBe(SAMPLE_USER.id);
+    expect(calls.filter(url => url.endsWith("/logout"))).toHaveLength(1);
+  });
+
   it("shows the password form when cookie restoration is rejected", async () => {
     useAuthStore.setState({ hydrated: false });
     vi.mocked(fetch).mockResolvedValue(new Response("", { status: 401 }));

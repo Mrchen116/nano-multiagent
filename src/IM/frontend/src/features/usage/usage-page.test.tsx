@@ -5,9 +5,9 @@ import { setLanguage } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { UsagePage } from './usage-page';
 const fetchMock=vi.fn();
-beforeEach(()=>{setLanguage('zh');fetchMock.mockReset();globalThis.fetch=fetchMock;useAuthStore.getState().setSession({access_token:'t',user:{id:'u',username:'u',display_name:'U',owner_id:'u',locale:'zh',default_entry_node_id:null,created_at:'2026-12-11',owned_node_ids:[],membership_status:'active',is_company_admin:true}});});
+beforeEach(()=>{setLanguage('zh');fetchMock.mockReset();globalThis.fetch=fetchMock;useAuthStore.getState().setSession({access_token:'t',user:{id:'u',username:'u',display_name:'U',owner_id:'u',locale:'zh',default_entry_node_id:null,created_at:'2026-12-11',owned_node_ids:[],membership_status:'active',team_role:'owner',is_company_admin:true}});});
 it('does not request privileged statistics for a member',()=>{
-  useAuthStore.getState().replaceUser({...useAuthStore.getState().user!,is_company_admin:false});
+  useAuthStore.getState().replaceUser({...useAuthStore.getState().user!,team_role:'member',is_company_admin:false});
   render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
   expect(screen.getByText('仅管理员可以查看产品使用统计。')).toBeInTheDocument();expect(fetchMock).not.toHaveBeenCalled();
 });

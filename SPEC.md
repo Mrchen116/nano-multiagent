@@ -4,7 +4,7 @@
 
 nano-multiagent 面向以 IM 为协作与工作主体的组织级 Agent 平台，由真人、各自的 PA 和承担专业职能的数字员工共同工作；长期职责、主动性、并行工作与记忆的产品方向见 [产品愿景](docs/product/vision.md)。本文定义当前跨包架构与执行边界。
 
-系统提供常驻 Agent 和独立 IM 中心。用户从 Web IM、Crewden Desktop 桌面端、原生 iPhone App 或飞书与数字人交互。数字人由配置定义，拥有身份、workspace、模型和能力；PA 的个人服务角色复用 Global 执行模式，内部 subagent 是一次工作的执行单元，不是新的公司成员。
+系统提供常驻 Agent 和独立 IM 中心。用户从 Web IM、Crewden Desktop 桌面端、原生 iPhone App 或飞书与数字人交互。数字人由配置定义，拥有身份、workspace、模型和能力；PA 的个人服务角色复用 Global 执行模式，内部 subagent 是一次工作的执行单元，不是新的团队成员。
 
 主执行运行时支持两类并列一等后端：默认使用以未修改官方包运行在每个节点受管子进程中的 DSH（版本由 pnpm lockfile 锁定，当前为 `0.2.2-rc.5`），同时支持按 Agent 选用用户本机已安装的外部 CLI Agent（Codex CLI、Claude Code 或 Antigravity CLI）作为主运行引擎，由零 DSH 依赖的 `packages/cli-runtime` 在 `apps/node` 进程内编排各自的原生外部 CLI OS 子进程。Nano 不维护第二套 Agent Loop，不复制 DSH 执行运行时源码，不导入其私有实现；当节点无任何 DSH 主 Agent 时不启动 DSH 进程。浏览器轨迹 UI 的单包分叉例外见下文。旧 Python `agent`、`coding_cli`、`personal_assistant` 和 Python IM 后端已退役，旧文档见 [历史入口](docs/archive/pre-dsh-581/README.md)。
 
@@ -35,7 +35,7 @@ flowchart TD
 
 | 包 / 目录 | 唯一职责 |
 |---|---|
-| `apps/im-server` | HTTP/WS、账号与私人/公司资源空间授权、聊天及媒体授权、节点绑定、配置 operation、通道 desired state、任务图、Work 与用量投影 |
+| `apps/im-server` | HTTP/WS、账号、单层团队准入与对象权限、聊天及媒体授权、节点绑定、配置 operation、通道 desired state、任务图、Work 与用量投影 |
 | `apps/desktop` | Tauri v2 原生桌面宿主：本地同源回环网关、默认本机个人工作区（`IM_SOLO_MODE=1`）回环 `apps/im-server` 子进程监管与免登录自举、独立后台用户事件流与系统原生通知/角标守护、菜单栏/托盘与登录自启协调、按 `owner_id` 门禁桥接本机 `apps/node` 的状态/配置/轨迹直读与工作区安全定位 |
 | `apps/node` | CLI 与本机生命周期、节点配置与设备凭据、本机管理桥接、provider 目录、权威共享宿主服务（Cron / 凭据 Vault / 动态 MCP / 跨分区表面锁 / 热交接存储）、产品和运行时分区装配、DSH 进程监管与进程内 `CliMainRuntime` 编排 |
 | `packages/product-contracts` | 与执行运行时无关的产品数据、配置指纹和端口契约 |
@@ -73,7 +73,7 @@ Node 通过 `@nano/dsh-integration/client` 按需管理 DSH stdio 进程客户�
 
 ## 状态与恢复的责任
 
-IM 持有账号、私人/公司资源空间、聊天、任务图与配置操作等产品权威；节点持有真实配置、conversation/session 绑定、入站与交付记录、外部发送结果和凭据。DSH 持有原生会话、模型/工具执行、子任务与持久事件；Nano 的 Workflow owner 通过公开 PTC/subagent 服务管理逻辑调用、控制、预算与完成前缀。
+IM 持有账号、单层团队准入与对象权限、聊天、任务图与配置操作等产品权威；节点持有真实配置、conversation/session 绑定、入站与交付记录、外部发送结果和凭据。DSH 持有原生会话、模型/工具执行、子任务与持久事件；Nano 的 Workflow owner 通过公开 PTC/subagent 服务管理逻辑调用、控制、预算与完成前缀。
 
 用户消息被持久接收、Agent 完成、结果发给用户是不同事实。断线恢复按稳定输入和操作身份查询持久状态，不盲目重放工具或外发。未知发送保留未知；审批保留真实来源和调用归属。活跃运行发出 liveness，中心不会把安静的模型/工具/审批等待当作失败；执行进程消失后心跳停止，中心才按超时回收。
 

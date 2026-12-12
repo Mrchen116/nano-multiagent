@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import {channel} from 'node:diagnostics_channel';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -32,7 +33,7 @@ it('sends the Web settings and channel operations to the IM listener and rejects
     finally { initializing.unsubscribe(observe); }
     app = await opening;
     const {db,identity} = app.getDecorator<ImContext>('im');
-    const owner = await identity.register('control-owner','isolated-password','Owner');
+    const owner = await registerActiveUser(identity, 'control-owner','isolated-password','Owner');
     identity.initializeCompany(owner.user.id);
     const agent = 'sales/alpha', node = 'control-node';
     db.prepare('INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,?,?)').run(node,owner.user.owner_id,'Computer','offline');

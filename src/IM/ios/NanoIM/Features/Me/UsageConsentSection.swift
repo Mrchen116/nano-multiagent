@@ -47,7 +47,7 @@ struct UsageConsentSection: View {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        administrator = await client.session.currentUser()?.is_company_admin == true
+        administrator = await client.session.currentUser()?.canManageTeam == true
         consent = await client.refreshUsageConsent()
         if consent == nil { error = L("暂时无法读取统计设置，此客户端暂停发送使用数据。", "Statistics settings are unavailable; this client is not sending usage data.") }
         else if consent?.suspended == true {

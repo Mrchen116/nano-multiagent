@@ -169,19 +169,19 @@ describe("PeopleDirectoryPage", () => {
 
     renderPeoplePage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load teammates right now.");
-    expect(screen.queryByTestId("people-personal-space-guide")).toBeNull();
+    expect(screen.queryByTestId("people-membership-guide")).toBeNull();
     failed = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("1 members")).toBeVisible();
   });
 
-  it("shows calm team-membership guidance when the account is in personal space only", async () => {
+  it("shows membership guidance without loading people for a pending account", async () => {
     useAuthStore.getState().setSession({
       access_token: "token",
       user: testAuthUser("u-solo", "solo", "Solo User", {
         owner_id: "o-solo",
-        membership_status: "none",
-        is_company_admin: false,
+        membership_status: "pending",
+        team_role: "member" as const, is_company_admin: false,
       })
     });
     vi.stubGlobal(
@@ -195,9 +195,9 @@ describe("PeopleDirectoryPage", () => {
     );
 
     renderPeoplePage();
-    const guide = await screen.findByTestId("people-personal-space-guide");
-    expect(within(guide).getByText("You’re in your personal space")).toBeVisible();
-    expect(within(guide).getByRole("link", { name: "View team membership" })).toHaveAttribute("href", "/settings/account");
+    const guide = await screen.findByTestId("people-membership-guide");
+    expect(within(guide).getByText("Waiting for team approval")).toBeVisible();
+    expect(within(guide).getByRole("link", { name: "View team membership" })).toHaveAttribute("href", "/membership");
     expect(screen.queryByTestId("person-row-u-solo")).toBeNull();
     expect(screen.queryByText(/Public PA/i)).toBeNull();
     expect(screen.queryByText(/No matching teammates/i)).toBeNull();

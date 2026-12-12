@@ -253,7 +253,7 @@ it('creates a queued PA using the current node epoch after rebind', async () => 
   await app.ready();
   const ops = configurationOperations(ctx);
   const lock = Promise.withResolvers<void>();
-  const holder = ops.serialized('personal:o1', () => lock.promise);
+  const holder = ops.serialized('pa-owner:o1', () => lock.promise);
   const queue = vi.spyOn(ops, 'serialized');
   try {
     ctx.gateway.request = async (_node, method, payload: any) => {

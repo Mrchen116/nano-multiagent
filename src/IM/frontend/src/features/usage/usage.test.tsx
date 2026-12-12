@@ -11,7 +11,7 @@ let consent = {...state};
 let rejectSave = false;
 const fetchMock=vi.fn();
 beforeEach(()=>{ localStorage.clear();setLanguage('zh');consent={...state};rejectSave=false;
-  useAuthStore.getState().setSession({access_token:'test',user:{id:'usage-user',username:'alex',display_name:'Alex',owner_id:'usage-user',locale:'zh',default_entry_node_id:null,created_at:'2026-12-11T00:00:00Z',membership_status:'active',is_company_admin:true,owned_node_ids:[]}});
+  useAuthStore.getState().setSession({access_token:'test',user:{id:'usage-user',username:'alex',display_name:'Alex',owner_id:'usage-user',locale:'zh',default_entry_node_id:null,created_at:'2026-12-11T00:00:00Z',membership_status:'active',team_role:'owner',is_company_admin:true,owned_node_ids:[]}});
   fetchMock.mockReset();globalThis.fetch=fetchMock;
   fetchMock.mockImplementation(async (url,init)=>{
     if(String(url).endsWith('/usage/consent')){

@@ -265,7 +265,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             return text("模型服务", "Model services")
 
         case .settingsCompany:
-            return text("成员管理", "Company members")
+            return text("成员管理", "Team members")
 
         case .settingsPolicies:
             return text("用量与规则", "Usage & policies")

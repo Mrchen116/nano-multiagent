@@ -16,8 +16,8 @@ export class UsageFacts {
  private starts=new Map<string,Execution>();
  private chatRuns=new Map<string,string>();
  constructor(private ctx:ImContext){}
- private agent(id:string){return one(this.ctx.db,'SELECT owner_id,node_id,space_id,work_mode,main_runtime,default_model,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
- private meta(a:Row):Meta{return {...usageNodeMeta(this.ctx,a.node_id),mode:String(a.space_id).startsWith('personal:')?'personal':'team'};}
+ private agent(id:string){return one(this.ctx.db,'SELECT owner_id,node_id,work_mode,main_runtime,default_model,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
+ private meta(a:Row):Meta{return usageNodeMeta(this.ctx,a.node_id);}
  private grant(owner:string,at:number):Grant|undefined {return this.ctx.usage?.accepts(owner,at)?{owner,generation:this.ctx.usage.state(owner).generation}:undefined;}
  private valid(g:Grant|undefined){return !!g&&this.ctx.usage?.state(g.owner).enabled&&this.ctx.usage.state(g.owner).generation===g.generation;}
  private emit(owner:string,metric:UsageMetric,key:string,value=1,at=Date.now(),meta:Meta={}) {this.ctx.usage?.metric(owner,metric,value,key,meta,at);}
@@ -94,7 +94,7 @@ export class UsageFacts {
   if(m.sender_type==='user'&&frame.event_type==='message.created'){
    const u=one(this.ctx.db,'SELECT owner_id,username FROM users WHERE id=?',m.sender_user_id);if(!u||!this.grant(u.owner_id,Date.parse(m.created_at)))return;
    const target=one(this.ctx.db,'SELECT target_node_id FROM relay_tasks WHERE message_id=? LIMIT 1',frame.message_id);
-   if(target){const space=one(this.ctx.db,'SELECT space_id FROM conversations WHERE id=?',m.conversation_id);const meta={...usageNodeMeta(this.ctx,target.target_node_id),mode:String(space?.space_id).startsWith('personal:')?'personal' as const:'team' as const};this.emit(u.owner_id,'requests',`request:${frame.message_id}`,1,at,meta);this.emit(u.owner_id,'request_started','request_started',1,at,meta);}return;
+   if(target){const meta=usageNodeMeta(this.ctx,target.target_node_id);this.emit(u.owner_id,'requests',`request:${frame.message_id}`,1,at,meta);this.emit(u.owner_id,'request_started','request_started',1,at,meta);}return;
   }
   if(m.sender_type!=='agent')return;
   const user=one(this.ctx.db,'SELECT username FROM users WHERE id=?',m.sender_user_id),id=String(user?.username??'').replace(/^agent:/,''),a=this.agent(id);

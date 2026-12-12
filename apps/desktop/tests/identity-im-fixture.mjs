@@ -10,7 +10,7 @@ const app = await createServer({
 });
 const origin = await app.listen({host:'127.0.0.1', port:0});
 if (process.argv[3] === 'node-update') {
-  const registration = await app.inject({method:'POST', url:'/im/v1/auth/register',
+  const registration = await app.inject({method:'POST', url:'/im/v1/auth/setup',
     payload:{username:'updater-test', display_name:'Updater test', password:'update-contract-pass-123'}});
   if (registration.statusCode !== 201) throw Error('Fixture registration failed: ' + registration.statusCode);
   const session = registration.json();

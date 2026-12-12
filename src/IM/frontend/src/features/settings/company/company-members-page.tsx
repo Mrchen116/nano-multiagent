@@ -11,12 +11,14 @@ import { useTranslation } from "../../../i18n";
 import type { CompanyMember, MemberAction } from '@nano/product-contracts/im-identity-http';
 import { changeMember, listMembers } from "../../auth/member-api";
 import { createMemberResetLink } from "../../auth/auth-api";
-import { useAuthStore } from "../../auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../../auth/auth-store";
+import { TeamSettingsCard } from "./team-settings-card";
 import { CompanyInvitesCard } from "./company-invites-card";
 
 const statusStyles = {
   active: "company-status--active",
   pending: "company-status--pending",
+  rejected: "company-status--suspended",
   suspended: "company-status--suspended"
 };
 
@@ -32,7 +34,7 @@ export function CompanyMembersPage() {
   const query = useInfiniteQuery({
     queryKey: ["company", "members"],
     initialPageParam: "",
-    enabled: Boolean(currentUser?.is_company_admin && currentUser.membership_status === "active"),
+    enabled: isTeamAdmin(currentUser),
     queryFn: ({ pageParam }) => listMembers(pageParam),
     getNextPageParam: last => last.next_cursor ?? undefined
   });
@@ -56,7 +58,7 @@ export function CompanyMembersPage() {
       setFeedback(null);
     },
   });
-  if (!currentUser?.is_company_admin || currentUser.membership_status !== "active") return <Navigate to="/chat" replace />;
+  if (!currentUser || !isTeamAdmin(currentUser)) return <Navigate to="/chat" replace />;
 
   const members = query.data?.pages.flatMap(page => page.members) ?? [];
   const mutationError = change.error?.message.includes("cannot suspend the last active administrator")
@@ -92,6 +94,7 @@ export function CompanyMembersPage() {
         {feedback && <p role="status" className="m-0 mb-5 rounded-[10px] bg-[var(--im-success-soft)] px-4 py-3 text-[13px] text-[var(--im-success-text)]">{feedback}</p>}
         {change.isError && !target && <p role="alert" className="m-0 mb-4 text-[13px] text-im-danger">{mutationError}</p>}
         {resetLinkMutation.isError && <p role="alert" className="m-0 mb-4 text-[13px] text-im-danger">{t("company.updateFailed")}</p>}
+        <TeamSettingsCard />
         <CompanyInvitesCard />
         <div className="company-directory">
           <div className="company-columns company-column-headings" aria-hidden="true">
@@ -112,10 +115,10 @@ export function CompanyMembersPage() {
                       <p className="company-username">@{member.username}</p>
                     </div>
                   </div>
-                  <span className="company-role">{t(member.is_company_admin ? "company.admin" : "company.member")}</span>
+                  <span className="company-role">{t(member.team_role === "owner" ? "company.owner" : member.team_role === "admin" ? "company.admin" : "company.member")}</span>
                   <div className="company-member-status">
                     <span className={`company-status ${statusStyles[member.membership_status]}`}>{t(`company.statusLabel.${member.membership_status}`)}</span>
-                    <span className="company-mobile-role">{t(member.is_company_admin ? "company.admin" : "company.member")}</span>
+                    <span className="company-mobile-role">{t(member.team_role === "owner" ? "company.owner" : member.team_role === "admin" ? "company.admin" : "company.member")}</span>
                   </div>
                   <div className="company-member-actions">
                     {(member.membership_status === "active" || member.membership_status === "pending") && (
@@ -132,7 +135,7 @@ export function CompanyMembersPage() {
                       </button>
                     )}
                     {member.membership_status === "pending" && <button className="company-action company-action--approve" disabled={change.isPending} onClick={() => { setFeedback(null); change.mutate({ id: member.id, action: "approve", name }); }}>{t("company.approve")}</button>}
-                    {member.membership_status === "active" && <button aria-label={t("company.suspend")} className="company-action company-action--suspend" disabled={change.isPending} onClick={() => { change.reset(); setFeedback(null); setTarget(member); }}>{t("company.suspendAction")}</button>}
+                    {member.membership_status === "active" && member.team_role !== "owner" && <button aria-label={t("company.suspend")} className="company-action company-action--suspend" disabled={change.isPending} onClick={() => { change.reset(); setFeedback(null); setTarget(member); }}>{t("company.suspendAction")}</button>}
                   </div>
                 </li>
               );

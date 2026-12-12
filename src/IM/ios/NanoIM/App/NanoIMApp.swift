@@ -68,7 +68,7 @@ struct PairDeepLink: Equatable, Sendable {
     }
 }
 
-struct PendingPairSwitch: Identifiable, Equatable, Sendable {
+struct PendingServerSwitch: Identifiable, Equatable, Sendable {
     let id = UUID()
     let origin: URL
     let code: String
@@ -87,14 +87,14 @@ struct NanoIMApp: App {
                 if !model.ready { ProgressView() }
                 else if let user = model.user {
                     if user.accountEnabled, let chat = model.chat, let avatarImages = model.avatarImages {
-                        RootTabs(client: model.client, user: user, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
+                        RootTabs(client: model.client, user: user, soloMode: model.authConfig?.solo_mode == true, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, joinTeam: { model.openTeamInvite($0) }, signOut: { Task { await model.signOut() } })
                             .id("\(model.client.baseURL)-\(user.id)")
                     } else {
                         MembershipView(model: model, user: user)
                             .environment(\.avatarDirectory, AvatarDirectory(user: user))
                             .environment(\.avatarImageStore, model.avatarImages)
                     }
-                } else { AuthView(model: model) }
+                } else { AuthView(model: model).id(model.inviteRegistration?.id) }
             }
             .scrollContentBackground(.hidden).background(NanoTheme.canvas)
             .tint(NanoTheme.accent)
@@ -136,7 +136,23 @@ struct NanoIMApp: App {
             } message: { message in
                 Text(message)
             }
+            .alert(L("切换团队并加入？", "Switch teams to join?"), isPresented: Binding(
+                get: { model.pendingInviteSwitch != nil }, set: { if !$0 { model.pendingInviteSwitch = nil } }
+            ), presenting: model.pendingInviteSwitch) { invite in
+                Button(L("取消", "Cancel"), role: .cancel) { model.pendingInviteSwitch = nil }
+                Button(L("前往团队", "Continue to team")) { Task { await model.confirmInviteSwitch(invite) } }
+            } message: { invite in
+                Text(L("将前往 \(invite.origin.host ?? invite.origin.absoluteString) 加入团队，不会携带当前团队的登录状态。", "Continue to \(invite.origin.host ?? invite.origin.absoluteString). Your current team's credentials will not be shared."))
+            }
+            .alert(L("加入团队未成功", "Unable to join team"), isPresented: Binding(
+                get: { model.inviteAlertError != nil }, set: { if !$0 { model.inviteAlertError = nil } }
+            )) {
+                Button(L("好", "OK"), role: .cancel) { model.inviteAlertError = nil }
+            } message: { Text(model.inviteAlertError ?? "") }
             .task { await model.start() }
+            .task(id: "\(model.client.baseURL)-\(model.user?.id ?? "")") {
+                if model.user != nil { await model.loadAuthConfig(server: model.client.baseURL.absoluteString) }
+            }
         }
     }
 }
@@ -147,8 +163,12 @@ final class AppModel {
     var user: AuthUser?
     var ready = false
     var error: String?
+    var authFailureCode: String?
     var pairAlertError: String?
-    var pendingPairSwitch: PendingPairSwitch?
+    var pendingPairSwitch: PendingServerSwitch?
+    var pendingInviteSwitch: PendingServerSwitch?
+    var inviteRegistration: PendingServerSwitch?
+    var inviteAlertError: String?
     var busy = false
     var authConfig: IMAuthConfig?
     var authConfigLoading = false
@@ -166,6 +186,7 @@ final class AppModel {
     @ObservationIgnored private var observation: Task<Void, Never>?
     @ObservationIgnored private var clientGeneration = 0
     @ObservationIgnored private var deferredIncomingURL: URL?
+    @ObservationIgnored private var authConfigLoadID = UUID()
     @ObservationIgnored private let transportOverride: (any HTTPTransport)?
     @ObservationIgnored private let credentialsFactory: (@Sendable (URL) -> any CredentialStore)?
     init(
@@ -237,6 +258,7 @@ final class AppModel {
             _ = ensureAvatarImages(for: user)
         }
         self.user = user
+        inviteRegistration = nil
         UserDefaults.standard.set(user.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale")
     }
 
@@ -379,16 +401,20 @@ final class AppModel {
     }
 
     func handleIncomingURL(_ url: URL) {
-        guard PairDeepLink.isPairURL(url) else { return }
+        guard PairDeepLink.isPairURL(url) || url.path == "/register" else { return }
         if !ready {
             deferredIncomingURL = url
+            return
+        }
+        if url.path == "/register" {
+            openTeamInvite(url.absoluteString)
             return
         }
         do {
             guard let pairLink = try PairDeepLink.parse(url) else { return }
             let targetOrigin = try parseOrigin(pairLink.serverInput)
             if user != nil && !ServerOrigin.same(targetOrigin, client.baseURL) {
-                pendingPairSwitch = PendingPairSwitch(origin: targetOrigin, code: pairLink.code)
+                pendingPairSwitch = PendingServerSwitch(origin: targetOrigin, code: pairLink.code)
                 return
             }
             Task {
@@ -405,6 +431,66 @@ final class AppModel {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    func parseTeamInvite(_ input: String, server: String? = nil) throws -> TeamInvite {
+        let origin = try server.map(parseOrigin) ?? client.baseURL
+        #if DEBUG
+        return try TeamInvite.parse(input, currentOrigin: origin, allowLoopback: true)
+        #else
+        return try TeamInvite.parse(input, currentOrigin: origin)
+        #endif
+    }
+
+    func openTeamInvite(_ input: String) {
+        do {
+            let invite = try parseTeamInvite(input)
+            if user != nil && !ServerOrigin.same(invite.origin, client.baseURL) {
+                pendingInviteSwitch = .init(origin: invite.origin, code: invite.code)
+            } else if let user {
+                if ["pending", "rejected"].contains(user.membership_status) {
+                    Task { await redeemTeamInvite(input) }
+                } else {
+                    inviteAlertError = user.accountEnabled ? L("你已在这个团队中。", "You are already a member of this team.") : L("账号已被停用。", "Your account is suspended.")
+                }
+            } else {
+                inviteRegistration = .init(origin: invite.origin, code: invite.code)
+            }
+        } catch { inviteAlertError = error.localizedDescription }
+    }
+
+    func confirmInviteSwitch(_ invite: PendingServerSwitch) async {
+        // SwiftUI clears the presentation binding before the asynchronous task can resume.
+        guard !busy else { return }
+        pendingInviteSwitch = nil
+        busy = true; defer { busy = false }
+        do {
+            let target = try clientForServer(invite.origin.absoluteString)
+            let preview = try await target.session.previewInvite(code: invite.code)
+            guard preview.valid else { throw APIError(status: 403, detail: L("邀请链接已失效，请索取新链接。", "This invitation is no longer valid. Ask for a new link.")) }
+            try await switchOriginIfNeeded(invite.origin)
+            authConfig = nil
+            inviteRegistration = invite
+        } catch { inviteAlertError = error.localizedDescription }
+    }
+
+    func previewTeamInvite(server: String, code: String) async throws -> IMInvitePreview {
+        try await clientForServer(server).session.previewInvite(code: code)
+    }
+
+    func redeemTeamInvite(_ input: String) async {
+        guard let user, ["pending", "rejected"].contains(user.membership_status), !busy else { return }
+        busy = true; error = nil; defer { busy = false }
+        do {
+            let invite = try parseTeamInvite(input)
+            guard ServerOrigin.same(invite.origin, client.baseURL) else {
+                throw APIError(status: 0, detail: L("请使用当前团队的邀请链接。", "Use an invitation for your current team."))
+            }
+            let preview = try await client.session.previewInvite(code: invite.code)
+            guard preview.valid else { throw APIError(status: 403, detail: L("邀请链接已失效，请索取新链接。", "This invitation is no longer valid. Ask for a new link.")) }
+            let _: AuthUser = try await client.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+            await refreshUser()
+        } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
     func confirmPendingPairSwitch() async {
@@ -478,23 +564,20 @@ final class AppModel {
     }
 
     func loadAuthConfig(server: String) async {
+        let loadID = UUID()
+        authConfigLoadID = loadID
         authConfigLoading = true
         authConfigError = nil
-        defer { authConfigLoading = false }
+        authConfig = nil
+        defer { if authConfigLoadID == loadID { authConfigLoading = false } }
         do {
             let target = try clientForServer(server)
-            authConfig = try await target.authConfig()
+            let config = try await target.authConfig()
+            guard authConfigLoadID == loadID else { return }
+            authConfig = config
         } catch is CancellationError {
-        } catch let api as APIError where api.status == 404 {
-            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
-            authConfig = IMAuthConfig(
-                registration_mode: "open",
-                email_enabled: false,
-                email_verification_required: false,
-                password_reset_mode: "admin",
-                oauth_providers: []
-            )
         } catch {
+            guard authConfigLoadID == loadID else { return }
             authConfig = nil
             authConfigError = error.localizedDescription
         }
@@ -512,6 +595,7 @@ final class AppModel {
     }
 
     private func recordAuthError(_ error: Error) {
+        authFailureCode = (error as? APIError)?.code
         switch (error as? APIError)?.status {
         case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
         case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
@@ -564,6 +648,24 @@ final class AppModel {
         }
     }
 
+    func setupTeam(server: String, username: String, password: String, displayName: String, teamName: String) async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let user = try await client.session.setupTeam(username: username, password: password,
+                                                         displayName: displayName, teamName: teamName, locale: locale)
+            await apply(user, from: client)
+        } catch {
+            recordAuthError(error)
+            if (error as? APIError)?.status == 409 { await loadAuthConfig(server: server) }
+        }
+    }
+
     func authenticateOAuth(server: String, provider: String, inviteCode: String? = nil, locale: String) async {
         guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
         defer { busy = false }
@@ -589,6 +691,7 @@ final class AppModel {
                 let exchanged = try await client.session.exchangeOAuth(code: code)
                 await apply(exchanged.user, from: client)
             case .failed(let errorCode, _):
+                self.authFailureCode = errorCode
                 self.error = APIError(status: 400, detail: errorCode, code: errorCode).localizedDescription
             case .linked:
                 self.error = OAuthSessionError.invalidCallback.localizedDescription
@@ -602,9 +705,11 @@ final class AppModel {
     func refreshUser() async {
         let current = client
         do { await apply(try await current.session.updateUser(), from: current); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
     func signOut() async {
+        inviteRegistration = nil
+        pendingInviteSwitch = nil
         needsLocalRecovery = false
         error = nil
         let current = client
@@ -621,9 +726,11 @@ final class AppModel {
 private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
+    let soloMode: Bool
     let chat: ChatStore
     let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
+    let joinTeam: (String) -> Void
     let signOut: () -> Void
     @State private var avatarContacts: [String:Contact] = [:]
     @State private var selectedTab = 0
@@ -637,9 +744,9 @@ private struct RootTabs: View {
     @State private var agentLinkTask: Task<Void, Never>?
     @State private var sheetPresentationTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
-    init(client: IMClient, user: AuthUser, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
-        self.client = client; self.user = user; self.chat = chat; self.avatarImages = avatarImages
-        self.accountUpdated = accountUpdated; self.signOut = signOut
+    init(client: IMClient, user: AuthUser, soloMode: Bool, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, joinTeam: @escaping (String) -> Void, signOut: @escaping () -> Void) {
+        self.client = client; self.user = user; self.soloMode = soloMode; self.chat = chat; self.avatarImages = avatarImages
+        self.accountUpdated = accountUpdated; self.joinTeam = joinTeam; self.signOut = signOut
     }
     private var avatarDirectory: AvatarDirectory {
         let conversations = chat.conversations + (chat.inspectedConversation.map { [$0] } ?? [])
@@ -687,7 +794,7 @@ private struct RootTabs: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $chatPath) {
-                ChatListView(store: chat, open: openChat)
+                ChatListView(store: chat, currentUser: user, open: openChat)
                     .navigationDestination(for: ChatRoute.self) { route in
                         ConversationView(store: chat, conversationID: route.conversationID, openChat: openChat, openInbox: { chatPath = [] })
                     }
@@ -697,7 +804,7 @@ private struct RootTabs: View {
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
                 .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
-            NavigationStack { MeView(client: client, user: user, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut) }
+            NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
@@ -833,7 +940,7 @@ private struct RootTabs: View {
             chat.stop()
         }
         .onOpenURL { url in
-            if PairDeepLink.isPairURL(url) { return }
+            if PairDeepLink.isPairURL(url) || url.path == "/register" { return }
             _ = handleInAppURL(url)
         }
     }
@@ -948,7 +1055,7 @@ private struct RootTabs: View {
 
         case .settingsPolicies:
             NavigationStack {
-                SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
             }
 
@@ -961,6 +1068,10 @@ private struct RootTabs: View {
     }
 
     private func handleInAppURL(_ url: URL) -> OpenURLAction.Result {
+        if url.path == "/register", URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "invite" }) == true {
+            joinTeam(url.absoluteString)
+            return .handled
+        }
         guard let route = InAppIMRoute.parse(url, origin: client.baseURL) else {
             let scheme = url.scheme?.lowercased() ?? ""
             if ServerOrigin.same(client.baseURL, url) {

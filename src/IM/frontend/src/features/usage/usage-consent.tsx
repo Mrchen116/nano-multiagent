@@ -3,13 +3,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { UsageConsent } from '@nano/product-contracts/im-usage-http';
 import { Link } from 'react-router-dom';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
-import { useAuthStore } from '../auth/auth-store';
+import { accountEnabled, isTeamAdmin, useAuthStore } from '../auth/auth-store';
 import { getUsageConsent, pauseUsage, reportUsage, setUsageConsent, startActiveUsageReporter, subscribeUsagePause, usagePaused, usageQueryKey, usageScope } from './usage-api';
 import './usage.css';
 
 function useUsageConsent(){
   const userId=useAuthStore(s=>s.user?.id);
-  const online=useAuthStore(s=>Boolean(s.accessToken));
+  const online=useAuthStore(s=>Boolean(s.accessToken)&&accountEnabled(s.user));
   const scope=usageScope(userId??'signed-out');
   const query=useQuery({queryKey:usageQueryKey(scope),queryFn:({signal})=>getUsageConsent(signal),enabled:Boolean(userId)&&online,
     staleTime:30_000,refetchInterval:60_000,refetchIntervalInBackground:false,retry:false});
@@ -57,7 +57,7 @@ export function UsageConsentCard(){
       {mutation.isError&&desired===true&&<p role="alert">{text('未能保存，统计仍未开启。','Could not save. Reporting remains off.')} <button type="button" onClick={()=>save(true)}>{text('重试','Retry')}</button></p>}
       {mutation.isSuccess&&!unsavedOff&&<p role="status">{checked?text('已开启','Enabled'):text('已关闭','Disabled')}</p>}
       {checked&&<div className="usage-feedback"><span>{text('这款产品对你有帮助吗？','Has Crewden been helpful?')}</span>{feedback?<span role="status">{text('谢谢反馈','Thank you')}</span>:<><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_helpful');setFeedback(true);}}>{text('有帮助','Helpful')}</button><button type="button" className="im-btn im-btn-muted" onClick={()=>{if(consent)void reportUsage(scope,consent,'feedback_problem');setFeedback(true);}}>{text('遇到问题','Had a problem')}</button></>}</div>}
-      {user?.is_company_admin&&user.membership_status==='active'&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
+      {isTeamAdmin(user)&&<Link className="settings-link" to="/settings/usage">{text('产品使用统计 →','Product usage statistics →')}</Link>}
     </div>
   </section>;
 }

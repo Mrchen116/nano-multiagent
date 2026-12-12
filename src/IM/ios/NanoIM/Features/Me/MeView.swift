@@ -6,14 +6,16 @@ import UniformTypeIdentifiers
 struct MeView: View {
     let client: IMClient
     let user: AuthUser
+    var soloMode = false
     let onAccountUpdated: @MainActor () -> Void
     var openChat: (String) -> Void
     let onSignOut: @MainActor () -> Void
+    var joinTeam: (String) -> Void = { _ in }
+    @State private var joinTeamPresented = false
+    @State private var pendingJoinInput: String?
     @State private var personal: NativePersonalAgentState?
     @State private var computers: [SettingsNode]?
     @State private var confirmSignOut = false
-    @State private var applying = false
-    @State private var membershipError: String?
     @State private var spaceTask: Task<Void, Never>?
 
     private var assistant: NativePersonalAgentState.Binding? {
@@ -39,7 +41,6 @@ struct MeView: View {
                 } else { identity }
 
                 teamAccess
-                if let membershipError { ErrorNotice(message: membershipError) }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 36)
         }
         .buttonStyle(.plain).background(NanoTheme.surface)
@@ -125,11 +126,11 @@ struct MeView: View {
     }
 
     @ViewBuilder private var teamAccess: some View {
-        if user.membership_status == "active" {
+        if user.accountEnabled && user.team?.isSimplified(soloMode: soloMode) != true {
             NavigationLink {
                 CrewdenFormPage {
                     CrewdenSection(L("团队管理", "Team")) {
-                        if user.is_company_admin {
+                        if user.canManageTeam {
                             NavigationLink {
                                 SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated)
                             } label: {
@@ -145,7 +146,7 @@ struct MeView: View {
                             CrewdenDivider()
                         }
                         NavigationLink {
-                            SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                            SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
                         } label: {
                             CrewdenNavRow(
                                 title: L("团队设置", "Team settings"),
@@ -162,17 +163,9 @@ struct MeView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
             } label: {
-                CrewdenDestination(title: L("我的团队", "My team"), symbol: "person.2",
-                    detail: user.is_company_admin ? L("管理员", "Admin") : L("成员", "Member"))
+                CrewdenDestination(title: user.team?.name ?? L("我的团队", "My team"), symbol: "person.2",
+                    detail: settingsTeamRole(user.team_role))
             }
-        } else if user.membership_status == "none" {
-            Button { Task { await applyToTeam() } } label: {
-                CrewdenDestination(title: L("加入团队", "Join a team"), symbol: "person.2")
-            }.disabled(applying)
-        } else {
-            Button { onAccountUpdated() } label: {
-                CrewdenDestination(title: L("团队申请", "Team membership"), symbol: "person.2", detail: settingsStatus(user.membership_status))
-            }.accessibilityHint(L("刷新状态", "Refresh status"))
         }
     }
 
@@ -231,6 +224,8 @@ struct MeView: View {
                 .buttonStyle(.plain)
             }
 
+            Button(L("加入其他团队", "Join another team")) { joinTeamPresented = true }
+                .buttonStyle(.crewdenOutlineFull)
             Button(L("退出登录", "Sign out"), role: .destructive) {
                 confirmSignOut = true
             }
@@ -239,19 +234,22 @@ struct MeView: View {
         .navigationTitle(L("设置", "Settings"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .sheet(isPresented: $joinTeamPresented, onDismiss: {
+            if let input = pendingJoinInput {
+                pendingJoinInput = nil
+                joinTeam(input)
+            }
+        }) {
+            TeamInviteEntrySheet { input in
+                pendingJoinInput = input
+                joinTeamPresented = false
+            }
+        }
         .confirmationDialog(L("退出当前账号？", "Sign out of this account?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button(L("退出登录", "Sign out"), role: .destructive) { onSignOut() }
         } message: {
             Text(L("本机的会话和待发内容将清除。服务端聊天历史会保留。", "Local session and unsent content will be cleared. Server chat history is retained."))
         }
-    }
-    private func applyToTeam() async {
-        guard !applying else { return }
-        applying = true; defer { applying = false }
-        do {
-            _ = try await client.joinCompany()
-            membershipError = nil; onAccountUpdated()
-        } catch { membershipError = settingsError(error) }
     }
 
 }

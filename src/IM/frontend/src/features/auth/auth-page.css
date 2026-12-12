@@ -77,7 +77,16 @@
 .im-auth-status { margin: 0; padding: 10px 14px; border-radius: 8px; background: #eef7f3; color: #2b644f; font-size: 13px; line-height: 1.5; }
 .im-auth-admin-notice { margin: 0 0 18px; padding: 14px 16px; border-radius: 10px; background: #f6f2fd; border: 1px solid #dfd4ef; color: #302049; font-size: 13.5px; line-height: 1.65; }
 .im-auth-submit-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
-.im-auth-invite-banner { margin-bottom: 14px; }
+.crew-account .im-auth-footer .desktop-server-bar {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--im-border);
+  border-radius: 0;
+  background: transparent;
+}
+.crew-account .im-auth-footer .desktop-server-bar code { color: var(--im-text-muted); }
 .im-auth-config-retry { display: grid; gap: 10px; margin-bottom: 14px; }
 .im-auth-inline-btn { justify-self: start; padding: 6px 14px; border: 1px solid #d6cbe3; border-radius: 8px; background: #fff; color: #302049; font-size: 13px; font-weight: 500; cursor: pointer; }
 .crew-account .im-auth-link:focus-visible, .crew-account .im-auth-password-toggle:focus-visible, .crew-account .im-auth-resend-link:focus-visible, .crew-account .im-auth-inline-link:focus-visible { outline: 3px solid #6b43d8; outline-offset: 3px; border-radius: 4px; }

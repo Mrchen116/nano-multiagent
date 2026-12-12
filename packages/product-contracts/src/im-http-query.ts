@@ -25,7 +25,8 @@ type Operations = { [P in ImHttpRouteTemplate]: `${(typeof imHttpRoutes)[P]['met
 
 export const imHttpQueries = {
   'GET /im/v1/usage/summary': fields([], ['days','channel','version','platform']),
-  'GET /im/v1/company/members': fields([], ['cursor']),
+  'GET /im/v1/auth/invite-preview': fields(['code'], []),
+  'GET /im/v1/company/members': fields([], ['cursor', 'status']),
   'GET /im/v1/people': fields([], ['q', 'cursor']),
   'GET /im/v1/contacts': fields([], ['q', 'kind', 'cursor']),
   'GET /im/v1/messages/search': fields(['q'], ['kind', 'limit', 'cursor']),

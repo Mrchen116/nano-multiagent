@@ -14,9 +14,9 @@ import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopServerBar } from "./desktop-server-bar";
 
 const SOLO_USER = testAuthUser("user-solo-local", "local", "我", {
-  membership_status: "none",
-  is_company_admin: false,
-  personal_space_enabled: true,
+  team: {name:"My Crew", active_member_count:1, invite_enabled:false, public_application_enabled:false, pending_request_count:0},
+  membership_status: "active",
+  team_role: "owner" as const, is_company_admin: false,
   default_entry_node_id: "node-solo-1",
   owned_node_ids: ["node-solo-1"],
 });

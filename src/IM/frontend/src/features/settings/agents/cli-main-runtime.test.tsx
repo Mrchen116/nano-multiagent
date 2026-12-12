@@ -125,7 +125,7 @@ describe("cli main runtime frontend UX", () => {
 
   it("renders friendly empty state with back button on unsupported external CLI trajectory", () => {
     const onBack = vi.fn();
-    useAuthStore.setState({ user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice" } as any, revision: 1 });
+    useAuthStore.setState({ user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice", membership_status: "active", team_role: "member" } as any, revision: 1 });
     render(
       <AgentTrajectory
         agentId="a1"
@@ -170,7 +170,7 @@ describe("cli main runtime frontend UX", () => {
 
   it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {
     useAuthStore.setState({
-      user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice" } as any,
+      user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice", membership_status: "active", team_role: "member" } as any,
       accessToken: "tok",
       revision: 1,
     });
@@ -220,9 +220,9 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
-    // A ready local CLI opens PA creation directly; return to inspect its connection settings.
+    // A ready runtime already satisfies model setup; navigate back to inspect it.
     await screen.findByTestId("onboarding-pa-cli-risk-notice");
-    fireEvent.click(screen.getByRole("button", { name: "← 返回" }));
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     await screen.findByTestId("onboarding-cli-panel");
     expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked", "true");

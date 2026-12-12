@@ -67,9 +67,9 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
 
       const initialCfg = (await app.inject({ method: 'GET', url: '/im/v1/auth/config' })).json();
       expect(initialCfg).toMatchObject({
-        registration_mode: 'closed',
+        registration_mode: 'invite',
         solo_mode: true,
-        team_hosting_enabled: false,
+        public_application_enabled: false,
       });
       const blockedJoin = await app.inject({
         method: 'POST',
@@ -77,7 +77,7 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
         headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
         payload: {},
       });
-      expect(blockedJoin.statusCode).toBe(409);
+      expect(blockedJoin.statusCode).toBe(410);
 
       hostWs = await connectStubbedSoloHostNode(app, port, ownerToken);
 
@@ -180,7 +180,7 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
       expect(cfgActive).toMatchObject({
         registration_mode: 'invite',
         solo_mode: true,
-        team_hosting_enabled: true,
+        public_application_enabled: false,
       });
 
       const rotated = (

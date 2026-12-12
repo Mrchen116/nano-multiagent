@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { createServer as createHttpServer } from 'node:http';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { createServer } from '../src/server.js';
 import { randomUUID } from 'node:crypto';
 const closers:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const close of closers.splice(0))await close();});
-async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();await new Promise(r=>setTimeout(r,30));rmSync(dir,{recursive:true,force:true});});const pair=await app.im.identity.register('tester','test-password','Tester');app.im.identity.initializeCompany(pair.user.id);const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
+async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();await new Promise(r=>setTimeout(r,30));rmSync(dir,{recursive:true,force:true});});const pair=await registerActiveUser(app.im.identity,'tester','test-password','Tester');const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
 it('requires explicit consent and rejects statistics fields outside the fixed vocabulary',async()=>{
  const {app,headers}=await fixture();const state=await app.inject({url:'/im/v1/usage/consent',headers});expect(state.json().enabled).toBe(false);expect(state.headers['cache-control']).toBe('no-store');
  const enabled=await app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled:true,receiver:state.json().receiver,policy_version:'1'}});expect(enabled.statusCode).toBe(200);expect(enabled.json().enabled).toBe(true);
@@ -70,7 +71,7 @@ it('withdrawal bypasses a saturated statistics queue and blocks the actual worke
 });
 it('attributes success to the consenting initiator even when the Agent owner opts out, without crossing consent generations',async()=>{
  const {app,owner}=await fixture();await app.im.usage!.consent(owner,true);
- const other=await app.im.identity.register('other_owner','test-password','Other');
+ const other=await registerActiveUser(app.im.identity,'other_owner','test-password','Other');
  app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,work_mode,created_at,updated_at) VALUES('other-agent',?,'Other','global',datetime('now'),datetime('now'))").run(other.user.owner_id);
  app.im.db.prepare("INSERT INTO agent_work_sessions VALUES('other-session','other-agent','node','global_main',NULL,'{}')").run();
  app.im.db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('test-chat','Test','direct',datetime('now'))").run();
@@ -101,4 +102,18 @@ it('does not count reasoning as public response or tool and worker completion fr
  app.im.usageFacts!.work('n','j',{...event,seq:4,type:'tool_end',payload:{tool_name:'read_file'}});
  app.im.usageFacts!.work('n','j',{...event,session_id:'w',seq:5,type:'worker_state',payload:{status:'completed'}});
  expect(calls.some(c=>['files','worker_runs'].includes(c[1]))).toBe(false);
+});
+
+it('allows a team owner to view aggregates while an invited member controls only their own preference', async () => {
+ const {app,headers,owner}=await fixture();
+ const member=await registerActiveUser(app.im.identity,'invitee','test-password','Invitee');
+ const memberHeaders={authorization:'Bearer '+member.access_token};
+ const summary='/im/v1/usage/summary';
+ expect((await app.inject({url:summary,headers})).statusCode).toBe(200);
+ expect((await app.inject({url:summary,headers:memberHeaders})).statusCode).toBe(403);
+ const url='/im/v1/usage/consent';
+ const preference=(await app.inject({url,headers:memberHeaders})).json();
+ expect(preference.enabled).toBe(false);
+ expect((await app.inject({url,method:'PATCH',headers:memberHeaders,payload:{enabled:true,receiver:preference.receiver,policy_version:'1'}})).json().enabled).toBe(true);
+ expect(app.im.usage!.state(owner).enabled).toBe(false);
 });

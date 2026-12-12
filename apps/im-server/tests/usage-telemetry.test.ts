@@ -67,3 +67,16 @@ it('does not count an old consent as a new opt-in inside the selected period',()
  s.ingest([{...row,first_day:old,metrics:{active_minutes:1},active_buckets:[1]}]);expect(s.summary(30,{}).metrics.consent_started).toBe(0);
  }finally{s.close();}
 });
+
+it('attributes only foreground activity to team modes, without doubling time across a transition',()=>{
+ const s=store();try{
+  const c=s.consent('u',true);
+  const input={kind:'active' as const,generation:c.generation,platform:'web' as const,version:'1.0.0',client_id:randomUUID()};
+  s.activity('u',input,'team');s.ingest(s.pending());
+  expect(s.summary(30,{}).modes).toEqual({personal:0,team:1});
+  s.activity('u',input,'personal');s.ingest(s.pending());
+  const summary=s.summary(30,{});
+  expect(summary.modes).toEqual({personal:1,team:1});
+  expect(summary.metrics.active_minutes).toBe(1);
+ }finally{s.close();}
+});

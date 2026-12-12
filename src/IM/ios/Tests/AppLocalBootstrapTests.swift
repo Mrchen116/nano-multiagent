@@ -165,8 +165,10 @@ final class AppLocalBootstrapTests: XCTestCase {
         let alice = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "zh",
                              membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let soloOwner = AuthUser(id: "u_solo", username: "local", display_name: "我", owner_id: "u_solo", locale: "zh",
-                                 membership_status: "none", is_company_admin: false, owned_node_ids: ["n1"],
-                                 created_at: "now", personal_space_enabled: true, is_solo_owner: true)
+                                 membership_status: "active", is_company_admin: true, owned_node_ids: ["n1"],
+                                 created_at: "now", is_solo_owner: true, team_role: "owner",
+                                 team: .init(name: "我的团队", active_member_count: 1, invite_enabled: false,
+                                             public_application_enabled: false, pending_request_count: 0))
 
         let transport = PairRedeemTestTransport(initialUser: alice, pairedUser: soloOwner)
         let vaults = VaultRegistry()
@@ -231,10 +233,69 @@ final class AppLocalBootstrapTests: XCTestCase {
         model.chat?.stop()
     }
 
-    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
+    func testTeamInviteRequiresCrossServerConfirmationAndCancelPreservesTheCurrentPartition() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        let displayed = try XCTUnwrap(model.chat)
+        displayed.drafts["cached"] = "keep this draft"
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        XCTAssertEqual(model.pendingInviteSwitch?.origin, URL(string: "https://crew.example.test"))
+        XCTAssertEqual(model.pendingInviteSwitch?.code, "INVITE-123")
+        XCTAssertEqual(model.client.baseURL, origin)
+        XCTAssertEqual(model.user?.id, "alice")
+        model.pendingInviteSwitch = nil
+        XCTAssertTrue(model.chat === displayed)
+        XCTAssertEqual(displayed.drafts["cached"], "keep this draft")
+        XCTAssertEqual(displayed.conversations.map(\.id), ["cached"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0, "An unconfirmed invitation must not send credentials or disturb the existing session")
+        displayed.stop()
+    }
+
+    func testPendingRefreshEntersChatOnlyAfterApprovalAndSuspensionCannotRedeem() async throws {
+        let (model, transport) = try await makeModel(membershipStatus: "pending")
+        await model.bootstrapLocal()
+        XCTAssertFalse(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNil(model.chat)
+        await transport.setMembership("rejected")
+        await model.refreshUser()
+        XCTAssertEqual(model.user?.membership_status, "rejected")
+        XCTAssertNil(model.chat)
+        let beforeCrossOrigin = await transport.requests
+        await model.redeemTeamInvite("https://other.example.test/register?invite=OTHER")
+        let afterCrossOrigin = await transport.requests
+        XCTAssertEqual(afterCrossOrigin, beforeCrossOrigin, "Rejected-account recovery cannot contact a different service")
+        await transport.setMembership("active")
+        await model.refreshUser()
+        XCTAssertTrue(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNotNil(model.chat)
+        await transport.setMembership("suspended")
+        await model.refreshUser()
+        XCTAssertNil(model.chat)
+        let beforeSuspended = await transport.requests
+        await model.redeemTeamInvite("INVITE")
+        let afterSuspended = await transport.requests
+        XCTAssertEqual(afterSuspended, beforeSuspended)
+    }
+
+    func testConfirmedTeamInviteSurvivesTheAlertBindingDismissal() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        let confirmed = try XCTUnwrap(model.pendingInviteSwitch)
+        model.pendingInviteSwitch = nil
+        await model.confirmInviteSwitch(confirmed)
+        XCTAssertEqual(model.client.baseURL, confirmed.origin)
+        XCTAssertEqual(model.inviteRegistration?.code, "INVITE-123")
+        XCTAssertNil(model.user)
+        let previewCalls = await transport.previewCalls
+        XCTAssertEqual(previewCalls, 1)
+    }
+
+    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true, membershipStatus: String? = nil) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
-                            membership_status: enabled ? "active" : "inactive", is_company_admin: false, owned_node_ids: [], created_at: "now")
+                            membership_status: membershipStatus ?? (enabled ? "active" : "suspended"), is_company_admin: false, owned_node_ids: [], created_at: "now")
         let location = ChatStorageLocation.directory(base.appendingPathComponent("partition"))
         let repository = try ChatRepository.open(ChatPartition(origin: origin, userID: user.id), location: location,
                                                  legacyAttemptRoot: base.appendingPathComponent("legacy"))
@@ -254,20 +315,29 @@ final class AppLocalBootstrapTests: XCTestCase {
             if let openGate { await openGate.enter() }
             return try ChatRepository.open(partition, location: location, legacyAttemptRoot: base.appendingPathComponent("legacy"))
         }) { _ in location }
-        let model = AppModel(client: client, storage: controller)
+        let model = AppModel(client: client, storage: controller, transportOverride: transport,
+                             credentialsFactory: { _ in LockedMemoryCredentials() })
         models.append(model)
         return (model, transport)
     }
 }
 
 private actor BootstrapTransport: HTTPTransport {
-    private let user: AuthUser
+    private var user: AuthUser
+    func setMembership(_ status: String) { user.membership_status = status }
     private(set) var requests = 0
+    private(set) var previewCalls = 0
     init(user: AuthUser) { self.user = user }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests += 1
         let data: Data
-        if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
+        if request.url!.path.hasSuffix("/invite-preview") {
+            previewCalls += 1
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            data = Data(#"{"valid":true,"team_name":"Other Crew"}"#.utf8)
+        } else if request.url!.path.hasSuffix("/logout") {
+            data = Data("{}".utf8)
+        } else if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
             data = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         } else if request.url!.path.hasSuffix("/me") { data = try wireFixture(user) }
         else { throw URLError(.notConnectedToInternet) }

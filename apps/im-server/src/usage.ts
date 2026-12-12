@@ -6,7 +6,7 @@ import { classifyOriginSecurity } from '@nano/product-contracts';
 import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { jsonRouteOptions } from './json-response.js';
-import { requireCompanyAdmin } from './identity.js';
+import { isSoloPersonalOnly, requireCompanyAdmin } from './identity.js';
 import { fail, all, query, type ImContext } from './context.js';
 
 export interface UsageOptions {mode?:'personal'|'team';receiverUrl?:string;channel?:string;token?:string;acceptToken?:string;allowPrivateHttp?:boolean;path?:string}
@@ -72,7 +72,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
   if(p.enabled&&p.receiver!==usage.receiver)fail(409,'usage_receiver_changed');
   try{const nodes=all(ctx.db,'SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL LIMIT 2',user.owner_id);const meta=nodes.length===1?usageNodeMeta(ctx,nodes[0].node_id):{};const state=await usage.consent(user.owner_id,p.enabled,meta);if(state.enabled){const rows=all(ctx.db,'SELECT EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE owner_id=? AND is_stale=0',user.owner_id);usage.metric(user.owner_id,'agents_current',rows.filter(r=>!r.binding_id).length,undefined,meta,Date.now(),true);usage.metric(user.owner_id,'pa_current',rows.filter(r=>r.binding_id).length,undefined,meta,Date.now(),true);}return state;}catch{fail(503,'usage_preference_not_saved');}
  }});
- app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,ctx.soloMode||u.membership_status!=='active'?'personal':'team');return {status:'ok' as const};}});
+ app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,isSoloPersonalOnly(ctx)?'personal':'team');return {status:'ok' as const};}});
  const rate=new Map<string,{at:number;count:number}>();
  app.route({...jsonRouteOptions(usageHttp.ingest),config:{selfManagedAuth:true},bodyLimit:131072,handler:async req=>{
   const expected=usage.options.acceptToken??'';const token=(req.headers.authorization??'').replace(/^Bearer /,'');if(!expected||Buffer.byteLength(token)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(token),Buffer.from(expected)))fail(403,'usage_ingest_denied');

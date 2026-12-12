@@ -63,7 +63,7 @@ describe("stale-while-error preservation across polled and settings views", () =
     sessionStorage.clear();
     useAuthStore.getState().setSession({
       access_token: "test-token",
-      user: { ...TEST_AUTH_USER, is_company_admin: true, membership_status: "active" },
+      user: { ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true, membership_status: "active" },
     });
     vi.stubGlobal(
       "ResizeObserver",

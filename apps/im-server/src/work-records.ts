@@ -250,7 +250,7 @@ export class WorkRecords {
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>} {
+  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -263,8 +263,10 @@ export class WorkRecords {
         journal_id: p.journal_id,
         through_seq: through,
         expected_seq: through + 1,
-      }, appliedRoots: new Set() };
+      }, appliedRoots: new Set(), changedChats: new Set(), appliedEvents: [] };
     const appliedRoots = new Set<string>();
+    const changedChats = new Set<string>();
+    const appliedEvents: WorkAppendBatch["events"][number][] = [];
     transaction(this.db, () => {
       for (const [i, e] of p.events.entries()) {
         if (e.seq !== p.from_seq + i) fail(400, "invalid_sequence");
@@ -389,7 +391,38 @@ export class WorkRecords {
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
         this.project({event: e, fact}, revision, observedAt);
+        if (e.turn_id && fact?.type === 'inbox_read_committed') {
+          // Work sources may include other chats, partial reads and PA observations.
+          // Match only the actual recipient of a still-open human DM.
+          for (const ref of fact.payload.source_refs ?? []) {
+            if (!ref || typeof ref !== 'object' || !('complete_message' in ref) || ref.complete_message !== true ||
+                !('message_id' in ref) || typeof ref.message_id !== 'string' ||
+                !('conversation_id' in ref) || typeof ref.conversation_id !== 'string') continue;
+            const linked = this.db.prepare(`
+              INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id)
+              SELECT r.message_id,?,? FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
+              WHERE r.message_id=? AND r.conversation_id=? AND c.type='direct' AND c.external_source IS NULL
+                AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+                AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
+            `).run(e.session_id,e.turn_id,ref.message_id,ref.conversation_id,e.root_agent_id);
+            if (linked.changes) changedChats.add(ref.conversation_id);
+          }
+        } else if (e.turn_id && e.type === 'message_sent' && typeof e.payload.message_id === 'string') {
+          // A late, unquoted reply to an earlier turn must not dismiss newer input.
+          const reply = one(this.db, `SELECT conversation_id, json_extract(reply_to_json,'$.message_id') AS quoted
+            FROM messages WHERE id=? AND sender_type='agent' AND thread_root_id IS NULL`, e.payload.message_id);
+          if (reply && this.db.prepare(`
+            UPDATE direct_message_turns SET replied=1 WHERE session_id=? AND turn_id=? AND replied=0
+              AND message_id=COALESCE(?,message_id)
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=direct_message_turns.message_id AND m.conversation_id=?)
+          `).run(e.session_id,e.turn_id,reply.quoted,reply.conversation_id).changes) changedChats.add(reply.conversation_id);
+        } else if (e.turn_id && ['turn_end','run_completed','run_failed','run_cancelled','permission_request','permission_resolved'].includes(e.type)) {
+          for (const row of all(this.db, `SELECT m.conversation_id FROM direct_message_turns d
+            JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`, e.session_id, e.turn_id))
+            changedChats.add(row.conversation_id);
+        }
         appliedRoots.add(e.root_agent_id);
+        if (!historical) appliedEvents.push(e);
         through = e.seq;
       }
       this.db
@@ -398,7 +431,7 @@ export class WorkRecords {
         )
         .run(node, p.journal_id, through);
     });
-    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots };
+    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats, appliedEvents };
   }
   private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string) {
     const p = e.payload,

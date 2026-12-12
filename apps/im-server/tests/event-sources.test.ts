@@ -30,11 +30,11 @@ async function setupFixture() {
   db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-a','owner-a',1)").run();
   db.prepare("INSERT INTO node_credential_keys(node_id,owner_id,key_id,algorithm,public_key,updated_at) VALUES('node-a','owner-a','key-1','X25519-HKDF-SHA256-AES-256-GCM',?,?)").run(testPublicKeyBase64(), now);
 
-  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa-a','owner-a','node-a','Alice PA','/pa','global','owner_only','personal:owner-a',?,?)").run(now, now);
-  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('st-a','owner-a','node-a','Single Bot','/st','single_thread','owner_only','personal:owner-a',?,?)").run(now, now);
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa-a','owner-a','node-a','Alice PA','/pa','global','owner_only','company:default',?,?)").run(now, now);
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('st-a','owner-a','node-a','Single Bot','/st','single_thread','owner_only','company:default',?,?)").run(now, now);
 
   const paUser = app.im.messaging.agentUser('pa-a');
-  db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('dm-pa-a','Alice PA','direct','owner-a','personal:owner-a','pa-a',?)").run(now);
+  db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('dm-pa-a','Alice PA','direct','owner-a','company:default','pa-a',?)").run(now);
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-pa-a','owner-a')").run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm-pa-a',?)").run(paUser.id);
   db.prepare("INSERT INTO personal_agent_bindings VALUES('bind-a','owner-a','owner-a','pa-a','node-a',1,'dm-pa-a','Alice PA','create','active',NULL,?)").run(now);

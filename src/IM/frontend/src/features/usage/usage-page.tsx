@@ -3,14 +3,14 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { UsageMetric } from '@nano/product-contracts/im-usage-http';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
-import { useAuthStore } from '../auth/auth-store';
+import { isTeamAdmin, useAuthStore } from '../auth/auth-store';
 import { getUsageSummary, usageScope } from './usage-api';
 import './usage.css';
 
 /** Show observed cohorts and execution metrics without presenting samples as the whole user base. */
 export function UsagePage(){
   useTranslation();const zh=getCurrentLanguage()==='zh';const text=(a:string,b:string)=>zh?a:b;
-  const user=useAuthStore(s=>s.user);const admin=Boolean(user?.is_company_admin&&user.membership_status==='active');
+  const user=useAuthStore(s=>s.user);const admin=isTeamAdmin(user);
   const [days,setDays]=useState('30');const [channel,setChannel]=useState('');const [version,setVersion]=useState('');const [platform,setPlatform]=useState('');
   const query=useQuery({queryKey:['usage-summary',usageScope(user?.id??''),days,channel,version,platform],enabled:admin,retry:false,
     queryFn:({signal})=>getUsageSummary({days,...(channel?{channel}:{}),...(version?{version}:{}),...(platform?{platform}:{})},signal)});
@@ -34,7 +34,7 @@ export function UsagePage(){
           <p className="usage-footnote">{text('中途同意的已完成阶段不回溯补数，未观测不代表没有完成。','Earlier stages are not backfilled when users opt in later. Unobserved does not mean incomplete.')}</p></section>
           <section className="usage-section"><h2>{text('留下来了吗','Returning to the product')}</h2><div className="usage-metrics">{tile(text('日活跃主体','Daily active subjects'),n(data.active_subjects),text('有前台用户活动','Foreground user activity'))}{tile(text('周活跃主体','Weekly active subjects'),n(data.weekly_active),text('不含仅后台执行','Excludes background-only execution'))}{tile(text('前台活跃分钟','Foreground active minutes'),n(metric('active_minutes')),text('按活动时间桶去重','Deduplicated activity time buckets'))}</div>
           {table(data.retention.map(r=>[text(`第 ${r.day} 日留存`,`Day ${r.day} retention`),r.eligible?`${(100*r.retained/r.eligible).toFixed(0)}% · ${n(r.retained)} / ${n(r.eligible)}`:text('— 观察时间不足','— Not yet mature')]),text('留存（仅成熟样本）','Retention (mature cohorts only)'))}
-          {table([[text('个人模式主体','Personal-mode subjects'),n(data.modes.personal)],[text('团队模式主体','Team-mode subjects'),n(data.modes.team)],[text('多设备主体','Multi-device subjects'),n(data.multi_device_subjects)]])}
+          {table([[text('单人团队活跃账号','Active solo accounts'),n(data.modes.personal)],[text('协作团队活跃账号','Active collaborative accounts'),n(data.modes.team)],[text('多设备主体','Multi-device subjects'),n(data.multi_device_subjects)]])}
           <p className="usage-footnote">{text('模式可以重叠，不表示跨服务器的真人转化。','Modes may overlap; these are not cross-server person conversions.')}</p></section>
           <section className="usage-section"><h2>{text('该改哪里','Where to improve')}</h2><div className="usage-columns"><div>{table([[text('人的请求','Human requests'),n(metric('requests'))],[text('助手执行完成','Completed execution turns'),n(metric('runs_completed'))],[text('助手执行失败','Failed execution turns'),n(metric('runs_failed'))],[text('用户取消','Cancelled turns'),n(metric('runs_cancelled'))],[text('子 Agent 执行','Worker executions'),n(metric('worker_runs'))],[text('平均首次响应','Mean first response'),average('first_response_ms','first_response_samples')],[text('平均执行时长','Mean execution duration'),average('duration_ms','duration_samples')]])}</div><div>{table([[text('当前普通 Agent','Current agents'),n(metric('agents_current'))],[text('当前个人助手','Current personal assistants'),n(metric('pa_current'))],[text('新建 Agent','Agents created'),n(metric('agents_created'))],[text('Agent 活跃天数','Agent active days'),n(metric('agents_used'))],[text('有帮助反馈','Helpful feedback'),n(metric('feedback_helpful'))],[text('问题反馈','Problem feedback'),n(metric('feedback_problem'))]])}</div></div>
           <div className="usage-columns"><div>{table((['files','browser','schedule','memory','skills','delegation','other'] as const).map((key,i)=>[[text('文件','Files'),text('浏览器','Browser'),text('定时任务','Schedules'),text('记忆','Memory'),text('技能','Skills'),text('委派','Delegation'),text('其他','Other')][i],n(metric(key))]),text('助手使用的能力','Capabilities used by assistants'))}</div><div>{table((['api','subscription','openai','anthropic','google','custom','dsh','codex','claude','antigravity'] as const).map(key=>[key,n(metric(key))]),text('接入与执行方式','Providers and runtimes'))}</div></div>
