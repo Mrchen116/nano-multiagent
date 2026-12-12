@@ -80,6 +80,13 @@ it('configures a real empty DSH through settings and credentials, probes native 
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
     expect(await client!.rpc.request('session.handoff.snapshot',handoff)).toMatchObject({busy:false});
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'idle'});
+    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'background',mode:'followup',
+      source:{kind:'system',channel:'schedule',actorId:binding.agentId,messageId:'background'},
+      content:[{type:'text',text:'A long scheduled operation'}]});
+    await expect.poll(() => calls.length).toBeGreaterThan(started+1);
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()+5000})).toMatchObject({busy:true});
+    expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
+    await client!.rpc.request('session.cancel',{sessionId:binding.sessionId});
     hang = false;
     await client!.rpc.request('model.setup.stage', {id: 'edit-commit', providers, provider: 'nano-fixture', api_key: 'rotated-fixture-secret'});
     await client!.rpc.request('model.setup.finish', {commit: true});

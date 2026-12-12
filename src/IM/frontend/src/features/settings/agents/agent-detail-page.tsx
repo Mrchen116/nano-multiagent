@@ -1171,6 +1171,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && !inactive && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
+  const reconnectDisabled = !canManageRole || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
   const settingsReason = confirmationPending && (!settings.reason || settings.reason === 'refreshingEditable') ? 'pending' : settings.reason;
 
   const capabilities = detailQuery.data?.capabilities;
@@ -1795,7 +1796,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
               {!closed && !inactive && !switchEngine && !reconnecting &&
-                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={readOnly || mutation.isPending} onClick={() => { setReconnecting(true); setResetResult(null); }}>
+                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={reconnectDisabled || mutation.isPending} onClick={() => { setReconnecting(true); setResetResult(null); }}>
                   {zh ? "重新连接" : "Reconnect"}
                 </button>}
             </div>
@@ -1803,7 +1804,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             {reconnecting && !switchEngine && <div className="space-y-2">
               <RuntimeFeedback check={check} intent="reconnect" target={current}/>
               {!check.busy && <div className="flex items-center gap-3">
-                <button type="button" disabled={readOnly} className="im-btn im-btn-muted" onClick={reconnect}>{zh ? "验证并重新连接" : "Verify and reconnect"}</button>
+                <button type="button" disabled={reconnectDisabled} className="im-btn im-btn-muted" onClick={reconnect}>{zh ? "验证并重新连接" : "Verify and reconnect"}</button>
                 <button type="button" className="text-sm" onClick={() => { check.cancel(); setReconnecting(false); }}>{t("common.cancel")}</button>
               </div>}
             </div>}

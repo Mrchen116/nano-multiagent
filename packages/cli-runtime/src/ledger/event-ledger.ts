@@ -549,6 +549,7 @@ export class HostEventLedger {
     for (const r of rows) {
       const data = JSON.parse(r.payload_json) as Record<string, unknown>;
       if (r.type === 'user/message') {
+        if ((data.source as {channel?:string}|undefined)?.channel === 'inbox') continue;
         const text = extractTextFromBlocks(data.content);
         if (text) lines.push(`[user] ${text.slice(0, 400)}`);
       } else if (r.type === 'assistant/message') {

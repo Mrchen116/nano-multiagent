@@ -46,6 +46,15 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab') {
   return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
+it('leaves the root running when recovery would interrupt scheduled work', async () => {
+  const f=fixture();
+  f.mode('silent');
+  await f.start();
+  await f.submit('task','schedule');
+  await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
+  expect(f.rt.getSessionState('s')).toBe('running');
+});
+
 const engines = ['codex', 'claude', 'antigravity', 'acp:lab'] as const;
 describe.each(engines)('%s main engine', runtime => {
   it('does not replay a crashed turn or reuse its process, even on immediate followup', async () => {

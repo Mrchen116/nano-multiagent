@@ -2,6 +2,8 @@ import SwiftUI
 
 private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlSettings]
+    struct Node: Decodable, Sendable { let state: String }
+    let node: Node?
     let config: AgentConfig
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?
@@ -33,6 +35,7 @@ struct AgentConfigView: View {
     @State private var capabilities: AgentCapabilities?
     @State private var settingsRead: AgentSettingsRead<JSONValue>?
     @State private var ready = false
+    @State private var nodeOnline = false
     @State private var error: String?
     @State private var capabilityError: String?
     @State private var busy = false
@@ -79,6 +82,8 @@ struct AgentConfigView: View {
         return current != baseline
     }
 
+    // Reconnecting uses the saved route even if the independent capability refresh failed.
+    private var reconnectDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting || runtimeNode.isEmpty }
     private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
 
     private var serverRevokedRuntimes: [String] {
@@ -464,7 +469,7 @@ struct AgentConfigView: View {
                 Spacer()
                 if !reconnecting && !changesEngine {
                     Button(L("重新连接", "Reconnect")) { resetMessage = nil; reconnecting = true }
-                        .disabled(configurationDisabled || runtimeNode.isEmpty)
+                        .disabled(reconnectDisabled)
                 }
             }
             if reconnecting && !changesEngine {
@@ -474,7 +479,7 @@ struct AgentConfigView: View {
                 if !runtimeCheck.busy {
                     HStack {
                         Button(L("验证并重新连接", "Verify and reconnect")) { Task { await reconnect(config) } }
-                            .disabled(configurationDisabled)
+                            .disabled(reconnectDisabled)
                         Button(L("取消", "Cancel")) { runtimeCheck.cancel(client); reconnecting = false }
                     }
                 }
@@ -485,7 +490,7 @@ struct AgentConfigView: View {
 
     private func reconnect(_ config: AgentConfig, allow: Bool = false) async {
         let current = RuntimeCandidate(node: runtimeNode, draft: config.draft)
-        guard !configurationDisabled, let receipt = await runtimeCheck.authorize(client, candidate: current, allow: allow) else { return }
+        guard !reconnectDisabled, let receipt = await runtimeCheck.authorize(client, candidate: current, allow: allow) else { return }
         busy = true
         defer { busy = false; runtimeCheck.finish(); reconnecting = false }
         do {
@@ -1071,12 +1076,13 @@ struct AgentConfigView: View {
             }
             draft.fixed_tools = capabilities?.fixed_tools ?? []
             settingsRead = value.display; ready = value.ready
+            nodeOnline = value.node?.state == "online" || value.ready
             if value.pending_operation != nil { pending = true }
             capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待节点确认配置", "Waiting for configuration from the node")
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
-            ready = false; self.error = agentError(error)
+            ready = false; nodeOnline = false; self.error = agentError(error)
             if let api = error as? APIError, [401, 403, 404].contains(api.status) {
                 config = nil; capabilities = nil; currentConfig = nil; settingsRead = nil; draft = AgentDraft()
             }

@@ -2222,8 +2222,11 @@ export class GlobalAgent {
     const wakeIds = new Set<string>();
     for (const event of events) {
       if (event.type === 'user/message') {
-        const source = event.data.source as {channel?:string;messageId?:string} | undefined;
-        if (source?.channel === 'inbox' && source.messageId) wakeIds.add(source.messageId);
+        const source = event.data.source as {channel?:string;messageId?:string;coalescedInboxIds?:string[]} | undefined;
+        if (source?.channel === 'inbox' && source.messageId) {
+          for (const id of source.coalescedInboxIds ?? []) wakeIds.add(id);
+          wakeIds.add(source.messageId);
+        }
       }
       const turn = typeof event.data.turn === 'number' ? event.data.turn : undefined;
       if (!stopped && event.type === 'compaction/end') inbox.clearSeenThreads(binding.sessionId);

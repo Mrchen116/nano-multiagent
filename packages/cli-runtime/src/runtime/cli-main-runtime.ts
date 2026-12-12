@@ -407,8 +407,9 @@ export class CliMainRuntime {
    */
   async recoverAgent(agentId: string, switching: boolean): Promise<void> {
     const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId);
-    if (switching && slots.some(slot => slot.workers?.hasActiveWorkers()
-      || slot.queuedInputs.some(item => item.source.channel !== 'inbox'))) {
+    if (slots.some(slot => (slot.activeTurn && slot.activeTurn.inputSource !== 'user') ||
+        (switching && (slot.workers?.hasActiveWorkers() ||
+          slot.queuedInputs.some(item => item.source.channel !== 'inbox'))))) {
       throw Object.assign(new Error('Agent has active workers or queued background inputs'), { code: 'agent_busy' });
     }
     this.recovering.set(agentId, switching);

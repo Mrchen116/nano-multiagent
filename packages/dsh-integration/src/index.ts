@@ -1140,6 +1140,12 @@ export default class NanoRuntime {
       }
       if (live && recover && deadlineAt) {
         const policy = await models;
+        // A scheduled or proactive root can be running even when all child sessions are idle.
+        const history = live.session.snapshotEvents();
+        const lastEnd = history.findLast(event => event.type === 'turn/end')?.seq ?? -1;
+        const interactive = history.some(event => event.seq > lastEnd && event.type === 'user/message' &&
+          (isHumanSource(event.data.source) || (event.data.source.kind === 'nano-system' && event.data.source.channel === 'inbox')));
+        if (live.status === 'running' && !interactive) return busy;
         const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
         if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
             disabled(sessionId) || Date.now() >= deadlineAt) return busy;
@@ -1152,7 +1158,12 @@ export default class NanoRuntime {
           const idle = await Promise.race([live.whenIdle().then(()=>true),new Promise<boolean>(resolve=>{
             timer=setTimeout(()=>resolve(false),Math.max(0,deadlineAt-Date.now()));
           })]);
-          if (!idle) return busy;
+          if (!idle) {
+            // Handoff was refused. Restore only the still-unexecuted notices on this root.
+            for (const message of queued) live.steer(message);
+            await this.flush(live);
+            return busy;
+          }
           await this.flush(live);
         } finally { clearTimeout(timer); }
       } else if (live && live.status === 'running') {
@@ -1174,6 +1185,8 @@ export default class NanoRuntime {
       for (const ev of events) {
         const data = (ev.data ?? {}) as Record<string, unknown>;
         if (ev.type === 'user/message') {
+          const source=data.source as {kind?:string;channel?:string}|undefined;
+          if (source?.channel==='inbox' || !['user','nano-human'].includes(source?.kind ?? '')) continue;
           const content = Array.isArray(data.content) ? data.content : [];
           const txt = content
             .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
@@ -2052,12 +2065,16 @@ export default class NanoRuntime {
       if (input.mode === 'followup') agent.followup(message);
       else if (input.mode === 'steer') {
         if (message.source.kind === 'nano-system' && message.source.channel === 'inbox') {
-          // Only pending notices are redundant; keep the newest durable wake ID
-          // so recovery still tracks the latest admitted Inbox watermark.
-          for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep])
-            if (pending.source.kind === 'nano-system' && pending.source.channel === 'inbox') agent.inbox.remove(pending.id);
-        }
-        agent.steer(message);
+          // Keep one summary for the model, but transfer every replaced wake's receipt ownership.
+          const coalescedInboxIds:string[] = [];
+          for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+            if (pending.source.kind !== 'nano-system' || pending.source.channel !== 'inbox') continue;
+            const prior = pending.source as {coalescedInboxIds?:string[]};
+            coalescedInboxIds.push(...(prior.coalescedInboxIds ?? []),pending.id);
+            agent.inbox.remove(pending.id);
+          }
+          agent.steer(coalescedInboxIds.length ? freezeMessage({...message,source:{...message.source,coalescedInboxIds}}) : message);
+        } else agent.steer(message);
       }
       else if (input.mode === 'inject') agent.inject(message);
       else throw new RpcError(-32602, 'Invalid input mode');
