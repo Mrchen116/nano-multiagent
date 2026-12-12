@@ -1,0 +1,51 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
+import { buildCliMainSystemPrompt } from '../src/runtime/prompt-builder.js';
+
+const homes: string[] = [];
+afterEach(() => homes.splice(0).forEach(home => rmSync(home, { recursive: true, force: true })));
+
+function promptFor(runtime: ExternalCliMainRuntime, personal: boolean, enabledTools: string[]) {
+  const agentHome = mkdtempSync(join(tmpdir(), 'main-context-'));
+  homes.push(agentHome);
+  mkdirSync(join(agentHome, 'memory'));
+  writeFileSync(join(agentHome, 'memory', 'MEMORY.md'), 'See [shipping](knowledge/shipping.md).');
+  writeFileSync(join(agentHome, 'memory', 'private.md'), 'never preload this page');
+  writeFileSync(join(agentHome, 'ROLE.md'), 'Coordinate shipping.');
+  const config: AgentConfiguration = {
+    agentId: 'a', revision: '1', mode: 'global', provider: 'codex', model: '', modelFallbacks: [],
+    ...(personal ? { personal: { ownerId: 'u', conversationId: 'dm', bindingId: 'b', epoch: 1 } } : {}),
+  };
+  return buildCliMainSystemPrompt({ config, agentHome, runtime, enabledTools });
+}
+
+describe('external main instructions', () => {
+  it.each(['codex', 'claude', 'antigravity', 'acp:local'] as const)('grounds %s in current sources and enabled capabilities', async runtime => {
+    const { prompt } = await promptFor(runtime, true, ['inbox', 'task_graph', 'memory_maintenance', 'delegate_worker']);
+    expect(prompt).toContain('Coordinate shipping.');
+    expect(prompt).toContain('knowledge/shipping.md');
+    expect(prompt).not.toContain('never preload this page');
+    for (const cue of ['_index.md', 'complete relevant section', 'live', 'handoff', 'task_graph', 'request_ref', 'delegate_worker']) {
+      expect(prompt).toContain(cue);
+    }
+    expect(prompt).not.toContain('agent_management');
+  });
+
+  it('does not teach independent experts to impersonate, delegate or run unavailable maintenance', async () => {
+    const { prompt } = await promptFor('codex', false, ['inbox', 'send_message']);
+    expect(prompt).not.toMatch(/send_user_message|delegate_worker|memory_maintenance|task_graph/);
+    expect(prompt).toContain('requester');
+  });
+});
+
+it('only advertises event sources to Global agents', async () => {
+  const { cliMainToolsForConfig } = await import('../src/runtime/catalog-inspector.js');
+  const cfg = { agentId: 'a', revision: '1', mainRuntime: 'codex', provider: 'codex', model: '', modelFallbacks: [] } as const;
+  for (const name of ['events', 'propose_event_source']) {
+    expect(cliMainToolsForConfig({ ...cfg, mode: 'single_thread' })).not.toContain(name);
+    expect(cliMainToolsForConfig({ ...cfg, mode: 'global' })).toContain(name);
+  }
+});

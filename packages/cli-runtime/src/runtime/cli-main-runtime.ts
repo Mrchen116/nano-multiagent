@@ -1370,7 +1370,7 @@ export class CliMainRuntime {
       if (slot.rehydrated) {
         const recent = ledger.recentConversationSummary(slot.sessionId, 4_000);
         extraNotes.push(
-          `Your underlying ${runtime} CLI session was reconstructed after an unexpected loss. Recent verified history:\n${recent}`,
+          `Your underlying ${runtime} CLI session was reconstructed after an unexpected loss. Partial history for continuity only; recheck current facts and authority:\n${recent}`,
         );
         slot.rehydrated = false;
       }
