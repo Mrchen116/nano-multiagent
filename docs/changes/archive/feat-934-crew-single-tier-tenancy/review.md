@@ -113,3 +113,9 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - 作者用打包 macOS 主窗口（独立 bundle ID、移除 URL handler 后重新签名，宿主记录 UI 版本 `2c2d53920`）从登录页和切换器分别打开两份邀请、注册、切换、取消移除。注册页显示对应创建者王磊、林遥，技术信息移到表单底部。快速连续操作触发 `ws-ticket` 429 和实时更新重试提示，修订前另有相同记录，本轮未处理。
 - 定向测试先红后绿。服务端 5 项和前端 241 项通过，iOS XCTest 363 项含 1 既有跳过、0 失败，Swift Testing 62 项通过，未验收 iOS 画面。生成契约、生产构建、文档、平台对齐及归档检查通过。
 - 原件在 `/Users/czj/.cache/nano-evidence/journeys/feat-934-inviter/`（native-*.png 为主窗口、web-*.png 为注册页、invite-team.mp4 为隔离桌面宿主与 Chrome 的直接聊天旅程）及 `/Users/czj/.cache/nano-evidence/journeys/feat-934-invite-ui-review.TIYy9H4n/`（独立复跑）。
+
+## PR 716 · 合入前 CI 复验
+
+- 增量 `b85628cfa..25abf23b8`，目标基线 `d88e1b320`。原始远端失败与修复说明见 [M2 运行时回归对照](M2/regression-baseline.md#pr-716-合入前的-ci-修订)。
+- 独立审查 ci716_review，Approved，无未决问题。桌面测试随实现归属迁移，保留全部 8 项。发布样例仍覆盖损坏恢复、并发和文件锁。CLI 精确检查第四参数，MCP 沿用实际执行入口和鉴权、撤销断言。未改生产逻辑、工作流或既有平台条件。
+- 作者与独立审查者分别移除 NODE_PATH 后复跑 6 文件，29 通过，1 项仅 Windows 运行。原件在 `/Users/czj/.cache/nano-evidence/tests/feat-934/pr716-ci/`。Windows 执行结果及全量矩阵以本次提交的远端检查为准。
