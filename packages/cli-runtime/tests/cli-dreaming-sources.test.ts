@@ -102,21 +102,25 @@ describe('CLI Dreaming evidence and manual requests', () => {
     expect((await runner.tick(agentId)).reason).toBe('already_ran_cycle');
   });
 
-  it('keeps later history pages and deduplicates their merged projections against inbox parts', async () => {
+  it('aligns 6k Inbox fragments with 24k history pages, including merged media', async () => {
     const { runner, call, inbox } = await setup();
-    const history = (first: number, texts: string[]) => call('read_messages', {}, { messages: [{
+    const first = 'first' + 'x'.repeat(5995);
+    const second = 'second' + 'z'.repeat(5994);
+    inbox('history', first, { partial: true, part: 1, parts: 6 });
+    inbox('history', second, { partial: true, part: 2, parts: 6 });
+    const history = (firstPart: number, text: string) => call('read_messages', {}, { messages: [{
       message_id: 'history', source: { target: 'c_cqmzfo', delivery: 'participant' },
       sender: { kind: 'user', is_owner: true },
-      partial: { first_part: first, last_part: first + texts.length - 1, total_parts: 4 },
-      content: texts.map(text => ({ type: 'text', text })),
+      partial: { first_part: firstPart, last_part: firstPart === 1 ? 1 : 3, total_parts: 3 },
+      content: [{ type: 'text', text }, ...(firstPart === 2 ? [{ type: 'attachment' }] : [])],
     }] });
-    history(1, ['first', 'second']);
-    history(3, ['third', 'fourth']);
-    inbox('history', 'second', { partial: true, part: 2, parts: 4 });
+    history(1, first + second + 'y'.repeat(12000));
+    history(2, 'correction on page two');
+    inbox('history', 'correction on page two', { partial: true, part: 5, parts: 6 });
     inbox();
     await runner.run(agentId, request);
-    for (const text of ['first', 'second', 'third', 'fourth']) {
-      expect(extract[0].split('"' + text + '"')).toHaveLength(2);
+    for (const text of [first, second, 'correction on page two']) {
+      expect(extract[0].split(text)).toHaveLength(2);
     }
   });
 

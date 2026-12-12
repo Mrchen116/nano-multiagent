@@ -12,6 +12,9 @@ export interface DreamingReferences {
   conversationRef(agentId: string, id: string): string;
 }
 
+// InboxStore.parts and IM WorkService page text at different UTF-16 offsets.
+const inboxPartSize = 6_000;
+const historyPartSize = 24_000;
 type Row = Record<string, unknown>;
 export interface SourceEvent {
   session_id: string;
@@ -102,7 +105,8 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
         sender: { id: sender.id ?? sender.source_id, type: msg.pa_agent_id ? 'proxy' : kind, owner },
       };
       for (const [index, text] of blocks.entries()) {
-        yield { session, turn, request, part: first + index, text, facts };
+        const part = inbox ? first : 1 + (first - 1 + index) * historyPartSize / inboxPartSize;
+        yield { session, turn, request, part, text, facts };
       }
     }
   }
@@ -127,12 +131,14 @@ export function selectDreamingBatch(
     const direct = request && msg.request && msg.session === request.sessionId && msg.turn === request.turn && id === request.requestRef;
     if (direct) matched = true;
     // Message references are stable per agent across inbox, history and send receipts.
-    for (const [chunk, text] of (msg.text.match(/[\s\S]{1,6000}/gu) ?? []).entries()) {
-      const key = JSON.stringify([id, msg.part, chunk]);
+    for (let offset = 0; offset < msg.text.length; offset += inboxPartSize) {
+      const text = msg.text.slice(offset, offset + inboxPartSize);
+      const part = msg.part + offset / inboxPartSize;
+      const key = JSON.stringify([id, part]);
       if (consumed(key)) continue;
       if (direct) requestUnseen = true;
       if (keys.has(key)) continue;
-      const line = JSON.stringify({ ...msg.facts, part: msg.part, chunk, text });
+      const line = JSON.stringify({ ...msg.facts, part, text });
       if (full || line.length + 1 > remaining) {
         full = true;
         if (direct) requestPending = true;
