@@ -83,6 +83,15 @@ it("shows the team and approval requirement, registers once and stays restricted
   expect(fetch.mock.calls.filter(([,init]) => init?.method === "POST")).toHaveLength(1);
 });
 
+it("uses the original Chinese invitation caption with the creator’s name", async () => {
+  setLanguage("zh");
+  vi.spyOn(authApi, "previewInvite").mockResolvedValue({
+    valid: true, team_name: "XX 科技", inviter_display_name: "王磊",
+  });
+  mount("/register?invite=VALID-INVITE");
+  expect(await screen.findByText("王磊 分享的邀请链接")).toBeVisible();
+});
+
 it.each([false, true])("joins by invite and opens the appropriate welcome (desktop=%s)", async desktop => {
   if (desktop) setDesktopBootContextForTest({imOrigin:"https://design.example.com",contextEpoch:1,platform:"darwin-arm64"});
   let body:Record<string,unknown>|undefined;
