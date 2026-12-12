@@ -157,6 +157,7 @@ describe("computer_use feature UI", () => {
     });
     expect(cuCheckbox.checked).toBe(false);
     expect(screen.queryByTestId("mock-browser-pairing")).toBeNull();
+    await user.click(screen.getByRole("button", {name:"管理技能"}));
     expect(screen.queryByText("nano-computer-use")).toBeNull();
 
     await user.click(cuCheckbox);
@@ -186,6 +187,7 @@ describe("computer_use feature UI", () => {
       return el!;
     });
     expect(cuCheckbox.checked).toBe(true);
+    await userEvent.click(screen.getByRole("button", {name:"管理技能"}));
     expect(await screen.findByTestId("mock-browser-pairing")).toBeInTheDocument();
     expect(screen.getByText("nano-computer-use")).toBeInTheDocument();
   });

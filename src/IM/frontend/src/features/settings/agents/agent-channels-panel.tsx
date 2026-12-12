@@ -980,11 +980,11 @@ export function AgentChannelsPanel({
   const connectionNotice = offline
     ? tr("节点连接未确认，当前只读；未保存的输入已保留。", "Node connection is unconfirmed. Settings are read-only; unsaved input is retained.")
     : channelsQuery.isError
-      ? tr("通道读取失败，已保留最后取得的信息。", "Channel refresh failed. Previously loaded information is retained.")
+      ? tr("连接读取失败，已保留最后取得的信息。", "Connection refresh failed. Previously loaded information is retained.")
       : unavailable
-        ? tr("已连接，正在刷新通道信息。", "Connected. Refreshing channel information.")
+        ? tr("已连接，正在刷新连接信息。", "Connected. Refreshing connection information.")
         : null;
-  const conflictNotice = tr("通道已在其他地方更新，草稿已保留。请取消后重新编辑最新配置。", "The channel changed elsewhere. Your draft is retained. Cancel and reopen to edit the latest configuration.");
+  const conflictNotice = tr("连接已在其他地方更新，草稿已保留。请取消后重新编辑最新配置。", "The connection changed elsewhere. Your draft is retained. Cancel and reopen to edit the latest configuration.");
 
   function requireWritable(channel?: AgentChannel) {
     if (blocked) throw Object.assign(new Error(connectionNotice ?? tr("操作结果待确认，请先重新读取。", "The operation result is unconfirmed. Refresh first.")), { status: 409 });
@@ -1237,7 +1237,22 @@ export function AgentChannelsPanel({
       ) : null}
 
       {resources.length === 0 ? (
-        <p className="im-settings-empty">{t("agents.channels.empty.title")}</p>
+        <div className="grid gap-3">
+          <p className="m-0 text-sm text-slate-500">{t("agents.channels.empty.title")}</p>
+          {providers.map(provider => (
+            <div key={provider.id} className="flex items-start gap-3 border-t border-[var(--im-border)] pt-3">
+              <span aria-hidden="true" className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl font-bold ${provider.logoClassName ?? "bg-blue-50 text-blue-700"}`}>{provider.icon}</span>
+              <div className="min-w-0">
+                <strong className="text-sm">{t(textKey(provider.label))}</strong>
+                <p className="mt-1 text-[13px] leading-5 text-slate-500">
+                  {provider.id === "feishu"
+                    ? tr("通过飞书应用机器人与助手聊天。", "Chat with this assistant through a Feishu app bot.")
+                    : t(textKey(provider.description))}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
       ) : resources.map((resource) => {
         const provider = providerById(providers, resource.provider);
         if (!provider) return null;
@@ -1313,7 +1328,7 @@ export function AgentChannelsPanel({
           kind={confirmation.kind}
           provider={providerById(providers, confirmation.channel.provider) ?? providers[0]}
           pending={blocked || confirmationConflict || toggleMutation.isPending || deleteMutation.isPending}
-          notice={confirmationConflict ? tr("通道已更新，请取消后核对最新状态。", "The channel changed. Cancel and check the latest state.") : connectionNotice}
+          notice={confirmationConflict ? tr("连接已更新，请取消后核对最新状态。", "The connection changed. Cancel and check the latest state.") : connectionNotice}
           onCancel={() => setConfirmation(null)}
           onConfirm={() => {
             if (blocked || confirmationConflict) return;

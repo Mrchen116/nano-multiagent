@@ -125,6 +125,7 @@ it("keeps a busy named Skill selected before saving", async () => {
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   apiMocks.getAgentCapabilityUsage.mockResolvedValue({checked_at:"now",active_tasks:0,active_schedules:0,busy:[{kind:"skill",name:"ordinary-method"}]});
   renderDetail();
+  await userEvent.click(await screen.findByRole("button", {name:"Manage skills"}));
   const skill = await screen.findByRole("button", {name:"ordinary-method"});
   await userEvent.click(skill);
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/in use/i));

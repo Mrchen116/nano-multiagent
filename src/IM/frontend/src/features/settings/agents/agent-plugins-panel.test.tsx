@@ -61,3 +61,22 @@ it('shows an unavailable read with refresh instead of an empty collection', asyn
   expect(screen.getByRole('button',{name:'Refresh plugins'})).toBeEnabled();
   expect(screen.queryByText('No plugins yet')).not.toBeInTheDocument();
 });
+
+it('explains the built-in context plugin in Chinese and keeps its technical identity for management', async () => {
+  setLanguage('zh');
+  const plugin = {...entry, name: 'dsh-agent-context', display_name: 'dsh-agent-context', description: 'Session-scoped notes', removable: false};
+  api.listAgentPlugins.mockResolvedValue({...view, entries: [plugin]});
+  api.manageAgentPlugin.mockResolvedValue({...view, entries: []});
+  mount();
+  const toggle = await screen.findByRole('switch', {name: '长对话接续'});
+  expect(screen.getByText(/回查原始消息/)).toBeVisible();
+  expect(screen.getByText(plugin.name)).not.toBeVisible();
+  expect(screen.getByText('v1.0.0')).not.toBeVisible();
+  await userEvent.click(screen.getByText('插件详情'));
+  expect(screen.getByText(plugin.name)).toBeVisible();
+  expect(screen.getByText(plugin.description)).toBeVisible();
+  expect(screen.getByText('v1.0.0')).toBeVisible();
+  await userEvent.click(toggle);
+  expect(api.manageAgentPlugin).toHaveBeenCalledWith('a', {action:'set_bundle', target:plugin.name, enabled:false});
+  setLanguage('en');
+});
