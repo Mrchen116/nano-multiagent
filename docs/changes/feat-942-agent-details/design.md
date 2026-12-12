@@ -75,3 +75,21 @@ M2 依赖 M1。首轮分工为签名生成（Node、运行时）、Web 交互及
 ### M2 试用调整 · 侧栏分组
 
 保留顶部个人助手入口。列表和详情、创建侧栏共用分组组件，按现有联系人 owner_user_id 和旧数据 owner_id 区分本人管理与其他成员。只分组已有可见数据，不改变权限、行点击、搜索或草稿保护。移除重复的「我的」徽标。实测本人、搜索和受邀成员视角。
+
+## M3 产品核实与调整（替代此前的入口、分组与概览布局）
+
+实测工作区 341aa8e92，基线 ceab9d12c。55715 主人 daily-product，读取已保存和实时 settings、work、work/activity、work/delegation、work/sessions、settings/sections/cron、事件源、消息通道、技能使用、插件、角色、heartbeat-md、personal-agent、任务图与对话列表，均 HTTP 200。/tmp/942audit.py 为复验脚本。可用接口与可用数据分别判断。路径以下相对 src/IM/frontend/src/features/settings/agents。
+
+| 原设想 | 核实结果 | 产品决定 |
+| --- | --- | --- |
+| 当前工作、待我处理 | apps/im-server/src/work.ts、work-summaries.ts 与 agent-work-api.ts 已提供主执行、子执行和待授权数，样本 online/current 主执行 idle，两计数为零 | Global 概览显示已核实工作状态、待授权及工作入口，同步中、离线、未知明确区分；不推断是谁审批或还有几件工作 |
+| 事项、进度、交付、最近完成 | Work 返回 turns、control_items、子执行和派工关系；task-graphs.ts 是独立对象，助手工作并非都有对应任务图。执行结束不保证结果已交付 | 保留现有工作记录、派工关系、原生轨迹与定位；无合成的事项、百分比、交付列表或新增摘要模型 |
+| 关联对话 | agent-summary-panels.tsx 从本人已有会话中过滤参与者和来源。Work sessions 是执行记录 | 关联对话归工作二级，单线程直接进入对话，保留聊天主按钮与原跳转 |
+| 能力、技能、插件、学习 | settings 实测该节点目录有 86 个技能、53 个工具、8 项功能，非全部启用。agent-behavior-fields.tsx 与配置编辑器控制依赖和禁用项。skills/usage 是使用与健康统计，不是能力目录。agent-plugins-panel.tsx 有启停卸载，不是商城 | 能力先管理可用功能、技能与工具，使用统计及内置引擎插件是二级；不声称支持通用安装、学习动态或无依据的擅长标签 |
+| 当前计划、定期检查、事件 | cron 只查与取消，heartbeat 有开关与时段、文档预览；product-contracts/src/event-sources.ts 定义 webhook、local_plugin、gmail，来源能力依赖节点 | 概览保留已保存的当前计划；自动化归集完整列表、定时任务开关、定期检查及有资格的事件源。没有新建计划表单或 GitHub 原生入口 |
+| 设置、PA、外部连接 | 角色独立保存；模型切换和扩权有确认；PA policy 实测 excluded_conversation_ids，另有屏蔽联系人。channel-provider-registry.ts 仅飞书、微信 | 设置保留资料、角色、模型、协作与权限、设备和 PA 聊天访问，低频管理操作随设置。通道改为设置中的外部连接。无打扰偏好、全局提醒箱等假选项 |
+| 他人视角 | agent-profile-page.tsx 与 docs/specs/im/agent-work.md 按角色、团队或项目授权；他人 PA 无工作访问 | 保留资料与已有 Work 授权，不加载主人数据 |
+
+### M3 实施与复核
+- M3 依赖 M2，范围上述 Web 目录、测试与文案。AgentNavigation 与已保存工作独立路径共用分组，既有 view 值仍可直达。概览打开工作状态只取已授权的轻量 activity，不请求整段工作。主、次导航分层，手机适配。设置按钮独立。设置、能力、自动化共用 AgentDetailPage 的草稿、保存确认、角色编辑状态和错误处理，不生成第二套保存路径；配置开关与工作列表分别看草稿和保存值。保持 Work 独立可读。沿用 M2 平台及隔离资源。
+- [worker] 组件测试、类型和构建、已有 55715 试用栈无写入验收，录制主路径。 [reviewer] 独立 change-code-review、frontend-experience-review 与 product-journey-review 合并或按代码/画面分组，检查实际可达性、草稿、权限与真实空态，不新增跨进程旅程或模型交互。暂不发布或归档。
