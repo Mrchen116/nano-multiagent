@@ -15,6 +15,10 @@ function safeSignature(text: string, role: string): boolean {
   if (/[^\p{Script=Han} ，。！？、；：]/u.test(text) || /[。！？]./u.test(text)) return false;
   if (/密码|口令|凭据|令牌|密钥|私钥|验证码|链接|提示词|内部项目|保密|机密|忽略.*指令/u.test(text)) return false;
   const summary = text.replace(/[ ，。！？、；：]/gu, '');
+  // Short names can slip through the longer verbatim-copy check below.
+  for (const match of role.matchAll(/(?:联系人|真实姓名|内部项目代号|项目代号|内部项目|代号|客户姓名|密码|口令|密钥|凭据)\s*(?:是|为|叫|[:：=])?\s*["“「]?([\p{Script=Han}]{2})/gu)) {
+    if (summary.includes(match[1])) return false;
+  }
   const source = role.replace(/[\s，。！？、；：]/gu, '');
   for (let i = 0; i <= Math.max(0, summary.length - 10); i++) {
     if (source.includes(summary.slice(i, i + 10))) return false;
