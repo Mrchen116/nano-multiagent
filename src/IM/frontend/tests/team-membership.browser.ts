@@ -85,13 +85,9 @@ try {
   await applicant.goto(origin + '/people');
   await applicant.getByText('Team Administrator',{exact:true}).first().waitFor();
 
-  const dot = applicant.getByRole('link', {name:/Planner/}).getByLabel('offline', {exact:true});
-  const size = await dot.evaluate(el => {
-    const {width, height} = el.getBoundingClientRect();
-    const border = parseFloat(getComputedStyle(el).borderTopWidth);
-    return Math.min(width, height) - 2 * border;
-  });
-  assert.ok(size >= 4, `People avatar status has only ${size}px of color inside its border`);
+  const planner = applicant.getByRole('link', {name:/Planner/});
+  await planner.waitFor();
+  assert.equal(await planner.locator('.chat-avatar-status').count(), 0);
 
   await manager.goto(origin + '/settings/company');
   const row = manager.locator('.company-member-row').filter({hasText:'New Applicant'});

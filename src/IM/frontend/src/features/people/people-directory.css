@@ -122,11 +122,6 @@
   cursor: pointer;
 }
 
-/* On a 20px avatar the border would otherwise consume most of the status color. */
-.im-people-agent-chip .chat-avatar-status {
-  box-sizing: content-box;
-}
-
 .im-people-agent-chip:hover:not(:disabled) {
   border-color: var(--im-border-strong);
   background: var(--im-hover);

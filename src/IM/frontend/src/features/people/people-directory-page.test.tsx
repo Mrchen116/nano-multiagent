@@ -1,6 +1,6 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { testAuthUser } from "../../test/auth-user";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -120,11 +120,12 @@ describe("PeopleDirectoryPage", () => {
     expect(within(selfRow).queryByRole("button", { name: "Message" })).toBeNull();
 
     const linRow = screen.getByTestId("person-row-u-lin");
+    expect(linRow.querySelector(".chat-avatar-status")).toBeNull();
     expect(within(linRow).getByText("@linxia")).toBeVisible();
     expect(within(linRow).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
 
     await user.type(screen.getByRole("searchbox"), "@linxia");
-    expect(screen.queryByTestId("person-row-u-self")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("person-row-u-self")).toBeNull());
     expect(await screen.findByTestId("person-row-u-lin")).toBeVisible();
 
     await user.click(within(screen.getByTestId("person-row-u-lin")).getByRole("button", { name: /Lin Assistant/ }));
@@ -138,45 +139,25 @@ describe("PeopleDirectoryPage", () => {
     ]);
   });
 
-  it("applies live presence to a late second page and search without fetching again", async () => {
-    const user = userEvent.setup();
-    const person = {user_id:"lin", kind:"human", display_name:"Lin", username:"lin"};
-    const agent = {kind:"agent", user_id:"planner-user", agent_id:"planner", display_name:"Planner", status:"online"};
-    const result = {items:[{person, agents:[agent]}], next_cursor:null};
-    let finish!: (response: Response) => void;
-    const read = vi.fn(async (input: RequestInfo | URL) => {
-      const params = new URL(String(input), "http://im.test").searchParams;
-      if (params.has("cursor")) return new Promise<Response>(resolve => { finish = resolve; });
-      if (params.get("q")) return jsonResponse(result);
-      return jsonResponse({
-        items:[{person:{...person, user_id:"first", display_name:"First"}, agents:[]}],
-        next_cursor:"first",
-      });
-    });
+  it("keeps People independent of status events, even when a legacy snapshot contains health", async () => {
+    const read = vi.fn(async () => jsonResponse({items:[{
+      person:{user_id:"lin", kind:"human", display_name:"Lin", username:"lin"},
+      agents:[{kind:"agent", user_id:"planner-user", agent_id:"planner", display_name:"Planner",
+        status:"online", health:{state:"degraded"}}],
+    }], next_cursor:null}));
     vi.stubGlobal("fetch", read);
-    const presence = (patch: Record<string, unknown>) => act(() => stream.onEvent({
-      eventType:"agent.status_changed", payload:{agent_id:"planner", ...patch},
-    }));
     renderPeoplePage();
-    await user.click(await screen.findByRole("button", {name:"Load more"}));
-    expect(finish).toBeDefined();
-    presence({status:"online", health:{state:"degraded"}});
-    await act(async () => finish(jsonResponse(result)));
-    await screen.findByRole("link", {name:/Planner/});
-    const chip = () => within(screen.getByRole("link", {name:/Planner/}));
-    expect(await chip().findByLabelText("degraded")).toBeVisible();
-    presence({status:"offline"});
-    expect(await chip().findByLabelText("offline")).toBeVisible();
-    presence({status:"online"});
-    expect(await chip().findByLabelText("degraded")).toBeVisible();
-    presence({status:"online", health:null});
-    expect(await chip().findByLabelText("online")).toBeVisible();
-    expect(screen.getByTestId("person-row-first")).toBeVisible();
-    await user.type(screen.getByRole("searchbox"), "P");
-    expect(await screen.findByText("Planner")).toBeVisible();
-    presence({status:"online", health:{state:"degraded"}});
-    expect(await chip().findByLabelText("degraded")).toBeVisible();
-    expect(read).toHaveBeenCalledTimes(3);
+    const link = await screen.findByRole("link", {name:/Planner/});
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    act(() => {
+      for (const status of ["offline", "online"]) {
+        stream.onEvent({eventType:"agent.status_changed", payload:{agent_id:"planner", status, health:null}});
+      }
+    });
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+    await userEvent.click(link);
+    expect(await screen.findByText("Opened Agent Profile")).toBeVisible();
   });
 
   it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
@@ -205,6 +186,7 @@ describe("PeopleDirectoryPage", () => {
     await user.type(screen.getByRole("searchbox"), "remote");
     expect(await screen.findByTestId("person-row-found")).toBeVisible();
     expect(screen.queryByTestId("person-row-second")).toBeNull();
+    expect(paths).toHaveLength(3);
     expect(paths.at(-1)?.searchParams.get("q")).toBe("remote");
     expect(paths.at(-1)?.searchParams.has("cursor")).toBe(false);
   });

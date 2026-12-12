@@ -39,6 +39,7 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   const agents = ["contacts", "owner", "agents"];
   const other = ["contacts", "other", "agents"];
   const pages = {pageParams:[undefined], pages:[{items:[{person:{user_id:"lin"}, agents:[agent]}]}]};
+  client.setQueryData(["people-directory", "owner", ""], pages);
   client.setQueryData(["people-directory", "other", ""], pages);
   client.setQueryData(agents, [agent]);
   client.setQueryData(other, [agent]);
@@ -47,6 +48,7 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   }
   expect(client.getQueryData(agents)).toEqual([{...agent, status:"offline", health:null}]);
   expect(client.getQueryData(other)).toEqual([agent]);
+  expect(client.getQueryData(["people-directory", "owner", ""])).toBe(pages);
   expect(client.getQueryData(["people-directory", "other", ""])).toEqual(pages);
 });
 

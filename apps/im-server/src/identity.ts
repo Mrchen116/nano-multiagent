@@ -212,10 +212,14 @@ export function canCollaborateWithAgent(db: DatabaseSync, viewer: Row | undefine
   if (!agentAvailable(db, profile)) return false;
   const scope = profile.collaboration_scope ?? 'team';
   const binding = db.prepare("SELECT status FROM personal_agent_bindings WHERE agent_id=?").get(profile.agent_id) as { status?: string } | undefined;
-  if (binding) return binding.status === 'active' && scope === 'team';
-  if (scope === 'team') return true;
-  if (scope === 'project') return sharesActivePrivateGroupWithAgent(db, viewer.id, profile.agent_id);
-  return false;
+  return allowsAgentCollaboration(scope, binding?.status,
+    scope === 'project' && !binding && sharesActivePrivateGroupWithAgent(db, viewer.id, profile.agent_id));
+}
+
+/** Decide non-owner visibility after checking resource and account eligibility. */
+export function allowsAgentCollaboration(scope: string, bindingStatus: string | undefined | null, sharedProject: boolean): boolean {
+  if (bindingStatus != null) return bindingStatus === 'active' && scope === 'team';
+  return scope === 'team' || (scope === 'project' && sharedProject);
 }
 /** Check whether an Agent owned by an active team member is eligible to participate in `company:default` conversations. */
 export function canAgentUseCompanySpace(db: DatabaseSync, profile: Row | undefined): boolean {
