@@ -3,10 +3,11 @@
 ## 范围与版本
 
 - 需求和设计见同目录 spec.md、design.md 及 specs/im/agents-nodes.md。范围限首次与日常模型 API 配置。
-- executed_base / effective_base 为 origin/preview/desktop-solo-all-phases 的 3462754985958bdcbcef85ce6795fd1cd37c41e0。
-- 首轮受审提交 `e0508fe9fac758cb2cfb08439d662d73eb6d5d2f`，后续仅焦点修复、契约归并与归档。
+- executed_base 为 origin/preview/desktop-solo-all-phases 的 3462754985958bdcbcef85ce6795fd1cd37c41e0。
+- 首轮受审提交 `e0508fe9fac758cb2cfb08439d662d73eb6d5d2f`，随后修复焦点、归档并同步预览基线。
 - validated_at: `46485dcfc95ecc669953697de96a9d850ba8f99c`
-- effective_through: `46485dcfc95ecc669953697de96a9d850ba8f99c`
+- effective_base: `a7445c067c00cb447e224e87b1d942fec8982fba`
+- effective_through: `30654ec244a5f608c23414324729d69c42ff6fe9`
 
 - 整体结论：Approved。
 
@@ -28,6 +29,8 @@
 R1（MEDIUM，已复现）。e0508fe9f 在 Radix 释放焦点锁前执行 focus，Esc 和取消后焦点落在 BODY，Tab 跳回品牌链接。作者接受，46485dcfc 将归还移至 onCloseAutoFocus，保存后清空触发器引用。新增两处焦点断言均先失败后通过。作者在 Web 首次、日常、获取模型错误和受控桌面编辑四个入口复验。
 
 独立复验裁决 Approved。Web 首次、日常编辑、获取模型错误及受控桌面编辑、获取模型错误均回到触发按钮。受控保存成功后原错误按钮已移除，下一次 Tab 仍在表单内。R1 closed。
+
+同步预览分支时，#716 已合入。以最新 IM 契约为底加入本条和索引，保留上游团队契约。同步前后相对各自基线的前端 patch-id 均为 5fa99a3892f4bb9cc8466cc96c8efb721feade6e，模型 API 主流程、代理与节点管理契约没有变化。此前画面展示旧版周边团队用语。原基线和第一次 PR 均有相同的 20 个 CI 失败用例。新基线带入修订后，作者加跑 cli-main-runtime 与原四组测试，5 个文件共 77 项通过。
 
 ## 流程收口
 
