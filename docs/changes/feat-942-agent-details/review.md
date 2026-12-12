@@ -23,3 +23,29 @@
 开放问题：无
 
 待用户试用后再决定是否归并当前契约及提 PR。
+
+## M2 · 个性签名
+
+执行基线 ceab9d12c，M1 沿用上文。M2 首审 8ab803646..553ecd72e，补丁 553ecd72e..6ff68fb51。沿用同一 worktree。试用阶段保持 active，未提交 PR。
+
+### 首轮独立结论
+
+- change-code-review（m2code） Changes Requested。旧介绍按已有手写内容处理，维持私有，主人可选择转签名。IM 事务、配置版本和 PA 分支正确。发现慢响应关联失效、未支持引擎仍有生成操作、单行校验不一致。
+- agent-context-review（m2context） Changes Requested。真实内置主模型在已有普通会话后仅收到签名规则与名字、ROLE，无工具、聊天或记忆，已有轨迹哈希不变。Claude Code 2.1.332 通过兼容协议调用 GPT‑6.2 Sol，CLI 自带身份与计费元数据。未实测 Anthropic 托管模型。正常拒答触发空文本重试，受控输出可带出短代号。
+- frontend-experience-review 和 product-journey-review（m2ux） Approved，限首轮 Web 与共享 UI。1280、390、320 实测手填、长度限制、清空、私聊及头像、访客资料和管理深链权限、个人助手、单线程。高负载下现有节点能力检查约 7.2 秒超时，三次 503 时草稿都保留，英文错误提示仍在；负载下降后重试成功，恢复自动生成并由访客确认。图片 /tmp/942-ux-m2，录屏 m2-ux-553ecd72e/01-signature.mp4。
+
+### 修正及验证
+
+- RPC 在 10.25 秒后丢失关联。3b8fabc85 给中转和 IM 同一个 60 秒截止时间，增加 30 秒模拟响应回归。外部仅对具备隔离调用的引擎显示自动入口。Claude 裸模式仍需环境 API key。cef95b349 统一单行签名校验。
+- 旧提示要求无公开信息时输出空文本，模型层实测连续 6 次请求。3b8fabc85 使用 SKIP，拒绝结果保留原签名，同一输入不自动重试。6ff68fb51 对明确标注的短中文代号、姓名增加过滤，受控测试先复现后通过。规则不能保证识别所有未标注专名。
+- 主人实测 daily-product 的 ROLE 从产品变成园艺后得到阳台种植签名，profile_version 仍为 2。手填后恢复原 ROLE，受邀成员所见仍为手写值，配置请求 404。清空后签名消失，切回 AI 后 9.5 秒的脚本等待先超时，随后心跳生成产品用途签名。PA 联系人无签名。仅隔离环境，未向聊天发送消息。
+- 553ecd72e 的 IM 和公共契约 171 文件 848 项通过。Web 首轮 10 文件 262 项及字段拆分后 4 文件 94 项通过。补丁的 Web 两文件 54 项及 tsc -b、Node/CLI/IM 与中转聚焦测试、客户端生成检查通过。/tmp/942-im-final、/tmp/942-testb、/tmp/942-patchtest、/tmp/942-fixcheck、/tmp/942-final-build、/tmp/942-unicode、/tmp/942-safe2。仅 macOS + Chromium 现场，未实测 Windows、Linux、桌面壳、原生 iOS 或群内真实消息头像。
+
+### 补验
+
+- m2code 首次复审用本机 WebSocket 让回复等待 10.25 秒，修复前关联丢失，修复后快慢回复均保持原 ID。m2context 实测跳过时上游只请求一次，三个相同摘要仅一次调用。两人复测发现常用 Markdown 标签还能绕过短名称检查，m2code 另指出在切换到不支持的引擎后，旧自动选择可能干扰延迟确认。3845398dc 清理 Markdown 标记并在草稿层取消无效选择。m2code 与 m2context 最终 Approved。复测普通标签、Markdown 标题、加粗、代码和“为：”形式，安全对照仍可用。旧会话稳态哈希前后一致，原件 /tmp/feat942-context.yxjSwCje/logs/raw/openai_codex/ 的 02-42-55_537、02-43-51_361、02-43-58_711。连续复用 10 字的普通职责也可能被拒，保留手填和重试。
+- m2ux 复核 553ecd72e..6ff68fb51 Approved。实测内置及 Claude 显示生成入口，Codex、Antigravity、单线程仅手填，390 宽度手填草稿保留。复验用隔离副本构建后的产品契约；旧试用工作区的未重建 lib 缺新字段，直接在那里跑有两项失败，保留原服务未替换产物。
+- 3845398dc 对应隔离构建业务源码逐文件比对，最终 Node 4 项、Web 54 项及各自类型检查通过，见 /tmp/942-closure2。客户端构建有大包提示。
+- m2ux 3845398dc 定向补验 Approved。Chromium 加载 index-DXph_pl0.js，创建页切换 Codex，配置页切换 Antigravity，再回到内置引擎，手写草稿保留，自动生成意图取消。/tmp/942-ux-m2/closure/。
+
+M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归并现行契约。
