@@ -99,3 +99,39 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Issues
 
 无。
+
+## Round 4
+
+### Metadata
+
+- reviewer: Codex /root/design_review（独立设计复审）
+- target: 8db3b1b78，对照 b75d62c1c
+- review_mode: full
+- mode_reason: 用户增加首次 CLI 接入需求，重新核对两条接入路径、状态契约、共享界面和 M1 退出条件。未变化的 API 与本机保护沿用 Round 2、3。
+- started_at: 2026-12-12T19:27:25+09:00
+- completed_at: 2026-12-12T19:28:47+09:00
+- duration: 82 s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- **实际入口及职责**。核对 `onboarding-page.tsx` 的 activeStep2Tab、selectedCliEntry、rawStep、refreshCli 和 CLI 列表及空态。CLI 分支不挂载 API 面板，直接复用现有 ModelProxyDialog 和右栏容器能共用目标校验、在途确认及回滚路径，避免另建代理设置或依赖 API 草稿。日常新增编辑、API 错误分流及主动验证要求均保留，CLI 自动刷新只在本次 CLI 保存后触发。未扩展到登录操作、聊天故障或终端配置。
+- **检测语义与恢复**。核对 `apps/node/src/main.ts` 的 ModelSetup 装配、`model-setup.ts` 的 refresh_cli 和 publicError、`worker-models.ts` 的 snapshot、refresh、buildWorkerRuntimeCatalog。刷新可能同时带 error 和目录快照。已登录的工具可能仍缺模型列表，探测失败也可能仅保留缓存。设计限定明确网络错误才直接归因，其余失败仅提示网络条件，安装、登录依各自原因引导，可用工具独立判断，符合现有信号。原电脑的新状态与主动刷新分开，固定电脑和步骤、阻止沿用旧结果继续、保留仍有效选择并允许失败重试，覆盖轮询与自动选首项的风险。
+- **frontend-experience-review（设计）**。在 `/tmp/crewden-940-cli` 隔离栈的 /onboarding 亲自查看 CLI 页，核对 `~/.cache/nano-evidence/journeys/feat-940/cli/before.png` 和 `before-small.png`。空态标题行已有添加、刷新两项，840×680 下几乎占满，卡片内也有重复按钮。列表上方只提供一次轻量文字入口、异常提示共用它，能覆盖无可用工具与有可用工具两态。沿用既有右栏，新增入口和状态无需另做全页原型。实施后需对照紧凑宽度下的换行与主按钮、取消焦点。此次仅观察基线，独立浏览器会话已关闭，借用服务交还 owner。
+- **product-journey-review（设计）**。确认隔离现场及测试 CLI、代理资源位于 `/tmp/crewden-940-cli`。真实页面、IM、Gateway 和本机管理链路配合受控 CLI 及回环代理，能观察失败到代理设置、重连和刷新结果。应以页面 refresh_cli 请求计数核对自动一次和取消零次，区分节点启动自身探测及普通状态轮询。两种视口、连续录制与重试安排充分。不据此声称真实第三方账号登录、Windows 真机或聊天成功。
+- **契约与交付**。对照 `docs/specs/im/agents-nodes.md` 的 CLI 双路径、ACP 失败恢复及 API 契约，增量「首次选用本机 CLI」保留选择、恢复和权限边界。M1 同组覆盖原五场景和新增两场景，五端处置适用。无新协议、工具语义、模型输入、安装载体或一次性迁移。
+
+### 历史问题闭环
+
+R1-R1、R2-W1 维持 closed。增量保留按节点管理条款，首次两种路径共用任务中断风险提示及明确确认。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- R4-R1：归并时可将当前只提「配置模型 API」的代理 Requirement 标题拓宽到「连接模型」，方便从 CLI 路径查到新增场景。
