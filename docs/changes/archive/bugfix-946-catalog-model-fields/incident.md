@@ -10,7 +10,7 @@ Related: refactor-945、feat-588、feat-910。
 
 ## 现象 / 复现
 
-[refactor-945 的初筛](../archive/refactor-945-agent-presence/M1-presence/progress.md) 命中四处模型字段组装。目录的 name 转为 display_name 是正确映射。沿实际输入继续查到保存时发现，离开目录选项时，旧模型的自动值仍跟随新 ID。
+[refactor-945 的初筛](../refactor-945-agent-presence/M1-presence/progress.md) 命中四处模型字段组装。目录的 name 转为 display_name 是正确映射。沿实际输入继续查到保存时发现，离开目录选项时，旧模型的自动值仍跟随新 ID。
 
 在 9a9cda3b8 的等价产品树 65ecaff1d 上，分别用 ModelsPage 测试和隔离 IM + Chromium，以受控节点返回一个带图片能力的内置目录项 vision-pro，显示名 Vision Pro，上下文 256000，输出上限 16384。用户在设置里新增内置服务，选中整段 ID，键入不在目录的 text-mini，点击测试并保存。四个旧值同时留在界面和 IM 转发的 models[0] 中。该实验检查发给节点的请求，未向模型厂商发请求。
 
@@ -18,7 +18,7 @@ Related: refactor-945、feat-588、feat-910。
 
 ## 根因
 
-[首次接入与日常模型管理](../../specs/im/agents-nodes.md)共用编辑器。[feat-588](../archive/feat-588-model-service-management/design.md) 要求保留已有配置并支持目录和手工编辑。`eff9d6daf` 最初实现查不到目录项时只传 ID，浅合并沿用其他字段。`2d58e2176` 替换控件后沿用了这一行为。初始化、首次接入、键盘输入和选择各自重写一套目录字段。可选属性让只更新 ID 的补丁可以编译。现有用例覆盖切换到第二个已知模型，未覆盖离开目录后保存。
+[首次接入与日常模型管理](../../../specs/im/agents-nodes.md)共用编辑器。[feat-588](../feat-588-model-service-management/design.md) 要求保留已有配置并支持目录和手工编辑。`eff9d6daf` 最初实现查不到目录项时只传 ID，浅合并沿用其他字段。`2d58e2176` 替换控件后沿用了这一行为。初始化、首次接入、键盘输入和选择各自重写一套目录字段。可选属性让只更新 ID 的补丁可以编译。现有用例覆盖切换到第二个已知模型，未覆盖离开目录后保存。
 
 ## 扩大复现与影响范围
 

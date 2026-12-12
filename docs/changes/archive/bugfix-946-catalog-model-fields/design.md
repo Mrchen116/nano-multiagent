@@ -12,7 +12,7 @@ Web 的 model-service-editor、model-select、ModelsPage 回归；iOS 的 ModelS
 
 ### 既有约束
 
-[模型服务](../../specs/im/agents-nodes.md)、[原生模型服务](../../specs/im/ios-client.md) 保持手填入口、验证后保存、失败保留草稿。模型 ID 是请求标识，目录 name 映射 display_name，不填内部引用 name。保持其他行和自定义服务、能力验证、推理配置与默认模型。不改变传输或模型可见信息。
+[模型服务](../../../specs/im/agents-nodes.md)、[原生模型服务](../../../specs/im/ios-client.md) 保持手填入口、验证后保存、失败保留草稿。模型 ID 是请求标识，目录 name 映射 display_name，不填内部引用 name。保持其他行和自定义服务、能力验证、推理配置与默认模型。不改变传输或模型可见信息。
 
 ### 可复用能力
 
