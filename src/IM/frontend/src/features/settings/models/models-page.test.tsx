@@ -1,16 +1,23 @@
+import { setDesktopBootContextForTest } from '../../../desktop/desktop-context';
+import { DesktopApiError, inspectDesktopLocalNode, saveDesktopLocalNodeConfig } from '../../../desktop/desktop-api';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router-dom';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
 import { getOnboarding, setupNode, type SetupStatus } from '../../onboarding/onboarding-api';
-import { formatSetupError } from './model-services-panel';
+import { formatSetupError, ModelServicesPanel } from './model-services-panel';
 import { ModelsPage } from './models-page';
 
 vi.mock('../../onboarding/onboarding-api');
+vi.mock('../../../desktop/desktop-api', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../desktop/desktop-api')>(),
+  inspectDesktopLocalNode: vi.fn(), saveDesktopLocalNodeConfig: vi.fn(),
+}));
+afterEach(() => setDesktopBootContextForTest(undefined));
 const computer = { node_id: 'computer', node_name: 'Studio computer', alias: null, status: 'online' };
 const install = { available: true, origin: 'https://nano.test', command: '', script_url: '' };
 const service = { provider: 'custom-team', display_name: 'Team service', native: false, source: 'custom', protocol: 'openai-completions' as const, base_url: 'https://models.test/v1', credential_stored: true, models: [{ name: 'custom-team/shared', id: 'shared', display_name: 'Shared model' }] };
@@ -221,6 +228,16 @@ it('fetches available models via independent read-only discover, filters, preser
   await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
   expect(await screen.findByText(/HTTP 401/)).toBeInTheDocument();
 
+  expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull();
+  vi.mocked(setupNode).mockResolvedValueOnce({...snapshot, error: {code:'network_unreachable',message:'offline'}});
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
+  const errorAction = within(screen.getByRole('alert')).getByRole('button', {name: 'Configure network proxy'});
+  await userEvent.click(errorAction);
+  expect(await screen.findByRole('dialog')).toHaveTextContent('Studio computer');
+  expect(inspectDesktopLocalNode).not.toHaveBeenCalled();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(errorAction).toHaveFocus());
+
   // Successful discover opens modal, preserves unlisted manual model ("shared"), and adopts newly checked model.
   vi.mocked(setupNode).mockResolvedValueOnce({
     ...snapshot,
@@ -283,4 +300,92 @@ it('keeps Model capabilities open while clearing and typing custom reasoning API
   await screen.findByText(/Connection verified and saved/);
   const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
   expect(saveCall.models?.[0]?.reasoning_efforts).toBeNull();
+});
+
+const managed = {
+  ownership: 'managed_online' as const, node_id: computer.node_id, node_name: computer.node_name,
+  owner_id: TEST_AUTH_USER.owner_id, desktop_managed: true, running: true, active_tasks: 0,
+  worker_runtimes: ['dsh' as const], tool_approval_model: null, environment: [],
+  proxy: {enabled:false, url:'', no_proxy:'localhost'},
+};
+async function desktopEditor() {
+  setDesktopBootContextForTest({platform:'win32-x64', imOrigin:'https://im.test', contextEpoch:1, workspaceMode:'solo'});
+  const cache = mount();
+  await userEvent.click(await screen.findByRole('button', {name:'Edit Team service'}));
+  await userEvent.click(screen.getByRole('button', {name:'Configure network proxy'}));
+  return cache;
+}
+
+it('rechecks ownership and preserves the edit when the selected computer is no longer local', async () => {
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValueOnce(managed).mockResolvedValue({...managed,node_id:'other'});
+  await desktopEditor();
+  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
+  await userEvent.type(screen.getByLabelText('Proxy URL'), 'http://localhost:7890');
+  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/node/i);
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name:'Cancel'}));
+  await waitFor(() => expect(screen.getByRole('button', {name:'Configure network proxy'})).toHaveFocus());
+  expect(screen.getByLabelText('API URL')).toHaveValue(service.base_url);
+});
+
+it('keeps other runtime settings, requires explicit restart confirmation and waits for a fresh status before retry', async () => {
+  const latest = {...managed, environment:[{key:'LANG', value:'C'}], tool_approval_model:'existing'};
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValueOnce(managed).mockResolvedValue(latest);
+  vi.mocked(saveDesktopLocalNodeConfig)
+    .mockRejectedValueOnce(new DesktopApiError(409,'1 task','active_tasks_running'))
+    .mockResolvedValue({...latest,restarted:true});
+  const cache = await desktopEditor();
+  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
+  const url = screen.getByLabelText('Proxy URL');
+  await userEvent.type(url,'http://user:pass@localhost');
+  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  await userEvent.clear(url);
+  await userEvent.type(url,'http://localhost:7890');
+  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
+  expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
+    environment:latest.environment, tool_approval_model:'existing', worker_runtimes:['dsh'],
+    proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:false,
+  }));
+  const confirm = await screen.findByRole('button',{name:'Confirm restart'});
+  const state = {nodes:[{...computer,status:'offline'}],agents:[],install};
+  vi.mocked(getOnboarding).mockResolvedValue(state);
+  act(() => { cache.setQueryData(['onboarding',TEST_AUTH_USER.id],state); });
+  await userEvent.click(confirm);
+  expect(saveDesktopLocalNodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({confirm_restart:true}));
+  await screen.findByText(/Waiting for the node/i);
+  expect(screen.getByRole('button',{name:'Test and save'})).toBeDisabled();
+  act(() => { cache.setQueryData(['onboarding',TEST_AUTH_USER.id],{...state,nodes:[computer]}); });
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Test and save'})).toBeEnabled());
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+  expect(screen.getByLabelText('Model ID')).toHaveValue('shared');
+  expect(vi.mocked(setupNode).mock.calls.every(([,input])=>input.action==='status')).toBe(true);
+});
+
+
+it('lets a new user enter an address directly and confirms interruption only for running tasks', async () => {
+  setDesktopBootContextForTest({platform:'win32-x64', imOrigin:'https://im.test', contextEpoch:1, workspaceMode:'solo'});
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue({...managed, active_tasks:1});
+  vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[],models:[],default_model:''});
+  const shell = document.createElement('section');
+  document.body.appendChild(shell);
+  const router = createMemoryRouter([{path:'/', element:<ModelServicesPanel initialAdd node={computer} proxyContainer={shell} />}]);
+  const view = render(withDataRouter(createTestQueryClient(), router), {container:shell});
+  await userEvent.click(await screen.findByRole('button', {name:'Configure network proxy'}));
+  const dialog = await within(shell).findByRole('dialog');
+  const address = await within(dialog).findByLabelText('Proxy URL');
+  expect(address).toBeEnabled();
+  expect(dialog).not.toHaveTextContent(/node|restart|CLI tools|NO_PROXY/i);
+  expect(dialog.querySelector('details')).not.toHaveAttribute('open');
+  await userEvent.type(address, 'http://localhost:7890');
+  await userEvent.click(shell);
+  expect(within(shell).getByLabelText('Proxy URL')).toHaveValue('http://localhost:7890');
+  await userEvent.click(within(dialog).getByRole('button', {name:'Save and return'}));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  await userEvent.click(await within(dialog).findByRole('button', {name:'Confirm restart'}));
+  await waitFor(() => expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
+    proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:true,
+  })));
+  view.unmount();
 });
