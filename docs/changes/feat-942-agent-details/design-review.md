@@ -474,3 +474,18 @@ Issues：无。Recommendations：无。
 - 沿用实际宽窄屏、键盘和切换路径复核及录屏，需覆盖英文、外部执行差异与深链返回。Compare 第 7、8 页和交互册对应组以下拉版为前图。无协议、模型或迁移影响。
 
 历史问题已关闭。Issues：无。Recommendations：无。
+
+## Round 28
+
+- reviewer: Codex /root/m11design，target: d4fd77881
+- review_mode: delta，mode_reason: M16 统一 Web 新建与详情中技能、工具的展示与操作。retained_from: Round 27，工作视图不变。
+- started_at: 2026-12-13T07:18:25+09:00，completed_at: 2026-12-13T07:18:45+09:00，duration: 20s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立对照 feat942/m13/after/skills-390.png 和 skill-list-390.png。技能右侧按钮原地展开，工具同位置的「管理插件」却跳页，展开要找左侧小三角。一个只报启用数，另一个用徽标报比例。统一标题、启用数与总数、同位置展开和列表开关，将跨页操作移进展开区，直接解决误操作。已有技能展开画面足以指导列表排布。
+- agent-create-page.tsx:976–1012 和 agent-detail-page.tsx:1864–1924 组合相同选择器，详情另有统计与非外部引擎插件入口。共享展示层即可。按 docs/specs/im/agents-nodes.md:540–559、692–709，技能保留来源组可见项批量操作和禁用名单，工具继续从有效工具计数，仅静态可选项写入允许名单。未知状态、只读、依赖保护和固定项不因统一外观改变。delta :353 不扩大平台或协议范围。
+- 沿用实际宽窄屏与操作复核，核对两入口折叠、展开、搜索、只看已启用、独立开关和只读查看，确认详情跳转保留未保存保护。对照册替换第 9–12 页。无模型输入或迁移变化。
+
+历史问题已关闭。Issues：无。Recommendations：无。
