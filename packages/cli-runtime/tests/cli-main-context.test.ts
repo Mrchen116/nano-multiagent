@@ -28,7 +28,7 @@ describe('external main instructions', () => {
     expect(prompt).toContain('Coordinate shipping.');
     expect(prompt).toContain('knowledge/shipping.md');
     expect(prompt).not.toContain('never preload this page');
-    for (const cue of ['_index.md', 'complete relevant section', 'live', 'handoff', 'task_graph', 'request_ref', 'delegate_worker']) {
+    for (const cue of ['_index.md', 'complete relevant section', 'format', 'Search matches', 'live', 'handoff', 'task_graph', 'request_ref', 'delegate_worker']) {
       expect(prompt).toContain(cue);
     }
     expect(prompt).not.toContain('agent_management');

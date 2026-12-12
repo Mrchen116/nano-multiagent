@@ -49,6 +49,14 @@ describe('CLI main task_graph', () => {
     expect(visible).not.toContain('owner_agent_id');
   });
 
+  it('puts required write fields in the short tool discovery description', () => {
+    const { tools } = fixture();
+    const { description } = tools.find(tool => tool.name === 'task_graph')!;
+    for (const key of ['request_key', 'base_revision', 'change_note', 'update_task', 'patch']) {
+      expect(description).toContain(key);
+    }
+  });
+
   it.each([
     [{ ...create, request_key: undefined, goal_summary: 'wrong' }, 'request_key'],
     [{ ...create, goal_summary: 'wrong' }, 'goal_summary'],

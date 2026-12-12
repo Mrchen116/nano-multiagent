@@ -121,7 +121,7 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
   const memoryContent = await readBoundedFile(join(agentHome, 'memory', 'MEMORY.md'), memoryEntryLimit);
   const memory = [
     `## Long-Term Memory Entry (${join(agentHome, 'memory', 'MEMORY.md')})`,
-    'This is a snapshot. Apply clear standing preferences directly. For precise details, conflicts or missing clues, follow links and consult _index.md. Read the complete relevant section, including exceptions and later corrections. Prefer live evidence for mutable facts. Keep internal paths and private links out of external replies.',
+    'This is a snapshot. Apply clear standing preferences directly. For precise details, conflicts or missing clues, follow links and consult _index.md. Search matches only locate pages. Read the complete relevant section for caveats, exceptions and later corrections. For drafts, check linked audience and format preferences as well as subject facts. Prefer live evidence for mutable facts. Keep internal paths and private links out of external replies.',
     'Apply corrections and stop-use requests immediately within their scope. After a memory update, reopen affected pages. Only Dreaming writes formal memory.',
   ];
   if (enabledTools.includes('memory_maintenance')) memory.push(

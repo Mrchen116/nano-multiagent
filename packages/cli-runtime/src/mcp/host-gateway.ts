@@ -289,7 +289,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'task_graph',
-    description: 'Read or maintain IM tasks in a fixed conversation. Use list/get before changing existing work. Only ok=true confirms a write. On unknown outcome, verify state before any retry with the same key and arguments.',
+    description: 'IM tasks. list by target; get by graph_id without target. create with title, target and request_key. apply with graph_id, base_revision, request_key, change_note and operations, e.g. [{"op":"update_task","node_id":"n1","patch":{"status":"done","result":"Delivered"}}]. Only ok=true confirms a write. On unknown outcome verify before retrying with the same key and arguments.',
     inputSchema: taskGraphInputSchema,
   },
   {
