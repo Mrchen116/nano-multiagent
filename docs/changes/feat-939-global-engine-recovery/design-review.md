@@ -55,3 +55,52 @@ Issues Found，2 CRITICAL / 1 WARNING。
 - R1-C2 accepted。增加独立尝试、实际交办与下一轮重排的归属约束，覆盖未读成功轮。
 - R1-W1 accepted。明确健康排序与调度暂停分离。基线实验另发现连续切换后 Work 注册冲突，纳入验证。
 - 用户补入 P0 先验证后切换，对应 spec F–H，连同上述修订复审。
+
+## Round 2
+
+### Metadata
+
+- reviewer 为独立 Codex Agent `/root/design`，target 为 `55640645f`，基线为 `origin/preview/desktop-solo-all-phases` 的 `346275498`。
+- review_mode 为 `full`，mode_reason 为新增 P0 用户需求 F–H 引入真实计费验证、共享写入接口、例外授权与跨端交互，复核 A–H、全部 delta、M1 与 R1 修订。
+- started_at `2026-12-12T16:15:25+09:00`
+- completed_at `2026-12-12T16:17:29+09:00`，duration `124s`
+
+### Verdict
+
+Issues Found，2 CRITICAL / 0 WARNING。
+
+### 历史问题闭环
+
+- R1-C1 accepted → closed。设计第 103 行在首次中断前校验期限、生命周期和版本，拒绝排队重连，DSH 同引擎改模型也检查全部待空闲会话。持久化后冻结旧入口，通过相同操作恢复。第 108 行覆盖子任务与迟到应用。P0 新增的 IM 未获节点准入场景另见 R2-C2。
+- R1-C2 accepted → closed。第 104 行分开展示快照与实际交办，冻结 relay，未消费的重试单独收束，重排限定在尚未执行且未消费的消息。第 108 行追加连续重试验收。
+- R1-W1 accepted → closed。第 104 行按主轮发生顺序决定健康，本地解除暂停与远端成功分开，第 108 行追加乱序验证。
+
+### Coverage 与证据
+
+- A–E。对比两轮 preview 基线，新增改动集中在 feat-938 私聊状态与 Work 投影。R1 的 CLI 进程、ACP 能力分支、DSH 取消和 Inbox/IM 回执路径仍成立。本单元不接管该状态行。保留原生会话优先、无沉默强杀、后台与共享进程隔离。M1 增加连续切换的 Work 主会话归属检查。
+- F–H。设置和创建以已保存值、候选、验证、应用和回执作区分，能表达普通 Global、PA、纯 DSH 重连及新 ACP 选为主引擎的风险。Web 的 `personal-agent-dialog.tsx:32–33` 和 onboarding 各自有 PA 创建及重入，iOS 的 `PersonalAssistantSetup.swift:62–64,91–96` 单独处理选择。需按实际默认模型核对凭据，恢复已准入创建不再次计费。原位取消、次级显式风险继续与错误保留草稿足以指导设置页实现，无需额外原型。服务编辑路径另见 R2-C1。
+- 架构与 Context。候选验证由所属节点执行，内置走 integration 公开接口，临时 CLI 隔离工作区与宿主工具，ACP 必须取得 prompt 后真实助手文本。与 `packages/dsh-integration/src/model-setup.ts:295–314` 的最小请求、非空文本判定可对照。验证结果不投影为健康、业务成功或聊天。保留 R1 的上下文与授权验收，新增检查探测输入不含业务资料。既有 `drivers/drivers.ts:421–423,530–537` 的普通工具权限不可直接视为探测限制。
+- 专项与契约。设计第 52–59、108 行保留真实 Web、iOS 模拟器和真实模型输入验收，受控 ACP 故障另列，M1 同步扩容；无新增一次性部署。三份 delta 对主执行、设置、独立回执的归属仍合理，API 写入与 current 的适用边界见下。此轮仅作设计审查。
+
+### Issues
+
+#### R2-C1 API 地址与密钥编辑尚无兑现取消、过期保护和风险继续的写入路径
+
+`spec.md:54–64` 与 `specs/im/agents-nodes.md` 将 API 连接变更列入 F–H。设计第 97–98 行的验证请求仅面向已能引用的模型，服务修改沿用 ModelSetup。现有 `apps/node/src/model-setup.ts:156–165,377–395` 的 save 在探测后自动进入写入，cancel 面向当时全节点活动操作。`packages/product-contracts/src/node-rpc.ts:96–114` 没有按操作取消、待确认应用或风险继续语义。Web `model-services-panel.tsx:273,382` 和 iOS `ModelServicesView.swift:130–146` 也是独立入口，iOS 明示退出后节点可能继续。旧取消可能影响下一次操作，离开后迟到通过也可能改掉服务。超时后原流程只能失败。
+
+请明确 API 草稿从真实探测到授权保存的边界、按次取消和迟到隔离，保留节点侧密钥、不重复探测。说明 Web/iOS 费用与结果提示及超时例外，协调 `docs/specs/gateway/agent-capabilities.md:565–573` 与 `docs/specs/im/agents-nodes.md:900–919` 的现有验证保存规则。验收包含更换地址或密钥、验证中离开或取消、明确失败与超时后显式选择，核实旧连接和草稿。可复用现有探测，不要求另建服务。
+
+#### R2-C2 新写请求在 IM 已记录但节点尚未准入时可能丢失验证约束
+
+设计第 98、103 行覆盖已准入操作及旧调用无票自动验证，缺少两者之间的重发判据。`apps/im-server/src/control.ts:342–389,426–438` 在联系节点前落 pending，并从存储的候选重建请求，节点返回 pending 即会重发。`packages/personal-assistant/src/configuration.ts:37–45` 对未知操作也返回 pending。若首次写未送达，刷新恢复可能把新请求当无票旧调用，重新计费并在原授权过期后中断正在运行的助手。
+
+请明确未准入请求重发仍受原验证对象、有效期和显式风险选择约束，凭据缺失或过期不得转入旧调用自动验证或刷新授权期限。已准入请求继续按原 operation 恢复。用首次写未到节点、恢复时票已过期与已准入仅丢回执作对照，检查不误切、不重复调用、能重新发起验证。
+
+### Recommendations
+
+无额外建议。
+
+### Author Resolutions
+
+- R2-C1 accepted。设计末节新增 API 服务编辑 verify_save → 按 operation_id 确认或取消协议、例外授权、离开失效及原设置契约增量。
+- R2-C2 accepted。设计末节补齐写前票据期限随 IM 操作持久重发、Node 首次准入边界及三种恢复测试。
