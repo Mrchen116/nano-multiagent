@@ -9,8 +9,7 @@ export const GEMINI_REASONING_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high
 export type ReasoningEffortLevel = (typeof REASONING_EFFORT_LEVELS)[number];
 export type ReasoningEffortRow = { level: ReasoningEffortLevel; value: string };
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'reasoning_efforts'> {
-  reasoning_efforts?: ServiceModel['reasoning_efforts'];
+export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
   reasoning_rows?: ReasoningEffortRow[];
   /** Tracks whether the user explicitly toggled or edited reasoning on this row. */
@@ -122,16 +121,27 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   };
 }
 
+type CatalogFields = {
+  [K in 'id' | 'display_name' | 'context_window' | 'max_tokens' | 'input']: ServiceModel[K]
+};
+
+function catalogFields(model: CatalogProvider['models'][number]): CatalogFields {
+  return {
+    id: model.id,
+    display_name: model.name,
+    context_window: model.contextWindow,
+    max_tokens: model.maxTokens,
+    input: model.inputModalities,
+  };
+}
+
 /** Initialize a catalog service using its declared model metadata, or a custom API. */
 export function newServiceDraft(revision: string, provider?: CatalogProvider): ServiceDraft {
   const model = provider?.models[0];
   return {
     revision, source: provider?.provider ?? 'custom', display_name: provider?.display_name ?? '',
     protocol: provider ? undefined : 'openai-completions', base_url: '', api_key: '', credential_stored: false,
-    models: [model ? {
-      id: model.id, display_name: model.name, context_window: model.contextWindow,
-      max_tokens: model.maxTokens, input: model.inputModalities,
-    } : { id: '', input: ['text'] }],
+    models: [model ? catalogFields(model) : { id: '', input: ['text'] }],
   };
 }
 
@@ -320,6 +330,27 @@ export function ModelServiceEditor({
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
     change({ models: draft.models.map((m, i) => i === index ? { ...m, ...patch } : m) });
 
+  function changeModelId(index: number, id: string) {
+    const current = draft.models[index];
+    if (current.id.trim() === id.trim()) return changeModel(index, { id });
+    const selected = provider?.models.find(item => item.id === id.trim());
+    if (selected) return changeModel(index, catalogFields(selected));
+
+    const previous = provider?.models.find(item => item.id === current.id.trim());
+    if (!previous) return changeModel(index, { id });
+
+    // Leaving the catalog drops inherited values, while keeping independently edited fields.
+    const defaults = catalogFields(previous);
+    const manual: CatalogFields = {
+      id,
+      display_name: current.display_name === defaults.display_name ? undefined : current.display_name,
+      context_window: current.context_window === defaults.context_window ? undefined : current.context_window,
+      max_tokens: current.max_tokens === defaults.max_tokens ? undefined : current.max_tokens,
+      input: current.input?.join() === defaults.input?.join() ? undefined : current.input,
+    };
+    changeModel(index, manual);
+  }
+
   const offeredLevels: readonly ReasoningEffortLevel[] = isGemini ? GEMINI_REASONING_EFFORT_LEVELS : REASONING_EFFORT_LEVELS;
 
   const updateReasoningRows = (index: number, rows: ReasoningEffortRow[] | undefined) => {
@@ -449,10 +480,7 @@ export function ModelServiceEditor({
                 value={model.id}
                 disabled={disabled}
                 options={provider.models.map(item => ({ value: item.id, label: item.name || item.id }))}
-                onValueChange={val => {
-                  const selected = provider.models.find(item => item.id === val)!;
-                  changeModel(index, { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities });
-                }}
+                onValueChange={id => changeModelId(index, id)}
               />
             </div>
           ) : (
@@ -466,14 +494,7 @@ export function ModelServiceEditor({
                 options={!custom && provider ? provider.models : []}
                 emptyText={text('没有匹配的内置模型，可直接输入模型 ID。', 'No matching catalog model. Type any model ID directly.')}
                 toggleAriaLabel={text('展开内置模型列表', 'Toggle catalog models')}
-                onChange={nextId => {
-                  const selected = provider?.models.find(item => item.id === nextId);
-                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
-                }}
-                onSelectOption={nextId => {
-                  const selected = provider?.models.find(item => item.id === nextId);
-                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
-                }}
+                onChange={id => changeModelId(index, id)}
               />
             </div>
           )}
