@@ -787,7 +787,10 @@ export class HostMcpGateway {
       if (typeof args.request_ref !== 'string' || !args.request_ref.trim()) {
         throw new Error('memory_maintenance run requires request_ref from the current human request.');
       }
-      return this.options.onMemoryMaintenance('run', signal, args.request_ref.trim());
+      const receipt = await this.options.onMemoryMaintenance('run', signal, args.request_ref.trim());
+      if (this.options.mode !== 'global' || !receipt || typeof receipt !== 'object') return receipt;
+      // Maintenance may occupy a long turn. Its internal receipt never reaches the requester.
+      return { ...receipt, delivery_hint: 'Private receipt. If a reply is due, use send_message to the requesting chat after verification. Assistant prose is not delivered.' };
     }
 
     if (toolName === 'computer_use') {

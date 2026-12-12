@@ -143,6 +143,15 @@ describe('CLI main Host tool availability and receipts', () => {
     expect((await call('send_message', { target: 'c1', text: 'hello' })).isError).toBe(true);
   });
 
+  it('distinguishes the private Global maintenance receipt from a delivered reply', async () => {
+    const onMemoryMaintenance = async () => ({ status: 'completed', changedPaths: ['MEMORY.md'] });
+    for (const mode of ['global', 'single_thread'] as const) {
+      const { call } = fixture({ mode, personal: mode === 'global', onMemoryMaintenance });
+      const receipt = await call('memory_maintenance', { action: 'run', request_ref: 'owner' });
+      expect(String(receipt.content[0].text).includes('send_message')).toBe(mode === 'global');
+    }
+  });
+
   it('retains memory skip reasons and distinguishes duplicate requests from missing authority', async () => {
     const onMemoryMaintenance = vi.fn()
       .mockResolvedValueOnce({ status: 'skipped', reason: 'invalid_request_ref' })
