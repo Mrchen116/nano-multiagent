@@ -281,3 +281,39 @@ Issues：无。Recommendations：无。M6 记录沿用，本轮结论限设计�
 - frontend-experience-review 设计判断。改动可复用同一表单与状态，说明文案按当下决定逐步披露，现有画面与局部变更说明足以评审。无需独立新原型。M8 的中英文文案、实际状态切换和宽窄画面仍由实施复核。
 
 Issues：无。Recommendations：无。前序 milestone 裁决沿用，本轮结论限设计。
+
+## Round 16
+
+- reviewer: Codex /root/m3design；target: cc8d7bf14；previous_target: d326b8cbd
+- review_mode: delta；mode_reason: 仅复核 M9 本页保存、统一离开保护和改动的助手详情契约。M1–M8 的不受影响结论沿用。
+- started_at: 2026-12-13T05:18:08+09:00；completed_at: 2026-12-13T05:19:07+09:00；duration: 59s
+- Verdict: Issues Found，0 CRITICAL / 3 WARNING
+
+### Coverage 与证据
+
+- `router.tsx:168` 使用数据路由，新建已在 `agent-create-page.tsx:237` 使用 `useBlocker`。详情的同 Agent 切页经 `agent-detail-page.tsx:1105–1113` 的查询参数，主壳的退出登录会先导航至登录页，见 `user-menu.tsx:150` 和 `login-page.tsx:58–61`。同一守卫能覆盖页签、浏览器历史和普通应用导航。直接聊天确实先调用 `createConversation` 再导航，需像 `agent-detail-page.tsx:1367–1379、1603` 那样在触发请求前确认；取消时不应创建会话。当前 `agent-profile-page.tsx:113–143` 为 Work 隐藏的编辑器与全局脏状态源可一并移除，已有权限投影和 Work 深链继续复用。
+- frontend-experience-review 设计判断。沿用现有弹窗并报告当前页归属，继续操作为默认安全选项，显式放弃才前往原目标。无需独立原型。原页管理冲突、角色及引擎和协作确认，模态无需第二套保存流程。独立产品旅程、宽窄屏与关键操作录屏已安排。真实复现由调用方负责，本轮为设计判定。
+
+### Issues
+
+- **R16-W1 只读与已受理状态的离开判定未收口。** `design.md:154` 的「只读…不拦截」会让已编辑后断网、失去即时可写能力的用户丢掉仍有差异的草稿。`agent-detail-page.tsx:1145–1148、1203–1207` 中只读既可能是掉线或配置不可写，也可能是保存中、待确认等。请按实际脏差异区分原本只读与编辑后转只读，保留有草稿时的离开确认。对请求在途和服务器已受理也给出可观察的独立结果，明确待确认时是否允许离开及采用何种提示，避免用「放弃修改」暗示可撤回服务器已接受的写入。真正撤权或系统会话退出继续按既有权限要求处理。
+- **R16-W2 分页提交须保留未编辑的已保存配置。** `design.md:153` 说明复用保存 API，但没有限定请求体如何构造。`apps/im-server/src/control-routes.ts:556–575` 对省略的 `default_model` 和 `model_fallbacks` 写 `null` 和空列表，`display_name` 也直接取请求。仅发本页字段会清空别页设置。请明确使用具有对应版本的已确认完整配置与本页草稿合成，保留真实依赖联动，继续按版本冲突拒绝陈旧写入。验收从已保存自定义主模型／备用模型的助手改能力或自动化，重新打开核对原设置仍在。
+- **R16-W3 离开详情的范围落在创建契约中。** `specs/im/agents-nodes.md:277` 的新 Scenario 属于 M6 的 `Web 普通助手创建与详情保持连续`，语境限普通助手新建，会歧义地排除 PA 及其进入聊天的原有路径。请归入已修改的 `Web 助手详情按用户目标组织`，保留同页操作、跨页离开、角色／能力／自动化保存与聊天和工作深链边界。创建本身继续按原有的独立草稿要求。
+
+历史问题涉及此前跨页草稿设计，M9 按新用户要求覆盖该部分。Recommendations：无。
+
+## Round 17
+
+- reviewer: Codex /root/m3design；target: f88b31562；previous_target: cc8d7bf14
+- review_mode: closure；mode_reason: 仅核验 M9 的三处补正，调用方提供真实改前复现。
+- started_at: 2026-12-13T05:19:25+09:00；completed_at: 2026-12-13T05:19:43+09:00；duration: 18s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- 读取调用方的原始浏览器复现 `/tmp/942-navbefore`。390 宽的 PA 能力页已有草稿，切自动化时弹窗数为零，保存条仍声明一起保存三个页面；随后从底栏进聊天也无弹窗。与 M9 要处理的页面边界相符，留作实施后的回归对照。
+- R16-W1 — Author Resolution 见 `design.md:154、156`。原来可编辑且已有差异的页面转只读仍保护草稿；失权或删除走现有安全路径。保存请求在途阻止跳转。服务器已受理待确认使用「继续等待」或「暂时离开」，明确写入不能撤回。行为与本地草稿的「放弃修改」区分。closed。
+- R16-W2 — Author Resolution 见 `design.md:156`。使用已读取的完整配置与对应版本作为候选起点，只覆盖本页和必要联动，保留 `control-routes.ts:556–575` 需要的其它字段。遇版本冲突拦截并保留本页草稿；放弃时按当前已保存值重置。同一请求保存和切页后由产品及组件验收。closed。
+- R16-W3 — Author Resolution 见 `specs/im/agents-nodes.md:258–266`。详情 Requirement 承载普通助手及 PA 的按页保存和离开场景，补齐聊天动作顺序、工作原消息/执行定位和事件授权深链。M6 新建 Requirement 保留独立创建契约。closed。
+
+Issues：无。Recommendations：无。本轮结论限设计；实际拦截、放弃及保存由实施后复验。
