@@ -139,6 +139,62 @@ it('updates the visible name and capabilities when another catalog model is sele
   expect(screen.getByLabelText('Supports image input')).toBeChecked();
 });
 
+it('drops the previous catalog defaults from both the editor and the save request for a manual ID', async () => {
+  const vision: SetupStatus['catalog'][number]['models'][number] = { id: 'vision-pro', name: 'Vision Pro', contextWindow: 256000, maxTokens: 16384, inputModalities: ['text', 'image'] };
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, catalog: [{ ...snapshot.catalog[0], models: [...snapshot.catalog[0].models, vision] }] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Toggle catalog models' }));
+  await userEvent.click(screen.getByRole('option', { name: /Vision Pro/ }));
+  await userEvent.click(screen.getByText('Model capabilities'));
+  expect(screen.getByLabelText('Model display name')).toHaveValue('Vision Pro');
+  expect(screen.getByLabelText('Supports image input')).toBeChecked();
+
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'text-mini');
+  await userEvent.keyboard('{Escape}');
+  expect(screen.getByLabelText('Model display name')).toHaveValue('');
+  expect(screen.getByLabelText('Context window')).toHaveValue(null);
+  expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(null);
+  expect(screen.getByLabelText('Supports image input')).not.toBeChecked();
+
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'saved', state: 'succeeded' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  await screen.findByText(/Connection verified and saved/);
+  const save = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save');
+  expect(save?.[1].models).toEqual([{ id: 'text-mini' }]);
+});
+
+it('restores the defaults when explicitly choosing the same model again', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.type(screen.getByLabelText('Model display name'), 'Override');
+  await userEvent.click(screen.getByRole('button', { name: 'Toggle catalog models' }));
+  await userEvent.click(screen.getByRole('option', { name: /deepseek-chat/ }));
+  expect(screen.getByLabelText('Model display name')).toHaveValue('');
+});
+
+it('keeps explicit overrides when a manual ID passes through a different catalog model', async () => {
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, catalog: [{
+    ...snapshot.catalog[0], models: [...snapshot.catalog[0].models, {
+      id: 'vision', name: 'Vision', contextWindow: 64000, maxTokens: 4096, inputModalities: ['text', 'image'],
+    }],
+  }] });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.type(screen.getByLabelText('Model display name'), 'Team model');
+  await userEvent.click(screen.getByText('Model capabilities'));
+  await userEvent.clear(screen.getByLabelText('Context window'));
+  await userEvent.type(screen.getByLabelText('Context window'), '64000');
+  await userEvent.click(screen.getByLabelText('Supports image input'));
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'vision-private');
+  expect(screen.getByLabelText('Model display name')).toHaveValue('Team model');
+  expect(screen.getByLabelText('Context window')).toHaveValue(64000);
+  expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(null);
+  expect(screen.getByLabelText('Supports image input')).toBeChecked();
+});
+
 it('keeps the open model editor and unsaved draft mounted when background computer polling fails and later recovers', async () => {
   const cache = mount();
   await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
