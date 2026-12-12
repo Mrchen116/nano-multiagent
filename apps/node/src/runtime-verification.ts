@@ -8,7 +8,7 @@ import type {ModelSetup} from './model-setup.js';
 type Request = NodeParams<'node.runtime.verify'>;
 type Result = NodeReply<'node.runtime.verify'>;
 type Target = Pick<AgentConfiguration,'mainRuntime'|'provider'|'model'|'reasoningEffort'>;
-type Runtime = {request(method:string, params:unknown):Promise<unknown>};
+type Runtime = Pick<import('./runtime-partitions.js').PartitionRuntime,'request'>;
 
 function cliFailure(runtime: NonNullable<Exclude<Target['mainRuntime'],'dsh'>>, error:unknown):string {
   const message = error instanceof Error ? error.message : '';
