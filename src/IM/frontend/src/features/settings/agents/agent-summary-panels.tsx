@@ -72,6 +72,7 @@ export function AgentOverviewPanel({
   nodeName,
   nodeState,
   personal,
+  children,
   onConfigure,
 }: {
   config: AgentConfig;
@@ -80,6 +81,7 @@ export function AgentOverviewPanel({
   nodeName: string;
   nodeState: string;
   personal: boolean;
+  children?: ReactNode;
   onConfigure(group?: string): void;
 }) {
   const { t, i18n } = useTranslation();
@@ -118,6 +120,7 @@ export function AgentOverviewPanel({
           {t("agents.redesign.editSettings")}
         </button>
       </AgentCover>
+      {children}
       <h3>{zh ? "协作方式" : "How you work together"}</h3>
       <div className="agent-facts">
         <div>

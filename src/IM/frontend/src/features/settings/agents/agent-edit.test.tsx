@@ -294,6 +294,8 @@ it("shows an unavailable cron observation instead of claiming there are no jobs"
     ? Promise.resolve(json({source: "unavailable", captured_at: null, data: null, error: {code: "offline", message: "offline"}}))
     : original(input, init));
   open(); await screen.findByLabelText("Display Name");
+  expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
+  await userEvent.click(screen.getByRole("button",{name:"Overview"}));
   await waitFor(() => expect(screen.getByTestId("cron-jobs-list")).toHaveTextContent(/No confirmed information/i));
   expect(screen.getByTestId("cron-jobs-list")).not.toHaveTextContent(/no scheduled jobs/i);
 });

@@ -173,7 +173,7 @@ export function SettingsIndex({ personal }: { personal: boolean }) {
     ["model", zh ? "模型与推理" : "Models"],
     ...(personal ? [["personal", zh ? "聊天访问" : "Chat access"]] : []),
     ["behavior", zh ? "协作与权限" : "Collaboration"],
-    ["features", zh ? "功能与计划" : "Features"],
+    ["features", zh ? "功能" : "Features"],
     ["access", zh ? "技能与工具" : "Skills & tools"],
     ["workspace", zh ? "设备与路径" : "Workspace"],
   ];

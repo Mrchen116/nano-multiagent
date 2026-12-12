@@ -436,34 +436,16 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
   );
 }
 
-// feat-394-M2 decision 5: CronCard — per-agent cron enable/disable.
-// feat-394-M3 WARNING-3: also shows task list + delete (spec Scenario: 配置页查看并手动删除任务).
-interface CronCardProps {
-  readOnly: boolean;
-  operationReadOnly: boolean;
-  agentId: string;
-  draft: Pick<AgentConfigFormState, "features">;
-  onToggle: (enabled: boolean) => void;
-  // feat-394 M9 R6: when cron enable is managed by the Features checkbox list, hide inline toggle.
-  hideEnableToggle?: boolean;
-}
-
 function ScheduleIcon() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4" /><path d="M7 3v4M17 3v4M3 11h18M8 15h3M8 18h6" /></svg>;
 }
 
-export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle, hideEnableToggle = false }: CronCardProps) {
+export function CronCard({ agentId, operationReadOnly }: {agentId: string; operationReadOnly: boolean}) {
   const { t, i18n } = useTranslation();
-  // feat-394 M9-E: enable is the single-true-source in features["cron_scheduling"]; no draft.cron object.
-  const enabled = draft.features?.cron_scheduling ?? false;
   const queryClient = useQueryClient();
-
-  // feat-394-M3: fetch cron jobs list for this agent
-  // When hideEnableToggle the card only renders when cron is on, so enabled||hideEnableToggle.
   const jobsQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "cron"],
     queryFn: ({signal}) => getAgentSettingsSection(agentId, "cron", signal),
-    enabled: enabled || hideEnableToggle,  // when controlled externally, always fetch
     staleTime: 30_000,
   });
 
@@ -481,41 +463,12 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
   const jobs = (jobsQuery.data?.data ?? []).filter(job => isVisibleScheduleStatus(job.status));
 
   return (
-    <section className="im-agent-card im-plans-section">
-      <div className="im-plans-heading">
-        <div>
-          <h3 className="im-agent-card-title">{t("agents.form.cron.title")}{jobs.length > 0 && <span className="im-plans-count">{jobs.length}</span>}</h3>
-          <p className="im-plans-subtitle">{t("agents.form.cron.subtitle")}</p>
-        </div>
-      </div>
-      {/* feat-394 M9 R6: enable toggle shown only when not managed by Features list */}
-      {!hideEnableToggle && (
-        <div className="im-agent-field">
-          <label className="flex items-center gap-3 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              disabled={readOnly}
-              data-testid="cron-enabled-toggle"
-              checked={enabled}
-              className="im-feature-checkbox"
-              onChange={(e) => onToggle(e.target.checked)}
-            />
-            <div>
-              <p className="im-settings-feature-name">
-                {t("agents.form.cron.enabledLabel")}
-              </p>
-              <p className="m-0 text-[11px] text-slate-500 leading-[1.4]">
-                {t("agents.form.cron.enabledHelp")}
-              </p>
-            </div>
-          </label>
-        </div>
-      )}
-      {/* feat-394-M3: cron jobs task list (spec Scenario: 配置页查看并手动删除任务) */}
-      {(enabled || hideEnableToggle) && (
+    <section className="im-plans-section">
+      <h3>{t("agents.form.cron.title")}{jobs.length > 0 && <span className="im-plans-count">{jobs.length}</span>}</h3>
         <div className="im-agent-field" data-testid="cron-jobs-list">
           <SettingsReadNotice read={jobsQuery.data} />
-          {(jobsQuery.isError || jobsQuery.data?.source !== "current" || deleteMutation.isError) && <button type="button" className="im-btn im-btn-muted" disabled={jobsQuery.isFetching} onClick={() => {deleteMutation.reset(); void jobsQuery.refetch();}}>{t("agents.settings.retry")}</button>}
+          {jobsQuery.isPending && <p role="status" className="im-agent-field-help">{i18n.language.startsWith("zh") ? "正在加载计划…" : "Loading plans…"}</p>}
+          {!jobsQuery.isPending && (jobsQuery.isError || jobsQuery.data?.source !== "current" || deleteMutation.isError) && <button type="button" className="im-btn im-btn-muted" disabled={jobsQuery.isFetching} onClick={() => {deleteMutation.reset(); void jobsQuery.refetch();}}>{t("agents.settings.retry")}</button>}
           {deleteMutation.isError && <p role="alert" className="im-agent-field-error">{t("agents.settings.pending")}</p>}
           {jobsQuery.isError && (
             <p className="text-[12px] text-red-500">{t("agents.form.cron.loadError")}</p>
@@ -523,8 +476,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
           {!jobsQuery.isError && jobsQuery.data?.data !== null && jobsQuery.data !== undefined && jobs.length === 0 && (
             <div className="im-plans-empty">
               <span className="im-plan-icon"><ScheduleIcon /></span>
-              <p className="im-plans-empty-title">{t("agents.form.cron.noJobs")}</p>
-              <p>{t("agents.form.cron.emptyHelp")}</p>
+              <span>{t("agents.form.cron.noJobs")}</span>
             </div>
           )}
           {jobs.length > 0 && (
@@ -580,7 +532,6 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
             </ul>
           )}
         </div>
-      )}
     </section>
   );
 }
@@ -1661,7 +1612,11 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}} />
+          <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
+            {detailQuery.data!.config.features?.cron_scheduling && (
+              <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
+            )}
+          </AgentOverviewPanel>
         ) : activeSection === "channels" ? (
           <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
@@ -1768,7 +1723,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
           <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
         </section>
         <section className="im-agent-card" tabIndex={-1} data-group="features">
-          <h3 className="im-agent-card-title">{zh?"功能与计划":"Features & schedules"}</h3>
+          <h3 className="im-agent-card-title">{zh?"功能":"Features"}</h3>
           <AgentFeatureField
             features={features}
             enabled={effectiveFeatures}
@@ -1782,6 +1737,18 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
               void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
             }}
           />
+          {!capabilities.features?.some(feature => feature.key === "cron_scheduling") && (
+            <label className="flex items-center gap-3">
+              <input type="checkbox" disabled={readOnly} data-testid="cron-enabled-toggle"
+                checked={draft.features?.cron_scheduling ?? false} className="im-feature-checkbox"
+                onChange={event => {
+                  setSaved(false);
+                  setErrorMessage(null);
+                  void capabilityEditor.apply([{kind:"feature", name:"cron_scheduling", enabled:event.target.checked}]);
+                }} />
+              {zh ? "定时任务" : "Scheduled tasks"}
+            </label>
+          )}
           {displayedNodeId &&
             (features.some(f => f.key === "computer_use")
               ? effectiveFeatures.computer_use === true
@@ -1830,29 +1797,6 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
                 setDraft({ ...draft, heartbeat: { ...prevHb, active_hours } });
               }}
               hideEnableToggle={hbInFeatures}
-            />
-          );
-        })()}
-
-        {/* feat-394-M2 decision 5: CronCard — per-agent cron enable/disable.
-            feat-394 M9 R6: when cron_scheduling is in capabilityFeatures, the enable
-            toggle moves to the Features list; card renders only when cron feature is on. */}
-        {(() => {
-          const cronInFeatures = capabilities?.features?.some((f: { key: string }) => f.key === "cron_scheduling") ?? false;
-          if (cronInFeatures && !draft.features?.cron_scheduling) return null;
-          return (
-            <CronCard
-              operationReadOnly={settings.connectionReadOnly}
-              agentId={agentId}
-              readOnly={readOnly}
-              draft={draft}
-              onToggle={(enabled) => {
-                // feat-394 M9-E: enable is in features["cron_scheduling"]; no draft.cron object.
-                setSaved(false);
-                setErrorMessage(null);
-                void capabilityEditor.apply([{ kind: "feature", name: "cron_scheduling", enabled }]);
-              }}
-              hideEnableToggle={cronInFeatures}
             />
           );
         })()}

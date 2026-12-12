@@ -208,9 +208,10 @@
 
 /* Plans keep the settings canvas quiet; timing carries more weight than controls. */
 .im-plans-section { container: plans / inline-size; }
-.im-plans-heading { display: flex; align-items: center; justify-content: space-between; }
+.im-plans-empty { display:flex; gap:12px; align-items:center; padding:14px 16px; border:1px solid var(--im-border); border-radius:14px; background:var(--im-surface); color:var(--im-text-muted); font-size:14px; }
+.im-plans-empty .im-plan-icon { width:32px; height:32px; border-radius:10px; }
+.im-plans-empty svg { width:18px; height:18px; }
 .im-plans-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; margin-left: 9px; border-radius: 7px; background: #edf3f2; color: #52766e; font-size: 12px; font-weight: 550; vertical-align: middle; }
-.im-plans-subtitle { margin: 5px 0 0; font-size: 13px; line-height: 1.6; color: var(--im-text-muted); }
 .im-plans-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .im-plan { border: 1px solid var(--im-border); border-radius: 12px; background: var(--im-surface); overflow: hidden; }
 .im-plan-paused { background: color-mix(in srgb, var(--im-surface-2) 55%, var(--im-surface)); }
@@ -244,10 +245,6 @@
 .im-plan-cancel:hover:not(:disabled) { color: #b34e46; background: #fff6f5; border-color: #efcfcb; }
 .im-plan-cancel:disabled { opacity: .45; cursor: not-allowed; }
 .im-plans-section :is(summary, button):focus-visible { outline: 2px solid var(--im-accent); outline-offset: -3px; }
-.im-plans-empty { display: flex; flex-direction: column; align-items: center; padding: 30px 20px; border: 1px solid var(--im-border); border-radius: 12px; background: linear-gradient(135deg, #f7faf8, var(--im-surface) 65%); text-align: center; }
-.im-plans-empty .im-plan-icon { width: 48px; height: 48px; border-radius: 15px; margin-bottom: 14px; }
-.im-plans-empty p { margin: 0; color: var(--im-text-muted); font-size: 12px; line-height: 1.8; }
-.im-plans-empty .im-plans-empty-title { color: var(--im-text); font-size: 14px; font-weight: 550; margin-bottom: 5px; }
 @container plans (max-width: 560px) {
   .im-plan-main { grid-template-columns: 40px minmax(0, 1fr); padding: 16px; gap: 10px; align-items: start; }
   .im-plan-details > summary, .im-plan-detail-body { padding-inline: 16px; }

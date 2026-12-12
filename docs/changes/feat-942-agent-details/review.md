@@ -49,3 +49,7 @@
 - m2ux 3845398dc 定向补验 Approved。Chromium 加载 index-DXph_pl0.js，创建页切换 Codex，配置页切换 Antigravity，再回到内置引擎，手写草稿保留，自动生成意图取消。/tmp/942-ux-m2/closure/。
 
 M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归并现行契约。
+
+### M2 问号说明
+
+8b8ac1130..050d7b45e。m2ux 合并代码和体验复审 Approved。创建和配置的签名说明默认收起，悬停、点击固定、键盘和 390 触摸均已实测。P3 斜移易消失，050d7b45e 加入移出缓冲，独立复验斜向移动后停留 520 ms 可用，移出关闭。55 项测试和构建通过。/tmp/942-help-check2、/tmp/942-ux-m2/help/closure/。

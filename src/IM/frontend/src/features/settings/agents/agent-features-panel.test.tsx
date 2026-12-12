@@ -142,7 +142,7 @@ describe("agent feature settings", () => {
     expect(document.querySelector<HTMLInputElement>("#heartbeat-every")).toHaveValue(1);
   });
 
-  it("reveals cron jobs after the user enables scheduling", async () => {
+  it("keeps unsaved scheduling changes out of overview and the list out of config", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailState.mockResolvedValue(agentState(CRON));
 
@@ -154,7 +154,9 @@ describe("agent feature settings", () => {
       document.querySelector<HTMLInputElement>('[data-feature-key="cron_scheduling"]')!,
     );
 
-    expect(await screen.findByRole("heading", { name: /Current plans/i })).toBeInTheDocument();
+    expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
+    await user.click(screen.getByRole("button", {name: "Overview"}));
+    expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
   });
 });
 
