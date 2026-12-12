@@ -989,7 +989,7 @@
         "mainRuntimeDsh": "Built-in engine (LLM API)",
         "mainRuntimeHelp": "Your assistant uses this engine to talk with you, plan work and carry out tasks directly.",
         "backgroundRuntimeHelp": "Your assistant can hand off tasks like organizing notes to a background engine while you keep chatting.",
-        "mainRuntimeNotice": "The external engine manages its own tools. High-risk actions through Crewden require human confirmation in chat.",
+        "mainRuntimeNotice": "The external engine manages permissions for its own tools. In a chat, high-risk actions through Crewden require human confirmation.",
         "mainRuntimeNotReady": "Not ready",
         "mainRuntimeNotInstalled": "Not installed",
         "mainRuntimeNotLoggedIn": "Sign-in required",
