@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { isDesktopClient } from "../../desktop/desktop-context";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
@@ -261,8 +262,10 @@ export function RegisterPage() {
         password,
         locale: getCurrentLanguage(),
       });
+      // Desktop offers chat and local setup together once the account is active.
+      const destination = config.solo_mode || isDesktopClient() ? "/chat" : "/onboarding";
       navigate(
-        !accountEnabled(useAuthStore.getState().user) ? "/membership" : from.startsWith("/bind/confirm") ? from : config.solo_mode ? "/chat" : "/onboarding",
+        !accountEnabled(useAuthStore.getState().user) ? "/membership" : from.startsWith("/bind/confirm") ? from : destination,
         { replace: true, state: { from } },
       );
     } catch (error) {

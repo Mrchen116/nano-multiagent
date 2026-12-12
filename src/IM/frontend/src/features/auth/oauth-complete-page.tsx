@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { isDesktopClient } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { AuthApiError } from "./auth-api";
 import { AuthPageFrame } from "./auth-page-frame";
@@ -92,7 +93,7 @@ export function OAuthCompletePage() {
           return;
         }
         const safeNext = safeReturnPath(exchanged.return_to ?? activeEntry.returnTo);
-        if (exchanged.is_new_user && !safeNext.startsWith("/bind/confirm")) {
+        if (exchanged.is_new_user && !isDesktopClient() && !safeNext.startsWith("/bind/confirm")) {
           navigate("/onboarding", { replace: true, state: { from: safeNext } });
           return;
         }

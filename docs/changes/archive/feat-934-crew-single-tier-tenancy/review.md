@@ -87,3 +87,13 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - iOS全量363个XCTest（1既有skip）只有旧英文标签断言失败，另62个Swift Testing全部通过。同步InAppIMLinkTests的精确预期Company members→Team members，与已验收产品和设计一致；独立G1静态closure Approved，不改变产品或删除断言，下一轮全量CI验证。
 - Windows installer-lifecycle创建独立空库后仍走register，按新契约返回invite_required；改走setup初始化首位owner，沿用payload/宿主cookie与后续绑定、覆写、卸载全部断言。独立G1核对空库、setup契约、宿主会话桥和原始失败后Approved；真实Windows补验以PR最新候选job为准。
 - iOS archive首轮未获分配runner而取消，GitHub annotation明确macOS arm64容量不足；不是产品构建失败。已按单job重试，后续推送以最新检查为准。
+
+## PR 716 桌面体验补验
+
+- 受审增量从 `069405275` 开始。用户看过录像后确认，邀请应直接显示目标并一次确认，登录后用两个清晰选项解释直接聊天和在本机运行助手，已成功连接的同团队、同账号、同电脑再次登录不重复询问。
+- G1 独立代码审查 `feat934_m1_code_review` Approved，独立复跑6套件67项。修改后的 Desktop 规范与增量一致。首次注册、OAuth 新用户与审批后进入 Desktop 聊天界面。保留 Web 首次设置、明确绑定返回地址及受限账号等待流程。模型输入、手册操作路径与权限未变化，保留既有 G2。
+- 实际退出再登录发现登录成功后又退回登录页。账号切换会重新挂载路由，上一次退出标记仍在。现先在当前历史条目消费该标记并保留返回路径。回归测试先红后绿，认证门禁16项通过。前端全量192个文件1743项通过，类型检查与生产构建通过。
+- 实测用两个临时 IM、隔离 Rust Desktop 宿主和 Chromium 打开当前构建。松林设计选择直接聊天，无本机连接请求。粘贴青禾工作室的邀请，点一次继续后到注册页；注册成功直接显示选择。选择运行助手后切回、退出再登录、在节点管理手动停止后再登录均直接进入聊天，宿主分别报告 managed_online、managed_online、managed_stopped。换成另一个账号时显示归属保护，未执行转移。整条链仅一次连接请求。
+- 原件位于 `/Users/czj/.cache/nano-evidence/journeys/feat-934-choice/`，包括 02-invite、04-choice、05-compact、07-return、08-signin、08-stopped-signin、09-protected 和 feat934-choice-live.log。本次验证针对共享桌面界面和真实宿主，未重测原生通知或重做安装包验收。
+- G3 独立复验 `feat934_m1_journey_review` Approved。另起隔离宿主与两个临时 IM，在 1100×760、920×640 下亲验邀请与两项选择。切回、重登及停止后重登三次均未观察到欢迎卡闪现；聊天未触发连接，只有选运行助手时连接一次，换账号有归属保护。复验原件位于 `/Users/czj/.cache/nano-evidence/journeys/feat-934-choice-review/`。
+- 单独录屏期间曾出现实时更新自动重试提示，未阻止加入、连接和重登。此轮只验证上述引导与绑定状态，不据此推断长连接稳定性。

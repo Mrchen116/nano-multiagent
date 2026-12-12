@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { AccountSecurityCard } from "../settings/account/account-security-card";
@@ -34,6 +35,7 @@ describe("auth phase 1 Web flows", () => {
   });
 
   afterEach(() => {
+    setDesktopBootContextForTest(undefined);
     vi.restoreAllMocks();
     resetAuthConfigCache();
     window.location.hash = "";
@@ -361,7 +363,8 @@ describe("auth phase 1 Web flows", () => {
     expect(calls.some((c) => c.endsWith("/im/v1/me/password"))).toBe(true);
   });
 
-  it("exchanges OAuth code only once even if provider remounts OAuthCompletePage on session change", async () => {
+  it.each([false, true])("exchanges OAuth only once across remounts and opens the new user welcome (desktop=%s)", async desktop => {
+    if (desktop) setDesktopBootContextForTest({ imOrigin: "https://design.example.com", contextEpoch: 1, platform: "darwin-arm64" });
     resetPendingOAuthExchangeForTest();
     window.location.hash = "#code=once-code-123";
     const user = testAuthUser("u_oauth", "ghuser", "GH User");
@@ -381,6 +384,7 @@ describe("auth phase 1 Web flows", () => {
           <Routes>
             <Route path="/auth/oauth/complete" element={<OAuthCompletePage />} />
             <Route path="/onboarding" element={<div>OAuth Onboarding Reached</div>} />
+            <Route path="/chat" element={<div>Desktop chat reached</div>} />
             <Route path="/login" element={<div>Login Fallback</div>} />
           </Routes>
         </div>
@@ -393,7 +397,7 @@ describe("auth phase 1 Web flows", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("OAuth Onboarding Reached")).toBeInTheDocument();
+    expect(await screen.findByText(desktop ? "Desktop chat reached" : "OAuth Onboarding Reached")).toBeInTheDocument();
     expect(exchangeCalls).toBe(1);
     expect(window.location.hash).toBe("");
     resetPendingOAuthExchangeForTest();

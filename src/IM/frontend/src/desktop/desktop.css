@@ -355,6 +355,83 @@
   font-size: 20px;
 }
 
+.desktop-invite-destination,
+.desktop-bind-account,
+.desktop-bind-note,
+.desktop-bind-detail {
+  margin: 0;
+  color: var(--im-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.desktop-invite-destination strong {
+  color: var(--im-text);
+}
+
+.desktop-bind-card .desktop-bind-detail {
+  margin: 12px 0 14px;
+}
+
+.desktop-bind-card .desktop-bind-note {
+  margin-top: 16px;
+}
+
+.desktop-bind-card h2 bdi {
+  overflow-wrap: anywhere;
+}
+
+.desktop-bind-choices {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.desktop-bind-choice {
+  display: grid;
+  grid-template-columns: 22px 1fr 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--im-border, #e2dced);
+  border-radius: 14px;
+  background: var(--im-surface, white);
+  color: var(--im-text-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+}
+
+.desktop-bind-choice strong {
+  display: block;
+  font-size: 15px;
+  color: var(--im-text);
+  margin-bottom: 3px;
+}
+
+.desktop-bind-choice svg:first-child {
+  align-self: start;
+  color: var(--im-accent);
+  width: 22px;
+}
+
+.desktop-bind-choice svg:last-child {
+  width: 16px;
+}
+
+.desktop-bind-choice:is(:hover, :focus-visible):enabled {
+  border-color: var(--im-accent);
+  background: var(--im-hover);
+}
+
+.desktop-bind-choice:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 /* Local Computer Card ("这台电脑") on /settings/nodes */
 .local-computer-card {
   background: #fff;

@@ -1,6 +1,7 @@
 import type { DesktopLocalInspectResponse } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { ChevronRight, MessageCircle, Monitor } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
@@ -274,61 +275,72 @@ export function DesktopNodeOnboardingBanner({
       </div>
     );
   } else {
+    const connectLabel = connectMutation.isPending
+      ? text("正在连接…", "Connecting…")
+      : connectError ? text("重试连接", "Retry connection") : inline
+        ? text("连接这台电脑", "Connect this computer")
+        : text("聊天并运行自己的助手", "Chat and run your own assistants");
+    const team = user.team?.name || imOrigin;
+    const details = text(
+      "连接这台电脑，让自己的助手在这里执行任务。后台服务会在你登录电脑时自动启动。",
+      "Connect this computer to run tasks for your own assistants. The background service starts when you sign in to your computer.",
+    );
     content = (
       <div className={cardClass} data-testid="desktop-bind-fresh">
-        <span className="desktop-chip">{text("零命令行接入", "Zero-CLI setup")}</span>
-        <h2>{text("将本机节点连接到当前账号", "Connect this node to your account")}</h2>
-        <p style={{ margin: "0 0 14px", color: "var(--im-text-muted)", fontSize: 13 }}>
-          {text(
-            "连接后，个人助手和本机数字员工将在此节点后台运行，并随系统登录自动启动。",
-            "Your personal assistant and local agents will run in the background on this node and start automatically at login.",
-          )}
+        <h2 id="desktop-bind-title">{inline
+          ? text("在这台电脑上运行助手", "Run assistants on this computer")
+          : <>{text("欢迎来到", "Welcome to ")}<bdi>{team}</bdi></>}</h2>
+        <p className="desktop-bind-account">
+          {inline ? <><bdi>{team}</bdi> · <bdi>@{user.username}</bdi> · {inspect.node_name}</>
+            : text("你希望如何使用这个团队？", "How would you like to use this crew?")}
         </p>
-        <div className="local-panel-box" style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 13 }}>
-            <strong>{text("节点名称：", "Node name: ")}</strong>
-            {inspect.node_name}
-          </div>
-          <div style={{ fontSize: 13, marginTop: 6 }}>
-            <strong>{text("目标服务：", "Server: ")}</strong>
-            <code>{imOrigin}</code> · {text("账号", "Account")} <code>@{user.username}</code>
-          </div>
-          <div style={{ fontSize: 12, color: "var(--im-text-muted)", marginTop: 6 }}>
-            {text("内置运行环境已就绪 · 默认开启开机登录自启", "Bundled runtime ready · Login autostart enabled by default")}
-          </div>
-        </div>
-        {connectError && (
-          <p className="node-form-error" role="alert">
-            {connectError}
-          </p>
-        )}
-        <div className="desktop-action-row">
-          <button
-            type="button"
-            className="desktop-btn primary"
-            style={{ flex: 1 }}
-            disabled={connectMutation.isPending}
-            onClick={() => connectMutation.mutate(false)}
-          >
-            {connectMutation.isPending
-              ? text("正在绑定并启动…", "Binding and starting…")
-              : connectError
-                ? text("重试连接", "Retry connection")
-                : text("绑定并启动本机节点", "Bind and start this node")}
-          </button>
-          {!inline && (
-            <button type="button" className="desktop-btn" disabled={connectMutation.isPending} onClick={dismissForSession}>
-              {text("暂不绑定", "Skip for now")}
+        {inline ? (
+          <>
+            <p className="desktop-bind-detail">{details}</p>
+            <button className="desktop-btn primary" type="button" disabled={connectMutation.isPending}
+              onClick={() => connectMutation.mutate(false)}>
+              {connectLabel}
             </button>
-          )}
-        </div>
+          </>
+        ) : (
+          <div className="desktop-bind-choices">
+            <button type="button" className="desktop-bind-choice" disabled={connectMutation.isPending}
+              aria-labelledby="desktop-chat-label" aria-describedby="desktop-chat-detail" onClick={dismissForSession}>
+              <MessageCircle aria-hidden="true" />
+              <span>
+                <strong id="desktop-chat-label">{text("直接聊天", "Go straight to chat")}</strong>
+                <span id="desktop-chat-detail">{text(
+                  "像使用网页版一样，和同事、团队里的助手聊天，无需额外设置。",
+                  "Chat with teammates and existing assistants, just like on the web. No setup needed.",
+                )}</span>
+              </span>
+              <ChevronRight aria-hidden="true" />
+            </button>
+            <button type="button" className="desktop-bind-choice" disabled={connectMutation.isPending}
+              aria-labelledby="desktop-connect-label" aria-describedby="desktop-connect-detail" onClick={() => connectMutation.mutate(false)}>
+              <Monitor aria-hidden="true" />
+              <span>
+                <strong id="desktop-connect-label">{connectLabel}</strong>
+                <span id="desktop-connect-detail">{details}</span>
+              </span>
+              <ChevronRight aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        {connectError && <p className="node-form-error" role="alert">{connectError}</p>}
+        <p className="desktop-bind-note">{inline
+          ? text("连接不会迁移其他团队的助手或聊天记录。", "Connecting won’t move assistants or chats from other crews.")
+          : text("两种方式都不会迁移其他团队的助手或聊天记录。你也可以稍后在「节点管理」中连接电脑。",
+            "Neither option moves assistants or chats from other crews. You can connect later in Nodes.")}</p>
       </div>
     );
   }
 
   if (inline) return content;
   return (
-    <div className="desktop-bind-overlay" role="dialog" aria-modal="true" aria-label={text("本机节点接入", "Connect local node")}>
+    <div className="desktop-bind-overlay" role="dialog" aria-modal="true"
+      aria-labelledby={inspect.ownership === "unbound" && !confirmingTransfer ? "desktop-bind-title" : undefined}
+      aria-label={text("本机节点接入", "Connect local node")}>
       {content}
     </div>
   );

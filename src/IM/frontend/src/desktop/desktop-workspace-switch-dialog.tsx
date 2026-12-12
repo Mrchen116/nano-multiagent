@@ -48,7 +48,6 @@ export function DesktopWorkspaceSwitchDialog({
   const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingInvite, setPendingInvite] = useState<TeamInviteTarget | null>(null);
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -70,7 +69,6 @@ export function DesktopWorkspaceSwitchDialog({
     if (!open) return;
     setDraft(soloMode ? rememberedRemote ?? "" : currentOrigin);
     setError(null);
-    setPendingInvite(null);
     setBusy(false);
     setConfirmRemoveKey(null);
     setShowAddForm(false);
@@ -92,7 +90,8 @@ export function DesktopWorkspaceSwitchDialog({
 
   let draftInvite: TeamInviteTarget | null = null;
   try { draftInvite = parseTeamInviteInput(draft, currentOrigin); } catch { /* A plain service origin remains supported. */ }
-  const draftSecurity = classifyDesktopImOrigin(pendingInvite?.origin ?? draftInvite?.origin ?? draft);
+  const draftSecurity = classifyDesktopImOrigin(draftInvite?.origin ?? draft);
+  const inviteTeam = draftInvite && items.find(item => item.im_origin === draftInvite.origin)?.team_name;
   const hasSavedRemotes = items.some((w) => w.mode === "remote");
   const addFormExpanded = showAddForm || !loadedList || !hasSavedRemotes;
 
@@ -125,16 +124,10 @@ export function DesktopWorkspaceSwitchDialog({
   }
 
   async function handleConnectRemote() {
-    if (pendingInvite) { await confirmInvite(pendingInvite); return; }
+    if (draftInvite) return confirmInvite(draftInvite);
     const raw = draft.trim();
     if (/^[A-Za-z0-9_-]{1,64}$/.test(raw) || /[/?#]/.test(raw.replace(/^https?:\/\/[^/?#]+\/?$/i, ""))) {
-      try {
-        const invite = parseTeamInviteInput(raw, currentOrigin);
-        if (invite.crossOrigin) setPendingInvite(invite);
-        else await confirmInvite(invite);
-      } catch {
-        setError(text("邀请链接无法识别，请粘贴完整的团队邀请链接", "This invitation is not recognized. Paste the complete team invitation link."));
-      }
+      setError(text("邀请链接无法识别，请粘贴完整的团队邀请链接", "This invitation is not recognized. Paste the complete team invitation link."));
       return;
     }
     const trimmed = draft.trim().replace(/\/+$/, "");
@@ -525,12 +518,18 @@ export function DesktopWorkspaceSwitchDialog({
                 }}
                 onChange={(e) => {
                   setDraft(e.target.value);
-                  setPendingInvite(null);
                   setError(null);
                 }}
               />
             </div>
 
+            {draftInvite?.crossOrigin && (
+              <p className="desktop-invite-destination" role="status" data-testid="desktop-invite-target-confirmation">
+                {text("即将前往 ", "Continue to ")}
+                <strong><bdi>{inviteTeam ? inviteTeam + " · " : ""}{new URL(draftInvite.origin).host}</bdi></strong>
+                {text("。当前团队的登录信息不会随链接发送。", ". Your current sign-in details stay with this crew.")}
+              </p>
+            )}
             {draftSecurity.kind === "private_http" && !error && (
               <p
                 className="desktop-private-http-hint"
@@ -542,14 +541,6 @@ export function DesktopWorkspaceSwitchDialog({
                 )}
               </p>
             )}
-          </div>
-        )}
-
-        {pendingInvite && (
-          <div className="desktop-server-callout" role="status" data-testid="desktop-invite-target-confirmation">
-            <strong>{new URL(pendingInvite.origin).host}</strong>
-            <p>{text("将前往该团队加入，不会携带当前团队的登录状态。", "Continue to this crew without sharing your current crew's sign-in credentials.")}</p>
-            <button type="button" className="desktop-btn compact" disabled={busy} onClick={() => { setPendingInvite(null); document.getElementById("desktop-workspace-remote-url")?.focus(); }}>{text("返回修改", "Edit invitation")}</button>
           </div>
         )}
 
@@ -581,11 +572,9 @@ export function DesktopWorkspaceSwitchDialog({
             >
               {busy
                 ? text("正在连接…", "Connecting…")
-                : pendingInvite
-                  ? text("确认加入该团队", "Join this crew")
-                  : draftInvite
-                    ? text("加入团队", "Join crew")
-                    : soloMode
+                : draftInvite
+                  ? text("继续加入", "Continue to join")
+                  : soloMode
                   ? text("前往登录", "Continue to sign in")
                   : text("切换并继续", "Switch & continue")}
             </button>

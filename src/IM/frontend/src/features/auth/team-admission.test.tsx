@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { JoinPage } from "./join-page";
@@ -27,7 +28,7 @@ beforeEach(() => {
   vi.spyOn(authApi, "getAuthConfig").mockImplementation(async () => getCachedAuthConfig() ?? config);
   useAuthStore.setState({hydrated:true,hydrationError:false});
 });
-afterEach(() => {vi.useRealTimers();vi.restoreAllMocks();setAuthConfigCacheForTest(null);});
+afterEach(() => {setDesktopBootContextForTest(undefined);vi.useRealTimers();vi.restoreAllMocks();setAuthConfigCacheForTest(null);});
 
 it.each(["invite_invalid", "invite_required"])("returns an OAuth %s admission failure to the joining flow", async error => {
   window.location.hash = `#error=${error}`;
@@ -82,7 +83,8 @@ it("shows the team and approval requirement, registers once and stays restricted
   expect(fetch.mock.calls.filter(([,init]) => init?.method === "POST")).toHaveLength(1);
 });
 
-it("previews a valid link and submits its invitation even when public applications are open", async () => {
+it.each([false, true])("joins by invite and opens the appropriate welcome (desktop=%s)", async desktop => {
+  if (desktop) setDesktopBootContextForTest({imOrigin:"https://design.example.com",contextEpoch:1,platform:"darwin-arm64"});
   let body:Record<string,unknown>|undefined;
   vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
     if (String(input).includes("/invite-preview?")) return json({valid:true,team_name:"Design Crew"});
@@ -97,7 +99,7 @@ it("previews a valid link and submits its invitation even when public applicatio
   await userEvent.type(screen.getByLabelText(/^Username/),"lin");
   await userEvent.type(screen.getByLabelText(/^Password/),"valid-password");
   await userEvent.click(screen.getByRole("button",{name:"Join crew"}));
-  expect(await screen.findByText("First setup")).toBeVisible();expect(body?.invite_code).toBe("VALID-INVITE");
+  expect(await screen.findByText(desktop ? "Crew chats" : "First setup")).toBeVisible();expect(body?.invite_code).toBe("VALID-INVITE");
 });
 
 it.each([false,true])("does not render a registration form for invitation-only or invalid-link state (invalid=%s)",async invalid => {
@@ -124,14 +126,15 @@ it("requires explicit confirmation of a cross-service invitation and preserves t
   expect(screen.getByLabelText("Invitation link")).toHaveValue("https://design.example.com/register?invite=TEAM-INVITE");
 });
 
-it("polls approval every five seconds and enters first setup after the approved transition",async () => {
+it.each([false, true])("polls every five seconds and opens the welcome after approval (desktop=%s)",async desktop => {
+  if (desktop) setDesktopBootContextForTest({imOrigin:"https://design.example.com",contextEpoch:1,platform:"darwin-arm64"});
   vi.useFakeTimers();let approved=false;
   const fetch=vi.spyOn(globalThis,"fetch").mockImplementation(async () => json(approved ? {...applicant,membership_status:"active",team_role:"member"} : applicant));
   useAuthStore.getState().setSession({access_token:"pending",user:applicant});mount("/membership");
   await act(async()=>{await vi.advanceTimersByTimeAsync(0);});expect(fetch).toHaveBeenCalledTimes(1);
   approved=true;await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
   expect(screen.getByRole("heading",{name:"You’ve joined the crew"})).toBeVisible();
-  await act(async()=>{await vi.advanceTimersByTimeAsync(700);});expect(screen.getByText("First setup")).toBeVisible();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(700);});expect(screen.getByText(desktop ? "Crew chats" : "First setup")).toBeVisible();
 });
 
 it("refreshes on focus, shows rejection, and redeems a same-team invitation without registering again",async () => {

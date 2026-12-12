@@ -331,13 +331,15 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     const input = screen.getByRole("textbox");
     await user.clear(input);
     await user.type(input,"https://invited.example.com/register?invite=ABCD-EFGH");
-    await user.click(screen.getByTestId("desktop-confirm-connect-remote"));
     expect(await screen.findByTestId("desktop-invite-target-confirmation")).toHaveTextContent("invited.example.com");
     expect(switches).toEqual([]);
     expect(assign).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button",{name:"确认加入该团队"}));
+    await user.clear(input);
+    expect(screen.queryByTestId("desktop-invite-target-confirmation")).toBeNull();
+    await user.type(input, "https://invited.example.com/register?invite=NEW-CODE");
+    await user.click(screen.getByRole("button",{name:"继续加入"}));
     await waitFor(() => expect(switches).toEqual([{mode:"remote",im_origin:"https://invited.example.com"}]));
-    expect(assign).toHaveBeenCalledWith("/register?invite=ABCD-EFGH");
+    expect(assign).toHaveBeenCalledWith("/register?invite=NEW-CODE");
   });
 
 });

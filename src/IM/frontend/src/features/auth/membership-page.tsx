@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { isDesktopClient } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { AuthRecoveryScreen } from "./auth-recovery-screen";
@@ -55,7 +56,7 @@ export function MembershipPage() {
   if (!hydrated) return null;
   if (!user) return <Navigate to="/login" replace />;
   const from = safeReturnPath((location.state as { from?: string } | null)?.from);
-  if (accountEnabled(user) && !approved) return <Navigate to={from === "/chat" && !user.owned_node_ids.length ? "/onboarding" : from} replace />;
+  if (accountEnabled(user) && !approved) return <Navigate to={from === "/chat" && !user.owned_node_ids.length && !isDesktopClient() ? "/onboarding" : from} replace />;
   const state = user.membership_status;
   const teamName = user.team?.name || config?.team_name || t("teamJoin.thisTeam");
   return <AuthPageFrame title={t(state === "active" ? "teamJoin.approvedTitle" : state === "rejected" ? "company.rejected" : state === "suspended" ? "company.suspended" : "company.pending")}
