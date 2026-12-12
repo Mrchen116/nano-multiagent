@@ -14,11 +14,12 @@ import { useAuthStore } from "../../auth/auth-store";
 interface AgentsRailDesktopProps {
   activeId?: string;
   isCreatePage?: boolean;
+  onCreate?: () => void;
   onSelectAgent?: (agentId: string) => void;
 }
 
 // Shared by agent detail and create pages so their wide-screen navigation stays identical.
-export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgent }: AgentsRailDesktopProps) {
+export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgent, onCreate }: AgentsRailDesktopProps) {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const self = useAuthStore(s => s.user?.id);
@@ -68,7 +69,11 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
           <Link
             to="/settings/agents/new"
             className="im-settings-create"
-
+            onClick={event=>{
+              if(!onCreate || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)return;
+              event.preventDefault();
+              onCreate();
+            }}
           >
             {t("agents.newButton")}
           </Link>

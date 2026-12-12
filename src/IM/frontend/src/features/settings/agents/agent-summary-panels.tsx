@@ -1,3 +1,5 @@
+import { defaultModelLabel } from "./agent-model-field";
+import type { WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -66,6 +68,7 @@ export function AgentCover({ avatarId, children }: { avatarId: string; children:
 export function AgentOverviewPanel({
   config,
   model,
+  runtimes,
   nodeName,
   nodeState,
   personal,
@@ -73,6 +76,7 @@ export function AgentOverviewPanel({
 }: {
   config: AgentConfig;
   model: string | null;
+  runtimes: WorkerRuntimeCatalogItem[];
   nodeName: string;
   nodeState: string;
   personal: boolean;
@@ -91,10 +95,11 @@ export function AgentOverviewPanel({
         ? "agents.form.behavior.projectShort"
         : "agents.form.behavior.team",
   );
-  const savedModel =
-    config.default_model ||
-    (config.main_runtime && config.main_runtime !== "dsh" ? config.main_runtime : model) ||
-    t("agents.form.access.modelPlatformDefaultPlain");
+  const external = (config.main_runtime ?? "dsh") !== "dsh";
+  const fallback = external
+    ? (runtimes.find((entry) => entry.runtime === config.main_runtime)?.default_model ?? null)
+    : model;
+  const savedModel = config.default_model || defaultModelLabel(external, fallback);
   const status = t(
     nodeState === "online"
       ? "agents.redesign.online"
@@ -179,7 +184,7 @@ export function AgentOverviewPanel({
 }
 
 /** Only conversations already visible to this user are eligible for the Agent's list. */
-export function AgentSessionsPanel({ agentId }: { agentId: string }) {
+export function AgentSessionsPanel({ agentId, onOpen }: { agentId: string; onOpen(path: string): void }) {
   const { t } = useTranslation();
   const userId = useAuthStore((state) => state.user?.id);
   const [search, setSearch] = useState("");
@@ -225,7 +230,16 @@ export function AgentSessionsPanel({ agentId }: { agentId: string }) {
         <p className="im-settings-empty">{t(search ? "agents.redesign.noResults" : "agents.redesign.noSessions")}</p>
       )}
       {visible.map((chat) => (
-        <Link className="im-settings-conversation" to={`/chat/${encodeURIComponent(chat.id)}`} key={chat.id}>
+        <Link
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            event.preventDefault();
+            onOpen(`/chat/${encodeURIComponent(chat.id)}`);
+          }}
+          className="im-settings-conversation"
+          to={`/chat/${encodeURIComponent(chat.id)}`}
+          key={chat.id}
+        >
           <div className="agent-session-avatar">
             <ConversationAvatar groupLabel={chat.title} chat={chat} selfUserId={userId} size={38} />
           </div>

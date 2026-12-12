@@ -29,7 +29,12 @@ export function AgentProfilePage() {
   const { t, i18n } = useTranslation();
   const l = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
   const isMobile = useIsMobile();
-  const selectAgent = useRef<((id:string)=>void) | null>(null);
+  const exitRef = useRef<((leave:()=>void)=>void) | null>(null);
+  const [hasDraft, setHasDraft] = useState(false);
+  function requestExit(leave:()=>void) {
+    if(exitRef.current) exitRef.current(leave);
+    else leave();
+  }
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -111,24 +116,23 @@ export function AgentProfilePage() {
   const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} />;
   return <>
     {isOwner && <div hidden={work} style={{display:work ? 'none' : 'contents'}}>
-      {(!work || detailsOpened) && <AgentDetailPage selectionRef={selectAgent} key={agentId} personal={agent.role === "personal"} inactive={work} />}
+      {(!work || detailsOpened) && <AgentDetailPage exitRef={exitRef} onDirtyChange={setHasDraft} key={agentId} personal={agent.role === "personal"} inactive={work} />}
     </div>}
     {(!isOwner || work) && <div className="agents-overview">
     <AgentsRailDesktop activeId={agentId} onSelectAgent={id=>{
-      if(selectAgent.current)selectAgent.current(id);
-      else navigate(overviewPath(id));
-    }} />
+      if(id!==agentId)requestExit(()=>navigate(overviewPath(id)));
+    }} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />
     <section className="im-agent-panel im-agent-settings agent-home min-w-0">
       <header className="im-agent-panel-header">
         <AgentIdentity
           avatar={<Avatar id={agent.user_id} size={46} status={agentPresenceStatus(agent.status, agent.health)} />}
-          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
+          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>requestExit(()=>navigate("/settings/agents"))}>
           {!isMobile && management}
             <button
               type="button"
               className="im-settings-action agent-chat"
               disabled={send.isPending}
-              onClick={() => send.mutate()}
+              onClick={() => requestExit(()=>send.mutate())}
             >
               <MessageCircle size={17} aria-hidden="true"/>{t(isOwner ? "agents.detail.openChat" : "chat.contacts.message")}
             </button>
@@ -138,32 +142,28 @@ export function AgentProfilePage() {
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <AgentNavigation management={management} owner={isOwner} work={canViewWork} plugins={!isExternalCli}
           active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}/>
+        {isOwner && hasDraft && <button type="button" className="agent-draft-note" onClick={()=>setParams({view:"config"})}>{t("agents.detail.unsavedChanges")} →</button>}
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
             <AgentCover avatarId={agent.user_id}>
-              <p>{agent.display_name}</p>
+              <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>
+              {agent.owner_display_name && <span>{agent.owner_display_name}{ownerContact?.username ? ` (@${ownerContact.username})` : ""}</span>}
+              {ownerContact && (
+                <button
+                  type="button"
+                  className="im-settings-action"
+                  disabled={messageOwner.isPending}
+                  onClick={() => messageOwner.mutate(ownerContact)}
+                >
+                  {t("agents.messageOwner", { name: ownerContact.display_name })}
+                </button>
+              )}
             </AgentCover>
             <dl className="im-settings-metadata">
               <div><dt>{t("agents.mode")}</dt><dd>{t(agent.role === "personal" ? "pa.label" : agent.work_mode === "global" ? "agents.globalMode" : "agents.threadMode")}</dd></div>
               <div><dt>{t("agents.form.behavior.scope")}</dt><dd>{t(agent.collaboration_scope === "owner_only" ? "agents.form.behavior.ownerOnlyShort" : agent.collaboration_scope === "project" ? "agents.form.behavior.projectShort" : "agents.form.behavior.team")}</dd></div>
-              <div>
-                <dt>{t("agents.managedBy")}</dt>
-                <dd className="im-agent-owner-field">
-                  <span>{agent.owner_display_name}{ownerContact?.username ? ` (@${ownerContact.username})` : ""}</span>
-                  {ownerContact && (
-                    <button
-                      type="button"
-                      className="im-settings-action"
-                      disabled={messageOwner.isPending}
-                      onClick={() => messageOwner.mutate(ownerContact)}
-                    >
-                      {t("agents.messageOwner", { name: ownerContact.display_name })}
-                    </button>
-                  )}
-                </dd>
-              </div>
               {agent.node_name && <div><dt>{t("agents.device")}</dt><dd>{agent.node_name}</dd></div>}
             </dl>
           </section>

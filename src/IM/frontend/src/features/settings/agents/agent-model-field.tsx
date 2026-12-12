@@ -6,7 +6,7 @@ import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
-import { useTranslation } from "../../../i18n";
+import { i18n, useTranslation } from "../../../i18n";
 import type { MainAgentRuntime, ModelOption, NodeAgentCreateRequest, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
 
@@ -20,6 +20,16 @@ function modelLabel(model: ModelOption): string {
   const provider = model.provider_display_name || model.provider;
   const name = model.display_name || model.name;
   return provider ? `${name} · ${provider}` : name;
+}
+
+/** Use the same fallback wording in the saved overview and in the model picker. */
+export function defaultModelLabel(external: boolean, model: string | null) {
+  if (external) return model
+    ? i18n.t("agents.form.access.mainRuntimeFollowEngineDefault", { model })
+    : i18n.t("agents.form.access.mainRuntimeFollowEngineDefaultPlain");
+  return model
+    ? i18n.t("agents.form.access.modelPlatformDefault", { model })
+    : i18n.t("agents.form.access.modelPlatformDefaultPlain");
 }
 
 function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
@@ -237,13 +247,7 @@ export function AgentModelField({
         }}
       >
         <option value="">
-          {isExternalCli
-            ? activeDefaultModel
-              ? t("agents.form.access.mainRuntimeFollowEngineDefault", { model: activeDefaultModel })
-              : t("agents.form.access.mainRuntimeFollowEngineDefaultPlain")
-            : platformDefaultModel
-              ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
-              : t("agents.form.access.modelPlatformDefaultPlain")}
+          {defaultModelLabel(isExternalCli,activeDefaultModel)}
         </option>
         {activeModels.map(model => (
           <option key={model.name} value={model.name}>

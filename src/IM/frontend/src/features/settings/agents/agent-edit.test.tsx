@@ -532,3 +532,20 @@ it("protects the hidden editor when switching assistants from Work",async()=>{
   expect(await screen.findByRole("region",{name:"Overview"})).toHaveTextContent("peer");
   expect(patches()).toHaveLength(0);
 });
+
+it("keeps a mobile owner's draft when using Back from Config or Work",async()=>{
+  vi.stubGlobal("innerWidth",390);
+  try {
+    config.work_mode="global";
+    const user=userEvent.setup();open();
+    fireEvent.change(await screen.findByLabelText("Display Name"),{target:{value:"Mobile draft"}});
+    for(const work of [false,true]){
+      if(work)await user.click(screen.getByRole("button",{name:"Work"}));
+      await user.click(screen.getByRole("button",{name:"Agents"}));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:/Keep editing/i}));
+      if(work)await user.click(screen.getByRole("button",{name:/Unsaved/}));
+      expect(await screen.findByLabelText("Display Name")).toHaveValue("Mobile draft");
+    }
+    expect(patches()).toHaveLength(0);
+  }finally{vi.unstubAllGlobals();}
+});

@@ -584,7 +584,12 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
 }
 
 type SkillsUsageView = "list" | "agent" | "health";
-type SelectionRef = Ref<(id: string) => void>;
+type EditorProps = {
+  personal?: boolean;
+  inactive?: boolean;
+  exitRef?: Ref<(leave: () => void) => void>;
+  onDirtyChange?: (dirty: boolean) => void;
+};
 
 const HEATMAP_DATA_DAYS = 30;
 const UNKNOWN_USAGE_BACKGROUND = "repeating-linear-gradient(45deg, #fafafa, #fafafa 3px, #cbd5e1 3px, #cbd5e1 4px)";
@@ -1124,12 +1129,12 @@ function AgentSkillsUsagePanel({ agentId }: { agentId: string }) {
   );
 }
 
-export function AgentDetailPage({ personal = false, inactive = false, selectionRef }: { personal?: boolean; inactive?: boolean; selectionRef?: SelectionRef } = {}) {
+export function AgentDetailPage(props: EditorProps = {}) {
   const { agentId = "" } = useParams();
-  return <AgentDetailPageContent key={agentId} agentId={agentId} personal={personal} inactive={inactive} selectionRef={selectionRef} />;
+  return <AgentDetailPageContent key={agentId} agentId={agentId} {...props} />;
 }
 
-function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: { agentId: string; personal: boolean; inactive: boolean; selectionRef?: SelectionRef }) {
+function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRef, onDirtyChange}: EditorProps & {agentId: string}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
@@ -1137,7 +1142,7 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
   const isMobile = useIsMobile();
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
-  const [pendingAgent, setPendingAgent] = useState<string | null>(null);
+  const [pendingExit, setPendingExit] = useState<(() => void) | null>(null);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
@@ -1245,6 +1250,7 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
   const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
   const isDirty = configDirty || roleEditor.dirty;
   useDesktopUnsavedForm(isDirty);
+  useEffect(() => {onDirtyChange?.(isDirty);}, [isDirty, onDirtyChange]);
   const versionConflict = configDirty && baseConfig.current?.profile_version !== detailQuery.data?.config.profile_version;
   const queryErrorDetail =
     detailQuery.error instanceof Error
@@ -1417,12 +1423,15 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
     return (hasAttemptedSave || touched[field]) && validationErrors[field];
   }
 
-  useImperativeHandle(selectionRef, () => selectAgent);
-
+  // The Work header lives outside this editor but must consult the same draft.
+  useImperativeHandle(exitRef, () => requestExit);
+  function requestExit(leave: () => void) {
+    if (roleEditor.saving || mutation.isPending) return;
+    if (isDirty) setPendingExit(() => leave);
+    else leave();
+  }
   function selectAgent(nextID: string) {
-    if (nextID === agentId || roleEditor.saving || mutation.isPending) return;
-    if (isDirty) setPendingAgent(nextID);
-    else navigate(overviewPath(nextID));
+    if (nextID !== agentId) requestExit(() => navigate(overviewPath(nextID)));
   }
 
   function handleDiscard() {
@@ -1451,7 +1460,7 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
     if (isMobile) return statePanel;
     return (
       <div className="flex h-full overflow-hidden">
-        <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} />
+        <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />
         {statePanel}
       </div>
     );
@@ -1585,13 +1594,13 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
           avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />}
           name={detailQuery.data!.config.display_name || agentId}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
-          device={displayedNodeName} status={displayedNodeStatus} onBack={()=>navigate("/settings/agents")}>
+          device={displayedNodeName} status={displayedNodeStatus} onBack={()=>requestExit(()=>navigate("/settings/agents"))}>
           {!isMobile && management}
               <button
                 type="button"
                 className="im-settings-action agent-chat"
                 disabled={openDirectChatMutation.isPending}
-                onClick={() => openDirectChatMutation.mutate()}
+                onClick={() => requestExit(()=>openDirectChatMutation.mutate())}
               >
                 <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
               </button>
@@ -1628,13 +1637,13 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}} />
+          <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}} />
         ) : activeSection === "channels" ? (
           <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
-          <AgentSessionsPanel agentId={agentId} />
+          <AgentSessionsPanel agentId={agentId} onOpen={path=>requestExit(()=>navigate(path))} />
         ) : (
           <div className="agent-settings-layout">
             <SettingsIndex personal={personal}/>
@@ -2060,14 +2069,14 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
           </section>
         </div>
       )}
-      {pendingAgent && createPortal(
+      {pendingExit && createPortal(
         <div className="chat-modal-backdrop" role="presentation">
           <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-detail-unsaved-title">
             <header className="chat-modal-header bg-white"><h2 id="agent-detail-unsaved-title">{t("agents.create.unsavedExitTitle")}</h2></header>
             <div className="chat-modal-body"><p className="m-0 text-sm text-slate-600">{t("agents.create.unsavedExitBody")}</p></div>
             <footer className="chat-modal-footer bg-white">
-              <button className="chat-modal-btn-ghost" type="button" onClick={() => setPendingAgent(null)}>{t("agents.create.keepEditing")}</button>
-              <button className="chat-modal-btn-primary" type="button" disabled={roleEditor.saving || mutation.isPending} onClick={() => navigate(overviewPath(pendingAgent))}>{t("agents.create.leaveWithoutSaving")}</button>
+              <button className="chat-modal-btn-ghost" type="button" onClick={() => setPendingExit(null)}>{t("agents.create.keepEditing")}</button>
+              <button className="chat-modal-btn-primary" type="button" disabled={roleEditor.saving || mutation.isPending} onClick={() => {setPendingExit(null); pendingExit();}}>{t("agents.create.leaveWithoutSaving")}</button>
             </footer>
           </section>
         </div>, document.body
@@ -2077,7 +2086,7 @@ function AgentDetailPageContent({ agentId, personal, inactive, selectionRef }: {
 
   return (
     <div className="flex h-full overflow-hidden">
-      {!isMobile && <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} />}
+      {!isMobile && <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[oklch(0.93_0.007_240)]">
         {detailPanel}
       </div>

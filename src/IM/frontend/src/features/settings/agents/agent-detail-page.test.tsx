@@ -131,6 +131,24 @@ describe("agent detail page", () => {
     };
   }
 
+  it.each([
+    [null, "gpt-5.5", "Engine default (gpt-5.5)"],
+    [null, null, "Engine default"],
+    ["chosen-model", "gpt-5.5", "chosen-model"],
+  ])("shows the saved model selection for an external engine (%s / %s)", async (chosen, fallback, expected) => {
+    const detail = makeDashboardDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({
+      ...detail,
+      config: {...detail.config, main_runtime:"codex", default_model:chosen},
+      capabilities: {...detail.capabilities, main_runtimes: fallback ? [
+        {runtime:"codex", default_model:fallback, ready_for_main:true, models:[{id:fallback}]}
+      ] : []},
+    });
+    renderDetailPage();
+    await userEvent.click(await screen.findByRole("button",{name:"Overview"}));
+    expect(screen.getByText(expected!)).toBeVisible();
+  });
+
   function makeSkillsUsage() {
     return {
       agent_id: "agent-core-1",
