@@ -1,4 +1,4 @@
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -100,7 +100,7 @@ function agentState(feature: typeof HEARTBEAT | typeof CRON): AgentDetailState {
 
 function renderDetail(view: "config" | "abilities" | "automation" = "abilities") {
   const queryClient = createTestQueryClient();
-  return render(withMemoryRouter(queryClient, <AgentDetailPage />, {initialEntries: [`/?view=${view}`]}));
+  return render(withMemoryDataRouter(queryClient, <AgentDetailPage />, {initialEntries: [`/?view=${view}`]}));
 }
 
 beforeEach(() => {
@@ -163,6 +163,8 @@ describe("agent feature settings", () => {
 
     expect(screen.getByTestId("cron-jobs-list")).toBeVisible();
     await user.click(screen.getByRole("button", {name: "Overview"}));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
+    await user.click(screen.getByRole("button", {name: "Leave without saving"}));
     expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
   });
 });
@@ -256,27 +258,75 @@ it("keeps Task on while checking usage and when active responsibilities block cl
   expect(apiMocks.updateAgentConfig).not.toHaveBeenCalled();
 });
 
-it("restores a rejected capability and retains other draft changes", async () => {
+it("can resolve a missing model and its unavailable tool dependency on the Settings page", async () => {
+  const state = agentState({...HEARTBEAT, requires: {features:[], tools:["old-tool"], skills:[]}});
+  state.config.features = {heartbeat:true};
+  state.config.tool_allowlist = ["old-tool"];
+  state.config.default_model = "old:model";
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({...state.config, ...payload}));
+  renderDetail("config");
+  const model = await screen.findByLabelText("Default Model");
+  fireEvent.change(model, {target:{value:""}});
+  const save = screen.getByRole("button", {name:"Save Agent"});
+  expect(save).toBeDisabled();
+  await userEvent.click(document.querySelector<HTMLInputElement>('[data-feature-key="heartbeat"]')!);
+  await waitFor(() => expect(save).toBeEnabled());
+  await userEvent.click(save);
+  expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1",expect.objectContaining({
+    default_model:null, tool_allowlist:[], features:expect.objectContaining({heartbeat:false}),
+  }));
+});
+
+it("restores a rejected capability and retains other edits on the same page", async () => {
   const state = agentState(HEARTBEAT);
   state.config.features = { heartbeat: true };
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   apiMocks.updateAgentConfig.mockRejectedValue(new AgentConfigRequestError({status: 409, method: "PATCH", path: "/config", detail: "busy", blocks: [{ code: "capability_busy", target: {kind: "feature", name: "heartbeat"} }] }));
-  renderDetail("config");
+  renderDetail("automation");
   await screen.findByRole("heading", { name: "Settings Agent" });
-  const name = screen.getByLabelText(/Display name/i);
-  await userEvent.clear(name);
-  await userEvent.type(name, "Edited name");
-  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  fireEvent.change(document.getElementById("heartbeat-every")!, {target:{value:"2"}});
   const toggle = document.querySelector<HTMLInputElement>('[data-feature-key="heartbeat"]')!;
   await userEvent.click(toggle);
   await waitFor(() => expect(toggle).not.toBeChecked());
   await userEvent.click(screen.getByRole("button", { name: /^Save Agent$/i }));
   await waitFor(() => expect(toggle).toBeChecked());
   expect(screen.getByRole("status")).toBeInTheDocument();
+  expect(document.getElementById("heartbeat-every")).toHaveValue(2);
   await userEvent.click(screen.getByRole("button", {name:"Config"}));
-  expect(screen.getByLabelText(/Display name/i)).toHaveValue("Edited name");
+  expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
 });
 
+it("does not prompt after toggling an implicit default off and back on", async () => {
+  const state = agentState({...HEARTBEAT, key:"intelligent_ui", default_on:true});
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  renderDetail();
+  await screen.findByRole("heading", {name:"Settings Agent"});
+  const toggle = document.querySelector<HTMLInputElement>('[data-feature-key="intelligent_ui"]')!;
+  await userEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
+  await userEvent.click(toggle);
+  expect(toggle).toBeChecked();
+  await userEvent.click(screen.getByRole("button", {name:"Config"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText(/Display Name/i)).toBeVisible();
+});
+
+it("ignores a late capability check after leaving and reopening the page", async () => {
+  const state = agentState({...HEARTBEAT,key:"intelligent_ui",default_on:true});
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  renderDetail();
+  await screen.findByRole("heading", {name:"Settings Agent"});
+  let finish!: (data:unknown)=>void;
+  apiMocks.getAgentCapabilityUsage.mockImplementationOnce(() => new Promise(resolve=>{finish=resolve;}));
+  const toggle = () => document.querySelector<HTMLInputElement>('[data-feature-key="intelligent_ui"]')!;
+  await userEvent.click(toggle());
+  await userEvent.click(screen.getByRole("button", {name:"Config"}));
+  await userEvent.click(screen.getByRole("button", {name:"Capabilities"}));
+  await act(async()=>finish({checked_at:"now",active_tasks:0,active_schedules:0,busy:[]}));
+  expect(toggle()).toBeChecked();
+  expect(screen.getByRole("button",{name:"Save Agent"})).toBeDisabled();
+});
 
 it("extends one overlay on repeated attempts and fades it after two seconds", async () => {
   const state = agentState(HEARTBEAT);

@@ -317,3 +317,35 @@ Issues：无。Recommendations：无。前序 milestone 裁决沿用，本轮结
 - R16-W3 — Author Resolution 见 `specs/im/agents-nodes.md:258–266`。详情 Requirement 承载普通助手及 PA 的按页保存和离开场景，补齐聊天动作顺序、工作原消息/执行定位和事件授权深链。M6 新建 Requirement 保留独立创建契约。closed。
 
 Issues：无。Recommendations：无。本轮结论限设计；实际拦截、放弃及保存由实施后复验。
+
+## Round 18
+
+- reviewer: Codex /root/m3design；target: 6eb95d3a4；previous_target: f88b31562
+- review_mode: delta；mode_reason: M9 新增失效目录修复及异步能力检查隔离。Round 17 其余判定沿用。
+- started_at: 2026-12-13T05:20:35+09:00；completed_at: 2026-12-13T05:21:29+09:00；duration: 54s
+- Verdict: Issues Found，0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- `agent-detail-page.tsx:1188–1202、1262` 以当前在线目录检查模型和工具，全量保存同时受两者约束。设置可修模型，现有工具移除只在能力页 (`:1860–1867`)。在设置给出经在线确认的静态失效工具的显式回收入口，保留版本和全量校验，能够解决两类失效同时出现时的常规恢复。补充分支见 R18-W1。
+- `capability-editor.tsx:177–230` 在等待使用检查前构造候选，返回后只核对整个 Hook 是否仍挂载。M9 在同一详情组件切页或放弃时也需让原检查失效。`design.md:157` 已限定按本页与本次草稿应用，包括离开后回到同页也不得恢复被放弃的结果。验收用延迟响应核对其它页草稿与提示均未变化，保留正常停用与占用拒绝。
+
+### Issues
+
+- **R18-W1 失效工具仍被启用能力依赖时缺少就地恢复路径。** `design.md:157` 只给设置页直接移除工具，并沿用工具依赖检查。`packages/product-contracts/src/capabilities.ts:321–330、338–352` 在开启能力仍需要该工具时拒绝移除；能力页单独关掉依赖能力的草稿也会因同时存在失效模型而被全量保存拦截。请明确设置中如何让用户确认并处理这些必要的依赖变更，继续走已有校验和占用保护。若该入口仅为无依赖的失效工具，写清受限情形及可完成的恢复路径，避免回到跨页保留草稿才能修好的状态。
+
+历史问题沿用 Round 17。Recommendations：无。
+
+## Round 19
+
+- reviewer: Codex /root/m3design；target: a54c34ccb；previous_target: 6eb95d3a4
+- review_mode: closure；mode_reason: 仅核实使用失效工具的已开启能力是否可在同一设置页明确修复。异步检查隔离沿用 Round 18。
+- started_at: 2026-12-13T05:21:52+09:00；completed_at: 2026-12-13T05:22:07+09:00；duration: 15s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R18-W1 — Author Resolution 见 `design.md:157–158`。可确认的失效工具及其开启能力、前置和依赖同处修复区。用户明确调整和移除后，可与模型修改组成同页最终候选，继续按原依赖、活跃使用和全量验证保存。确认依赖仍存在或正在使用时仍应拒绝；正常设置不出现额外开关。对照 `packages/product-contracts/src/capabilities.ts:304–334、338–376`，应用检查应针对组合后的候选，避免要求用户逐项提交一个本就不合法的中间状态。closed。
+- 切页或放弃后废弃旧使用检查，以及现有确认和保护继续沿用。实际组合修复与迟到回包由实现验收。
+
+Issues：无。Recommendations：无。

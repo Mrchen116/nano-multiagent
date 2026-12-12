@@ -1,9 +1,8 @@
-import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useLayoutEffect } from "react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -59,12 +58,12 @@ function RouteCommitProbe({ commits }: { commits: RouteCommit[] }) {
 
 function renderPage({ queryClient = createTestQueryClient(), commits }: { queryClient?: QueryClient; commits?: RouteCommit[] } = {}) {
   const page = () => (
-    withQueryClient(
+    withMemoryDataRouter(
       queryClient,
-      <MemoryRouter>
+      <>
         <AgentDetailPage />
         {commits ? <RouteCommitProbe commits={commits} /> : null}
-      </MemoryRouter>,
+      </>,
     )
   );
   const rendered = render(page());

@@ -1,5 +1,5 @@
 import { httpFixture } from "../../../test/http-fixture";
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
@@ -22,7 +22,7 @@ function directConversation(id:string) {
 function response(data: unknown) { return new Response(JSON.stringify(data), {headers:{"Content-Type":"application/json"}}); }
 function view(element: React.ReactNode, path = "/settings/agents/colleague-agent") {
   const client = createTestQueryClient();
-  const rendered = render(withMemoryRouter(
+  const rendered = render(withMemoryDataRouter(
     client,
     <Routes><Route path="/settings/agents" element={<h1>Agent list</h1>} /><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes>,
     { initialEntries: [path] },

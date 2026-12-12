@@ -1,5 +1,5 @@
 import { MessageCircle } from "lucide-react";
-import { createPortal } from "react-dom";
+import * as Dialog from "@radix-ui/react-dialog";
 import { AgentIdentity, AgentNavigation, AgentSettingsButton, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
@@ -20,8 +20,8 @@ import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
-import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
@@ -89,9 +89,19 @@ function sameEditableConfig(
   capabilities?: CapabilitySnapshot,
   personal = false,
 ): boolean {
-  const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, approval_mode, signature, signature_source, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
-    return editable;
+  if (a === b) return true;
+  const fields = (config: AgentConfigFormState) => {
+    const {node_id, node_name, node_status, updated_at, profile_version, approval_mode,
+      signature, signature_source, signature_status, signatureIntent, ...editable} =
+      normalizeAgentConfig(config, capabilities, personal);
+    // Toggling back may materialize defaults and reorder sets. Model fallback order still matters.
+    const catalog = capabilityCatalog(capabilities, config.work_mode, personal, config);
+    const features = effectiveCapabilityFeatures(editable, catalog.features, catalog);
+    const sameSignature = signatureIntent?.mode === signature_source &&
+      (signatureIntent?.mode !== "manual" || signatureIntent.text === (signature ?? ""));
+    return {...editable, signatureIntent: sameSignature ? undefined : signatureIntent,
+      features: Object.entries(features).sort(), skills: [...editable.skills].sort(),
+      tool_allowlist: [...editable.tool_allowlist].sort()};
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
 }
@@ -538,9 +548,6 @@ export function CronCard({ agentId, operationReadOnly }: {agentId: string; opera
 type SkillsUsageView = "list" | "agent" | "health";
 type EditorProps = {
   personal?: boolean;
-  inactive?: boolean;
-  exitRef?: Ref<(leave: () => void) => void>;
-  onDirtyChange?: (dirty: boolean) => void;
 };
 
 const HEATMAP_DATA_DAYS = 30;
@@ -1086,7 +1093,7 @@ export function AgentDetailPage(props: EditorProps = {}) {
   return <AgentDetailPageContent key={agentId} agentId={agentId} {...props} />;
 }
 
-function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRef, onDirtyChange}: EditorProps & {agentId: string}) {
+function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentId: string}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
@@ -1094,7 +1101,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const isMobile = useIsMobile();
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
-  const [pendingExit, setPendingExit] = useState<(() => void) | null>(null);
+  const [leavingForChat, setLeavingForChat] = useState(false);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
@@ -1104,8 +1111,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [searchParams, setSearchParams] = useSearchParams();
   const requested = searchParams.get("view");
-  const activeSection: AgentDetailSection = inactive ? "config"
-    : requested === "work" || requested === "events" ? (draft?.work_mode === "global" ? requested : "overview")
+  const activeSection: AgentDetailSection = requested === "work" || requested === "events" ? (draft?.work_mode === "global" ? requested : "overview")
     : requested === "plugins" ? ((draft?.main_runtime ?? "dsh") === "dsh" ? "plugins" : "overview")
     : requested === "abilities" || requested === "automation" || requested === "overview" || requested === "sessions" || requested === "skills" || requested === "channels" ? requested
     : "config";
@@ -1114,6 +1120,11 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const bodyRef=useRef<HTMLDivElement>(null);
   const jumpTarget=useRef<string | undefined>(undefined);
   useEffect(()=>{
+    setSaved(false);
+    setHasAttemptedSave(false);
+    setTouched({});
+    // Navigation has already resolved any edits. Never carry normalized form values to another page.
+    if (baseConfig.current) setDraft(baseConfig.current);
     if(!jumpTarget.current)return;
     const target=bodyRef.current?.querySelector<HTMLElement>(`[data-group="${jumpTarget.current}"]`);
     jumpTarget.current=undefined;
@@ -1142,7 +1153,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
   const canManageRole = !!self && detailQuery.data?.config.owner_id === self;
-  const roleEditor = useAgentRoleEditor(agentId, canManageRole && !inactive && editing && !settings.connectionReadOnly && !deleting);
+  const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
   const settingsReason = confirmationPending && (!settings.reason || settings.reason === 'refreshingEditable') ? 'pending' : settings.reason;
@@ -1158,7 +1169,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     });
   }, [detailQuery.data?.config, capabilities, personal]);
 
-  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId, personal);
+  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId, personal, activeSection);
   const owningNode = detailQuery.data?.owningNode ?? null;
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
@@ -1202,8 +1213,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0);
   const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
   const isDirty = configDirty || roleEditor.dirty;
-  useDesktopUnsavedForm(isDirty);
-  useEffect(() => {onDirtyChange?.(isDirty);}, [isDirty, onDirtyChange]);
+
   const versionConflict = configDirty && baseConfig.current?.profile_version !== detailQuery.data?.config.profile_version;
   const queryErrorDetail =
     detailQuery.error instanceof Error
@@ -1395,23 +1405,57 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     return (hasAttemptedSave || touched[field]) && validationErrors[field];
   }
 
-  // The Work header lives outside this editor but must consult the same draft.
-  useImperativeHandle(exitRef, () => requestExit);
-  function requestExit(leave: () => void) {
-    if (roleEditor.saving || mutation.isPending) return;
-    if (isDirty) setPendingExit(() => leave);
-    else leave();
-  }
+  const saving = roleEditor.saving || mutation.isPending;
+  const protectedEdit = isDirty || applyPending || saving;
+  useDesktopUnsavedForm(protectedEdit);
+  const blocker = useBlocker(({currentLocation, nextLocation}) => {
+    if (!protectedEdit || deleting || nextLocation.pathname === "/login") return false;
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    const view = (search: string) => new URLSearchParams(search).get("view") || "config";
+    return view(currentLocation.search) !== view(nextLocation.search);
+  });
+  useEffect(() => {
+    if (saving && blocker.state === "blocked") blocker.reset();
+  }, [blocker, saving]);
+  useEffect(() => {
+    if (!protectedEdit) return;
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [protectedEdit]);
+
   function selectAgent(nextID: string) {
-    if (nextID !== agentId) requestExit(() => navigate(overviewPath(nextID)));
+    if (nextID !== agentId && !saving) navigate(overviewPath(nextID));
+  }
+
+  // Opening a chat writes a conversation before navigation, so guard that action up front.
+  function openChat() {
+    if (protectedEdit) setLeavingForChat(true);
+    else openDirectChatMutation.mutate();
+  }
+  function stay() {
+    setLeavingForChat(false);
+    blocker.reset?.();
+  }
+  function leave() {
+    handleDiscard();
+    setApplyPending(false);
+    setLeavingForChat(false);
+    if (blocker.state === "blocked") blocker.proceed();
+    else if (leavingForChat) openDirectChatMutation.mutate();
   }
 
   function handleDiscard() {
+    capabilityEditor.cancelChecks();
     roleEditor.discard();
+    setConfirmingRuntimeSwitch(false);
+    setConfirmingScopeWiden(false);
     setSaved(false);
     if (detailQuery.data?.config) {
-      const config = !readOnly ? detailQuery.data.config : baseConfig.current;
-      if (!config) return;
+      const config = detailQuery.data.config;
       baseConfig.current = config;
       setDraft(config);
       setErrorMessage(null);
@@ -1432,7 +1476,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     if (isMobile) return statePanel;
     return (
       <div className="flex h-full overflow-hidden">
-        <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />
+        <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} />
         {statePanel}
       </div>
     );
@@ -1504,6 +1548,12 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   } else if (mutation.isPending || roleEditor.saving) {
     footerStatusClass = "im-agent-footer-status";
     footerStatusText = t("agents.detail.saving");
+  } else if (activeSection !== "config" && (workerPolicyError || missingModels.length || hasStaleReasoning) && catalogCurrent) {
+    footerStatusClass = "im-agent-footer-status error";
+    footerStatusText = zh ? "请先在助手设置中检查模型与引擎。" : "Review models and engines in Settings first.";
+  } else if (activeSection === "automation" && catalogCurrent && missingTools.length) {
+    footerStatusClass = "im-agent-footer-status error";
+    footerStatusText = t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")});
   } else if (saved && !isDirty) {
     footerStatusClass = "im-agent-footer-status saved";
     footerStatusText = t("agents.detail.saved");
@@ -1511,12 +1561,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     footerStatusClass = "im-agent-footer-status dirty";
     footerStatusText = t("agents.detail.unsavedChanges");
   }
-  const checkSettings = activeSection !== "config" && (
-    hasValidationErrors || hasStaleReasoning || roleEditor.tooLong || roleEditor.changed ||
-    (roleEditor.dirty && (roleEditor.message === "conflict" || roleEditor.message === "unconfirmed")) ||
-    (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
-  );
-  const saveBlocked = checkSettings || mutation.isPending || roleEditor.saving || applyPending || !isDirty
+  const saveBlocked = saving || applyPending || !isDirty
     || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
@@ -1524,15 +1569,11 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     event.preventDefault();
     setHasAttemptedSave(true);
     setErrorMessage(null);
-    if (!editing || inactive || saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
+    if (!editing || saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
     setSaved(false);
     if (roleEditor.dirty) {
       try { await roleEditor.save(); }
-      catch {
-        // The role conflict and recovery actions live with the editor in Settings.
-        setActiveSection("config");
-        return;
-      }
+      catch { return; }
     }
     const currentSavedRuntime = detailQuery.data?.config.main_runtime ?? "dsh";
     const nextRuntime = normalizedDraft.main_runtime ?? "dsh";
@@ -1559,9 +1600,9 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   );
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
-  const featureControls = (automation: boolean) => (
+  const featureControls = (automation?: boolean) => (
     <AgentFeatureField
-      features={features.filter(feature => scheduled(feature.key) === automation)}
+      features={automation === undefined ? features : features.filter(feature => scheduled(feature.key) === automation)}
       enabled={effectiveFeatures}
       personal={personal}
       readOnly={readOnly}
@@ -1594,20 +1635,20 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
           avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />}
           name={detailQuery.data!.config.display_name || agentId}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
-          device={displayedNodeName} status={displayedNodeStatus} onBack={()=>requestExit(()=>navigate("/settings/agents"))}>
+          device={displayedNodeName} status={displayedNodeStatus} onBack={()=>navigate("/settings/agents")}>
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
                 className="im-settings-action agent-chat"
-                disabled={openDirectChatMutation.isPending}
-                onClick={() => requestExit(()=>openDirectChatMutation.mutate())}
+                disabled={saving || openDirectChatMutation.isPending}
+                onClick={openChat}
               >
                 <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
               </button>
 
         </AgentIdentity>
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
-        {!inactive && (currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
+        {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {errorMessage ? (
           <p
             data-testid={openDirectChatMutation.isError ? "open-chat-error" : "agent-save-error"}
@@ -1620,7 +1661,6 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         ) : null}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
-        {isDirty && !editing && <button type="button" className="agent-draft-note" onClick={()=>setActiveSection("config")}>{t("agents.detail.unsavedChanges")} →</button>}
       </header>
 
       {settingsReason && (editing || settingsReason!=="refreshingEditable") && <div className="im-settings-availability" role="status" data-testid="settings-availability">
@@ -1650,7 +1690,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
-          <AgentSessionsPanel agentId={agentId} onOpen={path=>requestExit(()=>navigate(path))} />
+          <AgentSessionsPanel agentId={agentId} onOpen={path=>navigate(path)} />
         ) : (
           <div className={activeSection==="config" ? "agent-settings-layout" : "agent-collection"}>
             {activeSection==="config" && <SettingsIndex personal={personal}/>}
@@ -1727,6 +1767,22 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
               refreshError={refreshWorkersError}
             />
           </AgentModelField>
+          {catalogCurrent && missingTools.length > 0 && (
+            <div className="grid gap-2">
+              {features.some(f => effectiveFeatures[f.key] && f.requires.tools.some(name => missingTools.includes(name))) && (
+                <>
+                  <p className="im-agent-field-help">{zh ? "请先关闭依赖失效工具的能力，再移除工具。" : "Turn off features that require unavailable tools before removing them."}</p>
+                  {featureControls()}
+                </>
+              )}
+              {missingTools.map(name => (
+                <button type="button" key={name} className="im-settings-action w-fit"
+                  onClick={() => capabilityEditor.toggleTool(name, false)}>
+                  {zh ? "移除失效工具：" : "Remove unavailable tool: "}{name}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
         {personal && <div tabIndex={-1} data-group="personal"><PersonalAgentSettings agentId={agentId} readOnly={settings.connectionReadOnly} /></div>}
@@ -1786,7 +1842,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         </section>
             <div className="agent-management">
               {management}
-              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} active={!inactive} />}
+              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} />}
             </div>
             </> : activeSection==="abilities" ? <>
         <section className="im-agent-card" tabIndex={-1} data-group="features">
@@ -1942,10 +1998,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
             paddingBottom: isMobile ? "calc(14px + env(safe-area-inset-bottom, 0px))" : "14px"
           }}
         >
-          {isDirty && checkSettings ? <button type="button" className="agent-draft-note" onClick={()=>setActiveSection("config")}>
-            {zh ? "请检查设置中的修改 →" : "Review changes in settings →"}
-          </button> : <p className={footerStatusClass}>{isDirty && !errorMessage && footerStatusText === t("agents.detail.unsavedChanges")
-            ? (zh ? "将一起保存设置、能力和自动化的修改" : "Save changes across settings, capabilities and automation") : footerStatusText}</p>}
+          <p className={footerStatusClass}>{footerStatusText}</p>
           <div className="im-agent-footer-actions">
             {isDirty && (
               <button
@@ -2053,24 +2106,37 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
           </section>
         </div>
       )}
-      {pendingExit && createPortal(
-        <div className="chat-modal-backdrop" role="presentation">
-          <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-detail-unsaved-title">
-            <header className="chat-modal-header bg-white"><h2 id="agent-detail-unsaved-title">{t("agents.create.unsavedExitTitle")}</h2></header>
-            <div className="chat-modal-body"><p className="m-0 text-sm text-slate-600">{t("agents.create.unsavedExitBody")}</p></div>
-            <footer className="chat-modal-footer bg-white">
-              <button className="chat-modal-btn-ghost" type="button" onClick={() => setPendingExit(null)}>{t("agents.create.keepEditing")}</button>
-              <button className="chat-modal-btn-primary" type="button" disabled={roleEditor.saving || mutation.isPending} onClick={() => {setPendingExit(null); pendingExit();}}>{t("agents.create.leaveWithoutSaving")}</button>
-            </footer>
-          </section>
-        </div>, document.body
-      )}
+      <Dialog.Root open={!saving && (leavingForChat || blocker.state === "blocked")}
+        onOpenChange={open => { if (!open) stay(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"}>
+            <Dialog.Content className="chat-modal">
+              <header className="chat-modal-header">
+                <Dialog.Title>{applyPending ? t("agents.detail.confirmingTitle") : t("agents.detail.leaveTitle", {
+                  page: t(`agents.detail.editPages.${activeSection}`),
+                })}</Dialog.Title>
+              </header>
+              <div className="chat-modal-body">
+                <Dialog.Description>{t(applyPending ? "agents.detail.confirmingBody" : "agents.detail.leaveBody")}</Dialog.Description>
+              </div>
+              <footer className="chat-modal-footer">
+                <button type="button" className="chat-modal-btn-primary" onClick={stay}>
+                  {t(applyPending ? "agents.detail.waitHere" : "agents.create.keepEditing")}
+                </button>
+                <button type="button" className="chat-modal-btn-ghost" onClick={leave}>
+                  {t(applyPending ? "agents.detail.leavePending" : "agents.detail.discardAndLeave")}
+                </button>
+              </footer>
+            </Dialog.Content>
+          </Dialog.Overlay>
+        </Dialog.Portal>
+      </Dialog.Root>
     </form>
   );
 
   return (
     <div className="flex h-full overflow-hidden">
-      {!isMobile && <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />}
+      {!isMobile && <AgentsRailDesktop activeId={agentId} onSelectAgent={selectAgent} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[oklch(0.93_0.007_240)]">
         {detailPanel}
       </div>

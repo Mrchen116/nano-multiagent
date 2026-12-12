@@ -1,5 +1,6 @@
+import { createMemoryRouter } from "react-router-dom";
 import {lifecycleFixture} from "../../../test/lifecycle-fixture";
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withDataRouter, withMemoryDataRouter } from "../../../test/query-providers";
 import { useAuthStore } from '../../auth/auth-store';
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 import { QueryClient } from "@tanstack/react-query";
@@ -17,7 +18,6 @@ const apiMocks = vi.hoisted(() => ({
   listAgentsMock: vi.fn(),
   listAgentSummariesMock: vi.fn(),
   listNodesMock: vi.fn(),
-  navigateMock: vi.fn(),
   promptPreviewMock: vi.fn(),
   listAgentCronJobsMock: vi.fn(),
   deleteAgentCronJobMock: vi.fn(),
@@ -33,7 +33,6 @@ vi.mock("react-router-dom", async () => {
   return {
     ...actual,
     useParams: () => ({ agentId: "agent-core-1" }),
-    useNavigate: () => apiMocks.navigateMock
   };
 });
 
@@ -81,7 +80,8 @@ function renderDetailPage(queryClient?: QueryClient, personal = false) {
     queryClient ??
     createTestQueryClient();
 
-  return render(withMemoryRouter(client, <AgentDetailPage personal={personal} />));
+  const router = createMemoryRouter([{path: "*", element: <AgentDetailPage personal={personal} />}]);
+  return {...render(withDataRouter(client, router)), router};
 }
 
 afterEach(() => {
@@ -94,7 +94,6 @@ afterEach(() => {
   apiMocks.listAgentsMock.mockReset();
   apiMocks.listAgentSummariesMock.mockReset();
   apiMocks.listNodesMock.mockReset();
-  apiMocks.navigateMock.mockReset();
   apiMocks.promptPreviewMock.mockReset();
   apiMocks.listAgentCronJobsMock.mockReset();
   apiMocks.deleteAgentCronJobMock.mockReset();
@@ -206,7 +205,7 @@ describe("agent detail page", () => {
     await user.click(screen.getByRole("button", {name: /Feishu/}));
     await user.type(screen.getByLabelText("App ID"), "draft-app-id");
     apiMocks.isMobileMock.mockReturnValue(true);
-    view.rerender(withMemoryRouter(client, <AgentDetailPage />));
+    view.rerender(withMemoryDataRouter(client, <AgentDetailPage />));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("App ID")).toHaveValue("draft-app-id");
   });
@@ -263,18 +262,18 @@ describe("agent detail page", () => {
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
     const client = createTestQueryClient();
     client.setQueryData(["personal-agent", undefined], {binding:{agent_id:"my-pa",display_name:"My assistant",status:"active"},creation:null});
-    renderDetailPage(client);
+    const view = renderDetailPage(client);
     const name = await screen.findByDisplayValue("Core Planner");
     await user.clear(name);
     await user.type(name, "Unsaved name");
     await user.click(screen.getByRole("button", {name:"My assistant"}));
-    expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+    expect(view.router.state.location.pathname).toBe("/");
     const dialog = screen.getByRole("dialog");
     await user.click(within(dialog).getByRole("button", {name:/Keep editing/i}));
     expect(name).toHaveValue("Unsaved name");
     await user.click(screen.getByRole("button", {name:"My assistant"}));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:/Leave without saving/i}));
-    expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
+    expect(view.router.state.location).toMatchObject({pathname: "/settings/agents/my-pa", search: "?view=overview"});
     expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
   });
 
@@ -491,7 +490,7 @@ describe("agent detail page", () => {
     ]);
     apiMocks.createConversationMock.mockResolvedValue({ id: "conv-agent-core-1" });
 
-    renderDetailPage();
+    const view = renderDetailPage();
 
     expect(await screen.findByRole("heading", { name: "Core Planner" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Identity" })).toBeInTheDocument();
@@ -509,7 +508,7 @@ describe("agent detail page", () => {
       });
     });
     await waitFor(() => {
-      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/chat/conv-agent-core-1");
+      expect(view.router.state.location.pathname).toBe("/chat/conv-agent-core-1");
     });
   });
 
@@ -564,7 +563,7 @@ describe("agent detail page", () => {
 
     const queryClient = createTestQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    render(withMemoryRouter(queryClient, <AgentDetailPage />));
+    render(withMemoryDataRouter(queryClient, <AgentDetailPage />));
 
     await screen.findByRole("heading", { name: "Core Planner" });
     await user.click(screen.getByRole("button", { name: /Open chat/i }));
@@ -591,14 +590,14 @@ describe("agent detail page", () => {
       new Error("POST /im/v1/conversations failed: participant_ids contains unknown users")
     );
 
-    renderDetailPage();
+    const view = renderDetailPage();
 
     await screen.findByRole("heading", { name: "Core Planner" });
     await user.click(screen.getByRole("button", { name: /Open chat/i }));
 
     const errorBanner = await screen.findByTestId("open-chat-error");
     expect(errorBanner.textContent).toContain("participant_ids contains unknown users");
-    expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+    expect(view.router.state.location.pathname).toBe("/");
   });
 
   it("keeps fallbacks collapsed on the default model label row", async () => {
@@ -831,13 +830,13 @@ describe("agent behavior settings", () => {
       await waitFor(() => expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledTimes(1));
       await user.click(screen.getByRole("button", {name: "My assistant"}));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+      expect(view.router.state.location.pathname).toBe("/");
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       await act(async () => finishRole({content: "Edited role", version: "v2"}));
       await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(screen.getByRole("button", {name: "Save Agent"})).toBeDisabled());
       await user.click(screen.getByRole("button", {name: "My assistant"}));
-      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
+      expect(view.router.state.location).toMatchObject({pathname: "/settings/agents/my-pa", search: "?view=overview"});
     } finally { view.unmount(); useAuthStore.setState({user: originalUser}); }
   });
 

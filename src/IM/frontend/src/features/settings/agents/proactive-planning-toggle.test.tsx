@@ -285,7 +285,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     // Switch back to single_thread and submit creation: payload must not carry proactive_planning
     await userEvent.click(singleRadio);
     await userEvent.type(screen.getByLabelText(/Agent ID/), "single-helper");
-    await userEvent.type(screen.getByLabelText(/显示名/), "Single Helper");
+    await userEvent.type(screen.getByLabelText(/^名字/), "Single Helper");
     await userEvent.click(screen.getByRole("button", { name: /创建 Agent/ }));
 
     await waitFor(() => expect(createCalls).toHaveLength(1));

@@ -34,7 +34,7 @@
   font-size:14px; font-weight:650; border-radius:14px; gap:8px;
 }
 .agent-home .agent-actions .agent-chat:hover { background:#5836c6; }
-.agent-back,.agent-tabs button,.agent-settings-index button,.agent-draft-note {
+.agent-back,.agent-tabs button,.agent-settings-index button {
   background:none; border:0; cursor:pointer; font-family:inherit; color:var(--im-text-muted);
 }
 .agent-back { width:30px; height:44px; padding:0; justify-content:center; margin-left:-7px; }
@@ -48,7 +48,6 @@
   background:var(--im-accent-soft); color:var(--im-accent); font-weight:680;
 }
 .agent-technical summary::-webkit-details-marker { display:none; }
-.agent-draft-note { color:var(--im-accent); padding:0 0 10px; font-size:13px; }
 .agent-home .im-agent-panel-body.im-agent-detail-body {
   padding:0 var(--gutter) 32px; min-height:0; overflow:auto; overscroll-behavior:contain;
 }
@@ -215,7 +214,6 @@
 .agent-collection .im-plans-section { margin-bottom:24px; }
 .agent-collection .im-plans-section > h3 { font-size:17px; margin:0 0 12px; }
 .agent-management { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
-.agent-subnav + .agent-draft-note { padding-top:8px; }
 @media(max-width:540px){
   .agent-home .agent-actions { max-width:none; }
   .agent-home .agent-actions .agent-settings-button {width:32px;height:32px;}

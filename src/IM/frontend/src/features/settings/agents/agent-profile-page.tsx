@@ -6,7 +6,7 @@ import { AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import "./agent-settings.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
@@ -27,18 +27,10 @@ export function AgentProfilePage() {
   const self = useAuthStore(s => s.user?.id);
   const { t, i18n } = useTranslation();
   const l = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
-  const exitRef = useRef<((leave:()=>void)=>void) | null>(null);
-  const [hasDraft, setHasDraft] = useState(false);
-  function requestExit(leave:()=>void) {
-    if(exitRef.current) exitRef.current(leave);
-    else leave();
-  }
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const client = useQueryClient();
   const workRequested = params.get("view") === "work";
-  const [detailsOpened, setDetailsOpened] = useState(!workRequested);
-  useEffect(() => { if (!workRequested) setDetailsOpened(true); }, [workRequested]);
   const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: () => listContacts("", "agent"), refetchInterval: 3000 });
   const agent = query.data?.find(a => a.agent_id === agentId);
   const isOwner = Boolean(agent && (agent.owner_user_id ?? agent.owner_id) === self);
@@ -113,24 +105,22 @@ export function AgentProfilePage() {
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
   return <>
-    {isOwner && <div hidden={work} style={{display:work ? 'none' : 'contents'}}>
-      {(!work || detailsOpened) && <AgentDetailPage exitRef={exitRef} onDirtyChange={setHasDraft} key={agentId} personal={agent.role === "personal"} inactive={work} />}
-    </div>}
+    {isOwner && !work && <AgentDetailPage key={agentId} personal={agent.role === "personal"} />}
     {(!isOwner || work) && <div className="agents-overview">
     <AgentsRailDesktop activeId={agentId} onSelectAgent={id=>{
-      if(id!==agentId)requestExit(()=>navigate(overviewPath(id)));
-    }} onCreate={()=>requestExit(()=>navigate("/settings/agents/new"))} />
+      if(id!==agentId) navigate(overviewPath(id));
+    }} />
     <section className="im-agent-panel im-agent-settings agent-home min-w-0">
       <header className="im-agent-panel-header">
         <AgentIdentity
           avatar={<Avatar id={agent.user_id} size={46} status={agentPresenceStatus(agent.status, agent.health)} />}
-          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>requestExit(()=>navigate("/settings/agents"))}>
+          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
           {isOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
             <button
               type="button"
               className="im-settings-action agent-chat"
               disabled={send.isPending}
-              onClick={() => requestExit(()=>send.mutate())}
+              onClick={() => send.mutate()}
             >
               <MessageCircle size={17} aria-hidden="true"/>{t(isOwner ? "agents.detail.openChat" : "chat.contacts.message")}
             </button>
@@ -140,7 +130,6 @@ export function AgentProfilePage() {
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <AgentNavigation owner={isOwner} work={canViewWork} plugins={!isExternalCli}
           active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}/>
-        {isOwner && hasDraft && <button type="button" className="agent-draft-note" onClick={()=>setParams({view:"config"})}>{t("agents.detail.unsavedChanges")} →</button>}
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (

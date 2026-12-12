@@ -1,4 +1,4 @@
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 /**
  * Prompt preview reflects features-based heartbeat/cron state.
@@ -57,7 +57,7 @@ import { agentSummary, confirmedSettingsRead, nodeCapabilities } from "../../../
 
 function renderDetailPage() {
   const queryClient = createTestQueryClient();
-  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
+  return render(withMemoryDataRouter(queryClient, <AgentDetailPage />));
 }
 
 // Capability features that include heartbeat + cron_scheduling.
