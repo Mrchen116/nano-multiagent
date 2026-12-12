@@ -132,7 +132,7 @@ describe("agent create page", () => {
     apiMocks.getNodeCreateStateMock.mockResolvedValue({node: agentNode(), capabilities: creationCapabilities()});
     renderCreatePage();
     await user.type(await screen.findByLabelText(/^Display Name/), "Meadow");
-    expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAccessibleDescription(/responsibilities.*preferences/i);
+    expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAccessibleDescription(/leave this blank.*discuss.*assistant/i);
     expect(screen.getByText("Meadow").closest(".agent-cover")).toBeTruthy();
     await user.click(screen.getByRole("button", {name:"Note"}));
     await user.click(screen.getByRole("button", {name:"Sky"}));
