@@ -29,6 +29,7 @@ import {
   isStaleReasoningEffort,
   normalizeReasoningEffort,
 } from "./model-reasoning-field";
+import { AgentSignatureField, invalidSignature } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
@@ -570,7 +571,7 @@ export function AgentCreatePage() {
         event.preventDefault();
         setHasSubmitted(true);
         setErrorMessage(null);
-        if (hasValidationErrors || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !canCreate || !selectedNodeId) return;
+        if (invalidSignature(draft.description) || hasValidationErrors || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !canCreate || !selectedNodeId) return;
         if (workspaceMode === "custom") {
           const workspaceRoot = normalizedDraft.workspace_root;
           if (!workspaceRoot) {
@@ -635,16 +636,9 @@ export function AgentCreatePage() {
           </div>
           <AvatarPicker value={draft.avatar_variant ?? avatarVariantFor(draft.agent_id)}
             onChange={value => { setDraft({...draft,avatar_variant:value}); setIsDirty(true); }} disabled={applyPending} />
-          <div className="im-agent-field">
-            <Label.Root htmlFor="description">{t("agents.form.identity.description")}</Label.Root>
-            <input
-              id="description"
-              className="im-input"
-              value={draft.description}
-              placeholder={t("agents.form.identity.descriptionPlaceholder")}
-              onChange={event => editDraft({ description: event.target.value })}
-            />
-          </div>
+          <AgentSignatureField global={draft.work_mode === "global"} disabled={applyPending || mutation.isPending}
+            intent={draft.signature_mode === "manual" ? {mode: "manual", text: draft.description} : draft.signature_mode && {mode: "auto"}}
+            onChange={intent => editDraft({signature_mode: intent.mode, description: intent.mode === "manual" ? intent.text : ""})} />
           <div className="im-agent-field">
             <Label.Root htmlFor="owning-node">{t("agents.form.identity.owningNodeRequired")}</Label.Root>
             <select
@@ -696,9 +690,10 @@ export function AgentCreatePage() {
                 checked={(draft.work_mode ?? "global") === mode}
                 onChange={() => {
                   setDraft((current) => {
-                    let next = {
+                    let next: CreateAgentFormState = {
                       ...current,
                       work_mode: mode,
+                      signature_mode: current.signature_mode === "manual" ? "manual" : undefined,
                       ...(mode === "single_thread" ? { worker_policy: null } : {}),
                     };
                     if (mode === "single_thread" && next.features && "proactive_planning" in next.features) {
@@ -980,7 +975,7 @@ export function AgentCreatePage() {
         {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
           <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
-          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
+          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={invalidSignature(draft.description) || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
             {mutation.isPending ? t("agents.redesign.creating") : t("agents.create.submit")}
           </button>
         </div>

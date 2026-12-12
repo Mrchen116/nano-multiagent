@@ -500,11 +500,13 @@ it("retries only unsaved configuration if it fails after the role was saved", as
 });
 
 it("keeps the overview on saved information and lets an owner return to an unsaved draft",async()=>{
+  config.signature = "Summarizes your milestones";
   const user=userEvent.setup();open();
   fireEvent.change(await screen.findByLabelText("Display Name"),{target:{value:"A draft"}});
   await user.click(screen.getByRole("button",{name:"Overview"}));
   expect(screen.getByRole("heading",{name:"Core Planner"})).toBeInTheDocument();
-  expect(screen.getByText(config.description!)).toBeInTheDocument();
+  expect(screen.getByText(config.signature!)).toBeInTheDocument();
+  expect(screen.queryByText(config.description)).not.toBeInTheDocument();
   const details=screen.getByText("Technical details").closest("details")!;
   expect(details.open).toBe(false);
   await user.click(within(details).getByText("Technical details"));
@@ -548,4 +550,80 @@ it("keeps a mobile owner's draft when using Back from Config or Work",async()=>{
     }
     expect(patches()).toHaveLength(0);
   }finally{vi.unstubAllGlobals();}
+});
+
+it("keeps legacy text private on unrelated edits and only publishes a signature on explicit save", async () => {
+  config.signature_mode = "legacy";
+  open();
+  const input = await screen.findByLabelText("Signature");
+  expect(input).toHaveValue("");
+  expect(screen.getByText(/Private description/)).toHaveTextContent(config.description);
+  expect(screen.queryByText("Generate with AI")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Display Name"), {target: {value: "Renamed"}});
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  const body = JSON.parse(patches()[0][1]!.body);
+  expect(body.description).toBe(config.description);
+  expect(body).not.toHaveProperty("signature_mode");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.click(screen.getByText("Use as signature"));
+  expect(input).toHaveValue(config.description);
+  fireEvent.change(input, {target: {value: "🧁".repeat(81)}});
+  expect(button).toBeDisabled();
+  fireEvent.change(input, {target: {value: "My new signature"}});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(2));
+  expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "manual", description: "My new signature"});
+});
+
+it("keeps a manual draft during AI refresh and can clear, then resume generation", async () => {
+  config = {...config, work_mode: "global", signature_mode: "auto", signature_status: "pending", signature: "Old"};
+  save = body => {
+    config = {...config, ...body, profile_version: config.profile_version + 1,
+      signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
+    return json(config);
+  };
+  open();
+  const input = await screen.findByLabelText("Signature");
+  expect(input).toHaveValue("Old");
+  fireEvent.change(input, {target: {value: "Local draft"}});
+  config = {...config, signature: "Generated", signature_status: "ready"};
+  await presence("online");
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(input).toHaveValue("Local draft");
+  fireEvent.change(input, {target: {value: ""}});
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1]!.body)).toMatchObject({signature_mode: "manual", description: ""});
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.click(screen.getByText("Generate with AI"));
+  expect(patches()).toHaveLength(1);
+  expect(screen.getByText(/Save to turn on AI/)).toBeVisible();
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText(/Generating signature/)).toBeVisible();
+  expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "auto"});
+});
+
+it("accepts a delayed signature receipt without replaying the request", async () => {
+  save = () => {
+    pending = true;
+    return json({detail: {code: "config_apply_pending", message: "Awaiting receipt"}}, 503);
+  };
+  open();
+  fireEvent.change(await screen.findByLabelText("Signature"), {target: {value: "Proofreader"}});
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  await waitFor(() => expect(screen.getByLabelText("Signature")).toBeDisabled());
+  config = {...config, description: "Proofreader", signature_mode: "manual", signature: "Proofreader", profile_version: 13};
+  pending = false;
+  await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"), {timeout: 2500});
+  expect(button).toBeDisabled();
+  expect(patches()).toHaveLength(1);
 });

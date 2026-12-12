@@ -34,6 +34,7 @@ import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
 } from "./model-reasoning-field";
+import { AgentSignatureField, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
@@ -70,12 +71,13 @@ import {
   updateAgentConfig
 } from "./im-agent-config-api";
 
-type AgentConfigFormState = AgentConfig;
+type AgentConfigFormState = AgentConfig & {signatureIntent?: SignatureIntent};
 
 function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: CapabilitySnapshot, personal = false): AgentConfigFormState {
   return {
     ...config,
     ...normalizedAgentFields(config, capabilities, personal),
+    description: config.description,
     reasoning_effort: config.reasoning_effort,
     worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
   };
@@ -89,7 +91,7 @@ function sameEditableConfig(
   personal = false,
 ): boolean {
   const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, ...editable} = normalizeAgentConfig(config, capabilities, personal);
+    const {node_id, node_name, node_status, updated_at, profile_version, signature, signature_mode, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
     return editable;
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
@@ -1319,9 +1321,17 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         node_id: _nodeId,
         node_name: _nodeName,
         node_status: _nodeStatus,
+        signature: _signature,
+        signature_mode: _mode,
+        signature_status: _status,
+        signatureIntent,
         ...payload
       } = next;
-      return updateAgentConfig(agentId, payload);
+      return updateAgentConfig(agentId, {
+        ...payload,
+        ...(signatureIntent && !personal ? { signature_mode: signatureIntent.mode } : {}),
+        description: signatureIntent?.mode === "manual" && !personal ? signatureIntent.text.trim() : next.description,
+      });
     },
     onSuccess: async (updated) => {
       setConfirmingScopeWiden(false);
@@ -1380,6 +1390,17 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     const retryInterval = window.setInterval(() => {
       void detailQuery.refetch().then((result) => {
         if (result.isSuccess && !result.data.pendingOperation) {
+          // A delayed save receipt returns the published mode, never the local intent.
+          const saved = result.data.config;
+          setDraft(current => {
+            if (!current?.signatureIntent || saved.profile_version <= current.profile_version) return current;
+            const {signatureIntent, ...fields} = current;
+            if (saved.signature_mode !== signatureIntent.mode) return current;
+            if (signatureIntent.mode === "manual") fields.description = signatureIntent.text.trim();
+            if (!sameEditableConfig(fields, saved, capabilities, personal)) return current;
+            baseConfig.current = saved;
+            return saved;
+          });
           setApplyPending(false);
           return;
         }
@@ -1390,7 +1411,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
       });
     }, 1_000);
     return () => window.clearInterval(retryInterval);
-  }, [applyPending, detailQuery.refetch]);
+  }, [applyPending, detailQuery.refetch, capabilities, personal]);
 
   const openDirectChatMutation = useMutation({
     mutationFn: async () => {
@@ -1540,6 +1561,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
     footerStatusText = t("agents.detail.unsavedChanges");
   }
   const saveBlocked = mutation.isPending || roleEditor.saving || applyPending || !isDirty
+    || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -1576,7 +1598,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
   );
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
-  const editDraft = (patch: Partial<AgentConfig>) => {
+  const editDraft = (patch: Partial<AgentConfigFormState>) => {
     setSaved(false);
     setErrorMessage(null);
     setDraft({ ...draft, ...patch });
@@ -1670,18 +1692,9 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
                 <p className="im-agent-field-error">{validationErrors.display_name}</p>
               ) : null}
             </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="description">{zh?"一句话介绍":t("agents.form.identity.description")}</Label.Root>
-              <input
-                disabled={readOnly}
-                id="description"
-                placeholder={zh?"比如，整理灵感和读书笔记":"For example, collecting ideas and reading notes"}
-                className="im-input"
-                value={draft.description ?? ""}
-
-                onChange={event => editDraft({ description: event.target.value })}
-              />
-            </div>
+            {!personal && <AgentSignatureField saved={detailQuery.data?.config} intent={draft.signatureIntent}
+              global={draft.work_mode === "global"} disabled={readOnly || mutation.isPending}
+              onChange={signatureIntent => editDraft({signatureIntent})} />}
           </div>
           {canManageRole && <AgentRoleEditor editor={roleEditor} />}
         </section>

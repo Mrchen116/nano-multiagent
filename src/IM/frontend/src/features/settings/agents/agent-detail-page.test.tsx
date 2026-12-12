@@ -716,6 +716,7 @@ describe("agent behavior settings", () => {
     const toggle = await screen.findByRole("checkbox", { name: /Dreaming/i });
     expect(toggle).toBeDisabled();
     expect(toggle).toBePartiallyChecked();
+    expect(screen.queryByLabelText("Signature")).toBeNull();
     expect(toggle).toHaveAccessibleDescription(/State unconfirmed/);
     const scope = screen.getByRole("combobox", { name: "Collaboration scope" });
     expect(scope).toBeDisabled();
@@ -778,8 +779,8 @@ describe("agent behavior settings", () => {
     expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
     await user.clear(role);
     await user.type(role, "Edited role");
-    await user.clear(screen.getByLabelText("Description"));
-    await user.type(screen.getByLabelText("Description"), "New description");
+    await user.clear(screen.getByLabelText("Signature"));
+    await user.type(screen.getByLabelText("Signature"), "New description");
     await user.click(screen.getByRole("button", {name: /Save Agent/i}));
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
     const config = apiMocks.updateAgentConfigMock.mock.calls.at(-1)![1];
@@ -813,8 +814,8 @@ describe("agent behavior settings", () => {
     const view = renderDetailPage(client);
     try {
       await user.type(await screen.findByLabelText("Role agreement"), "Edited role");
-      await user.clear(screen.getByLabelText("Description"));
-      await user.type(screen.getByLabelText("Description"), "Edited description");
+      await user.clear(screen.getByLabelText("Signature"));
+      await user.type(screen.getByLabelText("Signature"), "Edited description");
       await user.click(screen.getByRole("button", {name: "Save Agent"}));
       await waitFor(() => expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledTimes(1));
       await user.click(screen.getByRole("button", {name: "My assistant"}));

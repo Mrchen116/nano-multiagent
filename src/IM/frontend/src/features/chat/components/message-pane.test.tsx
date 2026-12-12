@@ -2278,3 +2278,19 @@ it.each(['direct', 'group', 'observer'] as const)('shows sender identity where n
   expect(container.querySelector('.pa-badge')).toBeNull();
   expect(container.querySelector('.chat-kind-badge')).toBeNull();
 });
+
+it.each([false, true])("shows only visible assistant signatures in DMs and avatar cards (mobile=%s)", async isMobile => {
+  const agent = {kind: "agent" as const, agent_id: "a-planner", display_name: "Planner", user_id: "agent-user", signature: "Your planning partner"};
+  const props = {contacts: [agent], isMobile, messages: SAMPLE_MESSAGES};
+  const {rerender} = render(pane(DIRECT_CONV, props));
+  await userEvent.click(screen.getByText(agent.signature));
+  expect(within(screen.getByRole("dialog")).getByText(agent.signature)).toBeVisible();
+  rerender(pane(GROUP_CONV, props));
+  expect(screen.queryByText(agent.signature)).toBeNull();
+  await userEvent.click(screen.getByTestId("message-avatar-m2"));
+  expect(within(screen.getByRole("dialog")).getByText(agent.signature)).toBeVisible();
+  rerender(pane(GROUP_CONV, {...props, contacts: []}));
+  expect(screen.queryByText(agent.signature)).toBeNull();
+  rerender(pane(DIRECT_CONV, {...props, contacts: [{...agent, role: "personal"}]}));
+  expect(screen.queryByText(agent.signature)).toBeNull();
+});

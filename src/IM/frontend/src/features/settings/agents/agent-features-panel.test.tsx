@@ -219,7 +219,7 @@ it("guides plugin-provided tools to Plugins via toast and purifies legacy fixed/
   expect(notes).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("status")).toHaveTextContent(/Context Management.*Plugins/i);
 
-  const desc = screen.getByLabelText("Description");
+  const desc = screen.getByLabelText("Signature");
   await user.type(desc, "Updated");
   await user.click(screen.getByRole("button", { name: /^Save Agent$/i }));
   await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1", expect.objectContaining({ tool_allowlist: ["read"] })));

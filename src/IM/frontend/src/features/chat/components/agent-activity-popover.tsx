@@ -16,7 +16,8 @@ export interface AgentActivityAnchor {
   element: HTMLElement;
 }
 
-export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRuntimeState, onClose}: {
+export function AgentActivityPopover({anchor, signature, nodeName, canConfigure, fallbackRuntimeState, onClose}: {
+  signature?: string;
   anchor: AgentActivityAnchor;
   nodeName?: string | null;
   canConfigure: boolean;
@@ -103,6 +104,7 @@ export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRu
         <button className="chat-agent-activity-icon" type="button" onClick={onClose}
           aria-label={label("close")}><X size={17} /></button>
       </header>
+      {signature && <p className="chat-agent-signature">{signature}</p>}
       {nodeName && <dl className="chat-agent-activity-computer"><dt>{label("computer")}</dt><dd>{nodeName}</dd></dl>}
       {activity.isError && !data ? (
         fallbackRuntimeState ? (

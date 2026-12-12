@@ -30,7 +30,8 @@ export function useAgentSettingsState(agentId: string) {
     },
     staleTime: 0,
     retry: false,
-    refetchInterval: state => state.state.data?.pendingOperation ? 1000 : false,
+    refetchInterval: state => state.state.data?.pendingOperation ? 1000
+      : state.state.data?.config.signature_mode === "auto" && streamReady ? 30_000 : false,
   });
   useEffect(() => {
     const prefix = ["settings", "agents", agentId];

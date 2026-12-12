@@ -218,13 +218,14 @@ describe("agent create page", () => {
     } else {
       await user.click(screen.getByRole("radio", { name: /Single thread/ }));
       expect(screen.getByRole("radio", { name: /Single thread/ })).toBeChecked();
+      expect(screen.queryByText("Generate with AI")).toBeNull();
     }
 
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-new" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
     fireEvent.click(screen.getByRole("button", {name:"Note"}));
     fireEvent.click(screen.getByRole("button", {name:"Sky"}));
-    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "runtime-created helper" } });
+    fireEvent.change(screen.getByLabelText("Signature"), { target: { value: "runtime-created helper" } });
     fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
     await user.click(screen.getByRole("button", { name: /plan/i }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
@@ -254,6 +255,7 @@ describe("agent create page", () => {
         owner_id: "",
         display_name: "Agent New",
         description: "runtime-created helper",
+        signature_mode: "manual",
         initial_role: "You are Agent New.",
         features: {},
         skills: ["plan"],

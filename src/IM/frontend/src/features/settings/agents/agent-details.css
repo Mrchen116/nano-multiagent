@@ -163,6 +163,7 @@
   .agent-cover { padding:22px 18px 22px; min-height:180px; align-items:flex-start; }
   .agent-cover-copy p { font-size:17px; }
   .agent-cover-copy { padding-bottom:12px; }
+  .agent-cover-copy:has(p + span), .agent-cover-copy:has(p.is-long) { padding-bottom:88px; }
   .agent-cover-copy .im-settings-action { margin-top:30px; }
   .agent-landscape { width:55%; }
   .agent-cover-face { transform:translate(-50%,-50%) scale(.58) rotate(7deg); }

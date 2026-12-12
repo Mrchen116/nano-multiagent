@@ -695,6 +695,7 @@ export function ChatWorkspacePage() {
   const contactsQuery = useQuery({
     queryKey: ["contacts", selfUserId],
     queryFn: ({signal}) => listContacts("", undefined, signal),
+    refetchInterval: isOnlineAuth ? 30_000 : false,
     enabled: isOnlineAuth,
   });
   const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);

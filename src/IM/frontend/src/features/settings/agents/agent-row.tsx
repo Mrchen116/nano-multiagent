@@ -4,7 +4,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
-type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status" | "health"> & { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
+type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status" | "health"> & { signature?: string; owner_id?: string; role?: string; lifecycle_disabled?: boolean };
 
 /** Online when the agent's owning node reports online, degraded when online with latest turn degraded. */
 export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "degraded" | "offline" {
@@ -90,6 +90,9 @@ export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isAc
           {self && agent.owner_id === self && <small className="agent-mine shrink-0">{t("agents.mine")}</small>}
           {statusBadge}
         </p>
+        {agent.role !== "personal" && agent.signature && (
+          <p className="m-0 truncate text-xs text-im-text-muted" title={agent.signature}>{agent.signature}</p>
+        )}
         <p
           className={`m-0 mt-[2px] truncate text-im-text-muted ${isMobile ? "text-[12.5px]" : "font-mono text-[11px]"}`}
         >

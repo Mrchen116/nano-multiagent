@@ -111,6 +111,7 @@ export function AgentProfilePage() {
   // Keep already-loaded agent detail / editor mounted during transient background poll errors.
   if (query.isError && !agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
   if (!agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="status">{t("agents.unavailablePrivate")}</p><Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link></section>;
+  const signature = agent.role !== "personal" && agent.signature?.trim();
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
   const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} />;
@@ -148,8 +149,10 @@ export function AgentProfilePage() {
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
             <AgentCover avatarId={agent.user_id}>
-              <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>
-              {agent.owner_display_name && <span>{agent.owner_display_name}{ownerContact?.username ? ` (@${ownerContact.username})` : ""}</span>}
+              {signature
+                ? <p className={signature.length > 36 ? "is-long" : undefined}>{signature}</p>
+                : <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>}
+              {agent.owner_display_name && <span>{signature && <>{t("agents.managedBy")} · </>}{agent.owner_display_name}{ownerContact?.username ? ` (@${ownerContact.username})` : ""}</span>}
               {ownerContact && (
                 <button
                   type="button"

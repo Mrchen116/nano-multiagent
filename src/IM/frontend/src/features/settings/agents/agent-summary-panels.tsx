@@ -110,10 +110,9 @@ export function AgentOverviewPanel({
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
       <AgentCover avatarId={agentAvatarId(config.agent_id)}>
-        <p className={(config.description?.length ?? 0) > 90 ? "is-long" : undefined}>
-          {config.description?.trim() ||
-            (zh ? "还没有介绍。写下你想让它帮忙的事吧。" : "Add a description of what this assistant helps with.")}
-        </p>
+        {!personal && config.signature?.trim() && (
+          <p className={config.signature.length > 36 ? "is-long" : undefined}>{config.signature}</p>
+        )}
         <button className="im-settings-action" type="button" onClick={() => onConfigure()}>
           <Pencil size={15} />
           {t("agents.redesign.editSettings")}

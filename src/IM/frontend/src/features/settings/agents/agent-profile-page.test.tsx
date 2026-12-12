@@ -160,7 +160,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     ...contact,
     owner_id: "legacy-owner-o2",
     owner_user_id: "u-colleague",
-    owner_display_name: "Lin Xia"
+    owner_display_name: "Lin Xia", signature: "Your writing partner"
   };
   const colleagueHuman = { user_id: "u-colleague", kind: "human", display_name: "Lin Xia", username: "linxia" };
   vi.stubGlobal("fetch", httpFixture(async (url, init) => {
@@ -175,6 +175,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   const first = view(<AgentProfilePage />);
   const ownerBtn = await screen.findByRole("button", { name: "Message Lin Xia" });
   expect(screen.getByText(/Lin Xia \(@linxia\)/)).toBeVisible();
+  expect(screen.getAllByText("Your writing partner").length).toBeGreaterThan(0);
   await userEvent.click(ownerBtn);
   expect(await screen.findByText("New private chat")).toBeVisible();
   expect(bodies).toEqual([{ title: "Lin Xia", type: "direct", participants: [{ type: "user", id: "visitor" }, { type: "user", id: "u-colleague" }] }]);
@@ -188,7 +189,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     owner_id: "legacy-owner-o2",
     owner_user_id: "u-colleague",
     owner_display_name: "Lin Xia",
-    display_name: "Lin PA",
+    display_name: "Lin PA", signature: "Hidden",
     status: "online",
     work_mode: "global"
   };
@@ -200,6 +201,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   view(<AgentProfilePage />, "/settings/agents/colleague-pa");
   expect(await screen.findByRole("heading", { name: "Lin PA" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Work" })).toBeNull();
+  expect(screen.queryByText("Hidden")).toBeNull();
   expect(screen.queryByText("Device")).toBeNull();
 });
 

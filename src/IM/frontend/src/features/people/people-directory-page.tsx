@@ -175,7 +175,9 @@ export function PeopleDirectoryPage() {
                             className="im-people-agent-chip"
                           >
                             <Avatar id={agent.user_id} size={20} status={agentPresenceStatus(agent.status, agent.health)} />
-                            <span>{agent.display_name}</span>
+                            <span>{agent.display_name}
+                              {agent.signature?.trim() && <small className="block truncate text-im-text-muted" title={agent.signature}>{agent.signature}</small>}
+                            </span>
                             <ArrowUpRight size={13} aria-hidden="true" />
                           </Link>
                         ))}

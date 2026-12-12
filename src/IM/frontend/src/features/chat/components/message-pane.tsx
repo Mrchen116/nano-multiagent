@@ -1128,6 +1128,11 @@ export function MessagePane({
     return uid;
   }
 
+  const signatures = useMemo(() => new Map((contacts ?? []).flatMap(contact =>
+    contact.kind === "agent" && contact.agent_id && contact.role !== "personal" && contact.signature?.trim()
+      ? [[contact.agent_id, contact.signature.trim()] as const] : []
+  )), [contacts]);
+
   function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
     const { sender } = message;
     const name = sender.display_name ?? sender.id;
@@ -1143,6 +1148,14 @@ export function MessagePane({
         aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
         data-activity-anchor={anchorKey}
         onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    if (sender.type === "agent" && !sender.is_deleted && !message.work_record_deleted && signatures.has(sender.id)) {
+      return <button type="button" className="chat-agent-activity-trigger"
+        aria-label={t("chat.actorCard.trigger", {name})} aria-haspopup="dialog"
+        aria-expanded={actorCardAnchor?.element.dataset.activityAnchor === anchorKey}
+        data-activity-anchor={anchorKey} onClick={event => openActorCard(sender, event.currentTarget)}
       >{avatar}</button>;
     }
 
@@ -1163,7 +1176,7 @@ export function MessagePane({
     && !conversation.is_observer
     && conversation.direct_kind !== "agent-agent"
     ? conversation.participants.find(participant =>
-        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+        participant.type === "agent" && !participant.is_deleted && (globalAgentIds.includes(participant.id) || signatures.has(participant.id)))
     : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
@@ -1214,13 +1227,15 @@ export function MessagePane({
     />
   ) : null;
 
+  const directSignature = directAgent && signatures.get(directAgent.id);
+  const showActivity = directAgent && globalAgentIds.includes(directAgent.id);
   const agentActivityTrigger = directAgent && (
     <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
-      aria-label={t("chat.agentActivity.trigger", {name: directAgent.display_name ?? directAgent.id})}
+      aria-label={t(showActivity ? "chat.agentActivity.trigger" : "chat.actorCard.trigger", {name: directAgent.display_name ?? directAgent.id})}
       aria-haspopup="dialog"
-      aria-expanded={activityAnchor?.agentId === directAgent.id && activityAnchor.element.dataset.activityAnchor === "header"}
+      aria-expanded={(showActivity ? activityAnchor : actorCardAnchor)?.element.dataset.activityAnchor === "header"}
       data-activity-anchor="header"
-      onClick={event => openActivity({agentId: directAgent.id, name: directAgent.display_name ?? directAgent.id, element: event.currentTarget})}
+      onClick={event => openActorCard(directAgent, event.currentTarget)}
     >{isMobile ? conversation.title : headerAvatar}</button>
   );
 
@@ -1304,6 +1319,10 @@ export function MessagePane({
         {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
           <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
+          {directAgent && directSignature && (
+            <button type="button" className="chat-pane-signature" title={directSignature} aria-haspopup="dialog"
+              onClick={event => openActorCard(directAgent, event.currentTarget)}>{directSignature}</button>
+          )}
           {isGroup && <div className="chat-pane-header-meta">
             {!conversation.is_observer && onOpenConfig
               ? <button type="button" className="chat-pane-member-count" onClick={onOpenConfig}>{t('chat.groupSettings.memberCount', { count: conversation.participants.length })}<span aria-hidden> ›</span></button>
@@ -1545,9 +1564,9 @@ export function MessagePane({
       )}
 
       {activityAnchor && globalAgentIds.includes(activityAnchor.agentId) && <AgentActivityPopover
-        key={activityAnchor.agentId} anchor={activityAnchor} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
+        key={activityAnchor.agentId} anchor={activityAnchor} signature={signatures.get(activityAnchor.agentId)} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
       {actorCardAnchor && <ActorProfilePopover
-        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} onClose={closeActorCard} />}
+        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} signature={actorCardAnchor.type === "agent" ? signatures.get(actorCardAnchor.id) : undefined} onClose={closeActorCard} />}
       {personAnchor && visibleHumansById.has(personAnchor.userId) && onStartDirectChat && (() => {
         const fromThread = Boolean(personAnchor.element.closest(".chat-thread-column"));
         return (
