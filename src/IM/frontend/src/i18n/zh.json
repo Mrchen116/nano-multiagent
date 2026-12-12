@@ -986,7 +986,7 @@
         "toolsCount": "已启用 {{enabled}} / {{total}}",
         "mainRuntime": "主运行引擎",
         "mainRuntimeDsh": "内置引擎 (LLM API)",
-        "mainRuntimeHelp": "助手用这个引擎和你对话、安排工作，也能直接处理简单任务。",
+        "mainRuntimeHelp": "主引擎负责日常对话、安排工作和处理简单任务。",
         "backgroundRuntimeHelp": "写代码、跑测试等复杂任务通常由后台引擎执行，可能消耗大部分 Token。你可以根据编程偏好和套餐额度选择默认引擎和模型。",
         "mainRuntimeNotice": "常规工具遵循外部引擎的权限设置。聊天中通过 Crewden 执行高风险操作时，需要人工确认。",
         "mainRuntimeNotReady": "未就绪",
