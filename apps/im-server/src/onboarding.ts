@@ -61,6 +61,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid', user.owner_id),
       agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode,main_runtime FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
+        trackDownloads: !!ctx.usage?.options.acceptToken,
         allowPrivateHttp: ctx.allowPrivateHttp,
         releaseBaseUrl: ctx.releaseBaseUrl,
         officialReleases: ctx.officialReleases,

@@ -21,5 +21,9 @@ it('distinguishes immature cohorts from zero retention and names observed counts
     metrics:{consent_started:4,model_ready:3},retention:[{day:1,eligible:3,retained:0},{day:7,eligible:0,retained:0}],daily:[],
     dimensions:{channels:[],versions:[],platforms:[]},modes:{personal:3,team:1},multi_device_subjects:1,generated_at:'2026-12-11T00:00:00Z'}));
   render(withMemoryRouter(createTestQueryClient(),<UsagePage/>));
-  await screen.findByText('观测设备');expect(screen.getByText('0% · 0 / 3')).toBeInTheDocument();expect(screen.getByText('— 观察时间不足')).toBeInTheDocument();
+  await screen.findByText('观测设备');
+  const milestones=screen.getByText('同意后的使用里程碑（账号数）').closest('table')!;
+  expect(milestones).not.toHaveTextContent('配置模型');
+  expect(screen.getByText('同意后成功配置模型的账号').closest('tr')).toHaveTextContent('3');
+  expect(screen.getByText('0% · 0 / 3')).toBeInTheDocument();expect(screen.getByText('— 观察时间不足')).toBeInTheDocument();
 });

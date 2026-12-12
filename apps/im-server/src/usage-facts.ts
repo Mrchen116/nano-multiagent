@@ -1,3 +1,4 @@
+import { workTerminalStatus } from './work-terminal.js';
 import { executionFailureCategory } from '@nano/product-contracts';
 import { normalizeUsageVersion, type UsageDaily, type UsageMetric } from '@nano/product-contracts/im-usage-http';
 import { all, one, type ImContext, type Row } from './context.js';
@@ -72,7 +73,22 @@ export class UsageFacts {
    if(['dsh','codex','claude','antigravity'].includes(runtime))this.emit(a.owner_id,runtime,`engine:${key}`,1,at,meta);
   }
   if(e.type==='message_sent')this.first(key,at);
-  if(e.type==='turn_end')this.finish(key,String(p.status??p.stop_reason??'completed'),p.elapsed_ms??p.duration_ms,p.error,at);
+  if (['turn_end','run_completed','run_failed','run_cancelled'].includes(e.type)) {
+   const status = workTerminalStatus(e.type, p);
+   this.finish(key, status, p.elapsed_ms ?? p.duration_ms, p.error, at);
+   // Inbox wakes are system inputs. Only a committed reply to a fully read DM
+   // proves which humans received an answer, even when the owner opted out.
+   if (status === 'completed' && e.turn_id) {
+    const replies = all(this.ctx.db, `SELECT u.owner_id,m.created_at FROM direct_message_turns d
+      JOIN messages m ON m.id=d.message_id JOIN users u ON u.id=m.sender_user_id
+      WHERE d.session_id=? AND d.turn_id=? AND d.replied=1 AND m.sender_type='user'
+        AND u.membership_status='active'`, e.session_id, e.turn_id);
+    for (const reply of replies) {
+     const grant = this.grant(reply.owner_id, Date.parse(reply.created_at));
+     if (grant) this.emit(grant.owner, 'first_success', 'first_success', 1, at, meta);
+    }
+   }
+  }
   if(e.type==='tool_end'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,toolCategory(String(p.tool_name??p.name??'')),`tool:${event}`,1,at,meta);
   if(e.type==='model_selected'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,modelCategory(String(p.model??'')),`model:${event}`,1,at,meta);
  }catch{/* Optional statistics never throw into Work persistence. */}}

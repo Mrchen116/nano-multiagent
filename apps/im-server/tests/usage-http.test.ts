@@ -117,3 +117,35 @@ it('allows a team owner to view aggregates while an invited member controls only
  expect((await app.inject({url,method:'PATCH',headers:memberHeaders,payload:{enabled:true,receiver:preference.receiver,policy_version:'1'}})).json().enabled).toBe(true);
  expect(app.im.usage!.state(owner).enabled).toBe(false);
 });
+
+it('separates failed, cancelled and completed Work terminal variants',async()=>{
+ const {app,owner}=await fixture();await app.im.usage!.consent(owner,true);
+ app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,work_mode,created_at,updated_at) VALUES('g',?,'G','global',datetime('now'),datetime('now'))").run(owner);
+ const outcomes:string[]=[];
+ app.im.usage!.metric=(_,metric)=>{if(metric.startsWith('runs_')&&metric!=='runs_started')outcomes.push(metric);};
+ for(const [i,[type,payload]] of [['turn_end',{completed:false,error:'failed'}],['run_failed',{}],['run_cancelled',{}],['run_completed',{}],['turn_end',{stop_reason:'interrupted'}]].entries()){
+  const event={root_agent_id:'g',session_id:'s',turn_id:String(i),seq:i*2,type:'turn_started',payload:{}};
+  app.im.usageFacts!.work('n','j',event);
+  app.im.usageFacts!.work('n','j',{...event,seq:event.seq+1,type,payload});
+ }
+ expect(outcomes).toEqual(['runs_failed','runs_failed','runs_cancelled','runs_completed','runs_cancelled']);
+});
+
+it('flushes a team together and drops a suspended member before the next send',async()=>{
+ const batches:string[][]=[];
+ const sink=createHttpServer(async(req,res)=>{let body='';for await(const part of req)body+=part;
+  batches.push(JSON.parse(body).records.map((r:any)=>r.subject_id));res.end('{}');});
+ await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));
+ closers.push(()=>new Promise<void>(resolve=>sink.close(()=>resolve())));
+ const {app,headers,owner}=await fixture('http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest');
+ const u=app.im.usage!;
+ const member=await registerActiveUser(app.im.identity,'member','test-password','Member');
+ const removed=await registerActiveUser(app.im.identity,'removed','test-password','Removed');
+ const ids=await Promise.all([owner,member.user.owner_id,removed.user.owner_id].map(async o=>(await u.consent(o,true)).generation));
+ const res=await app.inject({method:'POST',url:'/im/v1/company/members/'+removed.user.id+'/suspend',headers,payload:{}});
+ expect(res.statusCode).toBe(200);
+ await (u as any).request('flush',[]);
+ expect(u.state(removed.user.owner_id).enabled).toBe(false);
+ expect(batches).toHaveLength(1);
+ expect(batches[0].sort()).toEqual(ids.slice(0,2).sort());
+});

@@ -1,3 +1,4 @@
+import { workTerminalStatus } from './work-terminal.js';
 import { workExecutionLinks } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
@@ -514,14 +515,7 @@ export class WorkRecords {
     if (ended) {
       const p = fact.payload;
       Object.assign(turn, {
-        status:
-          p.status ??
-          (["cancelled", "aborted", "interrupted"].includes(p.stop_reason ?? "") ||
-          kind === "run_cancelled"
-            ? "interrupted"
-            : p.completed === false || p.error || kind === "run_failed"
-              ? "failed"
-              : "completed"),
+        status: workTerminalStatus(kind, p),
         finished_at: p.finished_at ?? observedAt,
         elapsed_ms: p.elapsed_ms ?? p.duration_ms,
         error: p.error,

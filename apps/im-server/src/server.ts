@@ -32,7 +32,7 @@ import { syncMessageFts } from "./lexical-search.js";
 import { createMailer, type Mailer } from "./mailer.js";
 import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
-import { browserSessionCookieName, createIdentity } from "./identity.js";
+import { browserSessionCookieName, createIdentity, ownerAccount } from "./identity.js";
 import { registerIdentityRoutes } from "./identity-routes.js";
 import { Gateway, registerSockets } from "./gateway.js";
 import { registerTrajectorySockets } from './trajectory.js';
@@ -330,7 +330,7 @@ export async function createServer(options: ServerOptions = {}) {
     token: process.env.IM_USAGE_TOKEN, acceptToken: process.env.IM_USAGE_ACCEPT_TOKEN,
     allowPrivateHttp: process.env.IM_USAGE_ALLOW_PRIVATE_HTTP === '1',
   };
-  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite');
+  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite', owner => ownerAccount(db,owner)?.membership_status === 'active');
   ctx.usageFacts = new UsageFacts(ctx);
   registerUsage(app, ctx, ctx.usage);
   app.addHook('onClose', async () => { ctx.usage?.close(); });
@@ -498,7 +498,7 @@ export async function createServer(options: ServerOptions = {}) {
   const iosDownloadUrl = options.iosDownloadUrl ?? process.env.IM_IOS_DOWNLOAD_URL;
   const downloadDir = options.downloadDir ?? process.env.IM_DOWNLOAD_DIR?.trim();
   const publicMediaDir = options.publicMediaDir ?? process.env.IM_PUBLIC_MEDIA_DIR?.trim();
-  if (downloadDir) registerDesktopDownloads(app, downloadDir, (version, platform) => ctx.usage?.download(version, platform));
+  if (downloadDir || usageOptions.acceptToken) registerDesktopDownloads(app, downloadDir, (version, platform) => ctx.usage?.download(version, platform), !!usageOptions.acceptToken);
   registerPublicMedia(app, publicMediaDir);
   registerInstallRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
   registerNodeUpdateRoutes(app, ctx, releaseDirectory);
@@ -716,6 +716,7 @@ export async function createServer(options: ServerOptions = {}) {
         }
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
         const installOpts = {
+          trackDownloads: !!usageOptions.acceptToken,
           allowPrivateHttp: ctx.allowPrivateHttp,
           releaseBaseUrl: ctx.releaseBaseUrl,
           officialReleases: ctx.officialReleases,

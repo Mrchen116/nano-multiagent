@@ -22,7 +22,7 @@ export class Usage {
  private states=new Map<string,UsageConsent & {since?:string}>();
  private paused=new Set<string>();
  private accepting=false;
- constructor(readonly options:UsageOptions,path:string){
+ constructor(readonly options:UsageOptions,path:string,private activeOwner:(owner:string)=>boolean=()=>true){
   this.receiver=normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp);
   this.channel=/^[a-zA-Z0-9._-]{1,80}$/.test(options.channel??'')?options.channel!:'unknown';
   if(!this.receiver&&!options.acceptToken)return;
@@ -31,7 +31,16 @@ export class Usage {
    this.worker=new Worker(existsSync(source)?source:new URL('../lib/usage-worker.js',import.meta.url),{workerData:{path:options.path??path,receiver:this.receiver,channel:this.channel,token:options.token??'',mode:options.mode??'personal'},execArgv:[]});
    this.worker.unref();
    this.worker.on('message',r=>{
-    if(r.ready){for(const s of r.ready)this.states.set(s.owner,s);this.accepting=true;return;}
+    if(r.ready){
+     try {
+      for(const s of r.ready) {
+       if(this.activeOwner(s.owner))this.states.set(s.owner,s);
+       else this.revoke(s.owner);
+      }
+      this.accepting=true;
+     } catch {this.close();}
+     return;
+    }
     if(r.failed){this.disable();return;}
     if(r.id===0)return;
     this.outstanding=Math.max(0,this.outstanding-1);
@@ -50,9 +59,17 @@ export class Usage {
  accepts(owner:string,at=Date.now()){const s=this.states.get(owner);return this.state(owner).enabled&&!!s?.since&&at>=Date.parse(s.since);}
  anyEnabled(){return this.accepting&&[...this.states].some(([owner,s])=>s.enabled&&!this.paused.has(owner));}
  state(owner:string):UsageConsent {const s=this.states.get(owner);return {enabled:!!s?.enabled&&!this.paused.has(owner)&&this.accepting,available:!!this.receiver&&this.accepting,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:s?.generation??'',suspended:this.paused.has(owner)};}
+ /** Invalidate a disabled member immediately, even when the normal send queue is full. */
+ revoke(owner:string) {
+  this.states.delete(owner);
+  this.paused.add(owner);
+  try {this.worker?.postMessage({id:0,op:'revoke',args:[owner]});} catch {this.close();}
+ }
  async consent(owner:string,enabled:boolean,meta:{platform?:UsageDaily['platform'];version?:string}={}){
   if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner]});}catch{this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
-  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta]);this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
+  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta]);
+  if(!this.activeOwner(owner)){this.revoke(owner);return this.state(owner);}
+  this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
  }
  metric(owner:string,metric:UsageMetric,value=1,key?:string,meta:{mode?:'personal'|'team';platform?:UsageDaily['platform'];version?:string}={},at=Date.now(),replace=false){if(!this.state(owner).enabled)return;void this.request('metric',[owner,metric,value,key,meta,at,replace]).catch(()=>{});}
  activity(owner:string,p:UsageActivity,mode:'personal'|'team'){const state=this.state(owner);if(!state.enabled||state.generation!==p.generation)return;void this.request('activity',[owner,p,mode]).catch(()=>{});}
