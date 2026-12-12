@@ -113,3 +113,7 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - change-code-review（m2code）Approved。首批 37/38，工作区准备失败的英文断言仍匹配旧版，88361ff17 更新后 5 文件 38/38，含模型建议、原生外部引擎提示、后台引擎、自定义 ACP 与工作区测试。新建全局助手用例初次超时，单独重跑通过。tsc -b、前端构建与 diff check 通过。见 /tmp/942-m8final、/tmp/942-m8recheck、/tmp/942-m8ts、/tmp/942-m8build。
 - frontend-experience-review 与 product-journey-review（m2ux）Approved。53662 真实 Chromium 1280 与 390，首次能力读取 504，重试成功。实看工作区说明、路径修改/恢复、后台任务展开与收起、三档协作权限及推荐值随选择变化。主验收同站截图 feat942/m8/policy-1280-workspace.png，日志 /tmp/942-m8policy。没有实际创建、修改引擎配置或运行原生客户端。两个试用站均保留供用户查看。
 - 55715 同一构建 index-DjX5dYlo.js，节点读取先返回 504，重试后 200，核对工作区、引擎展开收起及路径草稿。见 /tmp/942-m8last。节点读取超时原因未改动，未合入。
+
+### M8 角色与两类引擎的说明
+- f0d42e90e..71622071f。change-code-review（m2code）Approved。普通助手外部引擎权限说明区分外部工具与聊天中由 Crewden 执行的高风险操作，中英文措辞复核关闭。PA 原风险说明与单线程不显示后台的限制保持不变。/tmp/942-m9red、/tmp/942-m9final 4 文件 70 项通过，类型检查通过。最后仅调英文语序，重建通过，见 /tmp/942-m9build3。
+- frontend-experience-review 与 product-journey-review（m2ux）对首版说明 Approved，53662 实测窄屏角色、对话和分派示例及展开收起。55715 实测 1280/390。之后为避免手机末行孤字缩短分派示例，调整浏览器断言后按最终版 390 复验，展开与收起各一处说明，无横向溢出。证据 /tmp/942-m9checked 和 feat942/m9/checked-390-*.png。不提交创建，不涉及引擎切换或权限行为。
