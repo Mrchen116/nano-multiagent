@@ -30,6 +30,7 @@ import {
   normalizeReasoningEffort,
 } from "./model-reasoning-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
+import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
@@ -279,6 +280,7 @@ export function AgentCreatePage() {
         workspaceMode === "custom" && existingConfirmationRequired && existingConfirmed
     };
   }, [draft, existingConfirmationRequired, existingConfirmed, isSoloPersonalOnly, modelOptions, capabilities, workspaceMode]);
+  const check = useRuntimeVerification(selectedNodeId, JSON.stringify(normalizedDraft));
   const validationErrors = useMemo(() => validateDraft(normalizedDraft, t), [normalizedDraft, t]);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const hasStaleReasoning = !isExternalCli && isStaleReasoningEffort(
@@ -394,6 +396,7 @@ export function AgentCreatePage() {
   }, [capabilities]);
 
   const mutation = useMutation({
+    onSettled: () => check.cancel(),
     mutationFn: (next: CreateAgentFormState) => createNodeAgent(selectedNodeId, next),
     onSuccess: async (created) => {
       setApplyPending(false);
@@ -469,7 +472,7 @@ export function AgentCreatePage() {
 
   useEffect(() => {
     if (!applyPending || mutation.isPending) return;
-    const retryTimer = window.setTimeout(() => mutation.mutate(normalizedDraft), 1_000);
+    const retryTimer = window.setTimeout(() => mutation.mutate(mutation.variables!), 1_000);
     return () => window.clearTimeout(retryTimer);
   }, [applyPending, mutation.isPending, mutation.mutate, normalizedDraft]);
 
@@ -583,7 +586,10 @@ export function AgentCreatePage() {
           }
         }
         setWorkspaceError(null);
-        mutation.mutate(normalizedDraft);
+        if (mutation.isPending || check.busy) return;
+        if (normalizedDraft.work_mode === "global") {
+          void check.start(normalizedDraft, runtime_verification => mutation.mutate({...normalizedDraft,runtime_verification}));
+        } else mutation.mutate(normalizedDraft);
       }}
     >
       <header className="im-agent-panel-header">
@@ -977,10 +983,12 @@ export function AgentCreatePage() {
         </> : configurationNotice}
       </div>
       <footer className="im-agent-detail-footer im-create-footer">
-        {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
+        {normalizedDraft.work_mode === "global" && canCreate && !applyPending && (!footerStatusText || check.busy)
+          ? <RuntimeFeedback check={check} target={runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel)} intent="create"/>
+          : footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
           <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
-          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
+          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={check.busy || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
             {mutation.isPending ? t("agents.redesign.creating") : t("agents.create.submit")}
           </button>
         </div>

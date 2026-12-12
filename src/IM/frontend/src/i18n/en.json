@@ -1621,6 +1621,7 @@
         "retry": "Retry processing",
         "retrying": "Retrying…",
         "retryDone": "Reprocessed",
+        "interrupted": "The retry was interrupted. Check the work record before trying again to avoid repeating actions.",
         "retryFailed": "Retry request failed. Please try again.",
         "detailsToggle": "Technical details",
         "modelLabel": "Model",

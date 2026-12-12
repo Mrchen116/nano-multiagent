@@ -1611,6 +1611,7 @@
         "retry": "重试处理",
         "retrying": "正在重试…",
         "retryDone": "已重新处理",
+        "interrupted": "上次重试已中断。请先检查工作记录，避免重复操作。",
         "retryFailed": "重试请求失败，请稍后再试",
         "detailsToggle": "查看技术详情",
         "modelLabel": "模型",

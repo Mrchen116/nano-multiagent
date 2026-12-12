@@ -188,6 +188,12 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
       "/settings/agents/pa?view=work",
     );
 
+    rerender(<MemoryRouter>
+      <AgentProcessingFailedNotice message={{...baseMsg,system_notice:{...baseMsg.system_notice!,retry_state:"failed",retry_interrupted:true}}} onRetryProcessing={onRetry}/>
+    </MemoryRouter>);
+    expect(recoveredCard).toHaveTextContent(i18n.t("chat.messagePane.failureNotice.interrupted"));
+    expect(within(recoveredCard).getByRole("button")).toBeEnabled();
+
     // Non-owner view (server-stripped) shows no tech details, no retry button, no links
     rerender(
       <MemoryRouter>

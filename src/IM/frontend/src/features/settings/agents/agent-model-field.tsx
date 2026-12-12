@@ -22,7 +22,7 @@ function modelLabel(model: ModelOption): string {
   return provider ? `${name} · ${provider}` : name;
 }
 
-function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
+export function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
   if (runtime === "codex") return "Codex CLI";
   if (runtime === "claude") return "Claude Code";
   if (runtime === "antigravity") return "Antigravity CLI";

@@ -174,7 +174,18 @@ export interface AgentDetailNodeView {
   version: string;
 }
 
+export type RuntimeVerification = Parameters<typeof controlHttp.reconnect.request>[0]["body"]["runtime_verification"];
+
+export function verifyRuntime(nodeId: string, body: Parameters<typeof controlHttp.verifyRuntime.request>[0]["body"]) {
+  return requestJson(controlHttp.verifyRuntime.request({params: {node_id: nodeId}, body}), AbortSignal.timeout(50_000));
+}
+
+export function reconnectRuntime(agentId: string, runtime_verification: RuntimeVerification) {
+  return requestJson(controlHttp.reconnect.request({params: {agent_id: agentId}, body: {runtime_verification}}), AbortSignal.timeout(50_000));
+}
+
 export interface NodeAgentCreateRequest {
+  runtime_verification?: RuntimeVerification;
   avatar_variant?: number;
   agent_id: string;
   owner_id: string;
@@ -203,6 +214,7 @@ export interface CreateAgentRequest extends NodeAgentCreateRequest {
 }
 
 export interface UpdateAgentConfigRequest {
+  runtime_verification?: RuntimeVerification;
   profile_version: number;
   display_name: string;
   description: string;
@@ -691,6 +703,7 @@ export async function getNodeCreateState(nodeId: string): Promise<NodeCreateStat
 export async function updateAgentConfig(agentId: string, next: UpdateAgentConfigRequest): Promise<AgentConfig> {
   const raw = await requestJson(controlHttp.configure.request({params:{agent_id:agentId},body:{
       profile_version: next.profile_version,
+      runtime_verification: next.runtime_verification,
       display_name: next.display_name,
       description: next.description,
       ...(next.features !== undefined ? { features: next.features } : {}),

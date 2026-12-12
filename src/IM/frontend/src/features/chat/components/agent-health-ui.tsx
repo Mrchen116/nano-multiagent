@@ -180,7 +180,9 @@ export function AgentProcessingFailedNotice({
 
       {!isRecovered && (
         <p className="chat-failure-notice__reason">
-          {t("chat.messagePane.failureNotice.reason", { reason })}
+          {notice.retry_interrupted && !isRetrying
+            ? t("chat.messagePane.failureNotice.interrupted")
+            : t("chat.messagePane.failureNotice.reason", { reason })}
         </p>
       )}
 

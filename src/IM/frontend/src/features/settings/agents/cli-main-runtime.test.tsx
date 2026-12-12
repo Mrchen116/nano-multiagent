@@ -1,3 +1,4 @@
+import * as configApi from "./im-agent-config-api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
@@ -188,6 +189,7 @@ describe("cli main runtime frontend UX", () => {
       workspace_base: "/tmp",
     } as any);
     vi.spyOn(personalApi, "getPersonalAgent").mockResolvedValue({ binding: null, policy: null, creation: null } as any);
+    vi.spyOn(configApi, "verifyRuntime").mockResolvedValue({status:"verified",ticket:"abc"});
     const createPaSpy = vi.spyOn(personalApi, "createPersonalAgent").mockResolvedValue({
       binding: {
         binding_id: "b1",
@@ -214,6 +216,9 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
+    // A ready CLI now opens the naming step directly.
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     await screen.findByTestId("onboarding-cli-panel");
     expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked", "true");
@@ -229,6 +234,7 @@ describe("cli main runtime frontend UX", () => {
       expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({
         node_id: "n1",
         main_runtime: "codex",
+        runtime_verification:{ticket:"abc"},
         collaboration_scope: "team",
       }));
     });

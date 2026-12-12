@@ -1,3 +1,4 @@
+import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
 import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
 
@@ -231,7 +232,9 @@ export function OnboardingPage() {
   useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';
+  const [setupReceipt, setSetupReceipt] = useState<{nodeId:string;id:string}>();
   function submit() {
+    if (create.isPending || check.busy) return;
     const displayName = existingAgent?.display_name ?? name.trim();
     if (!node || !displayName) return;
     const samePendingDraft = personal.data?.creation?.request_key === requestKey;
@@ -265,9 +268,17 @@ export function OnboardingPage() {
       } : {}),
     };
     const bindingId = existingAgent?.node_id === node.node_id && pending?.request_key === key ? existingAgent.binding_id : undefined;
-    create.mutate({userId: user.id, bindingId, input});
+    if (bindingId) {
+      create.mutate({userId: user.id, bindingId, input});
+      return;
+    }
+    create.reset();
+    const setup_operation_id = !useExternalCli && setupReceipt?.nodeId === node.node_id ? setupReceipt.id : undefined;
+    void check.start({...input, setup_operation_id}, runtime_verification =>
+      create.mutate({userId:user.id, input:{...input, runtime_verification}}));
   }
   const create = useMutation({
+    onSettled: () => check.cancel(),
     mutationFn: async ({input}: CreationSubmission) => {
       const trimmedOwner = ownerName.trim();
       if (soloMode && trimmedOwner && trimmedOwner !== user.display_name) {
@@ -300,6 +311,7 @@ export function OnboardingPage() {
   const rawStep = !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
+  const check = useRuntimeVerification(currentNodeId ?? "", JSON.stringify([step,existingAgent?.display_name ?? name,existingAgent?.collaboration_scope ?? scope,existingAgent?.avatar_variant ?? avatar,ownerName,effectiveMainRuntime,cliModel,cliEffort,user.id,setup.data?.revision]));
   const submitted = create.variables;
   const following = !!submitted && submitted.userId === user.id && (step === 2 || step === 3)
     && node?.status === 'online' && currentNodeId === submitted.input.node_id && personal.isSuccess && state.isSuccess;
@@ -722,7 +734,7 @@ export function OnboardingPage() {
                 )}
               </div>
             ) : (
-              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />
+              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={id => { setSetupReceipt(id ? {nodeId:node.node_id,id} : undefined); setViewStep(2); }} />
             )}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>
@@ -774,17 +786,21 @@ export function OnboardingPage() {
             </div>
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
+            {!create.error && configured && <RuntimeFeedback check={check} intent="create"
+              target={runtimeLabel({main_runtime:effectiveMainRuntime,default_model:effectiveMainRuntime === 'dsh' ? null : cliModel},mainRuntimes,setup.data?.default_model)}/>}
             {create.error && error(createErrorMessage)}
             {node?.status !== 'online' && error(text('节点暂时离线，重新上线后即可继续。', 'Your node is offline. Continue when it reconnects.'))}
             {personal.isPending && <p role="status" className="onboarding-detail">{text('正在确认个人助手状态…', 'Checking your personal assistant…')}</p>}
             {setup.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认模型连接，请重新检查。', 'We couldn’t confirm the model connection. Please check again.')}</p><button className="onboarding-link" onClick={() => void setup.refetch()}>{text('重新检查模型', 'Check model again')}</button></div>}
           </>}
+          {step === 3 && personal.data?.creation && existingAgent?.node_id !== node?.node_id &&
+            <RuntimeFeedback check={check} intent="create" target={runtimeLabel({main_runtime:effectiveMainRuntime,default_model:effectiveMainRuntime === 'dsh' ? null : cliModel},mainRuntimes,setup.data?.default_model)}/>}
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && showStep1Footer && <div className="onboarding-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{step1RightAction}</div>}
-          {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
-          {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
+          {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={check.busy || !name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
+          {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={check.busy || !personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 
           </>}
         </section>

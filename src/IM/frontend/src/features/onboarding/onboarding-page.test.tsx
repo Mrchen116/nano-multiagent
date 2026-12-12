@@ -1,3 +1,7 @@
+vi.mock('../settings/agents/im-agent-config-api',async original=>({
+ ...await original<typeof import('../settings/agents/im-agent-config-api')>(),
+ verifyRuntime: async () => ({status:'verified',ticket:'verified'}),
+}));
 import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -131,10 +135,12 @@ it('explains assistant-status failure and retries without losing the name or cre
 });
 
 it('continues to naming only after the first model connection has succeeded', async () => {
- vi.mocked(setupNode).mockImplementation(async (_node,input)=> input.action==='save' ? {
+ vi.mocked(setupNode).mockImplementation(async (_node,input)=> input.action==='verify_save' ? {
+   ...modelStatus, operation:{id:input.operation_id,state:'testing',phase:'verified'}
+ } : input.action==='confirm_save' ? {
    ...modelStatus,revision:'r2',default_model:'deepseek-chat',models:[{provider:'deepseek',model:'deepseek-chat'}],
    services:[{provider:'deepseek',display_name:'DeepSeek',source:'deepseek',native:true,credential_stored:true,models:[{name:'deepseek-chat',id:'deepseek-chat'}]}],
-   operation:{id:'verified',state:'succeeded'},
+   operation:{id:input.operation_id,state:'succeeded'},
  } : modelStatus);
  mount();
  await screen.findByLabelText('API Key');
@@ -143,7 +149,7 @@ it('continues to naming only after the first model connection has succeeded', as
  await userEvent.type(screen.getByLabelText('API Key'),'private-test-key');
  await userEvent.click(screen.getByRole('button',{name:'Verify and continue'}));
  await screen.findByRole('heading',{name:'Name your personal assistant'});
- expect(setupNode).toHaveBeenCalledWith('device',expect.objectContaining({action:'save',source:'deepseek',api_key:'private-test-key',models:[expect.objectContaining({id:'deepseek-chat'})]}));
+ expect(setupNode).toHaveBeenCalledWith('device',expect.objectContaining({action:'verify_save',source:'deepseek',api_key:'private-test-key',models:[expect.objectContaining({id:'deepseek-chat'})]}));
  expect(createPersonalAgent).not.toHaveBeenCalled();
 });
 

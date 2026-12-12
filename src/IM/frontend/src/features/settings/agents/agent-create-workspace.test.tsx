@@ -17,6 +17,7 @@ vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
   getNodeApprovalRules: apiMocks.getNodeApprovalRulesMock,
   createNodeAgent: apiMocks.createNodeAgentMock,
+  verifyRuntime: async () => ({status:"verified",ticket:"verified"}),
   listNodes: apiMocks.listNodesMock,
   listAgentSummaries: apiMocks.listAgentSummariesMock,
   nodePromptPreview: apiMocks.nodePromptPreviewMock,

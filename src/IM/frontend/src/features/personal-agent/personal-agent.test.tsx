@@ -1,3 +1,7 @@
+vi.mock('../settings/agents/im-agent-config-api',async original=>({
+ ...await original<typeof import('../settings/agents/im-agent-config-api')>(),
+ verifyRuntime: async () => ({status:'verified',ticket:'verified'}),
+}));
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { QueryClient } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
