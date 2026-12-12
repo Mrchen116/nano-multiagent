@@ -77,7 +77,7 @@ it("finds a person on a later contacts page and keeps mixed group actors distinc
   expect(chosen).toHaveBeenCalledWith(human);
   modal.unmount();
   const create = vi.fn();
-  render(<NewGroupModal agents={[{agent_id:"person-b",display_name:"Bo",kind:"human"},{agent_id:"own-agent",display_name:"Iris",kind:"agent"}]} onClose={()=>{}} onCreate={create}/>);
+  render(<NewGroupModal agents={[{agent_id:"person-b",display_name:"Bo",kind:"human"},{agent_id:"own-agent",display_name:"Iris",kind:"agent",status:"online"}]} onClose={()=>{}} onCreate={create}/>);
   await userEvent.click(screen.getByLabelText("Bo"));
   await userEvent.click(screen.getByLabelText("Iris"));
   await userEvent.click(screen.getByRole("button",{name:/Create group/}));

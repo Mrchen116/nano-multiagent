@@ -3,19 +3,19 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { i18n } from "../../../i18n";
-import { NewGroupModal } from "./new-group-modal";
+import { NewGroupModal, type NewGroupModalProps } from "./new-group-modal";
 
-const AGENTS = [
-  { agent_id: "agent-a", display_name: "Assistant", description: "Coding partner" },
-  { agent_id: "agent-b", display_name: "Planner", description: "Sprint planner" },
-  { agent_id: "agent-c", display_name: "Reviewer", description: "Reviewer" }
+const AGENTS: NewGroupModalProps["agents"] = [
+  { agent_id: "agent-a", display_name: "Assistant", status: "online", description: "Coding partner" },
+  { agent_id: "agent-b", display_name: "Planner", status: "online", description: "Sprint planner" },
+  { agent_id: "agent-c", display_name: "Reviewer", status: "online", description: "Reviewer" }
 ];
 
 describe("NewGroupModal", () => {
   it("keeps a personal assistant group private before and after submission", async () => {
     const user = userEvent.setup();
     const onCreate = vi.fn();
-    render(<NewGroupModal agents={[{ agent_id: "personal", display_name: "My assistant", space_id: "personal:owner" }]}
+    render(<NewGroupModal agents={[{ agent_id: "personal", display_name: "My assistant", status: "online", space_id: "personal:owner" }]}
       onClose={() => {}} onCreate={onCreate} />);
     await user.click(screen.getByLabelText("My assistant"));
     expect(screen.getByLabelText("Visibility")).toHaveValue("private");
@@ -111,8 +111,8 @@ describe("NewGroupModal", () => {
       <NewGroupModal
         agents={[
           { agent_id: "u-colleague", display_name: "Lin Xia", username: "linxia", kind: "human" },
-          { agent_id: "priv-agent", display_name: "Secret Writer", kind: "agent", collaboration_scope: "owner_only" },
-          { agent_id: "team-agent", display_name: "Public Planner", kind: "agent", collaboration_scope: "team" }
+          { agent_id: "priv-agent", display_name: "Secret Writer", kind: "agent", status: "online", collaboration_scope: "owner_only" },
+          { agent_id: "team-agent", display_name: "Public Planner", kind: "agent", status: "online", collaboration_scope: "team" }
         ]}
         onClose={() => {}}
         onCreate={onCreate}
@@ -150,7 +150,7 @@ describe("NewGroupModal", () => {
       <NewGroupModal
         agents={[
           { agent_id: "u-colleague", display_name: "Lin Xia", username: "linxia", kind: "human" },
-          { agent_id: "proj-agent", display_name: "Alpha Analyst", kind: "agent", collaboration_scope: "project" }
+          { agent_id: "proj-agent", display_name: "Alpha Analyst", kind: "agent", status: "online", collaboration_scope: "project" }
         ]}
         onClose={() => {}}
         onCreate={onCreate}

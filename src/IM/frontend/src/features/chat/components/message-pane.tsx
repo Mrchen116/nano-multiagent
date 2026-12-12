@@ -1189,7 +1189,7 @@ export function MessagePane({
       const status: "online" | "offline" = contact
         ? (contact.status === "online" ? "online" : "offline")
         : (kind === "direct-agent" ? nodeStatus : "offline");
-      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth : null);
+      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth ?? null : null);
       const isOwner = Boolean(
         selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
       );
