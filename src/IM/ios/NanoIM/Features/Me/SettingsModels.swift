@@ -90,6 +90,7 @@ struct SettingsMember: Codable, Sendable, Identifiable {
     var avatar_version: String? = nil
     var membership_status: String
     let is_company_admin: Bool
+    var team_role: String? = nil
     let node_count: Int
     let agent_count: Int
     var name: String { display_name.isEmpty ? username : display_name }
@@ -164,14 +165,18 @@ extension IMClient {
         try await send("/im/v1/policies", method: "PATCH", body: policy)
     }
     func settingsCapacity() async throws -> SettingsCapacity { try await get("/im/v1/attachments/capacity") }
-    func joinCompany() async throws -> AuthUser {
-        try await send("/im/v1/company/join", body: SettingsActionBody())
+    func teamSettings() async throws -> IMTeamSettings { try await get("/im/v1/team/settings") }
+    func saveTeamSettings(_ settings: IMTeamSettings) async throws -> IMTeamSettings {
+        try await send("/im/v1/team/settings", method: "PUT", body: settings)
     }
-    func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
-        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor))
+    func settingsMembers(cursor: String = "", status: String? = nil) async throws -> SettingsMemberPage {
+        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor, status: status))
     }
     func changeSettingsMember(_ id: String, approve: Bool) async throws -> AuthUser {
         try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "suspend")", body: SettingsActionBody())
+    }
+    func reviewJoinRequest(_ id: String, approve: Bool) async throws -> AuthUser {
+        try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "reject")", body: SettingsActionBody())
     }
     func inspectSettingsBinding(token: String) async throws -> SettingsBinding {
         try await send("/im/v1/device-binding/inspect", body: SettingsBindingRequest(browser_token: token))

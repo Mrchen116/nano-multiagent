@@ -28,10 +28,10 @@ final class AuthPhase1Tests: XCTestCase {
             default_entry_node_id: nil,
             owned_node_ids: [],
             created_at: "2026-01-01T00:00:00Z",
-            personal_space_enabled: true,
             email: email,
             email_verified: email != nil,
-            has_password: hasPassword
+            has_password: hasPassword,
+            team_role: "member"
         )
     }
 
@@ -50,6 +50,8 @@ final class AuthPhase1Tests: XCTestCase {
         let payload = Data("""
         {
           "registration_mode": "invite",
+          "team_name": "Design Crew",
+          "public_application_enabled": false,
           "email_enabled": true,
           "email_verification_required": true,
           "password_reset_mode": "email",
@@ -60,6 +62,8 @@ final class AuthPhase1Tests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let config = try await session.fetchAuthConfig()
         XCTAssertEqual(config.registration_mode, "invite")
+        XCTAssertEqual(config.team_name, "Design Crew")
+        XCTAssertFalse(config.public_application_enabled)
         XCTAssertTrue(config.email_enabled)
         XCTAssertTrue(config.email_verification_required)
         XCTAssertEqual(config.password_reset_mode, "email")
@@ -67,6 +71,69 @@ final class AuthPhase1Tests: XCTestCase {
         let sent = await transport.recorded()
         XCTAssertEqual(sent.count, 1)
         XCTAssertNil(sent[0].value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testSetupSendsTeamNameAndInstallsOwnerSession() async throws {
+        var owner = sampleUser()
+        owner.team_role = "owner"
+        owner.team = .init(name: "Design Crew", active_member_count: 1, invite_enabled: false,
+                           public_application_enabled: false, pending_request_count: 0)
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/setup": (200, try TokenPair(access_token: "owner-at", refresh_token: "owner-rt", user: owner).responseFixture()),
+        ])
+        let vault = LockedMemoryCredentials(nil)
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        let result = try await session.setupTeam(username: "alice", password: "password-123", displayName: "Alice", teamName: "Design Crew", locale: "en")
+        XCTAssertTrue(result.accountEnabled)
+        XCTAssertTrue(result.canManageTeam)
+        XCTAssertEqual(try vault.load()?.refresh_token, "owner-rt")
+        let sent = await transport.recorded()
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.first?.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["team_name"] as? String, "Design Crew")
+        XCTAssertNil(sent.first?.value(forHTTPHeaderField: "X-IM-Session"))
+    }
+
+    func testPendingOAuthSessionStaysRestricted() async throws {
+        var pending = sampleUser()
+        pending.membership_status = "pending"
+        pending.team_role = nil
+        var response = try XCTUnwrap(JSONSerialization.jsonObject(with: TokenPair(access_token: "pending-at", refresh_token: "pending-rt", user: pending).responseFixture()) as? [String: Any])
+        response["is_new_user"] = true
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/oauth/exchange": (200, try JSONSerialization.data(withJSONObject: response)),
+        ])
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
+        let result = try await session.exchangeOAuth(code: "once")
+        XCTAssertFalse(result.user.accountEnabled)
+        XCTAssertNil(result.user.team)
+    }
+
+    func testInvitationPreviewIsAnonymousAndJoinRequestPaginationAndReviewKeepTypedRoutes() async throws {
+        let current = sampleUser()
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/invite-preview": (200, Data(#"{"valid":true,"team_name":"Design Crew","inviter_display_name":"Lin Yao"}"#.utf8)),
+            "/im/v1/auth/refresh": (200, try TokenPair(access_token: "at", refresh_token: "rt", user: current).responseFixture()),
+            "/im/v1/company/members": (200, Data(#"{"members":[],"next_cursor":"next-page"}"#.utf8)),
+            "/im/v1/company/members/applicant/reject": (200, try wireFixture(current)),
+        ])
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: current)), sendAttempts: attemptStore)
+        let preview = try await session.previewInvite(code: "A_B-123")
+        XCTAssertTrue(preview.valid)
+        XCTAssertEqual(preview.inviter_display_name, "Lin Yao")
+        let client = IMClient(baseURL: origin, session: session)
+        let page = try await client.settingsMembers(cursor: "page-2", status: "pending")
+        XCTAssertEqual(page.next_cursor, "next-page")
+        _ = try await client.reviewJoinRequest("applicant", approve: false)
+        let requests = await transport.recorded()
+        let previewRequest = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/auth/invite-preview" })
+        XCTAssertNil(previewRequest.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(previewRequest.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(previewRequest.url), resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "code", value: "A_B-123")])
+        let list = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/company/members" })
+        let query = URLComponents(url: try XCTUnwrap(list.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertTrue(query.contains(URLQueryItem(name: "status", value: "pending")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "cursor", value: "page-2")))
+        XCTAssertEqual(requests.last?.httpMethod, "POST")
     }
 
     func testChangePasswordRotatesSessionInPlaceWithoutCredentialsTermination() async throws {

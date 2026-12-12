@@ -166,22 +166,20 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   const capabilities = () => {
     const base = publicAuthCapabilities(authConfig, Boolean(ctx.mailer));
-    if (ctx.soloMode) {
-      const inviteEnabled = isSoloInviteEnabled(ctx.db);
-      return {
-        ...base,
-        registration_mode: (inviteEnabled ? "invite" : "closed") as "invite" | "closed",
-        oauth_providers: oauthClient.enabledProviders(),
-        setup_required: false,
-        solo_mode: true,
-        team_hosting_enabled: isSoloTeamHostingActive(ctx.db),
-      };
-    }
+    const team = identity.teamSettings();
     return {
       ...base,
+      registration_mode: (team.public_application_enabled ? 'open' : 'invite') as 'open' | 'invite',
+      team_name: team.name,
+      public_application_enabled: team.public_application_enabled,
       oauth_providers: oauthClient.enabledProviders(),
       setup_required: identity.isSetupRequired(),
+      solo_mode: Boolean(ctx.soloMode),
     };
+  };
+  const broadcastApplications = () => {
+    const admins = identity.all("SELECT id FROM users WHERE membership_status='active' AND is_company_admin=1");
+    ctx.gateway.broadcast(admins.map(user => user.id),{op:'event',event_type:'team.join_requests_changed',data:{pending_count:identity.pendingRequestCount()}});
   };
 
   const oauthErrorRedirect = (
@@ -432,12 +430,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const email = normalizeEmail(payload.email);
 
       if (payload.purpose === "register") {
-        if (caps.registration_mode === "closed") {
-          throw new IdentityError(403, { code: "registration_closed", message: "public registration is disabled" });
-        }
-        if (caps.registration_mode === "invite") {
-          identity.checkInviteCode(payload.invite_code);
-        }
+        identity.checkAdmission(payload.invite_code);
         if (identity.get("SELECT 1 FROM users WHERE lower(email)=?", email)) {
           throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
         }
@@ -483,6 +476,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: async (request, reply) => {
       const payload = decodeInput(identityHttp.setup.body, body(request));
       const pair = await identity.setupInitialAdmin({
+        teamName: payload.team_name,
         username: payload.username,
         password: payload.password,
         displayName: payload.display_name,
@@ -509,6 +503,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         registrationMode: caps.registration_mode,
         emailVerificationRequired: caps.email_verification_required,
       });
+      broadcastApplications();
       if (pair.user.membership_status === "active") {
         broadcastContactDirectoryChange(ctx);
       }
@@ -674,6 +669,8 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (!outcome.ok) {
         return reply.redirect(oauthErrorRedirect(clientType, "login", provider, outcome.errorCode, returnTo));
       }
+      broadcastApplications();
+      broadcastContactDirectoryChange(ctx);
       if (clientType === "ios") {
         return reply.redirect(`crewden://auth/callback?code=${encodeURIComponent(outcome.code)}`);
       }
@@ -931,22 +928,57 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
 
   app.route({
     ...identityHttp.join.route,
+    config: {selfManagedAuth:true},
     handler: (request) => {
-      const user = identity.authenticateRequest(request);
-      if (isSoloPersonalOnly(ctx)) {
-        throw new IdentityError(409, {
-          code: "team_hosting_disabled",
-          message: "team hosting is not enabled on this Solo workspace",
-        });
+      identity.authenticateRequest(request,false);
+      throw new IdentityError(410,{code:'join_not_applicable',message:'Applications are submitted during registration.'});
+    },
+  });
+
+  app.route({
+    ...identityHttp.teamSettings.route,
+    handler: request => {admin(request); return identityHttp.teamSettings.response.parse(identity.teamSettings());},
+  });
+  app.route({
+    ...identityHttp.updateTeamSettings.route,
+    handler: request => {
+      const user=admin(request),input=decodeInput(identityHttp.updateTeamSettings.body,body(request));
+      const settings=identity.updateTeamSettings(user,input);
+      const members=identity.all("SELECT id FROM users WHERE membership_status='active'");
+      ctx.gateway.broadcast(members.map(user=>user.id),{op:'event',event_type:'team.settings_changed',data:settings});
+      return identityHttp.updateTeamSettings.response.parse(settings);
+    },
+  });
+  app.route({
+    ...identityHttp.invitePreview.route,
+    handler: request => {
+      identity.rateLimit('invite-preview:'+source(request),30,60);
+      const input=decodeInput(identityHttp.invitePreview.query,query(request,identityHttp.invitePreview.route));
+      const team_name = identity.teamSettings().name;
+      let creatorId: string;
+      try {
+        creatorId = identity.checkInviteCode(input.code);
+      } catch (error) {
+        if (!(error instanceof IdentityError)) throw error;
+        return identityHttp.invitePreview.response.parse({ valid: false, team_name });
       }
-      if (user.membership_status === "suspended") throw new IdentityError(409, "company membership suspended");
-      if (user.membership_status === "none") {
-        identity.transaction(() => {
-          identity.run("UPDATE users SET membership_status='pending' WHERE id=? AND membership_status='none'", user.id);
-          identity.run("INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'apply')", user.id, user.id);
-        });
-      }
-      return identityHttp.join.response.parse(identity.user(user.id)!);
+      const creator = identity.get("SELECT display_name FROM users WHERE id=?", creatorId);
+      return identityHttp.invitePreview.response.parse({
+        valid: true, team_name, inviter_display_name: creator?.display_name?.trim() || undefined,
+      });
+    },
+  });
+  app.route({
+    ...identityHttp.redeemInvite.route,
+    config: {selfManagedAuth:true},
+    handler: request => {
+      const user=identity.authenticateRequest(request,false);
+      identity.rateLimit('redeem-invite:'+user.id,10,60);
+      const input=decodeInput(identityHttp.redeemInvite.body,body(request));
+      const updated=identity.redeemInvite(user.id,input.code);
+      broadcastApplications();
+      broadcastContactDirectoryChange(ctx);
+      return identityHttp.redeemInvite.response.parse(updated);
     },
   });
 
@@ -958,13 +990,14 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (!options.success) throw new IdentityError(422, "invalid cursor");
       const cursor = options.data.cursor ?? "";
       const rows = identity.all(
-        `SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,(SELECT count(*) FROM nodes n WHERE n.owner_id=u.id AND n.revoked_at IS NULL AND (u.personal_space_enabled=0 OR EXISTS(SELECT 1 FROM agent_profiles p WHERE p.node_id=n.node_id AND p.space_id='company:default'))) AS node_count,(SELECT count(*) FROM agent_profiles a WHERE a.owner_id=u.id AND a.space_id='company:default' AND a.is_stale=0) AS agent_count FROM users u WHERE ${humanUserSql("u")} AND u.membership_status!='none' AND u.id>? ORDER BY u.id LIMIT 51`,
-        cursor,
+        `SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,(SELECT count(*) FROM nodes n WHERE n.owner_id=u.id AND n.revoked_at IS NULL) AS node_count,(SELECT count(*) FROM agent_profiles a WHERE a.owner_id=u.id AND a.space_id='company:default' AND a.is_stale=0) AS agent_count FROM users u WHERE ${humanUserSql("u")} AND (? IS NULL OR u.membership_status=?) AND u.id>? ORDER BY u.id LIMIT 51`,
+        options.data.status ?? null, options.data.status ?? null, cursor,
       );
       return identityHttp.members.response.parse({
         members: rows.slice(0, 50).map((row) => ({
           ...row,
           is_company_admin: Boolean(row.is_company_admin),
+          team_role: identity.teamRole(row),
           avatar_version: row.avatar_version ?? null,
         })),
         next_cursor: rows.length > 50 ? rows[49]!.id : null,
@@ -990,9 +1023,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const user = identity.transition(actor.id, user_id, action);
       if (action === "suspend") {
         await ctx.gateway.closeUser(user_id);
-        if (!user.personal_space_enabled) await ctx.gateway.revokeOwner(user_id);
+        await ctx.gateway.revokeOwner(user_id);
       }
       broadcastContactDirectoryChange(ctx);
+      broadcastApplications();
       return identityHttp.changeMember.response.parse(user);
     },
   });

@@ -60,7 +60,7 @@ describe('strict IM JSON POST wire contract over real HTTP sockets', () => {
     try {
       const reg = await app.inject({
         method: 'POST',
-        url: '/im/v1/auth/register',
+        url: '/im/v1/auth/setup',
         payload: { username: 'alice', password: 'password-123', display_name: 'Alice' },
       });
       expect(reg.statusCode).toBe(201);

@@ -32,6 +32,7 @@ afterEach(async () => {
 function fixture(path = ":memory:", publishWithdrawals?: Parameters<typeof createIdentity>[2]) {
   const db = openDatabase(path),
     identity = createIdentity(db, "migration-test-secret", publishWithdrawals);
+  db.exec("UPDATE team_settings SET public_application_enabled=1");
   cleanups.push(() => db.close());
   return { db, identity };
 }
@@ -62,6 +63,7 @@ async function server(identity: Identity) {
     db: identity.db,
     publicUrl: "https://im.example.test",
     gateway: {
+      broadcast() {},
       closeSession() {},
       closeUser() {},
       revokeOwner() {},
@@ -135,7 +137,7 @@ describe("durable identity compatibility", () => {
     expect(restarted.get("SELECT user_agent FROM auth_login_events ORDER BY id DESC LIMIT 1")?.user_agent).toBe("Chrome");
   });
 
-  it("preserves browser Origin and Cookie-only refresh while new accounts can use their personal space", async () => {
+  it("preserves browser Origin and Cookie-only refresh while applicants receive restricted sessions", async () => {
     const { identity } = fixture(),
       app = await server(identity);
     const payload = {
@@ -156,13 +158,13 @@ describe("durable identity compatibility", () => {
     const created = await post(app, "/im/v1/auth/register", payload, headers);
     expect(created.statusCode).toBe(201);
     expect(created.json()).not.toHaveProperty("refresh_token");
-    expect(created.json().user.membership_status).toBe("none");
-    expect(created.json().user.account_status).toBe("active");
+    expect(created.json().user.membership_status).toBe("pending");
+    expect(created.json().user.account_status).toBe("pending");
     expect(created.headers["set-cookie"]).toContain("HttpOnly; SameSite=Strict; Secure");
     const access = auth(created.json().access_token),
       cookie = String(created.headers["set-cookie"]).split(";")[0]!;
     expect((await app.inject({ url: "/im/v1/auth/me", headers: access })).statusCode).toBe(200);
-    expect((await app.inject({ url: "/im/v1/me", headers: access })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/im/v1/me", headers: access })).statusCode).toBe(403);
     expect((await post(app, "/im/v1/auth/refresh", {}, { cookie })).statusCode).toBe(422);
     expect(
       (
@@ -443,20 +445,20 @@ describe("device possession and ownership transfer", () => {
     // The explicit device handoff carries private Agent execution history, not
     // the old owner's conversations or task graphs.
     identity.run("UPDATE users SET personal_space_enabled=1 WHERE id='owner'");
-    identity.run("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,created_at,updated_at) VALUES('private','owner','new-node','Private','personal:owner','then','then')");
+    identity.run("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,created_at,updated_at) VALUES('private','owner','new-node','Private','company:default','then','then')");
     identity.run("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('agent-private','agent:private','Private','owner','then')");
-    identity.run("INSERT INTO conversations(id,title,owner_id,space_id,created_at) VALUES('private-chat','Private','owner','personal:owner','then')");
+    identity.run("INSERT INTO conversations(id,title,owner_id,space_id,created_at) VALUES('private-chat','Private','owner','company:default','then')");
     identity.run("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('private-chat','agent-private'),('private-chat','owner')");
-    identity.run("INSERT INTO task_graphs(graph_id,owner_id,space_id,conversation_id,root_title,revision,document_json,created_at,updated_at,updated_by) VALUES('private-task','owner','personal:owner','private-chat','Private',1,'{}','then','then','owner')");
+    identity.run("INSERT INTO task_graphs(graph_id,owner_id,space_id,conversation_id,root_title,revision,document_json,created_at,updated_at,updated_by) VALUES('private-task','owner','company:default','private-chat','Private',1,'{}','then','then','owner')");
     identity.run("INSERT INTO agent_work_sessions VALUES('work-history','private','new-node','global_main',NULL,'{}')");
-    expect(canActorAccess(identity.db, 'agent-private', 'personal:owner')).toBe(true);
+    expect(canActorAccess(identity.db, 'agent-private', 'company:default')).toBe(true);
     identity.run("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('private-original','private-chat','owner','system','PRIVATE original Task','completed','then')");
     identity.run("INSERT INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES('private','private-original','private-chat','full')");
     // Company handling survives an owner transfer between active company members.
-    identity.run("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,created_at,updated_at) VALUES('company','owner','new-node','Company','company','then','then')");
+    identity.run("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,created_at,updated_at) VALUES('company','owner','new-node','Company','company:default','then','then')");
     identity.run("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('agent-company','agent:company','Company','owner','then')");
-    identity.run("INSERT INTO conversations(id,title,owner_id,space_id,created_at) VALUES('company-chat','Company','owner','company','then')");
-    identity.run("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('company-chat','agent-company')");
+    identity.run("INSERT INTO conversations(id,title,owner_id,space_id,created_at) VALUES('company-chat','Company','owner','company:default','then')");
+    identity.run("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('company-chat','agent-company'),('company-chat','receiver')");
     identity.run("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('company-original','company-chat','owner','system','Company Task','completed','then')");
     identity.run("INSERT INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES('company','company-original','company-chat','full')");
     const transfer = identity.deviceStart({
@@ -513,14 +515,14 @@ describe("device possession and ownership transfer", () => {
     identity.deviceCommit(transfer.operation_id,transfer.operation_token,proof(transferChallenge,ready.confirmation),{});
     expect(published).toHaveLength(1);expect(liveFrames).toHaveLength(1);
     expect(identity.all('SELECT * FROM task_context_revocations')).toHaveLength(1);
-    expect(identity.get("SELECT owner_id,space_id FROM agent_profiles WHERE agent_id='private'")).toEqual({owner_id: 'receiver', space_id: 'personal:receiver'});
-    expect(identity.user('receiver')!.personal_space_enabled).toBe(true);
-    expect(canAccessSpace(identity.user('owner'), 'personal:receiver')).toBe(false);
-    expect(canAccessSpace(identity.user('receiver'), 'personal:receiver')).toBe(true);
-    expect(canActorAccess(identity.db, 'agent-private', 'personal:owner')).toBe(false);
+    expect(identity.get("SELECT owner_id,space_id FROM agent_profiles WHERE agent_id='private'")).toEqual({owner_id: 'receiver', space_id: 'company:default'});
+    expect(identity.publicUser(identity.user('receiver')!)).not.toHaveProperty('personal_space_enabled');
+    expect(canAccessSpace(identity.user('owner'), 'company:default')).toBe(true);
+    expect(canAccessSpace(identity.user('receiver'), 'company:default')).toBe(true);
+    expect(identity.get("SELECT 1 FROM conversation_participants WHERE conversation_id='private-chat' AND user_id='agent-private'")).toBeUndefined();
     expect(identity.get("SELECT session_id FROM agent_work_sessions WHERE root_agent_id='private'")?.session_id).toBe('work-history');
-    expect(identity.get("SELECT space_id FROM conversations WHERE id='private-chat'")?.space_id).toBe('personal:owner');
-    expect(identity.get("SELECT space_id FROM task_graphs WHERE graph_id='private-task'")?.space_id).toBe('personal:owner');
+    expect(identity.get("SELECT space_id FROM conversations WHERE id='private-chat'")?.space_id).toBe('company:default');
+    expect(identity.get("SELECT space_id FROM task_graphs WHERE graph_id='private-task'")?.space_id).toBe('company:default');
     expect(identity.user("owner")!.owned_node_ids).toEqual([]);
     expect(identity.user("receiver")!.owned_node_ids).toEqual(["new-node"]);
     expect(identity.authenticateRuntime(recovered.runtime_token)).toBeNull();
@@ -541,7 +543,7 @@ describe("device possession and ownership transfer", () => {
     identity.enrollDevice('company-device', key.public_key, key.key_id);
     const operation = identity.deviceStart({node_id: 'company-device', node_name: 'Company', ...key});
     identity.deviceProve(operation.operation_id, operation.operation_token, openChallenge(key, operation.challenge));
-    expect(() => identity.deviceBrowser('accept', operation.browser_token, 'personal')).toThrow('active company recipient');
+    expect(() => identity.deviceBrowser('accept', operation.browser_token, 'personal')).toThrow('receiving account must be active');
     expect(identity.get("SELECT owner_id FROM nodes WHERE node_id='company-device'")?.owner_id).toBe('owner');
     identity.run("UPDATE users SET membership_status='active' WHERE id='personal'");
     expect(identity.deviceBrowser('accept', operation.browser_token, 'personal').state).toBe('awaiting_local_confirmation');
@@ -562,7 +564,7 @@ describe("device possession and ownership transfer", () => {
   it("carries pending Agent deletion across same-owner binding and omits completed identities from transfer", () => {
     const {identity}=fixture();
     human(identity,'owner');
-    human(identity,'personal',false,'none');
+    human(identity,'personal',false,'active');
     identity.run("UPDATE users SET personal_space_enabled=1 WHERE id='personal'");
     const key=deviceKey();
     const node_id='delete-device';

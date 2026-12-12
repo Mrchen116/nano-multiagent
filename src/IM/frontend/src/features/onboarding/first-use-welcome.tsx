@@ -9,7 +9,7 @@ import { getOnboarding, setupNode } from './onboarding-api';
 import '../home/product-entry.css';
 import './first-use-welcome.css';
 
-/** Give an empty personal workspace a useful next step without blocking other chats. */
+/** Give an empty local crew a useful next step without blocking other chats. */
 export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
   const { t } = useTranslation();
   const user = useAuthStore(s => s.user)!;

@@ -134,8 +134,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     )) {
       const key = r.state === "stored" ? "used_bytes" : "reserved_bytes";
       service[key] += r.size;
-      const member = r.owner_id ? one(db, "SELECT membership_status,personal_space_enabled FROM users WHERE id=?", r.owner_id) : undefined;
-      if (r.owner_id && (r.owner_id === p.owner_id || (member?.membership_status !== "none" && !member?.personal_space_enabled))) {
+      const member = r.owner_id ? one(db, "SELECT membership_status FROM users WHERE id=?", r.owner_id) : undefined;
+      if (r.owner_id && (r.owner_id === p.owner_id || member?.membership_status === "active")) {
         const owner = owners.get(r.owner_id) ?? {
           owner_id: r.owner_id,
           username: r.username,

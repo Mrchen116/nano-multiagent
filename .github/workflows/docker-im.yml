@@ -21,6 +21,11 @@ on:
       - '.github/workflows/docker-im.yml'
   workflow_dispatch:
     inputs:
+      validation_only:
+        description: Build and smoke-test the current commit without publishing an image
+        type: boolean
+        required: false
+        default: true
       tag:
         description: Optional custom image tag (e.g. 2.6.2 or edge)
         type: string
@@ -51,14 +56,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up QEMU
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.validation_only)
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.validation_only)
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -72,6 +77,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           PUBLISH_LATEST: ${{ inputs.publish_latest }}
+          VALIDATION_ONLY: ${{ inputs.validation_only }}
           SHORT_SHA: ${{ github.sha }}
         run: |
           IMAGE_LOWER="$(printf '%s/%s' "$REGISTRY" "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
@@ -80,6 +86,8 @@ jobs:
           if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]]; then
             SEMVER="${REF_NAME#v}"
             TAGS="${IMAGE_LOWER}:${REF_NAME},${IMAGE_LOWER}:${SEMVER},${IMAGE_LOWER}:latest"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$VALIDATION_ONLY" == "true" ]]; then
+            TAGS="${IMAGE_LOWER}:validation-${SHORT_SHA:0:7}"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             CUSTOM="${INPUT_TAG:-sha-${SHORT_SHA:0:7}}"
             TAGS="${IMAGE_LOWER}:${CUSTOM}"
@@ -96,9 +104,9 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
-          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-          load: ${{ github.event_name == 'pull_request' }}
-          push: ${{ github.event_name != 'pull_request' }}
+          platforms: ${{ (github.event_name == 'pull_request' || inputs.validation_only) && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          load: ${{ github.event_name == 'pull_request' || inputs.validation_only }}
+          push: ${{ github.event_name != 'pull_request' && !inputs.validation_only }}
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -109,7 +117,7 @@ jobs:
             org.opencontainers.image.licenses=MIT
 
       - name: Smoke-test built Crewden IM container
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.validation_only)
         env:
           IMAGE: ${{ steps.tags.outputs.tags }}
         run: |
@@ -197,11 +205,13 @@ jobs:
             -H 'Content-Type: application/json' \
             -H 'Origin: http://localhost:18012' \
             -H 'X-IM-Session: browser' \
-            -d '{"username":"admin","display_name":"Admin","password":"StrongPassword123!"}')"
+            -d '{"username":"admin","display_name":"Admin","team_name":"Container Crew","password":"StrongPassword123!"}')"
           SETUP_CODE="$(echo "$SETUP_RES" | tail -n1)"
           SETUP_BODY="$(echo "$SETUP_RES" | sed '$d')"
           test "$SETUP_CODE" = "201"
-          echo "$SETUP_BODY" | grep -q '"is_company_admin":true'
+          echo "$SETUP_BODY" | grep -q '"team_role":"owner"'
+          curl -fsS http://localhost:18012/im/v1/auth/config | grep -q '"team_name":"Container Crew"'
+          curl -fsS http://localhost:18012/im/v1/auth/config | grep -q '"public_application_enabled":false'
 
           CONFLICT_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://localhost:18012/im/v1/auth/setup \
             -H 'Content-Type: application/json' \
@@ -243,7 +253,7 @@ jobs:
             "$IMAGE"
           wait_health "http://127.0.0.1:18013/health"
           docker exec "$CLI_CONTAINER" node /app/apps/im-server/lib/main.js init-admin \
-            --username root --password 'StrongPassword123!' --display-name Root
+            --username root --password 'StrongPassword123!' --display-name Root --team-name 'CLI Crew'
           curl -fsS http://localhost:18013/im/v1/auth/config | grep -q '"setup_required":false'
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:18013/)" = "200"
 
@@ -285,13 +295,26 @@ jobs:
               });
               if (!bootRes.ok) throw new Error("solo-bootstrap failed: " + bootRes.status);
               const boot = await bootRes.json();
+              const inviteRes = await fetch(base + "/im/v1/company/invites", {
+                method: "POST", headers: {"content-type":"application/json", authorization:"Bearer " + boot.access_token},
+                body: JSON.stringify({note:"migration-smoke",max_uses:1}),
+              });
+              if (!inviteRes.ok) throw new Error("createInvite failed: " + inviteRes.status);
+              const invite = await inviteRes.json();
+              const memberRes = await fetch(base + "/im/v1/auth/register", {
+                method: "POST", headers: {"content-type":"application/json"},
+                body: JSON.stringify({username:"migrated_member",password:"MemberPassword123!",invite_code:invite.code}),
+              });
+              if (!memberRes.ok) throw new Error("invite registration failed: " + memberRes.status);
+              const member = await memberRes.json();
+              if (member.user.membership_status !== "active") throw new Error("invited member is not active");
               const convRes = await fetch(base + "/im/v1/conversations", {
                 method: "POST",
                 headers: {
                   "content-type": "application/json",
                   authorization: "Bearer " + boot.access_token,
                 },
-                body: JSON.stringify({ title: "Solo Migration Room", type: "group", participants: [], visibility: "private" }),
+                body: JSON.stringify({ title: "Solo Migration Room", type: "group", participants: [{type:"user",id:member.user.id}], visibility: "private" }),
               });
               if (!convRes.ok) throw new Error("createConversation failed: " + convRes.status);
               const conv = await convRes.json();
@@ -346,10 +369,20 @@ jobs:
             -H 'Origin: http://127.0.0.1:18014' \
             -H 'X-IM-Session: browser' \
             -d '{"identifier":"migrated_admin","password":"MigratedPassword123!"}')"
-          echo "$MIG_LOGIN" | grep -q '"is_company_admin":true'
+          echo "$MIG_LOGIN" | grep -q '"team_role":"owner"'
+          curl -fsS http://127.0.0.1:18014/im/v1/auth/config | grep -q '"team_name":"Solo Owner的团队"'
+          curl -fsS http://127.0.0.1:18014/im/v1/auth/config | grep -q '"public_application_enabled":false'
+          if grep -q IM_REGISTRATION_MODE "$MIG_COMPOSE_FILE"; then exit 1; fi
           MIG_TOKEN="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).access_token)' "$MIG_LOGIN")"
 
           MIG_MSGS="$(curl -fsS -H "Authorization: Bearer $MIG_TOKEN" "http://127.0.0.1:18014/im/v1/conversations/${SOLO_CONV_ID}/messages")"
           echo "$MIG_MSGS" | grep -q 'Solo migration history survives!'
+
+          MEMBER_LOGIN="$(curl -fsS -X POST http://127.0.0.1:18014/im/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d '{"identifier":"migrated_member","password":"MemberPassword123!"}')"
+          echo "$MEMBER_LOGIN" | grep -q '"team_role":"member"'
+          MEMBER_TOKEN="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).access_token)' "$MEMBER_LOGIN")"
+          curl -fsS -H "Authorization: Bearer $MEMBER_TOKEN" "http://127.0.0.1:18014/im/v1/conversations/${SOLO_CONV_ID}/messages" | grep -q 'Solo migration history survives!'
 
           echo "ALL DOCKER RUNTIME SMOKE TESTS PASSED!"

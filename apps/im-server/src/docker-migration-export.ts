@@ -8,7 +8,7 @@ import { createGzip } from "node:zlib";
 import bcrypt from "bcryptjs";
 import { classifyOriginSecurity } from "@nano/product-contracts";
 import { openDatabase } from "./db.js";
-import { humanUserSql, isReservedUsername, serializeIdentityJson } from "./identity.js";
+import { humanUserSql, isReservedUsername } from "./identity.js";
 
 export class DockerMigrationExportError extends Error {
   constructor(
@@ -231,7 +231,6 @@ function renderDockerComposeYaml(params: {
     "      IM_UPLOAD_DIR: /data/uploads",
     `      IM_PUBLIC_URL: "\${IM_PUBLIC_URL:-${params.publicUrl}}"`,
     `      IM_ALLOW_PRIVATE_HTTP: "\${IM_ALLOW_PRIVATE_HTTP:-${allowPrivateDefault}}"`,
-    '      IM_REGISTRATION_MODE: "${IM_REGISTRATION_MODE:-invite}"',
     "    volumes:",
     "      - crewden-data:/data",
     "",
@@ -248,7 +247,7 @@ function renderMigrationReadme(params: {
   hostPort: string;
 }): string {
   return [
-    "Crewden 个人空间 -> 7×24 Docker 团队服一键迁移指南",
+    "Crewden 本机团队 -> 7×24 Docker 团队服一键迁移指南",
     "====================================================",
     "",
     `归档文件：${params.fileName}`,
@@ -274,10 +273,10 @@ function renderMigrationReadme(params: {
     "二、迁移范围与桌面端衔接说明",
     "----------------------------",
     "- 已 100% 完整保留：全部历史聊天记录、聊天图片与文件附件、自定义头像、已邀请同事账号及历史助手档案归属。",
-    "- 节点与数字员工衔接：原本机节点上的个人空间数据库未做任何修改，在新团队服中历史节点初始标记为离线（offline），两边互不干扰。",
-    "  在 Crewden Desktop 左上角空间切换器点击「加入团队」输入上方服务访问地址并以管理员账号登录后：",
+    "- 节点与数字员工衔接：原本机节点上的本机团队数据库未做任何修改，在新团队服中历史节点初始标记为离线（offline），两边互不干扰。",
+    "  在 Crewden Desktop 左上角团队切换器点击「加入团队」输入上方服务访问地址并以管理员账号登录后：",
     "  1) 连接当前本机节点（或新服务器上的节点）作为团队执行节点；",
-    "  2) 点击「一键复用个人空间模型服务」与「从个人空间导入助手」，无需重填 API Key 即可秒级就绪模型与普通数字员工（个人专属助手 PA 与私人对话始终留在个人空间本地，保障隐私安全）。",
+    "  2) 点击「一键复用本机团队模型服务」与「从本机团队导入助手」，无需重填 API Key 即可秒级就绪模型与普通数字员工（迁移包已保留助手档案与私人对话；模型凭据和运行工作区仍在原电脑，不随迁移包复制）。",
     "",
     "三、安全提醒",
     "------------",
@@ -521,14 +520,14 @@ export async function exportDockerMigrationArchive(
   try {
     const rawSourceDb = (input.sourceDbPath ?? "").trim();
     if (!rawSourceDb) {
-      throw new DockerMigrationExportError(400, "invalid_source_db", "未指定个人空间数据库路径");
+      throw new DockerMigrationExportError(400, "invalid_source_db", "未指定本机团队数据库路径");
     }
     const resolvedSourceDb = resolve(rawSourceDb);
     if (!existsSync(resolvedSourceDb)) {
       throw new DockerMigrationExportError(
         404,
         "solo_db_not_found",
-        "未找到本机个人空间数据库，请先进入个人空间完成初始化",
+        "未找到本机本机团队数据库，请先进入本机团队完成初始化",
       );
     }
 
@@ -578,7 +577,7 @@ export async function exportDockerMigrationArchive(
         throw new DockerMigrationExportError(
           409,
           "solo_owner_not_found",
-          "个人空间尚未完成房主账号初始化，无法导出迁移包",
+          "本机团队尚未完成房主账号初始化，无法导出迁移包",
         );
       }
 
@@ -589,7 +588,7 @@ export async function exportDockerMigrationArchive(
         throw new DockerMigrationExportError(
           409,
           "username_already_taken",
-          "该管理员用户名已被空间内其他成员占用，请换一个用户名",
+          "该管理员用户名已被团队内其他成员占用，请换一个用户名",
         );
       }
 
@@ -600,50 +599,13 @@ export async function exportDockerMigrationArchive(
     }
 
     const passwordHash = await bcrypt.hash(adminPassword, 12);
-    const copiedDb = openDatabase(copiedDbPath);
+    const copiedDb = openDatabase(copiedDbPath, { soloMode: true });
     try {
       copiedDb.exec("BEGIN IMMEDIATE");
       try {
-        const companyExists = Boolean(
-          copiedDb.prepare("SELECT 1 FROM company_initialization WHERE singleton = 1").get(),
-        );
-        if (!companyExists) {
-          copiedDb
-            .prepare(
-              "UPDATE agent_profiles SET collaboration_scope = 'owner_only' WHERE owner_id = ? AND collaboration_scope != 'owner_only'",
-            )
-            .run(ownerRow.owner_id);
-          copiedDb
-            .prepare(
-              "UPDATE pa_binding_scopes SET collaboration_scope = 'owner_only' WHERE binding_id IN (SELECT binding_id FROM personal_agent_bindings WHERE owner_id = ?)",
-            )
-            .run(ownerRow.owner_id);
-        }
-
         copiedDb
-          .prepare(
-            "UPDATE users SET username = ?, password_hash = ?, membership_status = 'active', is_company_admin = 1 WHERE id = ?",
-          )
+          .prepare("UPDATE users SET username = ?, password_hash = ? WHERE id = ?")
           .run(adminUsername, passwordHash, ownerRow.id);
-
-        const activeHumanRows = copiedDb
-          .prepare(`SELECT u.id FROM users u WHERE ${humanUserSql("u")} AND u.membership_status = 'active'`)
-          .all() as Array<{ id: string }>;
-        const activeIds = [...new Set([ownerRow.id, ...activeHumanRows.map((row) => String(row.id))])].sort();
-        const encodedActiveIds = serializeIdentityJson(activeIds);
-
-        copiedDb
-          .prepare("INSERT OR REPLACE INTO company_initialization(singleton, admin_id, active_ids) VALUES (1, ?, ?)")
-          .run(ownerRow.id, encodedActiveIds);
-
-        if (!companyExists) {
-          const insertMemberEvent = copiedDb.prepare(
-            "INSERT INTO company_member_events(actor_id, user_id, action) VALUES ('local_operator', ?, 'initialize')",
-          );
-          for (const memberId of activeIds) {
-            insertMemberEvent.run(memberId);
-          }
-        }
 
         const existingTables = new Set(
           (

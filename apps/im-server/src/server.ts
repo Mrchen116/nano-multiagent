@@ -256,8 +256,12 @@ export async function createServer(options: ServerOptions = {}) {
         (dbPath === ":memory:" ? "data/uploads" : join(dirname(dbPath), "uploads")),
     ),
     secret = options.jwtSecret ?? resolveSecret(dbPath);
+  const authConfig = resolveAuthConfig(
+    process.env,
+    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
+  );
   mkdirSync(uploadDir, { recursive: true });
-  const db = openDatabase(dbPath);
+  const db = openDatabase(dbPath, { soloMode, registrationMode: soloMode ? "closed" : options.authConfig?.registrationMode });
   const app = Fastify({
     logger: false,
     bodyLimit: 2 * 1024 * 1024,
@@ -289,10 +293,6 @@ export async function createServer(options: ServerOptions = {}) {
     ? new OfficialReleaseRegistry(options.officialReleaseOptions)
     : undefined;
   officialReleases?.warmUp();
-  const authConfig = resolveAuthConfig(
-    process.env,
-    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
-  );
   const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
   const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
   const ctx = {
@@ -342,6 +342,7 @@ export async function createServer(options: ServerOptions = {}) {
   }
   const publicIdentity = new Set<string>([
     identityHttp.config.route.url,
+    identityHttp.invitePreview.route.url,
     identityHttp.sendEmailCode.route.url,
     identityHttp.setup.route.url,
     identityHttp.pairRedeem.route.url,
@@ -694,7 +695,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
+      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {

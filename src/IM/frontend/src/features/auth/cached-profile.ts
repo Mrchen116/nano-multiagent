@@ -5,7 +5,7 @@ import { forgetAllOriginChatListCaches } from "../chat/chat-list-cache";
 export const CACHED_PROFILE_STORAGE_KEY = "im_cached_profile_v1";
 
 function isProfileEnabled(user: AuthUser | null | undefined): boolean {
-  return !!user && (user.account_status === "active" || !!user.personal_space_enabled || user.membership_status === "active");
+  return !!user && user.membership_status === "active";
 }
 
 function storageKey(): string {

@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ async function setupServer() {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const ownerPair = await app.im.identity.register('alice', 'password1', 'Alice');
+  const ownerPair = await registerActiveUser(app.im.identity, 'alice', 'password1', 'Alice');
   app.im.identity.initializeCompany(ownerPair.user.id);
   const owner = ownerPair.user.owner_id;
   const now = new Date().toISOString();

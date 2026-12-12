@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,9 +9,9 @@ it('uses supported image signatures over clipboard declarations and rejects non-
   const directory = mkdtempSync(join(tmpdir(), 'im-media-'));
   const app = await createServer({ dbPath: join(directory, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'isolated-media-test-secret' });
   try {
-    const owner = await app.im.identity.register('owner', 'password-123', 'Owner');
+    const owner = await registerActiveUser(app.im.identity, 'owner', 'password-123', 'Owner');
     const now = new Date().toISOString();
-    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('images','Images','direct',?,?)").run(`personal:${owner.user.id}`, now);
+    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('images','Images','direct',?,?)").run('company:default', now);
     app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('images',?)").run(owner.user.id);
     const headers = { authorization: `Bearer ${owner.access_token}`, 'content-type': 'image/png' };
     // This seam validates signatures, rather than decoding pixels.
@@ -40,10 +41,10 @@ it('uploads and downloads general files with safe headers, MIME normalization, 0
   writeFileSync(join(directory, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
   const app = await createServer({ dbPath: join(directory, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'isolated-media-test-secret', frontendDistDir: directory });
   try {
-    const owner = await app.im.identity.register('owner', 'password-123', 'Owner');
-    const outsider = await app.im.identity.register('outsider', 'password-123', 'Outsider');
+    const owner = await registerActiveUser(app.im.identity, 'owner', 'password-123', 'Owner');
+    const outsider = await registerActiveUser(app.im.identity, 'outsider', 'password-123', 'Outsider');
     const now = new Date().toISOString();
-    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('files','Files','direct',?,?)").run(`personal:${owner.user.id}`, now);
+    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('files','Files','direct',?,?)").run('company:default', now);
     app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('files',?)").run(owner.user.id);
     const auth = { authorization: `Bearer ${owner.access_token}` };
     const outsiderAuth = { authorization: `Bearer ${outsider.access_token}` };
@@ -96,7 +97,7 @@ it('uploads and downloads general files with safe headers, MIME normalization, 0
     app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node-1',?,'Node','online')").run(ownerId);
     app.im.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-1',?,1)").run(ownerId);
     app.im.db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,personal_space_enabled) VALUES('agent-user-a','agent:agent-a','Agent A',?,?,'active',1)").run(ownerId, now);
-    app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,space_id,display_name,workspace_root,created_at,updated_at) VALUES('agent-a',?,'node-1',?,'Agent A','/ws',?,?)").run(ownerId, `personal:${owner.user.id}`, now, now);
+    app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,space_id,display_name,workspace_root,created_at,updated_at) VALUES('agent-a',?,'node-1',?,'Agent A','/ws',?,?)").run(ownerId, 'company:default', now, now);
     app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('files','agent-user-a')").run();
     app.im.gateway.nodes.set('node-1', { node_id: 'node-1', owner_id: ownerId, node_epoch: 1, token: 'gateway-token-1',
       socket: { readyState: 1, send() {}, close() {} } } as any);
@@ -122,7 +123,7 @@ it('uploads and downloads general files with safe headers, MIME normalization, 0
     expect(missingLookup.statusCode).toBe(200);
     expect(missingLookup.json()).toEqual({ attachment: null });
 
-    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('private-other','Private','direct',?,?)").run(`personal:${outsider.user.id}`, now);
+    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('private-other','Private','direct',?,?)").run('company:default', now);
     app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('private-other',?)").run(outsider.user.id);
     const nonMemberUpload = await app.inject({ method: 'POST', url: '/im/v1/conversations/private-other/attachments?agent_id=agent-a&lifecycle_revision=1&file=1&file_name=data.csv', payload: Buffer.from('k,v\n'), headers: { ...gwAuth, 'content-type': 'text/csv', 'idempotency-key': 'op-outsider:0' } });
     expect([403, 404]).toContain(nonMemberUpload.statusCode);

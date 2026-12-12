@@ -52,14 +52,17 @@ async function seedSoloWorkspace(root: string) {
   await mkdir(join(soloDataDir, "message-images"), { recursive: true });
   await mkdir(join(soloDataDir, "user-avatars"), { recursive: true });
 
-  const db = openDatabase(dbPath);
+  const db = openDatabase(dbPath, { soloMode: true });
   const identity = createIdentity(db, resolveSecret(dbPath), undefined, { soloMode: true });
   const ownerBoot = await identity.soloBootstrapAccount({ displayName: "Solo Founder", locale: "zh-CN" });
   const ownerId = ownerBoot.user.id;
 
   // Add an invited active colleague to verify case-insensitive collision check & active_ids preservation.
-  const colleaguePair = await identity.register("Teammate_Bob", "ColleaguePass123!", "Bob", "zh-CN");
-  db.prepare("UPDATE users SET membership_status = 'active' WHERE id = ?").run(colleaguePair.user.id);
+  const colleagueId = 'u-colleague';
+  db.prepare("INSERT INTO users(id,username,display_name,owner_id,password_hash,membership_status,created_at) VALUES(?, 'Teammate_Bob', 'Bob', ?, 'fixture-password-hash', 'active', ?)").run(colleagueId, colleagueId, new Date(Date.now() + 1000).toISOString());
+  db.prepare("UPDATE users SET membership_status='active',is_company_admin=1 WHERE id=?").run(ownerId);
+  db.prepare("INSERT OR REPLACE INTO company_initialization VALUES(1,?,?)").run(ownerId, JSON.stringify([ownerId,colleagueId].sort()));
+  db.prepare("UPDATE team_settings SET name='Founder Crew',public_application_enabled=1 WHERE singleton=1").run();
 
   // Add owner ordinary agent (currently 'team'), PA binding ('team'), online node, conversation & message.
   const nowIso = new Date().toISOString();
@@ -68,19 +71,19 @@ async function seedSoloWorkspace(root: string) {
   ).run(ownerBoot.user.owner_id, nowIso);
   db.prepare(
     "INSERT INTO agent_profiles(agent_id, space_id, owner_id, node_id, display_name, collaboration_scope, work_mode, created_at, updated_at) VALUES ('coder-1', ?, ?, 'node-solo-1', 'Coder', 'team', 'global', ?, ?)",
-  ).run(`personal:${ownerBoot.user.owner_id}`, ownerBoot.user.owner_id, nowIso, nowIso);
+  ).run('company:default', ownerBoot.user.owner_id, nowIso, nowIso);
   db.prepare(
-    "INSERT INTO users(id, username, display_name, owner_id, locale, created_at, membership_status) VALUES ('u_pa_1', 'agent:pa-1', 'PA', ?, 'zh-CN', ?, 'none')",
+    "INSERT INTO users(id, username, display_name, owner_id, locale, created_at, membership_status) VALUES ('u_pa_1', 'agent:pa-1', 'PA', ?, 'zh-CN', ?, 'active')",
   ).run(ownerBoot.user.owner_id, nowIso);
   db.prepare(
     "INSERT INTO conversations(id, title, visibility, type, owner_id, space_id, creator_id, created_at) VALUES ('conv-pa', 'PA', 'private', 'direct', ?, ?, ?, ?), ('conv-hist', '历史研发讨论', 'private', 'group', ?, ?, ?, ?)",
   ).run(
     ownerBoot.user.owner_id,
-    `personal:${ownerBoot.user.owner_id}`,
+    'company:default',
     ownerId,
     nowIso,
     ownerBoot.user.owner_id,
-    `personal:${ownerBoot.user.owner_id}`,
+    'company:default',
     ownerId,
     nowIso,
   );
@@ -117,7 +120,7 @@ async function seedSoloWorkspace(root: string) {
   await writeFile(join(soloDataDir, "message-images", "img-001.png"), "png-bytes");
   await writeFile(join(soloDataDir, "user-avatars", "av-owner.webp"), "webp-bytes");
 
-  return { db, dbPath, soloDataDir, ownerId, ownerOriginalUsername: ownerBoot.user.username, colleagueId: colleaguePair.user.id, longAttachmentName };
+  return { db, dbPath, soloDataDir, ownerId, ownerOriginalUsername: ownerBoot.user.username, colleagueId, longAttachmentName };
 }
 
 it("validates inputs, cleans stale .staging-* dirs, and maps ENOSPC to 507 disk_space_exhausted", async () => {
@@ -220,6 +223,40 @@ it("validates inputs, cleans stale .staging-* dirs, and maps ENOSPC to 507 disk_
   }
 });
 
+it('upgrades only the copied legacy Solo database and keeps its application policy closed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'im-mig-legacy-'));
+  const seeded = await seedSoloWorkspace(root);
+  try {
+    // Materialize the prior Solo layout, before single-team-v1 existed.
+    seeded.db.exec("DELETE FROM schema_migrations WHERE version='single-team-v1'; DROP TABLE team_settings; DELETE FROM company_initialization");
+    seeded.db.prepare("UPDATE users SET membership_status='none',is_company_admin=0 WHERE id=?").run(seeded.ownerId);
+    for (const table of ['conversations', 'agent_profiles']) {
+      seeded.db.prepare(`UPDATE ${table} SET space_id=?`).run(`personal:${seeded.ownerId}`);
+    }
+    const result = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath, outputDir: join(root, 'exports'),
+      adminUsername: 'migrated_founder', adminPassword: 'StrongPassword123!', publicUrl: 'https://crew.example.com',
+    });
+    const extract = join(root, 'extracted');
+    await mkdir(extract);
+    execFileSync('tar', ['-xzf', result.archive_path, '-C', extract]);
+    const copied = new DatabaseSync(join(extract, 'crewden-im-migration/seed-data/im_service.sqlite3'), {readOnly: true});
+    try {
+      expect(copied.prepare('SELECT public_application_enabled FROM team_settings').get()).toEqual({public_application_enabled: 0});
+      expect(copied.prepare('SELECT admin_id FROM company_initialization').get()).toEqual({admin_id: seeded.ownerId});
+      expect(copied.prepare("SELECT membership_status,is_company_admin FROM users WHERE id=?").get(seeded.ownerId)).toEqual({membership_status: 'active',is_company_admin:1});
+      expect(copied.prepare("SELECT space_id,collaboration_scope FROM agent_profiles WHERE agent_id='coder-1'").get()).toEqual({space_id: 'company:default',collaboration_scope:'team'});
+      expect(copied.prepare("SELECT content FROM messages WHERE id='msg-1'").get()).toEqual(seeded.db.prepare("SELECT content FROM messages WHERE id='msg-1'").get());
+    } finally { copied.close(); }
+    expect(seeded.db.prepare('SELECT * FROM company_initialization').all()).toEqual([]);
+    expect(seeded.db.prepare("SELECT membership_status FROM users WHERE id=?").get(seeded.ownerId)).toEqual({membership_status:'none'});
+    expect(seeded.db.prepare("SELECT name FROM sqlite_master WHERE name='team_settings'").get()).toBeUndefined();
+  } finally {
+    seeded.db.close();
+    await rm(root, {recursive:true,force:true});
+  }
+});
+
 it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=1000 0o600 ustar/PAX archive, and boots non-Solo IM cleanly", async () => {
   const root = await mkdtemp(join(tmpdir(), "im-mig-e2e-"));
   const seeded = await seedSoloWorkspace(root);
@@ -256,13 +293,13 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     });
     expect((await stat(result.archive_path)).mode & 0o077).toBe(0);
 
-    // 1. Live Solo DB MUST remain 100% untouched (owner username, sessions, pairing codes, online node, no company_initialization).
+    // 1. Live Solo DB MUST remain 100% untouched (owner username, sessions, pairing codes, online node, and existing team initialization).
     expect(
       seeded.db.prepare("SELECT username, is_company_admin FROM users WHERE id = ?").get(seeded.ownerId),
-    ).toEqual({ username: seeded.ownerOriginalUsername, is_company_admin: 0 });
+    ).toEqual({ username: seeded.ownerOriginalUsername, is_company_admin: 1 });
     expect(seeded.db.prepare("SELECT count(*) AS n FROM solo_pairing_codes").get()).toEqual({ n: 1 });
     expect(seeded.db.prepare("SELECT status FROM nodes WHERE node_id = 'node-solo-1'").get()).toEqual({ status: "online" });
-    expect(seeded.db.prepare("SELECT count(*) AS n FROM company_initialization").get()).toEqual({ n: 0 });
+    expect(seeded.db.prepare("SELECT count(*) AS n FROM company_initialization").get()).toEqual({ n: 1 });
 
     // 2. Inspect raw tar headers for uid=1000, gid=1000, dir=0700, file=0600, and PAX long UTF-8 path.
     const rawTar = gunzipSync(await readFile(result.archive_path));
@@ -288,6 +325,7 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     expect(readme).not.toContain(adminPassword);
 
     const compose = await readFile(join(migRoot, "docker-compose.yml"), "utf8");
+    expect(compose).not.toContain("IM_REGISTRATION_MODE");
     expect(compose).toContain("crewden-im-init:");
     expect(compose).toContain('entrypoint: ["/bin/sh", "-ec"]');
     expect(compose).toContain("chown -R 1000:1000 /data");
@@ -308,12 +346,13 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
         active_ids: string;
       };
       expect(initRow.admin_id).toBe(seeded.ownerId);
+      expect(checkDb.prepare("SELECT name,public_application_enabled FROM team_settings WHERE singleton=1").get()).toEqual({name: 'Founder Crew',public_application_enabled:1});
       expect(JSON.parse(initRow.active_ids)).toEqual([seeded.ownerId, seeded.colleagueId].sort());
       expect(checkDb.prepare("SELECT collaboration_scope FROM agent_profiles WHERE agent_id = 'coder-1'").get()).toEqual({
-        collaboration_scope: "owner_only",
+        collaboration_scope: "team",
       });
       expect(checkDb.prepare("SELECT collaboration_scope FROM pa_binding_scopes WHERE binding_id = 'bind-1'").get()).toEqual({
-        collaboration_scope: "owner_only",
+        collaboration_scope: "team",
       });
       expect(checkDb.prepare("SELECT status FROM nodes WHERE node_id = 'node-solo-1'").get()).toEqual({ status: "offline" });
       for (const tbl of ["solo_pairing_codes", "solo_team_hosting", "auth_sessions", "bind_requests", "work_sync_uploads"]) {

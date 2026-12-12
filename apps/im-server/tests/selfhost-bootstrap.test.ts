@@ -228,7 +228,7 @@ describe('initial admin setup lifecycle and concurrency', () => {
       const cfgBefore = await app.inject({ method: 'GET', url: '/im/v1/auth/config' });
       expect(cfgBefore.statusCode).toBe(200);
       expect(cfgBefore.json().setup_required).toBe(true);
-      expect(cfgBefore.json().registration_mode).toBe('closed');
+      expect(cfgBefore.json().registration_mode).toBe('invite');
 
       const reservedRes = await app.inject({
         method: 'POST',
@@ -290,6 +290,7 @@ describe('initial admin setup lifecycle and concurrency', () => {
     })) as FastifyInstance & { im: ImContext };
 
     try {
+      app.im.db.exec('UPDATE team_settings SET public_application_enabled=1');
       await app.im.identity.register('alice', 'strong-password-123', 'Alice');
       const cfg = await app.inject({ method: 'GET', url: '/im/v1/auth/config' });
       expect(cfg.json().setup_required).toBe(false);

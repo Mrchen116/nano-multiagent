@@ -1,10 +1,11 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { isDesktopClient } from "../../desktop/desktop-context";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
 import { getCurrentLanguage, useTranslation } from "../../i18n";
-import { AuthApiError, oauthStartUrl, sendEmailCode } from "./auth-api";
+import { AuthApiError, oauthStartUrl, previewInvite, sendEmailCode } from "./auth-api";
 import { AuthPasswordField, AuthTextField } from "./auth-form-fields";
 import {
   AuthFeedbackCode,
@@ -16,12 +17,15 @@ import {
 } from "./auth-form-feedback";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { register } from "./auth-session";
+import { accountEnabled, useAuthStore } from "./auth-store";
 import { safeReturnPath } from "./membership-page";
 import { OAuthButtons } from "./oauth-buttons";
-import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "./use-auth-config";
+import { DEFAULT_AUTH_CONFIG, invalidateAuthConfig, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
 
-type RegistrationField = "inviteCode" | "username" | "email" | "emailCode" | "displayName" | "password";
+import "./team-join.css";
+
+type RegistrationField = "username" | "email" | "emailCode" | "displayName" | "password";
 type RegistrationStep = "email" | "details";
 
 export function RegisterPage() {
@@ -31,17 +35,28 @@ export function RegisterPage() {
   const [searchParams] = useSearchParams();
   const state = location.state as { from?: string; oauthError?: string } | null;
   const from = safeReturnPath(state?.from);
-  const initialInvite = searchParams.get("invite") ?? "";
+  const inviteCode = (searchParams.get("invite") ?? "").trim();
 
   const cooldown = useAuthCooldown();
   const codeCooldown = useAuthCooldown();
   const codeRateLimit = useAuthCooldown();
-  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig();
+  const { config: loadedConfig, loading: configLoading, error: configError, retry: retryConfig } = useAuthConfig(true, true);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
   const [step, setStep] = useState<RegistrationStep>("email");
   const [lastSentEmail, setLastSentEmail] = useState<string>("");
-  const [inviteCode, setInviteCode] = useState(initialInvite);
+  const [invitePreview, setInvitePreview] = useState<({ code: string } & Awaited<ReturnType<typeof previewInvite>>) | null>(null);
+  const [inviteError, setInviteError] = useState(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  useEffect(() => {
+    if (!inviteCode) return;
+    let active = true;
+    setInviteError(false);
+    void previewInvite(inviteCode).then(result => {
+      if (active) setInvitePreview({code:inviteCode,...result});
+    }).catch(() => {if (active) setInviteError(true);});
+    return () => { active = false; };
+  }, [inviteCode, previewAttempt]);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [emailCode, setEmailCode] = useState("");
@@ -55,7 +70,6 @@ export function RegisterPage() {
   const [submitting, setSubmitting] = useState(false);
   const [responseErrorField, setResponseErrorField] = useState<RegistrationField | null>(null);
 
-  const inviteRef = useRef<HTMLInputElement>(null);
   const usernameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const emailCodeRef = useRef<HTMLInputElement>(null);
@@ -63,7 +77,10 @@ export function RegisterPage() {
   const passwordRef = useRef<HTMLInputElement>(null);
 
   const emailRequired = config.email_verification_required;
-  const inviteRequired = config.registration_mode === "invite";
+  const invited = searchParams.has("invite");
+  const teamName = (invitePreview?.code === inviteCode ? invitePreview.team_name : undefined) || config.team_name;
+  const joiningTitle = t(invited ? "teamJoin.invitedTitle" : "teamJoin.applicationTitle", {name:teamName});
+  const joiningSubtitle = t(invited ? "teamJoin.invitedSubtitle" : "teamJoin.applicationSubtitle");
   const inEmailDetailsStep = emailRequired && step === "details";
 
   function feedback(code?: AuthFeedbackCode) {
@@ -71,8 +88,7 @@ export function RegisterPage() {
   }
 
   function updateField(field: RegistrationField, value: string) {
-    if (field === "inviteCode") setInviteCode(value);
-    else if (field === "username") setUsername(value);
+    if (field === "username") setUsername(value);
     else if (field === "email") setEmail(value);
     else if (field === "emailCode") setEmailCode(value);
     else if (field === "displayName") setDisplayName(value);
@@ -83,7 +99,6 @@ export function RegisterPage() {
 
   function focusField(field: RegistrationField) {
     ({
-      inviteCode: inviteRef,
       username: usernameRef,
       email: emailRef,
       emailCode: emailCodeRef,
@@ -106,15 +121,10 @@ export function RegisterPage() {
   }, [inEmailDetailsStep]);
 
   function handleOAuth(provider: OAuthProviderName) {
-    if (inviteRequired && !inviteCode.trim()) {
-      setFieldErrors((prev) => ({ ...prev, inviteCode: "inviteCodeRequired" }));
-      inviteRef.current?.focus();
-      return;
-    }
     window.location.assign(
       oauthStartUrl(provider, {
         returnTo: from,
-        inviteCode: inviteRequired ? inviteCode.trim() : undefined,
+        inviteCode: inviteCode.trim() || undefined,
         locale: getCurrentLanguage(),
       }),
     );
@@ -125,12 +135,11 @@ export function RegisterPage() {
     const trimmedEmail = email.trim();
     const normalizedEmail = trimmedEmail.toLowerCase();
     const errors: FieldErrors<RegistrationField> = {};
-    if (inviteRequired && !inviteCode.trim()) errors.inviteCode = "inviteCodeRequired";
     if (!trimmedEmail) errors.email = "emailRequired";
     else if (!isValidEmail(trimmedEmail)) errors.email = "emailInvalid";
     if (Object.keys(errors).length > 0) {
       setFieldErrors((prev) => ({ ...prev, ...errors }));
-      focusField(errors.inviteCode ? "inviteCode" : "email");
+      focusField("email");
       return;
     }
 
@@ -151,7 +160,7 @@ export function RegisterPage() {
       const res = await sendEmailCode({
         purpose: "register",
         email: trimmedEmail,
-        invite_code: inviteRequired ? inviteCode.trim() : undefined,
+        invite_code: inviteCode.trim() || undefined,
         locale: getCurrentLanguage(),
       });
       if (lastSentEmail && lastSentEmail !== normalizedEmail) {
@@ -165,14 +174,21 @@ export function RegisterPage() {
         emailCodeRef.current?.focus();
       }
     } catch (error) {
+      if (error instanceof AuthApiError && error.code === "invite_required") {
+        invalidateAuthConfig();navigate("/join", {replace:true});return;
+      }
+      if (error instanceof AuthApiError && ["invite_invalid", "invite_code_invalid"].includes(error.code ?? "")) {
+        navigate("/join?reason=invalid", {replace:true});
+        return;
+      }
       if (error instanceof AuthApiError && error.status === 429) {
         setLastSentEmail("");
         codeRateLimit.start(error.retryAfter || 60);
         return;
       }
       const mapped = registrationFeedbackForApiError(error);
-      if (mapped) {
-        if (mapped.field === "email" || mapped.field === "inviteCode") {
+      if (mapped && mapped.field !== "inviteCode") {
+        if (mapped.field === "email") {
           setStep("email");
         }
         setFieldErrors((prev) => ({ ...prev, [mapped.field]: mapped.code }));
@@ -211,16 +227,16 @@ export function RegisterPage() {
       displayName,
       password,
       emailRequired,
-      inviteRequired,
+      inviteRequired: false,
     });
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      if (emailRequired && (errors.inviteCode || errors.email)) {
+      if (emailRequired && errors.email) {
         setStep("email");
-        setResponseErrorField(errors.inviteCode ? "inviteCode" : "email");
+        setResponseErrorField("email");
         return;
       }
-      const order: RegistrationField[] = ["inviteCode", "email", "emailCode", "username", "displayName", "password"];
+      const order: RegistrationField[] = ["email", "emailCode", "username", "displayName", "password"];
       const first = order.find((field) => errors[field]);
       if (first) focusField(first);
       return;
@@ -242,22 +258,31 @@ export function RegisterPage() {
               username: normalizedUsername,
               display_name: displayName.trim() || normalizedUsername,
             }),
-        ...(inviteRequired ? { invite_code: inviteCode.trim() } : {}),
+        ...(inviteCode.trim() ? { invite_code: inviteCode.trim() } : {}),
         password,
         locale: getCurrentLanguage(),
       });
+      // Desktop offers chat and local setup together once the account is active.
+      const destination = config.solo_mode || isDesktopClient() ? "/chat" : "/onboarding";
       navigate(
-        from.startsWith("/bind/confirm") ? from : config.solo_mode ? "/chat" : "/onboarding",
+        !accountEnabled(useAuthStore.getState().user) ? "/membership" : from.startsWith("/bind/confirm") ? from : destination,
         { replace: true, state: { from } },
       );
     } catch (error) {
+      if (error instanceof AuthApiError && error.code === "invite_required") {
+        invalidateAuthConfig();navigate("/join", {replace:true});return;
+      }
+      if (error instanceof AuthApiError && ["invite_invalid", "invite_code_invalid"].includes(error.code ?? "")) {
+        navigate("/join?reason=invalid", {replace:true});
+        return;
+      }
       if (error instanceof AuthApiError && error.status === 429) {
         cooldown.start(error.retryAfter);
         return;
       }
       const fieldFeedback = registrationFeedbackForApiError(error);
-      if (fieldFeedback) {
-        if (emailRequired && (fieldFeedback.field === "email" || fieldFeedback.field === "inviteCode")) {
+      if (fieldFeedback && fieldFeedback.field !== "inviteCode") {
+        if (emailRequired && (fieldFeedback.field === "email")) {
           setStep("email");
         }
         setFieldErrors({ [fieldFeedback.field]: fieldFeedback.code });
@@ -285,60 +310,51 @@ export function RegisterPage() {
       >
         {t("auth.register.loginLink")}
       </Link>
+      {invited && <DesktopServerBar />}
     </>
   );
 
-  if (loadedConfig?.setup_required) {
+  if (loadedConfig?.setup_required && !configLoading) {
     return <Navigate to="/setup" replace />;
   }
 
-  if (config.registration_mode === "closed") {
-    return (
-      <AuthPageFrame
-        intent="register"
-        title={t("auth.register.closedTitle")}
-        subtitle={t("auth.register.closedDescription")}
-        footer={footer}
-      >
-        <div className="crew-account-recovery">
-          <Link className="im-auth-submit im-auth-submit-link" to="/login" state={{ from }}>
-            {t("auth.common.backToLogin")}
-          </Link>
-        </div>
-      </AuthPageFrame>
-    );
+  if (invited && !inviteCode) return <Navigate to="/join?reason=invalid" replace />;
+
+  const checkingRedirectPolicy = configLoading && (config.setup_required || (!invited && !config.public_application_enabled));
+  if (!loadedConfig || checkingRedirectPolicy || (invited && invitePreview?.code !== inviteCode)) {
+    return <AuthPageFrame intent="register" title={t("teamJoin.loadingTitle")} subtitle={t("teamJoin.loadingHint")} footer={footer}>
+      {!invited && <DesktopServerBar />}
+      {(configError || inviteError) ? <div className="im-auth-form"><AuthAlert>{t("auth.login.configError")}</AuthAlert><button type="button" className="im-auth-submit" onClick={() => {void retryConfig();setPreviewAttempt(value=>value+1);}}>{t("auth.common.retry")}</button></div> : <p role="status">{t("common.loading")}</p>}
+    </AuthPageFrame>;
   }
+  if (invited && !invitePreview?.valid) return <Navigate to="/join?reason=invalid" replace />;
+  if (!invited && !config.public_application_enabled) return <Navigate to="/join" replace />;
+  const inviter = invitePreview?.inviter_display_name;
+  const invitationBanner = invited ? (
+    <div className="im-auth-admin-notice team-join-invite-banner">
+      <span className="team-join-mark" aria-hidden="true">{Array.from(teamName).slice(0, 2).join("")}</span>
+      <div>
+        <strong>{t("teamJoin.invitationBanner", { name: teamName })}</strong>
+        {inviter && <small>{t("teamJoin.inviter", { name: inviter })}</small>}
+      </div>
+    </div>
+  ) : <DesktopServerBar />;
 
   if (emailRequired && !inEmailDetailsStep) {
     return (
       <AuthPageFrame
         intent="register"
-        title={t("auth.register.title")}
-        subtitle={t("auth.register.subtitle")}
+        title={joiningTitle}
+        subtitle={joiningSubtitle}
         footer={footer}
       >
-        <DesktopServerBar />
+        {invitationBanner}
         {configError && (
           <div className="im-auth-config-retry">
             <AuthAlert>{t("auth.login.configError")}</AuthAlert>
             <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
               {t("auth.common.retry")}
             </button>
-          </div>
-        )}
-        {inviteRequired && (
-          <div className="im-auth-invite-banner">
-            <AuthTextField
-              id="inviteCode"
-              label={t("auth.register.inviteCode")}
-              value={inviteCode}
-              onValueChange={(value) => updateField("inviteCode", value)}
-              autoComplete="off"
-              hint={t("auth.register.inviteCodeHint")}
-              error={feedback(fieldErrors.inviteCode)}
-              inputRef={inviteRef}
-              disabled={sendingCode}
-            />
           </div>
         )}
         <OAuthButtons
@@ -402,32 +418,17 @@ export function RegisterPage() {
   return (
     <AuthPageFrame
       intent="register"
-      title={inEmailDetailsStep ? t("auth.register.verifyTitle") : t("auth.register.title")}
-      subtitle={inEmailDetailsStep ? step2Subtitle : t("auth.register.subtitle")}
+      title={joiningTitle}
+      subtitle={inEmailDetailsStep ? step2Subtitle : joiningSubtitle}
       footer={footer}
     >
-      <DesktopServerBar />
+      {invitationBanner}
       {configError && (
         <div className="im-auth-config-retry">
           <AuthAlert>{t("auth.login.configError")}</AuthAlert>
           <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
             {t("auth.common.retry")}
           </button>
-        </div>
-      )}
-      {!inEmailDetailsStep && inviteRequired && (
-        <div className="im-auth-invite-banner">
-          <AuthTextField
-            id="inviteCode"
-            label={t("auth.register.inviteCode")}
-            value={inviteCode}
-            onValueChange={(value) => updateField("inviteCode", value)}
-            autoComplete="off"
-            hint={t("auth.register.inviteCodeHint")}
-            error={feedback(fieldErrors.inviteCode)}
-            inputRef={inviteRef}
-            disabled={submitting}
-          />
         </div>
       )}
       {!inEmailDetailsStep && (
@@ -512,7 +513,7 @@ export function RegisterPage() {
         )}
         {formError && <AuthAlert id="auth-feedback">{feedback(formError)}</AuthAlert>}
         <button type="submit" className="im-auth-submit" disabled={submitting || cooldown.remaining > 0}>
-          <span>{submitting ? t("auth.register.submitting") : t("auth.register.submit")}</span>
+          <span>{submitting ? t("auth.register.submitting") : t(invited ? "teamJoin.join" : "teamJoin.apply")}</span>
         </button>
       </form>
     </AuthPageFrame>

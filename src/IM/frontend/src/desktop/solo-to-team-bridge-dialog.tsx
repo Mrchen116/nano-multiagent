@@ -6,6 +6,7 @@ import {
   cloneDesktopSoloAgent,
   connectDesktopLocalNode,
   getDesktopSoloBridgeAssets,
+  getDesktopWorkspaces,
   importDesktopSoloModels,
   type DesktopSoloBridgeAgentSummary,
 } from "./desktop-api";
@@ -50,6 +51,8 @@ export function SoloToTeamBridgeDialog({
   const queryClient = useQueryClient();
   const assetsQuery = useDesktopSoloBridgeAssets();
   const assets = assetsQuery.data;
+  const workspaces = useQuery({queryKey:["desktop","workspaces"], queryFn:getDesktopWorkspaces, enabled:open, retry:false});
+  const sourceTeamName = workspaces.data?.items.find(item => item.mode === "solo")?.team_name || text("本机团队", "Local crew");
 
   const [activeTab, setActiveTab] = useState<SoloBridgeDialogMode>(mode);
   const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
@@ -300,11 +303,12 @@ export function SoloToTeamBridgeDialog({
         aria-modal="true"
         aria-labelledby="solo-bridge-dialog-title"
       >
+        <p>{text("来源团队：", "From crew: ")}{sourceTeamName}</p>
         <div className="desktop-bridge-header">
           <h2 id="solo-bridge-dialog-title" style={{ margin: 0 }}>
             {activeTab === "models"
-              ? text("从个人空间导入模型服务", "Import models from personal space")
-              : text("从个人空间导入助手", "Import assistant from personal space")}
+              ? text("从其他团队导入模型服务", "Import models from another crew")
+              : text("从其他团队导入助手", "Import assistant from another crew")}
           </h2>
           <div className="desktop-os-segmented" style={{ marginBottom: 0 }}>
             <button
@@ -383,16 +387,16 @@ export function SoloToTeamBridgeDialog({
               }}
             >
               {text(
-                "在个人空间配好的模型连接可一键复用到当前团队节点，全程在本机节点内部完成，无需重新粘贴密钥。",
-                "Reuse model services configured in your personal space directly on your local team node without re-entering API keys.",
+                "在本机团队配好的模型连接可一键复用到当前团队节点，全程在本机节点内部完成，无需重新粘贴密钥。",
+                "Reuse model services configured in your local crew directly on your local team node without re-entering API keys.",
               )}
             </p>
 
             {assets.model_services.length === 0 ? (
               <p className="desktop-bridge-empty">
                 {text(
-                  "个人空间尚未配置可复用的模型服务。",
-                  "No model services configured in personal space yet.",
+                  "本机团队尚未配置可复用的模型服务。",
+                  "No model services configured in local crew yet.",
                 )}
               </p>
             ) : (
@@ -448,16 +452,16 @@ export function SoloToTeamBridgeDialog({
               data-testid="solo-bridge-pa-privacy-note"
             >
               {text(
-                "个人专属助手与个人聊天记录仅保存在个人空间，不会导入团队。",
-                "Your personal assistant and private chat history stay in your personal space and are never imported into a team.",
+                "个人专属助手与个人聊天记录仅保存在本机团队，不会导入团队。",
+                "Your personal assistant and private chat history stay in your local crew and are never imported into a team.",
               )}
             </div>
 
             {assets.agents.length === 0 ? (
               <p className="desktop-bridge-empty">
                 {text(
-                  "个人空间暂无可导入的数字员工助手（可在个人空间「助手」页新建后随时导入）。",
-                  "No standalone assistants in your personal space yet.",
+                  "本机团队暂无可导入的数字员工助手（可在本机团队「助手」页新建后随时导入）。",
+                  "No standalone assistants in your local crew yet.",
                 )}
               </p>
             ) : (
@@ -656,8 +660,8 @@ export function SoloToTeamBridgeDialog({
                               />
                               <span>
                                 {text(
-                                  "复制个人空间当前记忆快照",
-                                  "Copy current memory snapshot from personal space",
+                                  "复制本机团队当前记忆快照",
+                                  "Copy current memory snapshot from local crew",
                                 )}
                                 {!selectedAgent.has_memory_files
                                   ? text(
@@ -679,8 +683,8 @@ export function SoloToTeamBridgeDialog({
                         data-testid="solo-bridge-role-limit-warning"
                       >
                         {text(
-                          `该助手的角色设定共 ${selectedAgent.role_chars} 字，超出团队空间上限，请先回到个人空间精简后再导入。`,
-                          `This assistant's role description (${selectedAgent.role_chars} chars) exceeds the team limit. Shorten it in personal space before importing.`,
+                          `该助手的角色设定共 ${selectedAgent.role_chars} 字，超出团队上限，请先回到本机团队精简后再导入。`,
+                          `This assistant's role description (${selectedAgent.role_chars} chars) exceeds the team limit. Shorten it in local crew before importing.`,
                         )}
                       </p>
                     )}

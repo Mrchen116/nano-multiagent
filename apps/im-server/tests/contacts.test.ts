@@ -24,7 +24,7 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
   for (let i = 0; i < 180; i++) {
     const id = `p${String(i).padStart(3,'0')}`;
     const visibleToTeam = i % 3 === 0;
-    agent(id, i % 2 === 0 ? 'company:default' : 'personal:o2', 'o2', visibleToTeam ? 'team' : 'owner_only');
+    agent(id, i % 2 === 0 ? 'company:default' : 'company:default', 'o2', visibleToTeam ? 'team' : 'owner_only');
     if (visibleToTeam) expected.push(id);
   }
   const first = (await get('/im/v1/contacts?kind=agent&q=%C3%A4LPHA')).json();
@@ -52,7 +52,7 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
 
 it('shares live owner and personal-agent eligibility between list and detail', async () => {
   const {db,get,agent} = setup();
-  agent('pa','personal:o2'); agent('stale'); agent('own','personal:o1','o1');
+  agent('pa','company:default'); agent('stale'); agent('own','company:default','o1');
   db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='stale'").run();
   db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o2','u2','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
   db.prepare("UPDATE agent_lifecycle SET desired='disabled',observed='disabled',applied_revision=revision WHERE agent_id='pa'").run();
@@ -62,14 +62,14 @@ it('shares live owner and personal-agent eligibility between list and detail', a
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u2'").run();
   expect((await get('/im/v1/contacts/pa')).statusCode).toBe(404);
   expect((await get('/im/v1/contacts?kind=agent')).json().items.map((r:any)=>r.user_id)).toEqual(['a1','own']);
-  db.prepare("UPDATE users SET membership_status='none' WHERE id='u1'").run();
-  expect((await get('/im/v1/contacts?kind=agent')).json().items.map((r:any)=>r.user_id)).toEqual(['own']);
-  expect((await get('/im/v1/contacts/own')).statusCode).toBe(200);
+  db.prepare("UPDATE users SET membership_status='pending' WHERE id='u1'").run();
+  expect((await get('/im/v1/contacts?kind=agent')).json().items).toEqual([]);
+  expect((await get('/im/v1/contacts/own')).statusCode).toBe(404);
 });
 
 it('preserves personal-agent work mode in list and detail for chat work entry points', async () => {
   const {db,get,agent} = setup();
-  agent('pa','personal:o1','o1');
+  agent('pa','company:default','o1');
   db.prepare("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='pa'").run();
   db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o1','u1','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
   const detail = (await get('/im/v1/contacts/pa')).json();

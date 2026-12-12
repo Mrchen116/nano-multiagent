@@ -130,7 +130,7 @@ function findDirectChatId(
   );
   if (!agentUser?.id) return undefined;
   const pairKey = [ownerUserId, String(agentUser.id)].sort().join('|');
-  const spaces = [...new Set([profile.space_id, `personal:${ownerId}`, 'company:default'])];
+  const spaces = ['company:default'];
   for (const space of spaces) {
     const existing = one(
       ctx.db,

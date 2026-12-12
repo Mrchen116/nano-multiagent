@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
 import { getDesktopWorkspaces, type DesktopWorkspaceItem } from "./desktop-api";
 import {
@@ -25,6 +26,7 @@ export function DesktopRailWorkspacePill() {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const desktop = isDesktopClient();
   const soloMode = isDesktopSoloMode();
+  const teamName = useAuthStore(s => s.user?.team?.name);
   const [open, setOpen] = useState(false);
   const [activeItem, setActiveItem] = useState<DesktopWorkspaceItem | null>(null);
 
@@ -57,12 +59,9 @@ export function DesktopRailWorkspacePill() {
   if (!desktop) return null;
 
   const fallbackLabel = soloMode
-    ? text("个人空间", "Personal")
+    ? text("本机团队", "Local crew")
     : shortOriginLabel(getDesktopImOrigin());
-  const label =
-    activeItem?.mode === "solo"
-      ? activeItem.label || text("个人空间", "Personal")
-      : activeItem?.label || fallbackLabel;
+  const label = teamName || activeItem?.team_name || fallbackLabel;
   const online = activeItem
     ? activeItem.node_online ||
       (activeItem.mode === "solo" && activeItem.solo_running)
@@ -76,10 +75,10 @@ export function DesktopRailWorkspacePill() {
         data-testid="desktop-rail-workspace-switcher"
         title={
           soloMode
-            ? text("当前：个人空间（点击切换或加入团队）", "Personal space — click to switch")
+            ? text("当前：本机团队（点击切换或加入团队）", "Local crew — click to switch")
             : `${label} (${getDesktopImOrigin() ?? ""})`
         }
-        aria-label={`${label} · ${text("切换空间", "Switch workspace")}`}
+        aria-label={`${label} · ${text("切换团队", "Switch crew")}`}
         onClick={() => setOpen(true)}
       >
         <span

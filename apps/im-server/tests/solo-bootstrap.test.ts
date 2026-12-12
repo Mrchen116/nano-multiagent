@@ -31,7 +31,7 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       const cfg = await app.inject({ method: 'GET', url: '/im/v1/auth/config' });
       expect(cfg.statusCode).toBe(200);
       expect(cfg.json().setup_required).toBe(true);
-      expect(cfg.json().solo_mode).toBeUndefined();
+      expect(cfg.json().solo_mode).toBe(false);
 
       const res = await app.inject({
         method: 'POST',
@@ -101,7 +101,7 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       const cfg = await app.inject({ method: 'GET', url: '/im/v1/auth/config' });
       expect(cfg.statusCode).toBe(200);
       expect(cfg.json()).toMatchObject({
-        registration_mode: 'closed',
+        registration_mode: 'invite',
         setup_required: false,
         solo_mode: true,
       });
@@ -162,7 +162,7 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       });
       expect(browserAttempt.statusCode).toBe(403);
 
-      // First valid bootstrap creates personal-space-only local account without company_initialization
+      // First valid bootstrap creates active local team owner
       const first = await app.inject({
         method: 'POST',
         url: '/im/v1/auth/solo-bootstrap',
@@ -180,9 +180,9 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       expect(firstBody.refresh_token).toEqual(expect.any(String));
       expect(firstBody.user).toMatchObject({
         username: 'local',
-        personal_space_enabled: true,
-        membership_status: 'none',
-        is_company_admin: false,
+        team_role: 'owner',
+        membership_status: 'active',
+        is_company_admin: true,
       });
       expect(firstBody.user.display_name).toEqual(expect.any(String));
       expect(firstBody.user.display_name.length).toBeGreaterThan(0);

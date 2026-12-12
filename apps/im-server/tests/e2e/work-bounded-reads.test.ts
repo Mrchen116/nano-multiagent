@@ -79,9 +79,9 @@ it('serves authorized light summaries, exact and paged execution links, and same
     .toMatchObject({sessions: [{session_id:'child-0001'}],match_mode:'weak'});
   expect((await read('/sessions?child_agent_id=worker&after_session=weak:child-1049')).body).toMatchObject({sessions: [{session_id: 'other-parent'}]});
   expect((await read('/sessions?limit=NaN')).status).toBe(400);
-  expect((await read('/sessions', f.tokens.outsider)).status).toBe(404);
-  expect((await read('/sessions/child-1049', f.tokens.outsider)).status).toBe(404);
-  expect((await read(`/sessions/${root}/controls`, f.tokens.outsider)).status).toBe(404);
+  expect((await read('/sessions', f.tokens.outsider)).status).toBe(403);
+  expect((await read('/sessions/child-1049', f.tokens.outsider)).status).toBe(403);
+  expect((await read(`/sessions/${root}/controls`, f.tokens.outsider)).status).toBe(403);
   expect((await f.http('GET', base + '/sessions')).status).toBe(401);
 
   const details = `/sessions/${root}/turns/second/items?catalog=separate&limit=1`;

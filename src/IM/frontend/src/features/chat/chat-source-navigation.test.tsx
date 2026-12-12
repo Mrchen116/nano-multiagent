@@ -26,7 +26,7 @@ const timeline = (...messages: ReturnType<typeof message>[]) => ({items:messages
 
 async function signIn() {
   await act(async () => setLanguage("en"));
-  useAuthStore.getState().setSession({access_token:"token",user:{id:"u-self",membership_status:"active" as const,is_company_admin:true,username:"self",display_name:"You",owner_id:"owner",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:"2026-09-09T00:00:00Z"}});
+  useAuthStore.getState().setSession({access_token:"token",user:{id:"u-self",membership_status:"active" as const,team_role: "admin" as const, is_company_admin: true,username:"self",display_name:"You",owner_id:"owner",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:"2026-09-09T00:00:00Z"}});
 }
 
 it("moves the original-message highlight when another work source opens in the same chat", async () => {

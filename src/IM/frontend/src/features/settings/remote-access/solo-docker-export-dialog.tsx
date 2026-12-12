@@ -194,7 +194,7 @@ export function SoloDockerExportDialog({
               }}
             >
               {text(
-                "生成开箱即用的 Docker 迁移归档包，完整保留当前个人空间的所有聊天、图片与文件、头像以及已受邀同事账号，本机原有数据不受任何影响。",
+                "生成开箱即用的 Docker 迁移归档包，完整保留当前本机团队的所有聊天、图片与文件、头像以及已受邀同事账号，本机原有数据不受任何影响。",
                 "Generate a ready-to-run Docker archive preserving 100% of chats, files/images, avatars, and invited teammates without modifying your local workspace.",
               )}
             </p>
@@ -378,7 +378,7 @@ export function SoloDockerExportDialog({
 
             <div className="desktop-bridge-privacy-note">
               {text(
-                `启动后请使用管理员账号「${result.admin_username}」在「加入团队」连接 ${result.public_url}，并一键复用个人空间的模型服务与助手。确认新服务器运行正常后，即可删除本机导出的 .tar.gz 文件。`,
+                `启动后请使用管理员账号「${result.admin_username}」在「加入团队」连接 ${result.public_url}，并一键复用本机团队的模型服务与助手。确认新服务器运行正常后，即可删除本机导出的 .tar.gz 文件。`,
                 `Once running, connect to ${result.public_url} via "Join a team" with admin "${result.admin_username}" and 1-click reuse your models and assistants. Delete the local .tar.gz file after verifying.`,
               )}
             </div>

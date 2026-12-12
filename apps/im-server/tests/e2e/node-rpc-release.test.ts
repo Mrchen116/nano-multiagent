@@ -1,3 +1,4 @@
+import { registerActiveUser } from '../helpers/team-fixture.js';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -58,7 +59,7 @@ it('exchanges the released RPC frames and submits a reconstructed historical Glo
   let node: ReturnType<typeof spawn> | undefined, exited: Promise<unknown> | undefined, log = '';
   try {
     const base = await app.listen({port:0,host:'127.0.0.1'});
-    const owner = await ctx.identity.register('owner','test-password','Owner');
+    const owner = await registerActiveUser(ctx.identity, 'owner','test-password','Owner');
     ctx.identity.initializeCompany(owner.user.id);
     const nodeId = 'release-node', runtimeToken = 'release-runtime';
     ctx.db.prepare('INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,?,?)').run(nodeId,owner.user.id,nodeId,'offline');

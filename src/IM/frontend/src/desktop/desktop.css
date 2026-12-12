@@ -355,6 +355,83 @@
   font-size: 20px;
 }
 
+.desktop-invite-destination,
+.desktop-bind-account,
+.desktop-bind-note,
+.desktop-bind-detail {
+  margin: 0;
+  color: var(--im-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.desktop-invite-destination strong {
+  color: var(--im-text);
+}
+
+.desktop-bind-card .desktop-bind-detail {
+  margin: 12px 0 14px;
+}
+
+.desktop-bind-card .desktop-bind-note {
+  margin-top: 16px;
+}
+
+.desktop-bind-card h2 bdi {
+  overflow-wrap: anywhere;
+}
+
+.desktop-bind-choices {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.desktop-bind-choice {
+  display: grid;
+  grid-template-columns: 22px 1fr 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--im-border, #e2dced);
+  border-radius: 14px;
+  background: var(--im-surface, white);
+  color: var(--im-text-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+}
+
+.desktop-bind-choice strong {
+  display: block;
+  font-size: 15px;
+  color: var(--im-text);
+  margin-bottom: 3px;
+}
+
+.desktop-bind-choice svg:first-child {
+  align-self: start;
+  color: var(--im-accent);
+  width: 22px;
+}
+
+.desktop-bind-choice svg:last-child {
+  width: 16px;
+}
+
+.desktop-bind-choice:is(:hover, :focus-visible):enabled {
+  border-color: var(--im-accent);
+  background: var(--im-hover);
+}
+
+.desktop-bind-choice:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 /* Local Computer Card ("这台电脑") on /settings/nodes */
 .local-computer-card {
   background: #fff;
@@ -1236,7 +1313,6 @@
   max-width: 52px;
 }
 
-.desktop-workspace-modal-card,
 .desktop-bridge-modal-card {
   width: min(560px, 100%);
   max-height: min(86dvh, 720px);
@@ -1254,106 +1330,251 @@
   z-index: 3;
 }
 
-.desktop-workspace-list,
 .desktop-bridge-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.desktop-workspace-item {
-  border: 1px solid var(--im-border, #e2dced);
-  border-radius: 14px;
-  padding: 12px 14px;
-  background: #fcfbfd;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
+.desktop-workspace-modal-card {
+  width: min(440px, 100%);
+  min-width: 0;
+  max-height: 86dvh;
+  padding: 16px;
+  overflow-y: auto;
+  color: var(--im-text);
+  background: var(--im-surface);
+  border-radius: 18px;
+  font-size: 14px;
 }
 
-.desktop-workspace-item.is-active {
-  border-color: var(--im-accent, #6b43d8);
-  background: #faf7ff;
-}
-
-.desktop-workspace-item-main {
+.desktop-workspace-heading,
+.desktop-workspace-identity,
+.desktop-workspace-keepalive,
+.desktop-workspace-address {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   gap: 12px;
 }
 
-.desktop-workspace-item-info {
-  min-width: 0;
-  flex: 1;
+.desktop-workspace-heading {
+  padding: 0 4px 12px 10px;
+  gap: 6px;
 }
 
-.desktop-workspace-title-row {
-  display: flex;
+.desktop-workspace-heading h2 {
+  margin: 0;
+  flex: 1;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+}
+
+.desktop-workspace-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 32px;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  padding: 12px 6px 12px 10px;
+  border-radius: 11px;
 }
 
-.desktop-workspace-sub {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--im-text-muted, #68736b);
+.desktop-workspace-item.is-active {
+  background: var(--im-accent-soft);
+}
+
+.desktop-workspace-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 11px;
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.desktop-workspace-name {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.desktop-workspace-rename-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.desktop-workspace-name strong {
+  font-size: 15px;
+  font-weight: 600;
 }
 
-.desktop-workspace-item-footer {
+.desktop-workspace-sub {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px dashed var(--im-border, #e6e0f0);
+  align-items: center;
+  gap: 3px 10px;
+  margin-top: 3px;
   font-size: 12px;
+  color: var(--im-text-muted);
 }
 
-.desktop-workspace-keepalive {
+.desktop-workspace-sub span,
+.desktop-workspace-current {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--im-text-muted, #5c566b);
+  gap: 5px;
+}
+
+.desktop-workspace-current {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--im-accent-2, var(--im-accent));
+}
+
+.desktop-workspace-switch,
+.desktop-workspace-icon,
+.desktop-workspace-add,
+.desktop-workspace-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  font: inherit;
+}
+
+.desktop-workspace-switch {
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--im-accent);
+}
+
+.desktop-workspace-icon {
+  width: 32px;
+}
+
+.desktop-workspace-add,
+.desktop-workspace-remove {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 12px 10px;
+  font-weight: 550;
+  color: var(--im-accent);
+}
+
+.desktop-workspace-list {
+  border-bottom: 1px solid var(--im-border);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+
+.desktop-workspace-modal-card :is(.desktop-workspace-switch, .desktop-workspace-icon, .desktop-workspace-add):enabled:hover {
+  color: var(--im-accent);
+  background: var(--im-hover);
+}
+
+.desktop-workspace-details,
+.desktop-workspace-add-box {
+  padding: 6px 10px;
+}
+
+.desktop-workspace-details .desktop-workspace-identity {
+  margin-bottom: 18px;
+}
+
+.desktop-workspace-address,
+.desktop-workspace-keepalive,
+.desktop-workspace-remove {
+  font-size: 13px;
+  min-height: 48px;
+  border-top: 1px solid var(--im-border);
+}
+
+.desktop-workspace-address,
+.desktop-workspace-keepalive {
+  justify-content: space-between;
+  padding: 10px 0;
+}
+
+.desktop-workspace-address bdi {
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--im-text-muted);
+  user-select: text;
+}
+
+.desktop-workspace-keepalive,
+.desktop-workspace-keepalive input {
   cursor: pointer;
 }
 
-.desktop-workspace-meta-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.desktop-workspace-keepalive input {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  background: var(--im-text-muted);
+  border-radius: 12px;
 }
 
-.desktop-workspace-remove-confirm {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #991b1b;
-  font-size: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.desktop-workspace-keepalive input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
 }
+
+.desktop-workspace-keepalive input:checked { background: var(--im-accent); }
+.desktop-workspace-keepalive input:checked::before { transform: translateX(14px); }
+
+.desktop-workspace-remove {
+  border-radius: 0;
+  padding-inline: 0;
+  color: var(--im-danger);
+}
+
+.desktop-workspace-remove svg:last-child { margin-left: auto; }
+.desktop-workspace-remove:hover { text-decoration: underline; }
 
 .desktop-workspace-remove-confirm p {
   margin: 0;
-  line-height: 1.5;
+  color: var(--im-text-muted);
+  line-height: 1.7;
 }
 
-.desktop-workspace-add-box {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--im-border, #e6e0f0);
+.desktop-workspace-remove-confirm .desktop-action-row {
+  margin-top: 22px;
+  justify-content: flex-end;
+}
+
+.desktop-btn.desktop-workspace-remove-confirm-button,
+.desktop-btn.desktop-workspace-remove-confirm-button:enabled:hover {
+  color: white;
+  background: var(--im-danger, #b42318);
+  border-color: transparent;
+}
+
+.desktop-workspace-modal-card .desktop-modal-sticky-footer {
+  margin: 8px 0 0;
+  padding: 10px 10px 6px;
+  border: 0;
+}
+
+@media (max-width: 440px) {
+  .desktop-workspace-modal-card { padding: 12px; }
+  .desktop-workspace-identity { gap: 9px; }
+  .desktop-workspace-item { gap: 2px; padding-inline: 6px 2px; }
+  .desktop-workspace-current { font-size: 11px; }
 }
 
 .desktop-bridge-header {

@@ -66,7 +66,7 @@ export function AgentsListPage() {
               data-testid="agents-open-solo-bridge-btn"
               onClick={() => setSoloBridgeOpen(true)}
             >
-              {zh ? "从个人空间导入助手" : "Import from personal space"}
+              {zh ? "从其他团队导入助手" : "Import from another crew"}
             </button>
           )}
           <Link className="im-settings-action" to={newAgentPath}>{t("agents.newButton")}</Link>

@@ -419,7 +419,7 @@ export class Gateway {
     return new Set(
       all(
         this.ctx.db,
-        "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND (u.personal_space_enabled=1 OR u.membership_status='active')",
+        "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND u.membership_status='active'",
         JSON.stringify(sessionIds),
         Math.floor(Date.now() / 1000),
       ).map(r => String(r.session_id)),
@@ -476,7 +476,7 @@ export class Gateway {
     b.ready = true;
     // Presence is transient: close the gap between the browser's HTTP snapshot
     // and this subscription without adding status rows to the chat event cursor.
-    const viewerRow = one(db, 'SELECT id,owner_id,membership_status,personal_space_enabled FROM users WHERE id=?', b.userId);
+    const viewerRow = one(db, 'SELECT id,owner_id,membership_status FROM users WHERE id=?', b.userId);
     const viewerOwnerId = viewerRow?.owner_id ?? b.userId;
     for (const node of all(db,
       "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=? AND revoked_at IS NULL", viewerOwnerId)) {

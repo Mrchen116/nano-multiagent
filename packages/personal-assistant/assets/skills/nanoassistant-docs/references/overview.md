@@ -2,7 +2,7 @@
 
 Nano Personal Assistant（前端产品名 Crewden）是一套在用户自己的节点上运行、配置和协作多个长期 Agent（含专属个人助手 PA 与独立数字员工）的个人与团队助手产品。
 
-- **多端统一入口**：Web IM 是默认浏览器入口，同时提供 macOS / Windows 桌面客户端与原生 iOS 客户端；中心 IM 负责账号、空间、会话、消息、任务卡、Work 轨迹与 Agent/节点配置。
+- **多端统一入口**：Web IM 是默认浏览器入口，同时提供 macOS / Windows 桌面客户端与原生 iOS 客户端；中心 IM 负责账号、团队、会话、消息、任务卡、Work 轨迹与 Agent/节点配置。
 - **Node Gateway 本地执行**：Gateway 运行在用户自己的电脑（Node）上，主动连接 IM，接收消息并在本机托管执行 Agent 与外部渠道，再将回复与事件送回对应入口。
 - **长期主体与协作分工**：每个 Agent 拥有稳定身份、独立私有目录（Agent Home：`~/.nanoassistant/agents/<agentId>/`，存放 `ROLE.md`、正式文档记忆 `memory/`、插件与工作流）、项目工作区（可按需与其他 Agent 共用同一代码仓而不污染仓库）、skills、tools 与运行 features；按工作模式分为 `global`（跨聊天连续主体，含 PA 与全局数字员工）与 `single_thread`（按会话隔离上下文）。
 - **外部渠道扩展**：支持在 Web IM 中托管配置飞书与个人微信，把日常消息和审批延伸到外部 IM，但不是使用产品的前置条件。
@@ -15,7 +15,7 @@ PA 不等同于终端 Coding CLI。本手册只覆盖个人助手产品的 IM �
 | 概念 | 含义 |
 |---|---|
 | IM / 客户端 | 中心账号与消息服务及其 Web / Desktop / iOS 界面。保存会话、消息、任务图与期望配置，不直接执行 Agent。 |
-| 空间与协作范围 | 用户注册后即可使用个人空间，申请获批后可加入公司空间。独立 Agent 可设为「团队公开」（`team`）、「项目级」（`project`）或「私有」（`owner_only`）；PA 可设为「团队公开」或「私有」，且私人配置与 Work 仅主人可见。 |
+| 团队与协作范围 | 一个 IM 服务就是一个团队，本机托管、自部署与官方服务遵循同一规则。持有效邀请注册直接入队；公开申请开启时，无邀请注册进入等待页，批准后才能使用团队。独立 Agent 可设为「团队公开」（`team`）、「项目级」（`project`）或「私有」（`owner_only`）；PA 可设为「团队公开」或「私有」，且私人配置与 Work 仅主人可见。 |
 | Node | 用户拥有的一台运行节点，在 IM 中完成绑定并上报在线状态与可用能力目录。 |
 | Gateway | Node 上的常驻个人助手进程。主动连接 IM，托管本机 Agents、调度器、执行运行时与外部渠道。 |
 | Personal Assistant (PA) | 与固定主人绑定的主个人助手，始终运行在 `global` 模式，负责主人长期协助、受控旁观与代表发送（`send_user_message`），并可在主人明确要求时聊天创建（`agent_creation`）或查看/修改名下已有独立 Agent（`agent_management`）。 |
