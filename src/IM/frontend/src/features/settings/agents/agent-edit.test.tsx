@@ -571,7 +571,9 @@ it("restores saved information after leaving a draft for Overview",async()=>{
   await user.click(screen.getByRole("button",{name:"Overview"}));
   await leaveWithoutSaving();
   expect(screen.getByRole("heading",{name:"Core Planner"})).toBeInTheDocument();
-  expect(screen.getByText(config.signature!)).toBeInTheDocument();
+  expect(screen.getByText(config.signature!).closest("header")).not.toBeNull();
+  expect(document.querySelector(".agent-cover")).toBeNull();
+  expect(screen.queryByRole("button", {name:"Show more"})).toBeNull();
   expect(screen.queryByText(config.description)).not.toBeInTheDocument();
   const details=screen.getByText("Technical details").closest("details")!;
   expect(details.open).toBe(false);
@@ -580,6 +582,7 @@ it("restores saved information after leaving a draft for Overview",async()=>{
   await user.click(screen.getByRole("button",{name:"Config"}));
   expect(await screen.findByLabelText("Display Name")).toHaveValue("Core Planner");
   expect(screen.getByRole("navigation",{name:"Jump to settings"})).toBeInTheDocument();
+  expect(document.querySelector(".agent-overview-signature")).toBeNull();
   expect(patches()).toHaveLength(0);
 });
 

@@ -1,4 +1,3 @@
-import { AgentCover } from "./agent-cover";
 import { defaultModelLabel } from "./agent-model-field";
 import type { WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { useState } from "react";
@@ -14,7 +13,7 @@ import { Activity, ArrowRight, ArrowUpRight, Bot, ChevronDown, Cpu, Laptop, User
 import { workReads, workRequest } from "./agent-work-api";
 import "./agent-overview.css";
 import type { ReactNode } from "react";
-import { Avatar, agentAvatarId, ConversationAvatar } from "../../chat/components/avatar";
+import { ConversationAvatar } from "../../chat/components/avatar";
 
 function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
   const {i18n} = useTranslation();
@@ -65,6 +64,7 @@ function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
     : mainIdle && data.running_count ? text("正在处理已分派的工作", "Delegated work in progress") : status;
   return (
     <section className="agent-now">
+      <h3>{text("当前工作", "Current work")}</h3>
       <div className="agent-pulse" data-idle={idle} data-waiting={online && (data.main_execution === "waiting_permission" ||
         (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0))}>
         <Activity size={20} aria-hidden="true" />
@@ -130,13 +130,6 @@ export function AgentOverviewPanel({
   );
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
-      <AgentCover portrait={<Avatar id={agentAvatarId(config.agent_id)} size={92} />}>
-        {personal && <p>{zh ? "陪你梳理想法，跟进交办的事。" : "Here to think things through and follow up on your plans."}</p>}
-        {!personal && !config.signature?.trim() && <p>{config.display_name}</p>}
-        {!personal && config.signature?.trim() && (
-          <p className={config.signature.length > 36 ? "is-long" : undefined}>{config.signature}</p>
-        )}
-      </AgentCover>
       {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} onView={() => onOpen("work")} />}
       {children}
       <details className="agent-technical">

@@ -132,6 +132,7 @@ it("keeps personal assistant copy independent of a saved signature", async () =>
   overview({personal:true});
   expect(await screen.findByText("Status unconfirmed")).toBeVisible();
   expect(screen.queryByText("Organizes research")).toBeNull();
+  expect(document.querySelector(".agent-cover")).toBeNull();
 });
 
 it("checks again before presenting activity cached by an earlier visit", async () => {

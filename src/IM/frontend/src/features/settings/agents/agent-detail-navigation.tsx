@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Clock3,
   Settings,
@@ -77,6 +77,40 @@ export function AgentIdentity({
         </div>
       </div>
       <div className="agent-actions">{children}</div>
+    </div>
+  );
+}
+
+/** Only offer expansion when the saved signature actually needs more than two lines. */
+export function OverviewSignature({ text }: { text: string }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const id = useId();
+  const label = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = label.current!;
+    const measure = () => {
+      const twoLines = 2 * parseFloat(getComputedStyle(element).lineHeight);
+      setOverflow(element.scrollHeight > twoLines + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text]);
+
+  return (
+    <div className="agent-overview-signature">
+      <p ref={label} id={id} className={expanded ? undefined : "clamped"}>{text}</p>
+      {overflow && (
+        <button type="button" aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? (zh ? "收起" : "Show less") : (zh ? "展开" : "Show more")}
+        </button>
+      )}
     </div>
   );
 }

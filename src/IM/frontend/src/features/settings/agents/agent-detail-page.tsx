@@ -1,6 +1,6 @@
 import { MessageCircle } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { AgentIdentity, AgentNavigation, AgentSettingsButton, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
+import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
@@ -1641,6 +1641,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   };
 
   const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />;
+  const overviewSignature = activeSection === "overview" && !personal && detailQuery.data?.config.signature?.trim();
   const detailPanel = (
     <form
       data-testid="agent-detail"
@@ -1664,6 +1665,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               </button>
 
         </AgentIdentity>
+        {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
         {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {errorMessage ? (
