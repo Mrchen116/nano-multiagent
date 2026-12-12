@@ -135,6 +135,17 @@ function catalogFields(model: CatalogProvider['models'][number]): CatalogFields 
   };
 }
 
+function manualFields(id: string, current: EditableServiceModel, previous: CatalogProvider['models'][number]): CatalogFields {
+  const defaults = catalogFields(previous);
+  return {
+    id,
+    display_name: current.display_name === defaults.display_name ? undefined : current.display_name,
+    context_window: current.context_window === defaults.context_window ? undefined : current.context_window,
+    max_tokens: current.max_tokens === defaults.max_tokens ? undefined : current.max_tokens,
+    input: current.input?.join() === defaults.input?.join() ? undefined : current.input,
+  };
+}
+
 /** Initialize a catalog service using its declared model metadata, or a custom API. */
 export function newServiceDraft(revision: string, provider?: CatalogProvider): ServiceDraft {
   const model = provider?.models[0];
@@ -327,28 +338,32 @@ export function ModelServiceEditor({
   const showAnthropicV1Warning = custom && hasAnthropicTrailingV1(draft.protocol, draft.base_url);
   const provider = catalog.find(p => p.provider === draft.source);
   const change = (patch: Partial<ServiceDraft>) => onChange({ ...draft, ...patch });
+  const typing = useRef<{ start: EditableServiceModel; latest: EditableServiceModel } | null>(null);
+  const replaceModel = (index: number, model: EditableServiceModel) =>
+    change({ models: draft.models.map((m, i) => i === index ? model : m) });
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
-    change({ models: draft.models.map((m, i) => i === index ? { ...m, ...patch } : m) });
+    replaceModel(index, { ...draft.models[index], ...patch });
 
-  function changeModelId(index: number, id: string) {
+  function selectModel(index: number, id: string) {
+    const selected = provider?.models.find(item => item.id === id);
+    if (selected) changeModel(index, catalogFields(selected));
+  }
+
+  function typeModelId(index: number, id: string) {
     const current = draft.models[index];
-    if (current.id.trim() === id.trim()) return changeModel(index, { id });
-    const selected = provider?.models.find(item => item.id === id.trim());
-    if (selected) return changeModel(index, catalogFields(selected));
-
-    const previous = provider?.models.find(item => item.id === current.id.trim());
-    if (!previous) return changeModel(index, { id });
-
-    // Leaving the catalog drops inherited values, while keeping independently edited fields.
-    const defaults = catalogFields(previous);
-    const manual: CatalogFields = {
-      id,
-      display_name: current.display_name === defaults.display_name ? undefined : current.display_name,
-      context_window: current.context_window === defaults.context_window ? undefined : current.context_window,
-      max_tokens: current.max_tokens === defaults.max_tokens ? undefined : current.max_tokens,
-      input: current.input?.join() === defaults.input?.join() ? undefined : current.input,
-    };
-    changeModel(index, manual);
+    if (!provider) return changeModel(index, { id });
+    // A prefix can itself match a model. Keep the row from the start of this edit
+    // until a selection or another field edit replaces it.
+    const start = typing.current?.latest === current ? typing.current.start : current;
+    const selected = provider.models.find(item => item.id === id.trim());
+    const previous = provider.models.find(item => item.id === start.id.trim());
+    let latest = { ...start, id };
+    if (start.id.trim() !== id.trim()) {
+      if (selected) latest = { ...start, ...catalogFields(selected), id };
+      else if (previous) latest = { ...start, ...manualFields(id, start, previous) };
+    }
+    typing.current = { start, latest };
+    replaceModel(index, latest);
   }
 
   const offeredLevels: readonly ReasoningEffortLevel[] = isGemini ? GEMINI_REASONING_EFFORT_LEVELS : REASONING_EFFORT_LEVELS;
@@ -480,7 +495,7 @@ export function ModelServiceEditor({
                 value={model.id}
                 disabled={disabled}
                 options={provider.models.map(item => ({ value: item.id, label: item.name || item.id }))}
-                onValueChange={id => changeModelId(index, id)}
+                onValueChange={id => selectModel(index, id)}
               />
             </div>
           ) : (
@@ -494,7 +509,8 @@ export function ModelServiceEditor({
                 options={!custom && provider ? provider.models : []}
                 emptyText={text('没有匹配的内置模型，可直接输入模型 ID。', 'No matching catalog model. Type any model ID directly.')}
                 toggleAriaLabel={text('展开内置模型列表', 'Toggle catalog models')}
-                onChange={id => changeModelId(index, id)}
+                onChange={id => typeModelId(index, id)}
+                onSelectOption={id => selectModel(index, id)}
               />
             </div>
           )}

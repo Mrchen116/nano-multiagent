@@ -83,6 +83,7 @@ export function ModelIdCombobox({
   emptyText,
   toggleAriaLabel,
   onChange,
+  onSelectOption,
 }: {
   id?: string;
   value: string;
@@ -93,6 +94,7 @@ export function ModelIdCombobox({
   emptyText: string;
   toggleAriaLabel: string;
   onChange: (value: string) => void;
+  onSelectOption: (id: string) => void;
 }) {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -143,7 +145,7 @@ export function ModelIdCombobox({
   }
 
   const pick = (optionId: string) => {
-    onChange(optionId);
+    onSelectOption(optionId);
     setOpen(false);
     setShowAll(false);
     setActiveIndex(-1);

@@ -165,7 +165,21 @@ it('drops the previous catalog defaults from both the editor and the save reques
   expect(save?.[1].models).toEqual([{ id: 'text-mini' }]);
 });
 
-it('keeps explicit overrides when moving from a catalog entry to a manual model', async () => {
+it('restores the defaults when explicitly choosing the same model again', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.type(screen.getByLabelText('Model display name'), 'Override');
+  await userEvent.click(screen.getByRole('button', { name: 'Toggle catalog models' }));
+  await userEvent.click(screen.getByRole('option', { name: /deepseek-chat/ }));
+  expect(screen.getByLabelText('Model display name')).toHaveValue('');
+});
+
+it('keeps explicit overrides when a manual ID passes through a different catalog model', async () => {
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, catalog: [{
+    ...snapshot.catalog[0], models: [...snapshot.catalog[0].models, {
+      id: 'vision', name: 'Vision', contextWindow: 64000, maxTokens: 4096, inputModalities: ['text', 'image'],
+    }],
+  }] });
   mount();
   await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
   await userEvent.type(screen.getByLabelText('Model display name'), 'Team model');
@@ -173,7 +187,8 @@ it('keeps explicit overrides when moving from a catalog entry to a manual model'
   await userEvent.clear(screen.getByLabelText('Context window'));
   await userEvent.type(screen.getByLabelText('Context window'), '64000');
   await userEvent.click(screen.getByLabelText('Supports image input'));
-  await userEvent.type(screen.getByLabelText('Model ID'), '-private');
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'vision-private');
   expect(screen.getByLabelText('Model display name')).toHaveValue('Team model');
   expect(screen.getByLabelText('Context window')).toHaveValue(64000);
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(null);
