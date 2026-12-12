@@ -96,6 +96,8 @@ M2 依赖 M1。首轮分工为签名生成（Node、运行时）、Web 交互及
 
 ### M3 设计审查决议
 
-- R4-W1：work.ts 与 work-summaries.ts 确认仅 online + current 或 main_only 可展示主执行；主执行等待状态单列。子执行只含普通子执行与活跃 worker，排除维护、Dreaming。只在 current 且两个数非 null 时展示，不加总成工作或审批数；main_only 和 null 标示未确认。错误不使用缓存冒充当前。
+- R4-W1：work.ts 与 work-summaries.ts 确认服务端内部 main_only 映射到公开 catching_up。仅 online + main_execution 非 unknown 可展示主执行；主执行等待状态单列。子执行只含普通子执行与活跃 worker，排除维护、Dreaming。只在 current 且两个数非 null 时展示，不加总成工作或审批数；非 current 和 null 标示子执行未确认。错误不使用缓存冒充当前。
 - R4-W2：概览与自动化均复用同一个 CronCard，完整 active/paused 可展开和取消，排除已结束；只在已保存开启时读取。开关只在自动化。delta 修改现行插件、通道、事件和计划位置，旧 view 值与 Gmail oauth、reason、source_id 参数保留。
 - R4-W3：能力、自动化和设置都是同一个编辑器，三页都提供完整保存与放弃，角色读取在三个编辑页保持可用，使用既有先角色后配置、失败停留与切换确认。其他页提供返回编辑入口。宽窄屏验证三个编辑页间切换、编辑后继续、离开取消；组件测试验证组合提交和离线限制，不写入 55715 试用数据。保留历史 Work 深链与未授权边界，验收原工作定位与事件回跳。
+
+- R5 验收：组件覆盖主执行等待、catching_up 部分确认、子执行计数为 null 和离线；另用独立可写试用栈验证跨页保存，避免改动 55715。

@@ -87,3 +87,23 @@ Issues：无。Recommendations：无。
 - **R4-W3 跨页提交和验收路径尚未决定。** `design.md:94–95` 指定共享草稿，但未说明能力／自动化如何提交存于同一草稿的修改。现有角色读取只在 `config` 启用，存在角色脏数据且不可用时整份提交被禁用，保存栏也只在 `config` 挂载（`agent-detail-page.tsx:1145、1514–1527、1915–1944`，`agent-role-editor.tsx:13–40`）。请决定用户是可在编辑视图直接提交，还是通过清楚入口回设置提交。Runbook 增加一条在宽窄页面修改能力、自动化与角色草稿后切页并提交或继续编辑的路径。保护现有 55715 试用资料的前提下，需要落库的部分可用可写隔离测试身份。旧 `view=events` 回调需保留 `oauth`、`reason`、`source_id` 并进入实际事件面板（`apps/im-server/src/event-sources.ts:806、897`）；把该入口及 Work 深链定位纳入实际验收，避免只验证一级导航可点击。
 
 Recommendations：无。
+
+## Round 5
+
+- reviewer: Codex /root/m3design；target: 71185bc2b；previous_target: f8e21a529
+- review_mode: closure；mode_reason: 修订限于 R4 三项，保留 Round 4 的实测基线、产品范围与架构判断。
+- started_at: 2026-12-13T03:23:05+09:00；completed_at: 2026-12-13T03:23:56+09:00；duration: 51s
+- Verdict: Issues Found，0 CRITICAL / 2 WARNING
+
+### Coverage 与历史问题闭环
+
+- R4-W1 — Author Resolution 见 `design.md:99` 与 `spec.md:63`。已明确主执行等待单列、普通子执行和活跃 worker 才进入计数，子执行未知及刷新失败均不会冒充当前，产品语义已收口。响应状态与验收条件尚需 R5-W1，still-open。
+- R4-W2 — Author Resolution 见 `design.md:100` 与 `specs/im/agents-nodes.md:22–36`。已明确概览与自动化共用 active/paused 列表和取消操作，依据已保存开关展示。开关归自动化，通道、插件与事件归属明确。delta 已指向正确的现行 Requirement，现行场景仍需 R5-W2，still-open。
+- R4-W3 — Author Resolution 见 `design.md:100–101`。三处编辑共用保存／放弃和角色读取，沿用先角色后配置以及失败、确认语义。宽窄屏实操验证跨页保留和退出，组合提交流程有组件验收，旧 Work 独立验证定位，事件回跳保留 `oauth`、`reason`、`source_id` 并纳入验收。closed。实施验收依约继续保护 55715 试用数据。
+
+### Issues
+
+- **R5-W1（承接 R4-W1）前端规则仍引用后台专用状态。** `design.md:99` 以 `main_only` 写显示条件，`apps/im-server/src/work.ts:149–172` 发给 Web 的值是 `catching_up`，`packages/product-contracts/src/im-work-http.ts:36、47–49` 也只接受 `current / catching_up / unknown`。按已有公开投影写明确条件，在线且 `main_execution` 已知时显示主执行，`current` 且计数已知才显示子执行数字。列出有主执行等待、`catching_up` 已知主执行和计数 `null` 的投影验收，避免实现把同步期间已确认的主执行藏掉。
+- **R5-W2（承接 R4-W2）delta 仍缺少要保留的现行契约。** `specs/im/agents-nodes.md:22–36` 每项只有一句新场景。MODIFIED 写修改后完整条目，见通用 `docs/specs/CONTRIBUTING.md:127–137`。请保留 `docs/specs/im/agents-nodes.md` 的 cron、插件、通道、事件条目中仍适用的原正文及场景，仅修改移动的位置与相关描述。当前文本若替换完整条目会丢掉 cron RPC 与离线保护、通道凭据规则、插件即时提交与错误恢复、事件所有者隔离及离线行为等要求。
+
+Recommendations：无。
