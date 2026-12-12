@@ -349,11 +349,11 @@ function ModelCapabilitiesDetails({
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
   draft, catalog, disabled, onChange, text, firstRun = false,
-  onDiscover, discovering = false, discoverError,
+  onDiscover, discovering = false, discoverError, proxyAction,
 }: {
   draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
-  onDiscover?: () => void; discovering?: boolean; discoverError?: string | null;
+  onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
 }) {
   const prefix = useId();
   const custom = draft.source === 'custom';
@@ -447,7 +447,10 @@ export function ModelServiceEditor({
       </div>
     </div>}
     <div className="model-field">
-      <label htmlFor={`${prefix}-api-key`}>{text('API Key', 'API Key')}</label>
+      <div className="model-key-row">
+        <label htmlFor={`${prefix}-api-key`}>API Key</label>
+        {proxyAction}
+      </div>
       <input
         id={`${prefix}-api-key`}
         aria-label="API Key"
@@ -482,7 +485,7 @@ export function ModelServiceEditor({
         </div>
       </div>
       <p className="model-hint">{text('填写服务提供的模型 ID；显示名称只影响界面。', 'Use the upstream model ID. Display names only change its label.')}</p>
-      {discoverError && <div className="model-notice model-error" role="alert"><p>{discoverError}</p></div>}
+      {discoverError && <div className="model-notice model-error" role="alert">{discoverError}</div>}
     </>}
     {draft.models.map((model, index) => {
       const reasoningRows = model.reasoning_rows;

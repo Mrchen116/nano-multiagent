@@ -411,3 +411,12 @@
   .model-footer { background: var(--im-bg); padding: 12px 0; }
   .onboarding-card .model-footer { background: var(--im-surface); }
 }
+
+.model-key-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.model-key-row label { margin: 0; }
+.model-services .model-proxy-link { min-height: 24px; padding: 2px 0; font-size: 12px; margin: -3px 0; }
+.model-proxy-dialog { position: fixed; inset: 50% auto auto 50%; transform: translate(-50%, -50%); z-index: 61; width: min(440px, calc(100% - 32px)); overflow-y: auto; display: block; }
+.model-proxy-dialog .model-hint { margin-bottom: 0; font-size: 13px; overflow-wrap: anywhere; }
+.model-proxy-dialog .model-checkbox { font-size: 13px; accent-color: var(--im-accent); }
+.model-proxy-dialog .model-fields label:last-child { margin-bottom: 0; }
+.model-proxy-dialog input:disabled { background: var(--im-surface-2); color: var(--im-text-muted); }

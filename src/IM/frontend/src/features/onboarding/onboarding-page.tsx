@@ -197,7 +197,7 @@ export function OnboardingPage() {
   const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
   const hasApiModel = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
   const hasReadyCli = readyCliRuntimes.length > 0;
-  const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
+  const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (editingModel || hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
   const selectedCliEntry = readyCliRuntimes.find(item => item.runtime === cliRuntime) ?? readyCliRuntimes[0] ?? null;
   const effectiveMainRuntime: MainAgentRuntime =
     activeStep2Tab === 'cli' && selectedCliEntry
@@ -297,7 +297,7 @@ export function OnboardingPage() {
       await Promise.all([cache.invalidateQueries({queryKey:['personal-agent']}),cache.invalidateQueries({queryKey:['onboarding',user.id]}),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']})]);
     },
   });
-  const rawStep = !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
+  const rawStep = !editingModel && !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
   const submitted = create.variables;

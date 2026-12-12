@@ -1,5 +1,5 @@
 import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -40,9 +40,13 @@ it('keeps failed model validation on the model step and never stores the entered
  await screen.findByLabelText('API Key');
  await userEvent.type(screen.getByLabelText('API Key'), 'private-key-example');
  expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent(/deepseek-chat/i);
- vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, operation: { id: 'op', state: 'failed' } });
+ vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, operation: { id: 'op', state: 'failed', error: {code:'network_unreachable',message:'failed'} } });
  await userEvent.click(screen.getByRole('button', { name: 'Verify and continue' }));
- await screen.findByRole('alert');
+ const alert = await screen.findByRole('alert');
+ await userEvent.click(within(alert).getByRole('button',{name:'Configure network proxy'}));
+ expect(await screen.findByRole('dialog')).toHaveTextContent('My computer');
+ expect(screen.queryByLabelText('Proxy URL')).toBeNull();
+ await userEvent.keyboard('{Escape}');
  expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
  expect(screen.getByRole('button', { name: 'Verify and continue' })).toBeEnabled();
  expect(screen.getByLabelText('API Key')).toHaveValue('private-key-example');

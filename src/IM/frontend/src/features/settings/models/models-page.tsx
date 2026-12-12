@@ -42,7 +42,7 @@ export function ModelsPage() {
     {isMobile && <Link className="model-page-back" data-testid="models-page-back" to="/me">‹ {t('me.title')}</Link>}
     {(state.isPending || (!hasData && state.isError) || !node) && <header className="model-settings-heading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><h1>{title}</h1>{importSoloBtn}</header>}
     {state.isPending ? <p>{text('正在读取节点…', 'Loading nodes…')}</p> : !hasData && state.isError ? <div className="model-notice model-error" role="alert"><p>{text('暂时无法读取节点列表。', 'Could not load your nodes.')}</p><button onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : !node ? <>{staleNotice}<div className="model-card model-empty"><h2>{text('先连接运行助手的节点', 'Connect a node first')}</h2><p>{text('模型连接和凭据保存在你选择的节点上。', 'Model connections and credentials stay on the node you choose.')}</p><Link to="/onboarding">{text('连接节点 →', 'Connect node →')}</Link></div></> :
-      <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={setEditing}>
+      <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={active => { setEditing(active); if (active) setNodeId(node.node_id); }}>
         <div className="model-device">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
           <ModelSelect
