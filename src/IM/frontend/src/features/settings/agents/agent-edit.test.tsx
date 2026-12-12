@@ -635,3 +635,25 @@ it("offers manual signatures without an unusable generation action on Codex", as
   expect(screen.queryByText("Generate with AI")).toBeNull();
   expect(screen.queryByText(/AI updates it/)).toBeNull();
 });
+
+it("keeps signature help behind a hoverable, keyboard and click disclosure", async () => {
+  config = {...config, work_mode: "global", signature_source: "auto", signature_status: "ready", signature: "Planner"};
+  const user = userEvent.setup();
+  open();
+  const help = await screen.findByRole("button", {name: "About signatures"});
+  expect(screen.queryByText(/Anyone who can see/)).toBeNull();
+  await user.hover(help);
+  expect(screen.getByText(/Anyone who can see/)).toBeVisible();
+  await user.unhover(help);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(help);
+  await user.unhover(help);
+  expect(screen.getByText(/Automatic updates are on/)).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(help).toHaveAttribute("aria-expanded","false");
+  await user.keyboard("{Enter}");
+  await user.click(screen.getByRole("button",{name:"Clear and turn off"}));
+  expect(screen.getByLabelText("Signature")).toHaveValue("");
+  expect(help).toHaveAttribute("aria-expanded","false");
+  expect(patches()).toHaveLength(0);
+});

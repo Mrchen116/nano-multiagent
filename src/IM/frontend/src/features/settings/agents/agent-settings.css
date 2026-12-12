@@ -630,3 +630,34 @@
     margin-left: 0;
   }
 }
+
+.signature-help-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -3px;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  border-radius: 50%;
+}
+.signature-help-trigger:is(:hover, :focus-visible, [aria-expanded=true]) { color: var(--im-accent); }
+.signature-info {
+  position: absolute;
+  z-index: 10;
+  inset-inline-start: 0;
+  top: 100%;
+  width: min(100%, 290px);
+  padding: 12px 14px;
+  background: var(--im-surface);
+  color: var(--im-text-muted);
+  border: 1px solid var(--im-border);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #281e501a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.signature-info p { margin: 0; }
+.signature-info p + p { margin-top: 4px; }
+.signature-info > div { border-top: 1px solid var(--im-border); margin-top: 8px; padding-top: 8px; }
+.signature-info button { cursor: pointer; }
