@@ -59,3 +59,31 @@ Issues：无。Recommendations：无。本轮仅裁决设计，实际草稿交�
 - R1-W2 accepted，工作侧栏沿用编辑器保护。设计“工作页与草稿”与 delta 第 20 行保留取消和确认路径，M2 后台刷新明确不得覆盖编辑。closed。
 
 Issues：无。Recommendations：无。
+
+## Round 4
+
+- reviewer: Codex /root/m3design（独立交接）；target: f8e21a529，产品基线 ceab9d12c，M3 现状取证点 341aa8e92
+- review_mode: full；mode_reason: 新增 M3 milestone，重组主人详情、旧链接和共享编辑器。M1 目录及离开保护、M2 签名决定沿用 Round 2、3，仅复查 M3 接点。
+- started_at: 2026-12-13T03:18:58+09:00；completed_at: 2026-12-13T03:21:25+09:00；duration: 2m27s
+- Verdict: Issues Found，0 CRITICAL / 3 WARNING
+
+### Coverage 与证据
+
+- 用 `uv run --no-project --with httpx /tmp/942audit.py` 独立复验隔离试用站 55715。主人 `daily-product` 的 16 个读取请求均返回 200。活动镜像为 `online/current`，主执行 `idle`，运行和等待授权子执行均为 0。实时设置候选包含 86 个技能、53 个工具、8 项功能，保存配置另列开关和名单。PA 的策略返回 `excluded_conversation_ids`。本样本只证明已观察的响应和空态，不能证明所有运行模式、能力资格和活动分支有相同数据。
+- 使用真实 Web 页面在 1280 和 390 宽度读取主人概览，并在宽屏逐一打开工作、会话、配置、技能、插件、事件源和通道。看见两条关联会话、工作记录／派工关系／原生轨迹入口、空工作与空计划、一个已启用的 DSH 插件、外部事件源和通道各自的空态。窄屏四项位于「更多」，其中同时放了停用动作。宽屏的配置、封面编辑按钮和概览协作项重复进入管理。现有画面支持把用户日常路径和管理入口分层。基线原图 `/tmp/942-m3-design-baseline-1280-overview.png`、`/tmp/942-m3-design-baseline-390-menu.png`。本轮审查设计及现状，未给 M3 成品画面出体验结论。
+- `agent-profile-page.tsx:44–53、114–149` 组装所有者编辑和独立 Work，`apps/im-server/src/work.ts:670–713` 复用现有访问控制，`apps/im-server/src/identity.ts:215–220` 保留本人 PA 与普通全局助手的团队／项目边界。`agent-summary-panels.tsx:188–238` 从当前用户可见聊天按参与者或来源过滤，已有搜索、排序、失败重试与离开检查。Work、任务图与聊天各保留数据边界，活动和已确认配置足以支持概要，现有面无需拼接成伪任务或交付清单。
+- `agent-detail-page.tsx:1596–1625、1725–1824` 证明统计、插件、通道、事件及配置有实际产品入口，配置的能力选项、定期检查和计划开关共用原编辑路径。`agent-detail-page.tsx:1444–1470、1514–1538` 与 `agent-role-editor.tsx:13–40` 体现草稿保存、角色版本和确认边界，PA 的聊天访问按 `docs/specs/im/personal-agent.md:25` 继续立即生效。已有插件、计划取消、通道和事件资源各保留现有提交边界。以同一个编辑器协调几个用户视图并继续复用独立 Work，可避免平行配置状态或新后端契约。
+- frontend-experience-review 与 product-journey-review 设计模式。采用现有页面对照和一份可实施的内容顺序及关键状态说明，即可评审本轮的信息组织，无需独立 HTML 原型。真实宽窄界面、主人及他人身份、主路径录屏和已选择的独立审查适用于 Web 与共享桌面。原生布局、运维迁移和模型交互不在 M3。关键的跨页保存与旧链接验收需按 R4-W3 补明确。
+
+### 历史问题闭环
+
+- R1-W1 Author Resolution 恢复现有全部会话、空态和目录场景，当前 delta 第 3–20 行仍保留，已关闭。M3 新增条款与位置的冲突见 R4-W2。
+- R1-W2 Author Resolution 复用已挂载编辑器退出保护。`agent-profile-page.tsx:119–125` 及 `agent-detail-page.tsx:1398–1407、2031–2042` 仍让独立 Work 侧栏触发同一个退出确认，已有基线保护继续有效。M3 扩展编辑页后新增的提交选择见 R4-W3。
+
+### Issues
+
+- **R4-W1 工作状态数字的范围未收口。** `design.md:85` 和 `spec.md:63` 将 `waiting_permission_count` 写作待授权数。`apps/im-server/src/work-summaries.ts:108–145、159–164` 只数普通子执行及活动 Worker，排除维护／Dreaming，主执行等待另由 `main_execution` 表达。镜像 `current` 时未分类数据仍可令计数为 `null`。`apps/im-server/src/work.ts:163–172` 还允许 `main_only` 时主执行已确认、子执行仍在同步。请明确主执行与子执行的显示、`null` 与零的区别及刷新失败状态，避免主执行等待时显示「待授权 0」或把子执行数当待处理审批件数。用有等待和未知状态的证据覆盖本次新增投影。
+- **R4-W2 当前计划及移动入口的契约相互冲突。** `specs/im/agents-nodes.md:22–24、35–37` 同时要求配置保留定时开关、又让自动化管理定时任务；`design.md:89` 仅说概览保留当前计划和自动化提供完整列表。现有 `CronCard` 在同一个列表提供详情和取消，过滤已结束项（`agent-detail-page.tsx:443–525`）。明确概览所见及取消的唯一或共同入口、自动化完整列表的范围和开关位置，并修改既有 cron 要求以保留仍适用的 RPC、时间、状态、详情和离线场景。通道、插件及事件当前 canonical 契约也直接指定旧页面位置（`docs/specs/im/agents-nodes.md:587–589、1033–1059、1448–1466`），应把位置变更落在既有要求并保留其操作、权限和恢复场景，防止归档后出现两套导航要求。
+- **R4-W3 跨页提交和验收路径尚未决定。** `design.md:94–95` 指定共享草稿，但未说明能力／自动化如何提交存于同一草稿的修改。现有角色读取只在 `config` 启用，存在角色脏数据且不可用时整份提交被禁用，保存栏也只在 `config` 挂载（`agent-detail-page.tsx:1145、1514–1527、1915–1944`，`agent-role-editor.tsx:13–40`）。请决定用户是可在编辑视图直接提交，还是通过清楚入口回设置提交。Runbook 增加一条在宽窄页面修改能力、自动化与角色草稿后切页并提交或继续编辑的路径。保护现有 55715 试用资料的前提下，需要落库的部分可用可写隔离测试身份。旧 `view=events` 回调需保留 `oauth`、`reason`、`source_id` 并进入实际事件面板（`apps/im-server/src/event-sources.ts:806、897`）；把该入口及 Work 深链定位纳入实际验收，避免只验证一级导航可点击。
+
+Recommendations：无。
