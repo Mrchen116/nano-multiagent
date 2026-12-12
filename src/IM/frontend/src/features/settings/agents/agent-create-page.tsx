@@ -600,7 +600,9 @@ export function AgentCreatePage() {
     editDraft({display_name, agent_id: ""});
     function apply(text: string) {
       if (automaticId.current !== suggestion) return;
-      suggestion.base = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      // ID is also a directory name. Leave room for suffixes after transliteration.
+      suggestion.base = text.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-/, "").slice(0, 64).replace(/-$/, "");
       if (!suggestion.base) return;
       const agent_id = availableId(suggestion.base);
       setDraft(current => ({...current, agent_id}));

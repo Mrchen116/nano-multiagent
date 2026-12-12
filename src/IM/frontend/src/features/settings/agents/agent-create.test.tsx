@@ -146,6 +146,8 @@ describe("agent create page", () => {
     expect(id).toHaveValue("code-reviewer");
     fireEvent.change(name, {target: {value: "小麦"}});
     await waitFor(() => expect(id).toHaveValue("xiaomai"));
+    fireEvent.change(name, {target: {value: "小麦".repeat(48)}});
+    await waitFor(() => expect(id).toHaveValue("xiaomai".repeat(48).slice(0, 64)));
     await user.clear(id);
     await user.type(id, "my_id");
     fireEvent.change(name, {target: {value: "Renamed"}});
