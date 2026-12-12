@@ -412,3 +412,35 @@ Issues：无。Recommendations：无。
 - 沿用 design.md:35 的 frontend-experience-review、product-journey-review 和关键路径录屏，实测宽窄屏编辑、恢复及从自动化进入聊天，受控异常补充分支。未改模型上下文、协议或部署，无迁移。
 
 历史问题已于 Round 22 关闭。Issues：无。Recommendations：无。
+
+## Round 24
+
+- reviewer: Codex /root/m11design，target: 6d18f9773..7e06dcb46
+- review_mode: delta，mode_reason: M13 新授权覆盖多个 Web 页面，重审变化与共享入口。retained_from: Round 23，连接通知和自动化保存保护未变。
+- started_at: 2026-12-13T06:45:06+09:00，completed_at: 2026-12-13T06:46:05+09:00，duration: 59s
+- Verdict: Issues Found，0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- 独立查看 feat942/audit-dec13 下 390-overview、390-stable-work、390-abilities-end、390-tasks 原图。设置入口重复，空记录仍有两层视图选择，技能密排且没有描述，初始任务多处重复说明为空。按需管理与状态优先的取舍可实施。390-chat、390-people、390-models、390-nodes 中整理技能独占底栏、助手简介挤在胶囊内、服务列出模型 ID、电脑称节点，现有页面足以指导局部调整。旧图带倒计时，仅供设计参照，不能替代指定前版。
+- app/router.tsx:102–155 为真实路由。agent-summary-panels.tsx:22–53 和 im-work-http.ts:44–50 可复用已有活动与分派数据，过期、未知、离线不据此猜测。保留 agent-work.md:79–87 的执行归属、返回位置及授权。共享 SkillSourceSelector 须沿用 agents-nodes.md:540–559 的可见组批量操作与保护项。task-graphs.md:122 的视图、范围和帮助仍可达。现有展示数据不足以证明服务被哪些助手使用时不展示引用。无需新接口或迁移。
+- 沿用 design.md:35 的体验与旅程复核及关键路径录屏。逐页用 6d18f9773 和候选版同账号、视口、内容、路由实拍，覆盖默认及变化所在展开状态。新建路径可通过展开、编辑与取消检查，保持试用数据不写入。用户给出的概览新授权仅从 M13 生效。
+
+### Issues
+
+- R24-W1 — 本轮重新纳入的 specs/im/agents-nodes.md:25–28 仍以用户在创建页已选择工作模式为前提，与同一 delta :266–278 明确关闭模式选择冲突。agent-create-page.tsx:122 初始化为 global，按该场景验收须找回已撤除的选择器。改为切换目标电脑仍以全局模式创建，保持不显示选择器即可。其他路径校验和创建恢复场景可保留。
+
+Recommendations：无。
+
+## Round 25
+
+- reviewer: Codex /root/m11design，target: 8c93efb57
+- review_mode: closure，mode_reason: 仅校正切换电脑的验收场景，其他判断沿用 Round 24。
+- started_at: 2026-12-13T06:46:27+09:00，completed_at: 2026-12-13T06:46:35+09:00，duration: 8s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### 历史问题闭环
+
+- R24-W1 — Author Resolution 见 8c93efb57。specs/im/agents-nodes.md:25–28 已改为填写助手信息后切换电脑，仍无模式选择器，最终按全局模式创建。与同文 :266–278 和 agent-create-page.tsx:122 一致。closed。
+
+Issues：无。Recommendations：无。
