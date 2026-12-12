@@ -60,7 +60,7 @@ export class UsageStore {
   if(replace)meta={mode:this.defaultMode};
   const day=date(at);const dedup=eventKey?`${c.subject}:${eventKey}`:undefined;
   if(dedup&&this.db.prepare('SELECT 1 FROM seen WHERE key=?').get(dedup))return;
-  const seed:UsageDaily={subject_id:c.subject,day,first_day:c.since.slice(0,10),revision:1,channel:this.channel,version:meta.version??'unknown',platform:meta.platform??'unknown',mode:meta.mode??this.defaultMode,devices:0,client_ids:[],active_buckets:[],metrics:{}};
+  const seed:UsageDaily={...(owner.startsWith('desktop:')?{source:'local_agent' as const}:{}),subject_id:c.subject,day,first_day:c.since.slice(0,10),revision:1,channel:this.channel,version:meta.version??'unknown',platform:meta.platform??'unknown',mode:meta.mode??this.defaultMode,devices:0,client_ids:[],active_buckets:[],metrics:{}};
   const key=this.key(seed);const old=this.db.prepare('SELECT payload FROM outgoing WHERE key=?').get(key) as {payload:string}|undefined;
   const row=old?usageDaily.parse(JSON.parse(old.payload)):seed;
   row.revision++;row.metrics[metric]=Math.min(1_000_000_000,Math.max(0,replace?value:(row.metrics[metric]??0)+value));
@@ -104,23 +104,28 @@ export class UsageStore {
   this.db.exec(`DELETE FROM seen WHERE rowid IN (SELECT rowid FROM seen ORDER BY rowid DESC LIMIT -1 OFFSET 5120);
    DELETE FROM outgoing WHERE rowid IN (SELECT rowid FROM outgoing ORDER BY day DESC,rowid DESC LIMIT -1 OFFSET 512);`);
  }
- summary(days:number,filter:{channel?:string;version?:string;platform?:string}):UsageSummary {
+ summary(days:number,filter:{channel?:string;version?:string;platform?:string},extended=true):UsageSummary {
   const since=date(Date.now()-(days-1)*DAY);
   const rows=(this.db.prepare('SELECT payload FROM incoming WHERE day>=? LIMIT 100000').all(since) as {payload:string}[]).map(r=>usageDaily.parse(JSON.parse(r.payload)));
-  const selected=rows.filter(r=>(!filter.channel||r.channel===filter.channel)&&(!filter.version||r.version===filter.version)&&(!filter.platform||r.platform===filter.platform));
+  const selected=rows.filter(r=>(extended||!r.source)&&(!filter.channel||r.channel===filter.channel)&&(!filter.version||r.version===filter.version)&&(!filter.platform||r.platform===filter.platform));
   const subjects=new Map<string,{first:string;days:Set<string>;devices:Set<string>}>();
   const metrics:UsageSummary['metrics']={};
   const activeBuckets=new Set<string>();
   const milestones=new Map<UsageMetric,Set<string>>();const snapshots=new Map<string,{day:string;revision:number;value:number}>();const daily=new Map<string,{active:Set<string>;observed:Set<string>}>();const modes={personal:new Set<string>(),team:new Set<string>()};
-  for(const r of selected){for(const minute of r.active_buckets)activeBuckets.add(`${r.subject_id}:${r.day}:${minute}`);let sub=subjects.get(r.subject_id);if(!sub){sub={first:r.first_day,days:new Set(),devices:new Set()};subjects.set(r.subject_id,sub);}if((r.metrics.active_minutes??0)>0)sub.days.add(r.day);for(const id of r.client_ids)sub.devices.add(id);if(r.active_buckets.length)modes[r.mode].add(r.subject_id);
+  const observed=new Set(selected.map(r=>r.subject_id));
+  for(const r of selected){
+   // A local execution grant has no account foreground events or retention cohort.
+   if(!r.source){
+    for(const minute of r.active_buckets)activeBuckets.add(`${r.subject_id}:${r.day}:${minute}`);let sub=subjects.get(r.subject_id);if(!sub){sub={first:r.first_day,days:new Set(),devices:new Set()};subjects.set(r.subject_id,sub);}if((r.metrics.active_minutes??0)>0)sub.days.add(r.day);for(const id of r.client_ids)sub.devices.add(id);if(r.active_buckets.length)modes[r.mode].add(r.subject_id);
    let d=daily.get(r.day);if(!d){d={active:new Set(),observed:new Set()};daily.set(r.day,d);}d.observed.add(r.subject_id);if((r.metrics.active_minutes??0)>0)d.active.add(r.subject_id);
+   }
    for(const [raw,v] of Object.entries(r.metrics)){const k=raw as UsageMetric;
-    if(['consent_started','model_ready','assistant_ready','request_started','first_success'].includes(k)){if(v>0){const set=milestones.get(k)??new Set<string>();set.add(r.subject_id);milestones.set(k,set);}continue;}
+    if(['consent_started','model_ready','assistant_ready','request_started','first_success'].includes(k)){if(!r.source&&v>0){const set=milestones.get(k)??new Set<string>();set.add(r.subject_id);milestones.set(k,set);}continue;}
     if(k==='agents_current'||k==='pa_current')continue;
     metrics[k]=(metrics[k]??0)+v;
    }
   }
-  for(const r of rows){if(!subjects.has(r.subject_id))continue;for(const k of ['agents_current','pa_current'] as const){const v=r.metrics[k];if(v===undefined)continue;const id=r.subject_id+':'+k,prev=snapshots.get(id);if(!prev||r.day>prev.day||r.day===prev.day&&r.revision>prev.revision)snapshots.set(id,{day:r.day,revision:r.revision,value:v});}}
+  for(const r of rows){if(!observed.has(r.subject_id))continue;for(const k of ['agents_current','pa_current'] as const){const v=r.metrics[k];if(v===undefined)continue;const id=r.subject_id+':'+k,prev=snapshots.get(id);if(!prev||r.day>prev.day||r.day===prev.day&&r.revision>prev.revision)snapshots.set(id,{day:r.day,revision:r.revision,value:v});}}
   if(activeBuckets.size)metrics.active_minutes=activeBuckets.size;
   for(const [k,set]of milestones)metrics[k]=set.size;
   metrics.consent_started=[...subjects.values()].filter(s=>s.first>=since).length;
@@ -128,6 +133,8 @@ export class UsageStore {
   const retention=[1,7].map(day=>{let eligible=0,retained=0;for(const s of subjects.values()){if(s.first<since)continue;const target=date(Date.parse(s.first)+day*DAY);if(target>=date())continue;eligible++;if(s.days.has(target))retained++;}return {day,eligible,retained};});
   const downloadRows=(this.db.prepare('SELECT * FROM downloads WHERE day>=?').all(since) as {version:string;platform:string;channel:string;count:number}[]);
   const downloads=downloadRows.filter(r=>(!filter.channel||r.channel===filter.channel)&&(!filter.version||r.version===filter.version)&&(!filter.platform||r.platform===filter.platform)).reduce((n,r)=>n+r.count,0);
-  return {days,subjects:subjects.size,devices:new Set([...subjects.values()].flatMap(s=>[...s.devices])).size,active_subjects:[...subjects.values()].filter(s=>s.days.has(date())).length,weekly_active:[...subjects.values()].filter(s=>[...s.days].some(d=>d>=date(Date.now()-6*DAY))).length,downloads,modes:{personal:modes.personal.size,team:modes.team.size},multi_device_subjects:[...subjects.values()].filter(s=>s.devices.size>1).length,metrics,retention,daily:[...daily].sort().map(([day,d])=>({day,active:d.active.size,observed:d.observed.size})),...summarizeSnapshots(this.db,since,filter,{channels:[...new Set([...rows,...downloadRows].map(r=>r.channel))],versions:[...new Set([...rows,...downloadRows].map(r=>r.version))],platforms:[...new Set([...rows,...downloadRows].map(r=>r.platform))]}),generated_at:new Date().toISOString()};
+  const dimensions={channels:[...new Set([...rows,...downloadRows].map(r=>r.channel))],versions:[...new Set([...rows,...downloadRows].map(r=>r.version))],platforms:[...new Set([...rows,...downloadRows].map(r=>r.platform))]};
+  const extras=extended?summarizeSnapshots(this.db,since,filter,dimensions):{dimensions};
+  return {days,subjects:subjects.size,devices:new Set([...subjects.values()].flatMap(s=>[...s.devices])).size,active_subjects:[...subjects.values()].filter(s=>s.days.has(date())).length,weekly_active:[...subjects.values()].filter(s=>[...s.days].some(d=>d>=date(Date.now()-6*DAY))).length,downloads,modes:{personal:modes.personal.size,team:modes.team.size},multi_device_subjects:[...subjects.values()].filter(s=>s.devices.size>1).length,metrics,retention,daily:[...daily].sort().map(([day,d])=>({day,active:d.active.size,observed:d.observed.size})),...extras,generated_at:new Date().toISOString()};
  }
 }

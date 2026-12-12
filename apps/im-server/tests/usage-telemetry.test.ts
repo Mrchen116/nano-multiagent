@@ -80,3 +80,21 @@ it('attributes only foreground activity to team modes, without doubling time acr
   expect(summary.metrics.active_minutes).toBe(1);
  }finally{s.close();}
 });
+
+it('keeps local execution totals out of account adoption and retention',()=>{
+ const s=store();
+ try{
+  const owner='desktop:'+randomUUID();
+  s.consent(owner,true);
+  s.metric(owner,'runs_completed');
+  s.metric(owner,'request_started');
+  s.metric(owner,'agents_current',2,undefined,{},Date.now(),true);
+  const first_day=new Date(Date.now()-9*86400000).toISOString().slice(0,10);
+  s.ingest(s.pending().map(r=>({...r,first_day})));
+  const extended=s.summary(30,{});
+  expect(extended).toMatchObject({subjects:0,devices:0,daily:[],metrics:{runs_completed:1,agents_current:2,consent_started:0}});
+  expect(extended.metrics.request_started).toBeUndefined();
+  expect(extended.retention.map(row=>row.eligible)).toEqual([0,0]);
+  expect(s.summary(30,{},false).metrics.runs_completed).toBeUndefined();
+ }finally{s.close();}
+});

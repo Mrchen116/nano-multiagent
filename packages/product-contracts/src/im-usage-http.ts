@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { imJsonOperation } from './im-json-operation.js';
 
+// Older strict decoders must receive their original field set.
+export const usageExtendedAccept = 'application/json; usage=2';
 export const usagePolicyVersion = '1';
 export const usageMetricNames = [
   'consent_started','model_ready','assistant_ready','request_started','first_success',
@@ -26,7 +28,7 @@ export const usageActivity = z.object({
   client_id:z.uuid(), generation:z.string().max(80), platform:usagePlatform, version:label,
 }).strict();
 export const usageDaily = z.object({
-  subject_id:z.uuid(), day:z.iso.date(), first_day:z.iso.date(),
+  source:z.literal('local_agent').optional(), subject_id:z.uuid(), day:z.iso.date(), first_day:z.iso.date(),
   revision:z.number().int().positive(), channel:label, version:label, platform:usagePlatform,
   mode:z.enum(['personal','team']), devices:count, client_ids:z.array(z.uuid()).max(64), active_buckets:z.array(z.number().int().min(0).max(1439)).max(1440).default([]), metrics:z.partialRecord(z.enum(usageMetricNames),count),
 }).strict();

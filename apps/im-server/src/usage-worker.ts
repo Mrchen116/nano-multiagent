@@ -101,7 +101,7 @@ port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
    }
    case 'metric':if((!args[0].startsWith(desktopPrefix)||args[0]===desktop)&&!suspended.has(store.state(args[0]).generation))store.metric(args[0],args[1],args[2],args[3],args[4],args[5],args[6]);break;
    case 'ingest':store.ingest(args[0]);break;
-   case 'summary':value=store.summary(args[0],args[1]);break;
+   case 'summary':value=store.summary(args[0],args[1],args[2]);break;
    case 'download':store.download(args[0],args[1]);break;
    case 'flush':await flush();break;
    default:throw new Error('invalid_usage_operation');

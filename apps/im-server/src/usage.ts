@@ -1,7 +1,7 @@
 import { usageNodeMeta } from './usage-facts.js';
 import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
-import { usageHttp, usagePolicyVersion, normalizeUsageVersion, type UsageConsent, type UsageMetric, type UsageActivity, type UsageSummary, type UsageDaily, type UsageSnapshot } from '@nano/product-contracts/im-usage-http';
+import { usageHttp, usageExtendedAccept, usagePolicyVersion, normalizeUsageVersion, type UsageConsent, type UsageMetric, type UsageActivity, type UsageSummary, type UsageDaily, type UsageSnapshot } from '@nano/product-contracts/im-usage-http';
 import { classifyOriginSecurity } from '@nano/product-contracts';
 import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
@@ -105,7 +105,7 @@ export class Usage {
  metric(owner:string,metric:UsageMetric,value=1,key?:string,meta:{mode?:'personal'|'team';platform?:UsageDaily['platform'];version?:string}={},at=Date.now(),replace=false){owner=this.sourceFor(owner);if(!this.state(owner).enabled)return;void this.request('metric',[owner,metric,value,key,meta,at,replace]).catch(()=>{});}
  activity(owner:string,p:UsageActivity,mode:'personal'|'team'){const state=this.state(owner);if(!state.enabled||state.generation!==p.generation)return;void this.request('activity',[owner,p,mode]).catch(()=>{});}
  ingest(rows:UsageDaily[]|UsageSnapshot[]){return this.request('ingest',[rows]);}
- summary(days:number,filter:Record<string,string|undefined>){return this.request<UsageSummary>('summary',[days,filter]);}
+ summary(days:number,filter:Record<string,string|undefined>,extended=true){return this.request<UsageSummary>('summary',[days,filter,extended]);}
  download(version:string,platform:string){if(!this.options.acceptToken)return;void this.request('download',[normalizeUsageVersion(version),platform]).catch(()=>{});}
 }
 function normalizeReceiver(raw:string|undefined,allowPrivate:boolean){
@@ -124,7 +124,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
  usage.onDesktopAccepted=snapshot;
  app.route({...jsonRouteOptions(usageHttp.consent),handler:async req=>{
   const user=ctx.identity.authenticateRequest(req);
-  try{return await usage.preference(user.owner_id,ctx.identity.teamRole(user)==='owner');}
+  try{return await usage.preference(user.owner_id,req.headers.accept===usageExtendedAccept&&ctx.identity.teamRole(user)==='owner');}
   catch{fail(503,'usage_unavailable');}
  }});
  app.route({...jsonRouteOptions(usageHttp.setConsent),handler:async req=>{
@@ -140,7 +140,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
    const meta=nodes.length===1?usageNodeMeta(ctx,nodes[0].node_id):{};
    const state=await usage.consent(user.owner_id,p.enabled,meta);
    if(state.enabled)snapshot(user.owner_id);
-   return await usage.preference(user.owner_id,teamOwner);
+   return await usage.preference(user.owner_id,req.headers.accept===usageExtendedAccept&&teamOwner);
   }catch{fail(503,'usage_preference_not_saved');}
  }});
  app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,isSoloPersonalOnly(ctx)?'personal':'team');return {status:'ok' as const};}});
@@ -150,5 +150,5 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
   const key=req.ip,now=Date.now();for(const [ip,r]of rate)if(now-r.at>60_000)rate.delete(ip);let r=rate.get(key);if(!r){if(rate.size>=1000)fail(429,'usage_rate_limited');r={at:now,count:0};rate.set(key,r);}if(++r.count>60)fail(429,'usage_rate_limited');
   const p=usageHttp.ingest.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_batch');try{await usage.ingest(p.data.records);return {status:'ok' as const};}catch{fail(503,'usage_unavailable');}
  }});
- app.route({...jsonRouteOptions(usageHttp.summary),handler:async req=>{requireCompanyAdmin(ctx.identity.authenticateRequest(req));const q=query(req,usageHttp.summary.route);const days=q.days==='90'?90:30;if(q.days&&q.days!=='30'&&q.days!=='90')fail(422,'invalid_usage_days');try{return await usage.summary(days,{channel:q.channel,version:q.version,platform:q.platform});}catch{fail(503,'usage_unavailable');}}});
+ app.route({...jsonRouteOptions(usageHttp.summary),handler:async req=>{requireCompanyAdmin(ctx.identity.authenticateRequest(req));const q=query(req,usageHttp.summary.route);const days=q.days==='90'?90:30;if(q.days&&q.days!=='30'&&q.days!=='90')fail(422,'invalid_usage_days');try{return await usage.summary(days,{channel:q.channel,version:q.version,platform:q.platform},req.headers.accept===usageExtendedAccept);}catch{fail(503,'usage_unavailable');}}});
 }

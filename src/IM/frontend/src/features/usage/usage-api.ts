@@ -1,5 +1,5 @@
 import { randomUuid } from '../../random-uuid';
-import { usageHttp, normalizeUsageVersion, type UsageActivity, type UsageConsent } from '@nano/product-contracts/im-usage-http';
+import { usageHttp, usageExtendedAccept, normalizeUsageVersion, type UsageActivity, type UsageConsent } from '@nano/product-contracts/im-usage-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { desktopScopedKey, getDesktopBootContext } from '../../desktop/desktop-context';
 import { useAuthStore } from '../auth/auth-store';
@@ -32,7 +32,7 @@ export function subscribeUsagePause(listener:()=>void){
 async function backgroundUsage<T>(request:{path:string;init:RequestInit;decode(value:unknown):T}, signal?:AbortSignal):Promise<T>{
   const token=useAuthStore.getState().accessToken;
   if(!token)throw new Error('Usage reporting unavailable');
-  const headers=new Headers(request.init.headers);headers.set('Authorization',`Bearer ${token}`);
+  const headers=new Headers(request.init.headers);headers.set('Accept',usageExtendedAccept);headers.set('Authorization',`Bearer ${token}`);
   const timeout=AbortSignal.timeout(3000);
   const response=await fetchImHttp(withBase(request.path),{...request.init,headers,priority:'low',cache:'no-store',signal:signal?AbortSignal.any([signal,timeout]):timeout},request.path);
   if(!response.ok)throw new Error('Usage reporting unavailable');
@@ -40,7 +40,12 @@ async function backgroundUsage<T>(request:{path:string;init:RequestInit;decode(v
 }
 export const getUsageConsent=(signal?:AbortSignal)=>backgroundUsage(usageHttp.consent.request({}),signal);
 export const setUsageConsent=(consent:UsageConsent,enabled:boolean,scope?:'team')=>backgroundUsage(usageHttp.setConsent.request({body:{enabled,...(scope?{scope}:{}),receiver:consent.receiver,policy_version:consent.policy_version}}),AbortSignal.timeout(3000));
-export const getUsageSummary=(filters:{days:string;channel?:string;version?:string;platform?:string},signal?:AbortSignal)=>sendImJson(usageHttp.summary.request({query:filters}),signal);
+export const getUsageSummary=(filters:{days:string;channel?:string;version?:string;platform?:string},signal?:AbortSignal)=>{
+  const request=usageHttp.summary.request({query:filters});
+  const headers=new Headers(request.init.headers);
+  headers.set('Accept',usageExtendedAccept);
+  return sendImJson({...request,init:{...request.init,headers}},signal);
+};
 
 /** Create a random device identity only after consent, then send a bounded best-effort activity. */
 export async function reportUsage(scope:string,consent:UsageConsent,kind:UsageActivity['kind'],signal?:AbortSignal):Promise<void>{

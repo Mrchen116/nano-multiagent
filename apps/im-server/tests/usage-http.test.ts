@@ -169,7 +169,10 @@ it('keeps installation counters separate, rejects identifiers and merges late re
  const send=(records:unknown[])=>app.inject({url:'/im/v1/usage/ingest',method:'POST',headers:{authorization:'Bearer test-write'},payload:{schema_version:2,records}});
  expect((await send([{...row,address:'https://private.test'}])).statusCode).toBe(422);
  expect((await send([row,row,{...row,revision:1,current:9},{...row,current:1,day:new Date(Date.now()-86400000).toISOString().slice(0,10)}])).statusCode).toBe(200);
- const result=(await app.inject({url:'/im/v1/usage/summary',headers})).json();
+ const legacy=(await app.inject({url:'/im/v1/usage/summary',headers})).json();
+ expect(legacy).not.toHaveProperty('installations');
+ expect(legacy).not.toHaveProperty('teams');
+ const result=(await app.inject({url:'/im/v1/usage/summary',headers:{...headers,accept:'application/json; usage=2'}})).json();
  expect(result.subjects).toBe(0);
  expect(result.installations).toEqual([expect.objectContaining({current:2,cumulative:3,active_minutes:10,switches:4})]);
  expect(JSON.stringify(result)).not.toContain(row.id);
@@ -184,6 +187,9 @@ it('requires separate owner consent and sends only team totals to the configured
  const receiver='http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest';
  const {app,headers,owner}=await fixture(receiver);
  const patch=(enabled:boolean,auth=headers)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers:auth,payload:{scope:'team',enabled,receiver,policy_version:'1'}});
+ const url='/im/v1/usage/consent';
+ expect((await app.inject({url,headers})).json()).not.toHaveProperty('team_enabled');
+ expect((await app.inject({url,headers:{...headers,accept:'application/json; usage=2'}})).json().team_enabled).toBe(false);
  const response=await patch(true);
  expect(response.statusCode,response.body).toBe(200);
  expect(response.json()).toMatchObject({enabled:false,team_enabled:true});
@@ -201,7 +207,7 @@ it('requires separate owner consent and sends only team totals to the configured
  expect(JSON.stringify(second)).not.toContain(owner);
  expect(JSON.stringify(second)).not.toContain(member.user.owner_id);
  for(const payload of batches)expect((await app.inject({url:'/im/v1/usage/ingest',method:'POST',headers:{authorization:'Bearer test-write'},payload})).statusCode).toBe(200);
- const summary=(await app.inject({url:'/im/v1/usage/summary?platform=windows',headers})).json();
+ const summary=(await app.inject({url:'/im/v1/usage/summary?platform=windows',headers:{...headers,accept:'application/json; usage=2'}})).json();
  expect(summary.teams).toEqual([expect.objectContaining({members:2,peak:2,initial:1})]);
  expect((await patch(false)).json()).toMatchObject({enabled:true,team_enabled:false});
 });
