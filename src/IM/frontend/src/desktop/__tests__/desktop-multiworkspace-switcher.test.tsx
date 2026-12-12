@@ -210,7 +210,16 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
     expect(within(dialog).getByText("未登录")).toBeInTheDocument();
 
-    // Toggle background node keep-alive on Solo workspace
+    expect(within(dialog).getAllByRole("button", { name: "切换" })).toHaveLength(2);
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(within(dialog).queryByText("https://team-alpha.example.com")).toBeNull();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
+    await user.click(within(dialog).getByRole("button", {name: "Alpha 研发团队的更多选项"}));
+    expect(within(dialog).getByText("https://team-alpha.example.com")).toBeVisible();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
+    await user.click(within(dialog).getByRole("button", {name: "本机团队的更多选项"}));
+    expect(within(dialog).queryByText("https://team-alpha.example.com")).toBeNull();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
     await user.click(within(dialog).getByTestId("desktop-workspace-keepalive-solo://local"));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -226,16 +235,15 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
 
     expect(within(dialog).queryByTestId("desktop-workspace-rename-https://team-alpha.example.com")).not.toBeInTheDocument();
 
-    // Remove non-active remote workspace with explicit data-safety explanation
-    await user.click(
-      within(dialog).getByTestId("desktop-workspace-remove-https://team-beta.example.com"),
-    );
-    const confirmBox = within(dialog).getByTestId(
-      "desktop-workspace-remove-confirm-https://team-beta.example.com",
-    );
-    expect(confirmBox).toHaveTextContent(
-      "仅从本机列表移除并断开本机节点，不影响团队服务器上的数据。",
-    );
+    await user.click(within(dialog).getByRole("button", {name: "Beta 协作空间的更多选项"}));
+    expect(within(dialog).getByRole("checkbox")).toBeChecked();
+    await user.click(within(dialog).getByRole("button", {name: "从这台电脑移除"}));
+    const confirmBox = within(dialog).getByTestId("desktop-workspace-remove-confirm-https://team-beta.example.com");
+    expect(confirmBox).toHaveTextContent("不会退出团队");
+    expect(confirmBox).toHaveTextContent("停止");
+    await user.click(within(confirmBox).getByRole("button", {name: "取消"}));
+    expect(calls.filter(call => call.url === "/desktop/v1/workspaces/manage")).toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", {name: "从这台电脑移除"}));
     await user.click(
       within(dialog).getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
     );
@@ -244,6 +252,29 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
         within(dialog).queryByTestId("desktop-workspace-item-https://team-beta.example.com"),
       ).toBeNull(),
     );
+  });
+
+  it("hides background controls for teams with no connected node and keeps removal local", async () => {
+    const snapshot = makeWorkspacesFixture();
+    for (const item of snapshot.items) {
+      item.node_managed = false;
+      item.node_online = false;
+      item.solo_running = false;
+    }
+    snapshot.items[0].account_display_name = null;
+    setDesktopBootContextForTest({imOrigin: snapshot.active_storage_key, contextEpoch: 2, platform: "darwin-arm64"});
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const close = vi.fn();
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={close} />);
+    await user.click(await screen.findByRole("button", {name: "Beta 协作空间的更多选项"}));
+    expect(screen.queryByText("本机空间")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(screen.getByRole("button", {name: "从这台电脑移除"}));
+    expect(screen.getByText(/不会退出团队/)).not.toHaveTextContent("停止");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(/不会退出团队/)).toBeNull();
+    expect(close).not.toHaveBeenCalled();
   });
 
   it("exposes 1-click saved workspace switching inside DesktopServerBar on unauthenticated screens", async () => {

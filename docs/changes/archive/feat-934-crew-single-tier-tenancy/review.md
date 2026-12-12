@@ -97,3 +97,10 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - 原件位于 `/Users/czj/.cache/nano-evidence/journeys/feat-934-choice/`，包括 02-invite、04-choice、05-compact、07-return、08-signin、08-stopped-signin、09-protected 和 feat934-choice-live.log。本次验证针对共享桌面界面和真实宿主，未重测原生通知或重做安装包验收。
 - G3 独立复验 `feat934_m1_journey_review` Approved。另起隔离宿主与两个临时 IM，在 1100×760、920×640 下亲验邀请与两项选择。切回、重登及停止后重登三次均未观察到欢迎卡闪现；聊天未触发连接，只有选运行助手时连接一次，换账号有归属保护。复验原件位于 `/Users/czj/.cache/nano-evidence/journeys/feat-934-choice-review/`。
 - 单独录屏期间曾出现实时更新自动重试提示，未阻止加入、连接和重登。此轮只验证上述引导与绑定状态，不据此推断长连接稳定性。
+
+## PR 716 团队切换器补验
+
+- 受审增量从 `aa42f6800` 开始。非当前团队统一显示「切换」，当前团队标注身份。地址与管理收进每行的「⋯」。未连接节点不显示后台开关，只有非当前远端团队提供「从这台电脑移除」。
+- G1 独立复审 `feat934_m1_code_review` Approved。已修正两处表述，移除提示说明需重新登录且保留团队成员资格与数据，不承诺清除所有缓存。实际清理宿主会话与已读消息副本，仍可能保留聊天摘要。关闭后台保持在线时，当前团队的节点在切走时停止。随包手册、Desktop 规范及增量同步校对，本次未重新运行模型问答。
+- G3 独立复验 `feat934_m1_journey_review` Approved。两个临时 IM、隔离 Rust Desktop 宿主和 Chromium 复验切换、当前团队保护、开关、无节点状态、取消移除、确认移除，原账号仍可登录且成员状态 active。最终提示收窄后作者再次实测通过。未改宿主移除逻辑。
+- 定向测试先红后绿，切换器4项通过，桌面、认证及引导共240项通过，生产构建和文档检查通过。920×640 与 1200×800 画面及日志保存在 `/Users/czj/.cache/nano-evidence/journeys/feat-934-switch/` 和 `/Users/czj/.cache/nano-evidence/journeys/feat-934-switch-review/`，最终文案见 wide/13-confirm.png。快速连续切换时曾观察到 ws-ticket 返回429及自动重试提示，未阻塞操作；本轮未调整限流。隔离现场已回收。

@@ -1353,11 +1353,67 @@
   background: #faf7ff;
 }
 
-.desktop-workspace-item-main {
+.desktop-workspace-heading {
   display: flex;
-  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.desktop-workspace-heading h2 {
+  margin: 0;
+}
+
+.desktop-workspace-item-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 32px;
+  align-items: center;
+  gap: 10px;
+}
+
+.desktop-workspace-item strong {
+  overflow-wrap: anywhere;
+}
+
+.desktop-workspace-current {
+  color: var(--im-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.desktop-workspace-icon,
+.desktop-workspace-add,
+.desktop-workspace-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  font: inherit;
+}
+
+.desktop-workspace-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.desktop-workspace-add {
+  margin: 12px 0 18px;
+  padding: 8px;
+  color: var(--im-accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.desktop-workspace-icon:hover,
+.desktop-workspace-icon[aria-expanded="true"],
+.desktop-workspace-add:hover {
+  color: var(--im-accent);
+  background: var(--im-accent-soft, #eee7fc);
 }
 
 .desktop-workspace-item-info {
@@ -1379,21 +1435,21 @@
   overflow-wrap: anywhere;
 }
 
-.desktop-workspace-rename-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.desktop-workspace-details {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--im-border);
+  color: var(--im-text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
-.desktop-workspace-item-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px dashed var(--im-border, #e6e0f0);
-  font-size: 12px;
+.desktop-workspace-address bdi {
+  margin-inline-start: 6px;
+  color: var(--im-text);
+  user-select: text;
 }
 
 .desktop-workspace-keepalive {
@@ -1404,10 +1460,20 @@
   cursor: pointer;
 }
 
-.desktop-workspace-meta-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.desktop-workspace-remove {
+  padding: 4px 0;
+  color: var(--im-danger, #b42318);
+}
+
+.desktop-workspace-remove:hover {
+  text-decoration: underline;
+}
+
+.desktop-btn.desktop-workspace-remove-confirm-button,
+.desktop-btn.desktop-workspace-remove-confirm-button:enabled:hover {
+  color: white;
+  background: var(--im-danger, #b42318);
+  border-color: transparent;
 }
 
 .desktop-workspace-remove-confirm {

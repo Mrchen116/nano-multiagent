@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Ellipsis, Plus, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "../i18n";
 import {
@@ -45,7 +46,7 @@ export function DesktopWorkspaceSwitchDialog({
   const [draft, setDraft] = useState(() =>
     soloMode ? rememberedRemote ?? "" : currentOrigin,
   );
-  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
+  const [options, setOptions] = useState<{ key: string; confirmRemove?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,7 +71,7 @@ export function DesktopWorkspaceSwitchDialog({
     setDraft(soloMode ? rememberedRemote ?? "" : currentOrigin);
     setError(null);
     setBusy(false);
-    setConfirmRemoveKey(null);
+    setOptions(null);
     setShowAddForm(false);
     void loadWorkspaces();
   }, [open, soloMode, rememberedRemote, currentOrigin, loadWorkspaces]);
@@ -78,13 +79,13 @@ export function DesktopWorkspaceSwitchDialog({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        onClose();
-      }
+      if (event.key !== "Escape" || busy) return;
+      if (options) setOptions(null);
+      else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, onClose]);
+  }, [open, busy, onClose, options]);
 
   if (!open || !isDesktopClient()) return null;
 
@@ -206,7 +207,7 @@ export function DesktopWorkspaceSwitchDialog({
         storage_key: storageKey,
       });
       setItems(next.items);
-      setConfirmRemoveKey(null);
+      setOptions(null);
       if (!next.items.some((w) => w.mode === "remote")) {
         setShowAddForm(true);
       }
@@ -223,27 +224,11 @@ export function DesktopWorkspaceSwitchDialog({
   }
 
   function renderNodeStatusBadge(item: DesktopWorkspaceItem) {
-    const online =
-      item.node_online || (item.mode === "solo" && item.solo_running);
-    if (online) {
-      return (
-        <span className="desktop-chip online">
-          <span className="desktop-status-dot online" />
-          {text("节点在线", "Node online")}
-        </span>
-      );
-    }
-    if (item.node_managed) {
-      return (
-        <span className="desktop-chip muted">
-          <span className="desktop-status-dot" />
-          {text("节点未启动", "Node stopped")}
-        </span>
-      );
-    }
+    if (!item.node_managed) return null;
     return (
-      <span className="desktop-chip muted">
-        {text("未连接节点", "Node not connected")}
+      <span className={item.node_online ? "desktop-chip online" : "desktop-chip muted"}>
+        <span className={item.node_online ? "desktop-status-dot online" : "desktop-status-dot"} />
+        {item.node_online ? text("节点在线", "Node online") : text("节点未启动", "Node stopped")}
       </span>
     );
   }
@@ -265,24 +250,15 @@ export function DesktopWorkspaceSwitchDialog({
         aria-modal="true"
         aria-labelledby="desktop-workspace-switch-title"
       >
-        <h2 id="desktop-workspace-switch-title" style={{ marginTop: 0 }}>
-          {soloMode && !hasSavedRemotes
-            ? text("加入团队", "Join a team")
-            : text("切换团队", "Switch crew")}
-        </h2>
-        <p
-          style={{
-            fontSize: 13.5,
-            lineHeight: 1.6,
-            color: "var(--im-text-muted)",
-            margin: "6px 0 14px",
-          }}
-        >
-          {text(
-            "在团队之间切换，各团队的账号、聊天记录和助手独立保留。",
-            "Switch between crews. Each crew keeps its own accounts, conversations, and assistants.",
-          )}
-        </p>
+        <div className="desktop-workspace-heading">
+          <h2 id="desktop-workspace-switch-title">
+            {soloMode && !hasSavedRemotes ? text("加入团队", "Join a team") : text("切换团队", "Switch crew")}
+          </h2>
+          <button type="button" className="desktop-workspace-icon" disabled={busy}
+            aria-label={text("关闭", "Close")} onClick={onClose}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
 
         {items.length > 0 ? (
           <div
@@ -291,15 +267,10 @@ export function DesktopWorkspaceSwitchDialog({
           >
             {items.map((item) => {
               const isSoloItem = item.mode === "solo";
-              const isConfirmingRemove = confirmRemoveKey === item.storage_key;
-              const accountLabel = isSoloItem
-                ? item.account_display_name || text("本机空间", "Local space")
-                : item.has_session
-                  ? item.account_display_name ||
-                    (item.account_username
-                      ? `@${item.account_username}`
-                      : text("已登录", "Signed in"))
-                  : null;
+              const name = item.team_name || (isSoloItem ? text("本机团队", "Local crew") : new URL(item.im_origin).host);
+              const account = item.account_display_name || (item.account_username ? `@${item.account_username}` : null);
+              const expanded = options?.key === item.storage_key;
+              const canRemove = !isSoloItem && !item.is_active;
 
               return (
                 <div
@@ -313,35 +284,20 @@ export function DesktopWorkspaceSwitchDialog({
                 >
                   <div className="desktop-workspace-item-main">
                     <div className="desktop-workspace-item-info">
-                        <div className="desktop-workspace-title-row">
-                          <strong>{item.team_name || (isSoloItem ? text("本机团队", "Local crew") : new URL(item.im_origin).hostname)}</strong>
-                          {item.is_active && (
-                            <span className="desktop-chip">
-                              {text("当前团队", "Current")}
-                            </span>
-                          )}
-                          {renderNodeStatusBadge(item)}
-                          {accountLabel ? (
-                            <span className="desktop-chip muted">
-                              {accountLabel}
-                            </span>
-                          ) : (
-                            <span className="desktop-chip warn">
-                              {text("未登录", "Signed out")}
-                            </span>
-                          )}
-                        </div>
+                      <div className="desktop-workspace-title-row">
+                        <strong><bdi>{name}</bdi></strong>
+                        {renderNodeStatusBadge(item)}
+                      </div>
                       <div className="desktop-workspace-sub">
                         {isSoloItem
-                          ? text(
-                              "由本机托管",
-                              "Hosted on this computer",
-                            )
-                          : item.im_origin}
+                          ? [text("由本机托管", "Hosted on this computer"), item.account_display_name].filter(Boolean).join(" · ")
+                          : item.has_session ? account || text("已登录", "Signed in") : text("未登录", "Signed out")}
                       </div>
                     </div>
 
-                    {!item.is_active && (
+                    {item.is_active ? (
+                      <span className="desktop-workspace-current">{text("当前团队", "Current crew")}</span>
+                    ) : (
                       <button
                         type="button"
                         className="desktop-btn primary compact"
@@ -357,83 +313,69 @@ export function DesktopWorkspaceSwitchDialog({
                             : void handleSwitchToOrigin(item.im_origin)
                         }
                       >
-                        {isSoloItem
-                          ? text("回到本机团队", "Back to local crew")
-                          : text("切换", "Switch")}
+                        {text("切换", "Switch")}
+                      </button>
+                    )}
+                    {(!isSoloItem || item.node_managed) && (
+                      <button
+                        type="button"
+                        className="desktop-workspace-icon"
+                        aria-label={text(`${name}的更多选项`, `More options for ${name}`)}
+                        aria-expanded={expanded}
+                        disabled={busy}
+                        onClick={() => setOptions(expanded ? null : { key: item.storage_key })}
+                      >
+                        <Ellipsis size={19} aria-hidden="true" />
                       </button>
                     )}
                   </div>
 
-                  <div className="desktop-workspace-item-footer">
-                    <label className="desktop-workspace-keepalive">
-                      <input
-                        type="checkbox"
-                        checked={item.keep_alive_in_background}
-                        disabled={busy}
-                        data-testid={`desktop-workspace-keepalive-${item.storage_key}`}
-                        onChange={() => void handleToggleKeepAlive(item)}
-                      />
-                      <span>
-                        {text("后台保持节点在线", "Keep node online in background")}
-                      </span>
-                    </label>
-
-                    <div className="desktop-workspace-meta-actions">
-                      {!isSoloItem && !item.is_active && (
-                        <button
-                          type="button"
-                          className="desktop-btn subtle compact"
-                          style={{ color: "var(--im-danger, #c53030)" }}
-                          disabled={busy}
-                          data-testid={`desktop-workspace-remove-${item.storage_key}`}
-                          onClick={() => {
-                            setConfirmRemoveKey(
-                              isConfirmingRemove ? null : item.storage_key,
-                            );
-                          }}
-                        >
-                          {text("移除", "Remove")}
-                        </button>
+                  {expanded && (
+                    <div className="desktop-workspace-details">
+                      {!isSoloItem && (
+                        <div className="desktop-workspace-address">
+                          {text("团队地址", "Crew address")} <bdi>{item.im_origin}</bdi>
+                        </div>
                       )}
-                    </div>
-                  </div>
-
-                  {isConfirmingRemove && (
-                    <div
-                      className="desktop-workspace-remove-confirm"
-                      data-testid={`desktop-workspace-remove-confirm-${item.storage_key}`}
-                    >
-                      <p>
-                        {text(
-                          "仅从本机列表移除并断开本机节点，不影响团队服务器上的数据。",
-                          "Removes this workspace from your local list and disconnects the local node without affecting data on the team server.",
-                        )}
-                      </p>
-                      <div className="desktop-action-row" style={{ gap: 6 }}>
-                        <button
-                          type="button"
-                          className="desktop-btn compact"
-                          disabled={busy}
-                          onClick={() => setConfirmRemoveKey(null)}
-                        >
-                          {text("取消", "Cancel")}
+                      {item.node_managed && (
+                        <label className="desktop-workspace-keepalive">
+                          <input
+                            type="checkbox"
+                            checked={item.keep_alive_in_background}
+                            disabled={busy}
+                            data-testid={`desktop-workspace-keepalive-${item.storage_key}`}
+                            onChange={() => void handleToggleKeepAlive(item)}
+                          />
+                          {text("后台保持节点在线", "Keep node online in background")}
+                        </label>
+                      )}
+                      {canRemove && (options.confirmRemove ? (
+                        <div className="desktop-workspace-remove-confirm"
+                          data-testid={`desktop-workspace-remove-confirm-${item.storage_key}`}>
+                          <strong>{text(`从这台电脑移除「${name}」？`, `Remove “${name}” from this computer?`)}</strong>
+                          <p>{item.node_managed && text("这台电脑会停止为该团队运行助手。", "Assistants for this crew will stop running here. ")}
+                            {text("下次在这台电脑上使用该团队需重新登录。你不会退出团队，团队数据也会保留。",
+                              "You’ll need to sign in again on this computer. You’ll still be a member and the crew’s data will be kept.")}
+                          </p>
+                          <div className="desktop-action-row">
+                            <button type="button" className="desktop-btn compact" disabled={busy}
+                              onClick={() => setOptions({ key: item.storage_key })}>
+                              {text("取消", "Cancel")}
+                            </button>
+                            <button type="button" className="desktop-btn compact desktop-workspace-remove-confirm-button"
+                              disabled={busy} data-testid={`desktop-workspace-confirm-remove-${item.storage_key}`}
+                              onClick={() => void handleConfirmRemove(item.storage_key)}>
+                              {text("确认移除", "Remove")}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button type="button" className="desktop-workspace-remove" disabled={busy}
+                          data-testid={`desktop-workspace-remove-${item.storage_key}`}
+                          onClick={() => setOptions({ key: item.storage_key, confirmRemove: true })}>
+                          {text("从这台电脑移除", "Remove from this computer")}
                         </button>
-                        <button
-                          type="button"
-                          className="desktop-btn primary compact"
-                          style={{
-                            background: "var(--im-danger, #c53030)",
-                            borderColor: "var(--im-danger, #c53030)",
-                          }}
-                          disabled={busy}
-                          data-testid={`desktop-workspace-confirm-remove-${item.storage_key}`}
-                          onClick={() =>
-                            void handleConfirmRemove(item.storage_key)
-                          }
-                        >
-                          {text("确认移除", "Remove")}
-                        </button>
-                      </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -471,29 +413,29 @@ export function DesktopWorkspaceSwitchDialog({
               >
                 {busy
                   ? text("正在切换…", "Switching…")
-                  : text("回到本机团队", "Back to local crew")}
+                  : text("切换", "Switch")}
               </button>
             </div>
           )
         )}
 
         {hasSavedRemotes && !addFormExpanded ? (
-          <div style={{ marginTop: 12 }}>
-            <button
-              type="button"
-              className="desktop-btn compact"
-              data-testid="desktop-toggle-add-team"
-              disabled={busy}
-              onClick={() => {
-                setShowAddForm(true);
-                if (!soloMode && draft === currentOrigin) {
-                  setDraft("");
-                }
-              }}
-            >
-              {text("+ 加入新团队", "+ Join new team")}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="desktop-workspace-add"
+            data-testid="desktop-toggle-add-team"
+            disabled={busy}
+            onClick={() => {
+              setOptions(null);
+              setShowAddForm(true);
+              if (!soloMode && draft === currentOrigin) {
+                setDraft("");
+              }
+            }}
+          >
+            <Plus size={17} aria-hidden="true" />
+            {text("加入新团队", "Join new team")}
+          </button>
         ) : (
           <div className="desktop-workspace-add-box">
             <div className="local-field" style={{ marginBottom: 8 }}>
@@ -550,19 +492,11 @@ export function DesktopWorkspaceSwitchDialog({
           </p>
         )}
 
-        <div
-          className="desktop-action-row desktop-modal-sticky-footer"
-          style={{ justifyContent: "flex-end" }}
-        >
-          <button
-            type="button"
-            className="desktop-btn"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {text("取消", "Cancel")}
-          </button>
-          {addFormExpanded && (
+        {addFormExpanded && (
+          <div className="desktop-action-row desktop-modal-sticky-footer" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="desktop-btn" disabled={busy} onClick={onClose}>
+              {text("取消", "Cancel")}
+            </button>
             <button
               type="button"
               className="desktop-btn primary"
@@ -575,11 +509,11 @@ export function DesktopWorkspaceSwitchDialog({
                 : draftInvite
                   ? text("继续加入", "Continue to join")
                   : soloMode
-                  ? text("前往登录", "Continue to sign in")
-                  : text("切换并继续", "Switch & continue")}
+                    ? text("前往登录", "Continue to sign in")
+                    : text("切换并继续", "Switch & continue")}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body,
