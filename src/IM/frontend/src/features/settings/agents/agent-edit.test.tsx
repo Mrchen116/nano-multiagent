@@ -240,6 +240,18 @@ it("distinguishes a pinned model from following the same default", async () => {
   expect(within(dialog).getByText(/Follow default/)).toBeVisible();
 });
 
+it("keeps one actionable save error when the computer cannot check tool usage", async () => {
+  save = () => json({detail:{code:"capability_usage_unavailable",message:"Unable to confirm capability usage"}},503);
+  open();
+  fireEvent.change(await screen.findByLabelText("Display Name"), {target:{value:"Draft"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save Agent"}));
+  const error = await screen.findByTestId("agent-save-error");
+  expect(error.closest("footer")).not.toBeNull();
+  expect(error).toHaveTextContent(/try saving again/i);
+  expect(screen.queryByText("Unable to confirm capability usage")).toBeNull();
+  expect(screen.getByLabelText("Display Name")).toHaveValue("Draft");
+});
+
 it("compares conflicting tools and skills without two identical model summaries", async () => {
   const user = userEvent.setup();
   save = () => {

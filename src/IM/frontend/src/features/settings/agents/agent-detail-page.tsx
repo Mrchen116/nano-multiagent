@@ -1366,6 +1366,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
       const code = error instanceof AgentConfigRequestError ? error.code : null;
+      if (code === "capability_usage_unavailable") {
+        setErrorMessage(zh
+          ? "暂时无法确认助手正在使用哪些功能。修改未保存，请稍后再试。"
+          : "Couldn't check which features are in use. Changes not saved. Try saving again shortly.");
+        return;
+      }
       if (status === 409 && (code === "profile_version_conflict" || detail === "profile_version conflict")) {
         setErrorMessage(zh ? "本次修改未保存，请核对最新设置。" : "Changes not saved. Review the latest settings.");
         return;
