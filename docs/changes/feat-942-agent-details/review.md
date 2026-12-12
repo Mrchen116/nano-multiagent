@@ -148,3 +148,10 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 55715 原试用入口复现设置及实时票据成功，随后用户流 1013，约 30 秒冷却。当前 IM gateway 对同一用户有 5 条并发用户流上限，53662 隔离环境同账号前五页均通过，第六页关闭码 1013，仅一条提示，释放一个测试页后 30 秒自动恢复且操作可用。未提高上限或绕过重试。另查本次试用网关 140 次能力检查记录含 57 次 worker_limit 超时（初始化 20、目录 37），独立于实时连接，未改运行预算。具体慢因未定。
 - 初测复现常驻保存栏、重复按钮和限流倒计时。更新干净状态预期后，Vitest 4.1.11 运行 App、connection-notice、agent-event-sources-panel、agent-edit、agent-features-panel、proactive-planning-toggle、agent-create、agent-detail-page、agent-detail-loading-shell、agent-channels-panel 共 148 项通过，tsc -b、Vite build、git diff --check 通过。Web 390、1280 验证编辑还原、离开拦截、自动化与添加来源，创建页检查 ID 提示并输入小麦得到 xiaomai。原图与操作录屏见本地 feat942/m12，未实际发消息、保存配置或接入第三方。原试用服务由用户继续体验，临时浏览器已回收。
 - 独立代码与契约审查 Approved / aligned，独立体验审查 Approved。概览仅核实工作摘要数据字段与刷新频率，未增加入口或调整内容。
+
+### M13 日常页面逐页体验（6d18f9773..dc20e0ad5）
+
+- 对照同一试用账号的旧版与新版，390×844、1280×844 共 24 个场景 46 组并排图。移动端「我」与桌面个人菜单各自按实际入口取景。试用服务 53662 采集，55715 已提供相同新版资源。等待授权与分派标题使用受控 work/activity 数据，角色读取中断模拟读取后断连，均在对照册标注。其余基于真实试用内容，不改真实助手和账号，不发消息。模型服务呈现已配置数量，没有推测实际用量。
+- 产物在本地 feat942/M13，Crewden-Compare.html 内嵌全部截图，验证切换、放大、窄屏和 92 个图片位置载入。Crewden-Compare.pdf 验证 46 页及横竖尺寸，Crewden-Walkthrough.mp4 自看工作入口、技能查找、插件和外部连接。Web 窄屏不等于原生 iOS。保留原试用服务和工作树供用户验收，已关闭本轮自动化浏览器。
+- 先复现概览跳转区、分派标题缺失和创建路径显示，再验证工作切换、技能依赖、路径提交及原有编辑和恢复保护。刷新本地 product-contracts 产物后前端 tsc -b、Vite 7.3.6 构建、git diff --check 通过。Vitest 4.1.11 复跑 agents、account、models、nodes、people、me、user-menu、task-focus-desk、conversation-sidebar 和 chat-workspace.integration，54 文件 584 项通过。任务与聊天其余专项另测，未跑全仓。
+- 独立体验复核 Approved。独立代码和契约审查发现创建测试需先展开技能、路径预填触发动作与 delta 不符，dc20e0ad5 修订，原失败文件 4 项及上述测试集全绿，复审 Approved / aligned。尚未归档、推送或合入。
