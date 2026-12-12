@@ -1,3 +1,4 @@
+import {storeSignatureChoice} from './agent-signatures.js';
 import type {AgentProfileSummary} from '@nano/product-contracts';
 import { applyCollaborationScopeTransitionInTx, type ScopeTransitionEffects } from './collaboration.js';
 import { captureTaskContextAccess } from './task-context-access.js';
@@ -450,7 +451,7 @@ export class ConfigOperations {
       const candidate = candidateFor(profile);
       // The Gateway fingerprint includes the server-issued PA binding but excludes the IM description.
       retry = candidateFingerprint({...candidate, personal_agent:stored.personal_agent}) === op.candidate_fingerprint &&
-        (candidate.description ?? '') === (stored.description ?? '');
+        candidate.signature_mode === stored.signature_mode && (candidate.description ?? '') === (stored.description ?? '');
     }
     try {
       const result = await this.confirm(op);
@@ -601,6 +602,7 @@ export class ConfigOperations {
         c.display_name || op.agent_id,
         `agent:${op.agent_id}`,
       );
+      if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id);
       // Appearance is center-owned metadata, never sent to the execution runtime.
       if (c.avatar_variant !== undefined) db.prepare('UPDATE agent_profiles SET avatar_variant=? WHERE agent_id=?').run(c.avatar_variant, op.agent_id);
       // All configuration entry points and delayed recovery commit the same PA identity.

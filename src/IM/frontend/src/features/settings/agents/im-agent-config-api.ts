@@ -58,7 +58,7 @@ export interface HeartbeatConfig {
 
 export interface AgentConfig extends AgentRow {
   signature?: string;
-  signature_mode?: "manual" | "auto" | "legacy";
+  signature_source?: "manual" | "auto" | "legacy";
   signature_status?: "pending" | "ready" | "failed" | "empty";
   // feat-379-M3: per-agent feature flags (key → bool); absent in old IM responses → treat as {}
   features?: Record<string, boolean>;

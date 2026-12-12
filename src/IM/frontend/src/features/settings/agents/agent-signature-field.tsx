@@ -17,9 +17,9 @@ export function AgentSignatureField({ saved, intent, global, disabled, onChange 
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const legacy = !intent && saved?.signature_mode === "legacy" && saved.description;
+  const legacy = !intent && saved?.signature_source === "legacy" && saved.description;
   const value = intent?.mode === "manual" ? intent.text : saved?.signature ?? "";
-  const auto = global && (intent?.mode ?? saved?.signature_mode ?? "auto") === "auto";
+  const auto = global && (intent?.mode ?? saved?.signature_source ?? "auto") === "auto";
   const status = auto && !intent ? saved?.signature_status : undefined;
   const manual = (text: string) => onChange({ mode: "manual", text });
   const invalid = invalidSignature(value);

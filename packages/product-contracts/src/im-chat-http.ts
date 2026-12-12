@@ -162,6 +162,7 @@ const none = z.undefined(), empty = z.strictObject({});
 // LEFT JOINs leave node_name and owner_display_name nullable for unbound or retired agent nodes.
 const contactKind = z.enum(['human','agent']);
 const contactBase = z.object({
+  signature:string.optional(),
   user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
   role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
   owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,

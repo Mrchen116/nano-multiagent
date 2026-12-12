@@ -91,7 +91,7 @@ function sameEditableConfig(
   personal = false,
 ): boolean {
   const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, signature, signature_mode, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
+    const {node_id, node_name, node_status, updated_at, profile_version, signature, signature_source, signature_status, ...editable} = normalizeAgentConfig(config, capabilities, personal);
     return editable;
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
@@ -1322,7 +1322,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
         node_name: _nodeName,
         node_status: _nodeStatus,
         signature: _signature,
-        signature_mode: _mode,
+        signature_source: _mode,
         signature_status: _status,
         signatureIntent,
         ...payload
@@ -1395,7 +1395,7 @@ function AgentDetailPageContent({agentId, personal=false, inactive=false, exitRe
           setDraft(current => {
             if (!current?.signatureIntent || saved.profile_version <= current.profile_version) return current;
             const {signatureIntent, ...fields} = current;
-            if (saved.signature_mode !== signatureIntent.mode) return current;
+            if (saved.signature_source !== signatureIntent.mode) return current;
             if (signatureIntent.mode === "manual") fields.description = signatureIntent.text.trim();
             if (!sameEditableConfig(fields, saved, capabilities, personal)) return current;
             baseConfig.current = saved;

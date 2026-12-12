@@ -553,7 +553,7 @@ it("keeps a mobile owner's draft when using Back from Config or Work",async()=>{
 });
 
 it("keeps legacy text private on unrelated edits and only publishes a signature on explicit save", async () => {
-  config.signature_mode = "legacy";
+  config.signature_source = "legacy";
   open();
   const input = await screen.findByLabelText("Signature");
   expect(input).toHaveValue("");
@@ -580,10 +580,10 @@ it("keeps legacy text private on unrelated edits and only publishes a signature 
 });
 
 it("keeps a manual draft during AI refresh and can clear, then resume generation", async () => {
-  config = {...config, work_mode: "global", signature_mode: "auto", signature_status: "pending", signature: "Old"};
+  config = {...config, work_mode: "global", signature_source: "auto", signature_status: "pending", signature: "Old"};
   save = body => {
     config = {...config, ...body, profile_version: config.profile_version + 1,
-      signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
+      signature_source: body.signature_mode, signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
     return json(config);
   };
   open();
@@ -621,7 +621,7 @@ it("accepts a delayed signature receipt without replaying the request", async ()
   fireEvent.click(button);
   await waitFor(() => expect(patches()).toHaveLength(1));
   await waitFor(() => expect(screen.getByLabelText("Signature")).toBeDisabled());
-  config = {...config, description: "Proofreader", signature_mode: "manual", signature: "Proofreader", profile_version: 13};
+  config = {...config, description: "Proofreader", signature_source: "manual", signature: "Proofreader", profile_version: 13};
   pending = false;
   await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"), {timeout: 2500});
   expect(button).toBeDisabled();

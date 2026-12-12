@@ -1259,3 +1259,17 @@ CREATE TABLE IF NOT EXISTS conversation_historical_readers (
     archived_at TEXT NOT NULL,
     PRIMARY KEY (conversation_id, user_id)
 );
+
+-- Public text is separate from the owner's historical private description.
+CREATE TABLE IF NOT EXISTS agent_signatures (
+  agent_id TEXT PRIMARY KEY REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+  owner_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  signature TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  source_name TEXT,
+  role_hash TEXT,
+  generation TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0
+);
