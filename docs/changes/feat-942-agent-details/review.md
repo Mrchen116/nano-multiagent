@@ -106,3 +106,10 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 早期扩围 397/399，聊天根路由和编辑页找不到预期控件。中间复跑两文件通过，长名新增断言与当时已加载的旧实现不匹配。最终冻结版串行运行路由、编辑和三个创建测试文件，90/90 通过（/tmp/942-m7stable）。未重跑全部 40 文件。保留 active 和隔离试用站，未推送或合入。
 
 - M7 文案 0c5a9d82b 独立复核 Approved，两条路由共用。构建通过，55715 实测「名字 *」「例如，小麦、旅行搭子」「请填写名字」，输入小麦仍得 xiaomai。见 /tmp/942-name-{before,after,build}。
+
+## M8 配置说明减负
+
+基线 ceab9d12c，范围 43e879d83..88361ff17。设计 R15 沿用工作区、引擎与权限矩阵。Global 实际 cwd 来自 packages/personal-assistant/src/global-agent.ts，工作区创建后不可更换见 apps/node/src/configuration.ts。说明区分普通全局、PA 和既有单线程的 Work 可见范围，移除无关提醒频率。不改权限与保存行为。
+- change-code-review（m2code）Approved。首批 37/38，工作区准备失败的英文断言仍匹配旧版，88361ff17 更新后 5 文件 38/38，含模型建议、原生外部引擎提示、后台引擎、自定义 ACP 与工作区测试。新建全局助手用例初次超时，单独重跑通过。tsc -b、前端构建与 diff check 通过。见 /tmp/942-m8final、/tmp/942-m8recheck、/tmp/942-m8ts、/tmp/942-m8build。
+- frontend-experience-review 与 product-journey-review（m2ux）Approved。53662 真实 Chromium 1280 与 390，首次能力读取 504，重试成功。实看工作区说明、路径修改/恢复、后台任务展开与收起、三档协作权限及推荐值随选择变化。主验收同站截图 feat942/m8/policy-1280-workspace.png，日志 /tmp/942-m8policy。没有实际创建、修改引擎配置或运行原生客户端。两个试用站均保留供用户查看。
+- 55715 同一构建 index-DjX5dYlo.js，节点读取先返回 504，重试后 200，核对工作区、引擎展开收起及路径草稿。见 /tmp/942-m8last。节点读取超时原因未改动，未合入。
