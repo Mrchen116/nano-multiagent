@@ -281,6 +281,10 @@ export class CliMainRuntime {
   }
 
   async start(): Promise<void> {
+    // RuntimePartitions creates this adapter before assigning restored agents to the partition.
+    for (const config of this.options.agents ?? []) {
+      if (!this.agents.has(config.agentId)) this.registerAgent(config);
+    }
     this.started = true;
   }
 

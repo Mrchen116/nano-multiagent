@@ -83,6 +83,27 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
     expect(cat.skills.map(s => s.name)).not.toContain('nano-plugin-development');
   });
 
+  it('loads restored CLI agents assigned after the partition factory runs and before startup', async () => {
+    const root = makeTmp('nano-restored-pa-');
+    const agents: AgentConfiguration[] = [];
+    const runtime = new CliMainRuntime({ agents });
+    agents.push({
+      agentId: 'restored', agentHome: root, workspace: root, mainRuntime: 'codex',
+      mode: 'global', revision: 'r1', provider: 'codex', model: '', modelFallbacks: [],
+      personal: { bindingId: 'b', ownerId: 'u', epoch: 1, conversationId: 'dm' },
+    });
+    await runtime.start();
+    try {
+      await runtime.request('knowledge.sources.pending', { agentId: 'restored' });
+      await runtime.request('session.ensure', {
+        sessionId: 'root', agentId: 'restored', ownerId: 'u', cwd: root, revision: 'r1',
+      });
+      expect(runtime.listAgentSessions('restored')).toHaveLength(1);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
   it('produces decodeRuntimeResult-valid 0-based Work pages and evidence for session.submit, session.lookup, and schedule.evidence', async () => {
     const root = makeTmp('nano-cli-rpc-');
     const agentHome = join(root, 'agent');
