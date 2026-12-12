@@ -17,6 +17,9 @@ try {
   const admin = await app.im.identity.setupInitialAdmin({username:'browser-admin', password, displayName:'Team Administrator', teamName:'Browser Crew'});
   app.im.identity.updateTeamSettings(app.im.identity.user(admin.user.id)!, {public_application_enabled:true});
   app.im.identity.run("INSERT INTO conversations(id,title,visibility,space_id,created_at) VALUES('browser-room','Team room','public','company:default','now')");
+  app.im.db.prepare(`INSERT INTO agent_profiles(agent_id,owner_id,display_name,collaboration_scope,created_at,updated_at)
+    VALUES('planner',?,'Planner','team','now','now')`).run(admin.user.owner_id);
+  app.im.messaging.agentUser('planner');
   const origin = await app.listen({host:'127.0.0.1',port:0});
   process.env.IM_BROWSER_ORIGINS = origin;
   browser = await chromium.launch();
@@ -81,6 +84,14 @@ try {
   assert.equal(await applicant.getByRole('button',{name:'Refresh status'}).count(),0);
   await applicant.goto(origin + '/people');
   await applicant.getByText('Team Administrator',{exact:true}).first().waitFor();
+
+  const dot = applicant.getByRole('link', {name:/Planner/}).getByLabel('offline', {exact:true});
+  const size = await dot.evaluate(el => {
+    const {width, height} = el.getBoundingClientRect();
+    const border = parseFloat(getComputedStyle(el).borderTopWidth);
+    return Math.min(width, height) - 2 * border;
+  });
+  assert.ok(size >= 4, `People avatar status has only ${size}px of color inside its border`);
 
   await manager.goto(origin + '/settings/company');
   const row = manager.locator('.company-member-row').filter({hasText:'New Applicant'});
