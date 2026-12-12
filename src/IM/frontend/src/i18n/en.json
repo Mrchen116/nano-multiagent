@@ -2008,20 +2008,20 @@
   "feature": {
     "intelligent_ui": {
       "label": "Intelligent UI",
-      "help": "Favor cards for choices and confirmations. Your assistant can still send cards when this is off."
+      "help": "Favor cards so you can compare options and choose in chat. You may still get cards when this is off."
     },
     "plugin_management": {
       "label": "Plugin development & management",
-      "help": "Let your assistant create, install and manage plugins to add new capabilities."
+      "help": "Build, install and manage plugins to give your assistant new capabilities."
     },
     "computer_use": {
       "label": "Computer use",
-      "help": "Let your assistant control Chrome and desktop apps on the connected computer."
+      "help": "Click, type and fill out forms in Chrome and desktop apps on the connected computer."
     },
     "unavailable": "Currently unavailable on this computer (missing required tools or skills).",
     "task_graph": {
       "label": "Task Graphs",
-      "help": "See plans and progress in Tasks. Existing records stay if you turn this off."
+      "help": "Break work into steps, track progress and pick up where you left off."
     },
     "proactive_planning": {
       "about": "About proactive planning",
@@ -2030,8 +2030,8 @@
       "globalDelivery": "Your assistant uses its role to suggest actions for review in the original conversation. Only urgent items prompt an alert during working hours.",
       "whenOff": "Turning this off stops automatic tracking and overnight planning. Tasks, memories and role agreements stay. Assigned work and scheduled reminders continue.",
       "label": "Proactive planning",
-      "help": "Track your goals and prepare tomorrow’s priorities and decisions for you.",
-      "globalHelp": "Track progress and suggest next steps in the original conversation."
+      "help": "Review your progress, highlight tomorrow’s priorities and flag decisions for you.",
+      "globalHelp": "Follow the team’s progress and suggest next steps for review in the original chat."
     },
     "heartbeat": {
       "label": "Scheduled Check-in (Heartbeat)",
@@ -2043,7 +2043,7 @@
     },
     "dreaming": {
       "label": "Dreaming · Automatic memory organization",
-      "help": "Organize long-term memories automatically. You can still use and organize saved memories when this is off.",
+      "help": "Save key details for future chats. You can still read and organize saved memories when this is off.",
       "unavailable": "Currently unavailable. Missing tools: {{tools}}"
     }
   },
