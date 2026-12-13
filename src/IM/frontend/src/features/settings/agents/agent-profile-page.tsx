@@ -1,5 +1,5 @@
 import { MessageCircle } from "lucide-react";
-import { AgentIdentity, AgentNavigation, AgentSettingsButton, overviewPath } from "./agent-detail-navigation";
+import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, overviewPath } from "./agent-detail-navigation";
 import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
@@ -12,7 +12,6 @@ import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
 import { createConversation } from "../../chat/chat-api";
 import { Avatar, contactPresenceStatus } from "../../chat/components/avatar";
-import { AgentCover } from "./agent-cover";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
@@ -124,6 +123,7 @@ export function AgentProfilePage() {
               <MessageCircle size={17} aria-hidden="true"/>{t("chat.contacts.message")}
             </button>
         </AgentIdentity>
+        {!work && signature && <OverviewSignature key={signature} text={signature} />}
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
@@ -133,24 +133,21 @@ export function AgentProfilePage() {
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
-            <AgentCover portrait={<Avatar id={agent.user_id} size={92} />}>
-              {signature
-                ? <p className={signature.length > 36 ? "is-long" : undefined}>{signature}</p>
-                : <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>}
-              {agent.owner_display_name && <span>{signature && <>{t("agents.managedBy")} · </>}{ownerContact
-                ? <Link className="agent-manager-link" to={`/people/${encodeURIComponent(ownerContact.user_id)}`}>{ownerContact.display_name}{ownerContact.username ? ` (@${ownerContact.username})` : ""}</Link>
-                : agent.owner_display_name}</span>}
-              {ownerContact && (
-                <button
-                  type="button"
-                  className="im-settings-action"
-                  disabled={messageOwner.isPending}
-                  onClick={() => messageOwner.mutate(ownerContact)}
-                >
-                  {t("agents.messageOwner", { name: ownerContact.display_name })}
-                </button>
-              )}
-            </AgentCover>
+            {(ownerContact || agent.owner_display_name) && (
+              <div className="agent-manager-row">
+                <span>{t("agents.managedBy")} · {ownerContact
+                  ? <Link className="agent-manager-link" to={`/people/${encodeURIComponent(ownerContact.user_id)}`}>
+                      {ownerContact.display_name}{ownerContact.username ? ` (@${ownerContact.username})` : ""}
+                    </Link>
+                  : agent.owner_display_name}</span>
+                {ownerContact && (
+                  <button type="button" disabled={messageOwner.isPending} onClick={() => messageOwner.mutate(ownerContact)}>
+                    <MessageCircle size={15} aria-hidden="true" />
+                    {t("agents.messageOwner", { name: ownerContact.display_name })}
+                  </button>
+                )}
+              </div>
+            )}
             <dl className="im-settings-metadata">
               <div><dt>{t("agents.mode")}</dt><dd>{t(agent.role === "personal" ? "pa.label" : agent.work_mode === "global" ? "agents.globalMode" : "agents.threadMode")}</dd></div>
               <div><dt>{t("agents.form.behavior.scope")}</dt><dd>{t(agent.collaboration_scope === "owner_only" ? "agents.form.behavior.ownerOnlyShort" : agent.collaboration_scope === "project" ? "agents.form.behavior.projectShort" : "agents.form.behavior.team")}</dd></div>

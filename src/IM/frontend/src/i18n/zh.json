@@ -1367,7 +1367,7 @@
       "天": "天"
     },
     "publicProfile": "资料",
-    "managedBy": "管理员",
+    "managedBy": "管理人",
     "messageOwner": "给 {{name}} 发消息",
     "device": "设备",
     "mode": "工作模式",

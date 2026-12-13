@@ -177,7 +177,8 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   expect(await screen.findByRole("link",{name:/Lin Xia/})).toHaveAttribute("href","/people/u-colleague");
   const ownerBtn = await screen.findByRole("button", { name: "Message Lin Xia" });
   expect(screen.getByText(/Lin Xia \(@linxia\)/)).toBeVisible();
-  expect(screen.getAllByText("Your writing partner").length).toBeGreaterThan(0);
+  expect(document.querySelector(".agent-cover")).toBeNull();
+  expect(document.querySelector(".im-agent-panel-header .agent-overview-signature")).toHaveTextContent("Your writing partner");
   await userEvent.click(ownerBtn);
   expect(await screen.findByText("New private chat")).toBeVisible();
   expect(bodies).toEqual([{ title: "Lin Xia", type: "direct", participants: [{ type: "user", id: "visitor" }, { type: "user", id: "u-colleague" }] }]);
@@ -204,6 +205,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   expect(await screen.findByRole("heading", { name: "Lin PA" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Work" })).toBeNull();
   expect(screen.queryByText("Hidden")).toBeNull();
+  expect(document.querySelector(".agent-cover, .agent-overview-signature")).toBeNull();
   expect(screen.queryByText("Device")).toBeNull();
 });
 
