@@ -19,6 +19,7 @@ import {
 import {
   normalizeNodeWorkerRuntimes,
   type CustomAcpWorkerRuntime,
+  type ResolvedAcpWorkerLaunchConfig,
   type CustomAcpWorkerUpsertInput,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
@@ -53,7 +54,7 @@ export const desktopActiveFilePath = (configPath: string) => join(dirname(config
 /** Probe local CLI and configured custom ACP worker runtimes using the unified service search path. */
 export async function probeDesktopWorkers(
   candidatePath?: string,
-  acpWorkers?: readonly StoredAcpWorkerConfig[],
+  acpWorkers?: readonly (StoredAcpWorkerConfig | ResolvedAcpWorkerLaunchConfig)[],
 ): Promise<DesktopWorkerProbeItem[]> {
   const effectiveSearchPath = buildServicePath({
     configuredPath: candidatePath,
@@ -85,8 +86,11 @@ export async function probeDesktopWorkers(
     findBinary('agy'),
     Promise.all(
       (acpWorkers ?? []).map(async worker => {
-        const resolvedPath = await resolveWorkerExecutable(worker.command, effectiveSearchPath);
-        const envKeys = [...new Set([...(worker.env_keys ?? []), ...Object.keys(worker.env ?? {})])].sort();
+        const privatePath = configuredWorkerPath(worker.env);
+        const executable = await resolveWorkerExecutable(worker.command, privatePath ?? effectiveSearchPath);
+        // Only the public command can leave the node when the search directory is private.
+        const resolvedPath = executable && privatePath !== undefined ? worker.command : executable;
+        const envKeys = [...new Set([...('env_keys' in worker ? worker.env_keys ?? [] : []), ...Object.keys(worker.env ?? {})])].sort();
         const item: DesktopWorkerProbeItem = {
           runtime: worker.id,
           display_name: worker.display_name,
@@ -662,7 +666,7 @@ export async function refreshLocalNodeWorkers(input: {
   if (live) {
     const [delegated, localProbes] = await Promise.all([
       requestBridgeRefreshWorkers(config.path, input.ownerId),
-      probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+      probeDesktopWorkers(workerPath, await config.resolveAcpWorkerLaunchConfigs()),
     ]);
     if (delegated) {
       return {
@@ -675,7 +679,7 @@ export async function refreshLocalNodeWorkers(input: {
   const manager = new WorkerModelCatalogManager(
     () => config.ownerRoot,
     () => config.value,
-    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    async () => probeDesktopWorkers(workerPath, await config.resolveAcpWorkerLaunchConfigs()),
     () => buildWorkerProbeEnv(environment),
     { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
   );
@@ -720,7 +724,7 @@ export async function upsertLocalNodeAcpWorker(input: {
         throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
       }
       const reloaded = await NodeConfiguration.read(config.path);
-      const localProbes = await probeDesktopWorkers(workerPath, reloaded.configuredAcpWorkers());
+      const localProbes = await probeDesktopWorkers(workerPath, await reloaded.resolveAcpWorkerLaunchConfigs());
       return {
         worker_runtimes: bridged.worker_runtimes,
         workers: annotateRestartRequiredWorkers(bridged.worker_runtimes, localProbes),
@@ -742,7 +746,7 @@ export async function upsertLocalNodeAcpWorker(input: {
   const manager = new WorkerModelCatalogManager(
     () => config.ownerRoot,
     () => config.value,
-    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    async () => probeDesktopWorkers(workerPath, await config.resolveAcpWorkerLaunchConfigs()),
     () => buildWorkerProbeEnv(environment),
     { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
   );
@@ -790,7 +794,7 @@ export async function deleteLocalNodeAcpWorker(input: {
         throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
       }
       const reloaded = await NodeConfiguration.read(config.path);
-      const localProbes = await probeDesktopWorkers(workerPath, reloaded.configuredAcpWorkers());
+      const localProbes = await probeDesktopWorkers(workerPath, await reloaded.resolveAcpWorkerLaunchConfigs());
       return {
         worker_runtimes: bridged.worker_runtimes,
         workers: annotateRestartRequiredWorkers(bridged.worker_runtimes, localProbes),
@@ -810,7 +814,7 @@ export async function deleteLocalNodeAcpWorker(input: {
   const manager = new WorkerModelCatalogManager(
     () => config.ownerRoot,
     () => config.value,
-    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    async () => probeDesktopWorkers(workerPath, await config.resolveAcpWorkerLaunchConfigs()),
     () => buildWorkerProbeEnv(environment),
     { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
   );
@@ -910,11 +914,11 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
   if (input.supervisionOnly) return loginStatus;
   const activeTasks = live ? await pingBridgeActiveTasks(configPath) : 0;
   const { proxy, userEnvironment } = extractDesktopProxySettings(value.gateway?.environment);
-  const [liveCatalog, rawWorkers, cache, acpLaunches, browser, logs] = await Promise.all([
+  const acpLaunches = await config.resolveAcpWorkerLaunchConfigs();
+  const [liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
     live ? requestBridgeWorkerSnapshot(configPath, input.ownerId) : Promise.resolve(null),
-    probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    probeDesktopWorkers(workerPath, acpLaunches),
     readWorkerModelsCache(config.ownerRoot),
-    config.resolveAcpWorkerLaunchConfigs(),
     inspectDailyBrowserStatus(browserPairingFile(configPath, value.node), undefined, input.browserDeps),
     readLogTail(configPath, input.logQuery),
   ]);
@@ -1018,7 +1022,7 @@ export async function connectLocalNode(input: {
     ui_root: input.activeMetadata?.ui_root ?? null,
     updated_at: new Date().toISOString(),
   });
-  applyGatewayEnvironment(refreshed.value, refreshed.path);
+  applyGatewayEnvironment(refreshed.value);
   const started = await manageGateway(refreshed.path, refreshed.value, 'ensure-started');
   return {
     ok: true,

@@ -13,7 +13,7 @@ import type {
 import { isCustomAcpWorkerRuntime } from '@nano/product-contracts';
 import { WorkerTurnDetails, codexItem, type CodexItem } from './work-details.js';
 import { findWindowsWorker, isWindowsBatch, resolveWorkerExecutable } from './worker-executable.js';
-import { nativeCliEnvironment } from './cli-environment.js';
+import { cliSearchPath, mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
 import { CliProcess, acknowledged } from './cli-process.js';
 import { runAcpV1Worker } from './acp-driver.js';
 import {
@@ -844,10 +844,7 @@ const builtinCliDrivers = { codex, claude, antigravity };
 
 /** Open the native CLI session in the assigned workspace and use its installed model and identity. */
 export async function openCliWorker(options: CliWorkerOptions) {
-  const env = nativeCliEnvironment();
-  const pathKey = Object.keys(env).sort().find(key => key.toUpperCase() === 'PATH');
-  const searchPath = (pathKey && env[pathKey]) ?? '';
-
+  const env = mergeCliEnvironment(nativeCliEnvironment(), options.runtimeEnv);
   if (isCustomAcpWorkerRuntime(options.runtime)) {
     const launch = options.acpLaunch;
     if (!launch) {
@@ -856,10 +853,7 @@ export async function openCliWorker(options: CliWorkerOptions) {
     if (options.executableOverride) {
       return customAcp(options, options.executableOverride);
     }
-    const mergedEnv = { ...env, ...launch.env };
-    const customPathKey = Object.keys(mergedEnv).sort().find(key => key.toUpperCase() === 'PATH');
-    const customSearchPath = (customPathKey && mergedEnv[customPathKey]) ?? searchPath;
-    const found = await resolveWorkerExecutable(launch.command, customSearchPath);
+    const found = await resolveWorkerExecutable(launch.command, cliSearchPath(mergeCliEnvironment(env, launch.env)));
     if (!found) {
       throw new Error(`Custom ACP worker "${launch.display_name}" executable "${launch.command}" not found`);
     }
@@ -872,7 +866,7 @@ export async function openCliWorker(options: CliWorkerOptions) {
   const binary = options.runtime === 'antigravity' ? 'agy' : options.runtime;
   let executable: string = binary;
   if (process.platform === 'win32') {
-    const found = await findWindowsWorker(binary, searchPath);
+    const found = await findWindowsWorker(binary, cliSearchPath(env));
     if (!found) throw new Error(`Worker ${binary} not found on PATH`);
     executable = found;
   }

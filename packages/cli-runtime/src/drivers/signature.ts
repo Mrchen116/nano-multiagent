@@ -2,7 +2,7 @@ import {link, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {homedir, tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {ExternalCliMainRuntime, ResolvedAcpWorkerLaunchConfig} from '@nano/product-contracts';
-import {nativeCliEnvironment} from './cli-environment.js';
+import {cliSearchPath, mergeCliEnvironment, nativeCliEnvironment} from './cli-environment.js';
 import {acknowledged, CliProcess} from './cli-process.js';
 import {resolveWorkerExecutable} from './worker-executable.js';
 
@@ -98,7 +98,8 @@ async function acpSignature(proc: CliProcess, cwd: string, input: string, model:
 export async function cliSignature(runtime:ExternalCliMainRuntime, model:string, system:string, data:string,
   launch?:ResolvedAcpWorkerLaunchConfig, override?:string): Promise<{text:string}> {
   const command = launch?.command ?? (runtime === 'antigravity' ? 'agy' : runtime);
-  const executable = override ?? await resolveWorkerExecutable(command,launch?.env.PATH ?? nativeCliEnvironment().PATH ?? '');
+  const env = mergeCliEnvironment(nativeCliEnvironment(), launch?.env);
+  const executable = override ?? await resolveWorkerExecutable(command, cliSearchPath(env));
   if (!executable || (runtime.startsWith('acp:') && !launch)) throw unavailable();
   const root = await mkdtemp(join(tmpdir(),'nano-signature-'));
   const cwd = join(root,'work');
@@ -112,7 +113,7 @@ export async function cliSignature(runtime:ExternalCliMainRuntime, model:string,
       proc = new CliProcess(executable, ['--print','--safe-mode','--tools','','--disable-slash-commands',
         '--no-session-persistence','--strict-mcp-config','--permission-mode','dontAsk','--system-prompt',system,
         '--output-format','stream-json','--verbose',...selection], cwd,
-        {env:{CLAUDECODE:undefined,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'}});
+        {env:{CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'}});
       turn = printSignature(proc, data);
     } else if (runtime === 'codex') {
       // Replace the CLI's coding brief with the public policy. The role stays on stdin.

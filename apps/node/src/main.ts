@@ -30,7 +30,7 @@ import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
-import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
+import { configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
 import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
@@ -39,6 +39,7 @@ import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, 
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import {
+  applyNodeInternals, nativeCliEnvironment,
   CliDreamingRunner,
   CliMainRuntime,
   HostComputerService,
@@ -73,7 +74,11 @@ async function admitted<T>(action: () => Promise<T>): Promise<T> {
   admissions++;
   try { return await action(); } finally { admissions--; }
 }
-applyGatewayEnvironment(config, configPath);
+applyGatewayEnvironment(config);
+applyNodeInternals({
+  NANO_BROWSER_PAIRING_FILE: browserPairingFile(configPath, config.node),
+  ...(config.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ? {NANO_OWNER_CONFIG_ROOT: configuration.ownerRoot} : {}),
+});
 const imOverride=process.argv.indexOf('--im-service-url');if(imOverride>=0)config.im_service.url=process.argv[imOverride+1]!;
 const {lifecycle} = await import('./foreground-lease.js');
 if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this node before starting its runtime');
@@ -84,8 +89,8 @@ const workerPath = configuredWorkerPath(config.gateway?.environment);
 const workerModelCatalog = new WorkerModelCatalogManager(
   () => configuration.ownerRoot,
   () => config,
-  () => probeDesktopWorkers(workerPath, configuration.configuredAcpWorkers()),
-  () => buildWorkerProbeEnv(config.gateway?.environment),
+  async () => probeDesktopWorkers(workerPath, await configuration.resolveAcpWorkerLaunchConfigs()),
+  nativeCliEnvironment,
   { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs() },
 );
 let latestAcpLaunches: ResolvedAcpWorkerLaunchConfig[] = await configuration.resolveAcpWorkerLaunchConfigs();

@@ -114,7 +114,10 @@ export function buildSafeWindowsBatchSpawn(
   windowsVerbatimArguments: boolean;
 } {
   const nextEnv: NodeJS.ProcessEnv = { ...env };
-  nextEnv.NANO_CLI_COMMAND = [executable, ...args]
+  let key = 'NANO_CLI_COMMAND';
+  const names = new Set(Object.keys(env).map(name => name.toUpperCase()));
+  while (names.has(key)) key += '_';
+  nextEnv[key] = [executable, ...args]
     .map(value => {
       if (/["\r\n\0]/.test(value)) {
         throw new Error('Invalid Windows batch worker argument');
@@ -124,7 +127,8 @@ export function buildSafeWindowsBatchSpawn(
     .join(' ');
   return {
     command: win32.join(systemRoot, 'System32', 'cmd.exe'),
-    args: ['/d', '/v:off', '/s', '/c', '"%NANO_CLI_COMMAND%"'],
+    // cmd expands the whole line before executing it. Drop the bridge variable before the shim runs.
+    args: ['/d', '/v:off', '/s', '/c', `"set "${key}="&%${key}%"`],
     env: nextEnv,
     windowsVerbatimArguments: true,
   };

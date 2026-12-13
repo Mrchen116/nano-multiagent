@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,43 @@ async function makeNodeConfig(ownerRoot: string, extra?: Partial<NodeConfigurati
 }
 
 describe('Node custom ACP worker configuration, secrets, and probing', () => {
+  it.skipIf(process.platform === 'win32')('probes an engine-only PATH without exposing it in discovery or cache', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nano-acp-path-'));
+    tempDirs.push(root);
+    const config = await makeNodeConfig(root);
+    const directory = join(root, 'private  bin');
+    await mkdir(directory);
+    await symlink(process.execPath, join(directory, 'test-only-acp'));
+    const save = (path: string, ...args: string[]) => config.upsertAcpWorker('acp:local', {
+      display_name: 'Local', command: 'test-only-acp', args: [FIXTURE, ...args], enable: true,
+      env_updates: [{key:'PATH', value:path}],
+    });
+    await save(directory);
+    const discover = async () => (await probeDesktopWorkers(undefined, await config.resolveAcpWorkerLaunchConfigs()))
+      .filter(item => item.runtime === 'acp:local');
+    const manager = new WorkerModelCatalogManager(() => root, () => config.value, discover, () => process.env,
+      {resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs()});
+    const catalog = await manager.refresh();
+    expect(catalog.find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(true);
+    expect(JSON.stringify([await discover(), catalog, await readWorkerModelsCache(root)])).not.toContain(directory);
+    const missing = join(root, 'missing');
+    await save(missing);
+    expect((await manager.refresh()).find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(false);
+
+    await save(missing + ':' + directory, '--fail-with-env=PATH');
+    const handshake = await manager.refresh();
+    expect(handshake.find(item => item.runtime === 'acp:local')?.detail).toContain('[redacted]');
+    expect(/private +bin/.test(JSON.stringify([handshake, await readWorkerModelsCache(root)]))).toBe(false);
+
+    // A valid executable with a missing interpreter fails after PATH lookup.
+    await unlink(join(directory, 'test-only-acp'));
+    await writeFile(join(directory, 'test-only-acp'), '#!/does/not/exist\n', {mode:0o755});
+    await save(missing + ':' + directory);
+    const failed = await manager.refresh();
+    expect(failed.find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(false);
+    expect(JSON.stringify([failed, await readWorkerModelsCache(root)]).includes(directory)).toBe(false);
+  });
+
   it('allows a cold ACP session beyond eight seconds and reports the timed-out phase on retry', async () => {
     const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-acp-slow-'));
     tempDirs.push(ownerRoot);

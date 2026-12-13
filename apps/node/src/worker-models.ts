@@ -3,7 +3,7 @@
 import { type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   cliWorkerRuntimes,
@@ -22,12 +22,14 @@ import {
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
 import {
+  mergeCliEnvironment, resolveWorkerExecutable,
   DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
   probeCliAuthStatus,
   spawnWindowsSafe,
   type CliAuthProbeOutcome,
 } from '@nano/cli-runtime';
 import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
+import { configuredWorkerPath } from './service-path.js';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -569,13 +571,14 @@ const AUTH_ERROR_RE =
   /\b(auth(?:entication|orization)?\s*(?:required|failed|expired)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|please\s+log\s*in|invalid\s+api\s*key|missing\s+api\s*key|401)\b/i;
 
 function scrubProbeText(raw: string, secretValues?: readonly string[]): string {
-  let text = raw.replace(/\s+/g, ' ').trim();
+  // Collapsing whitespace first changes private paths and defeats exact redaction.
+  let text = raw;
   if (secretValues && secretValues.length > 0) {
     const registry = new SecretRedactionRegistry();
     registry.registerValues(secretValues);
     text = registry.redactText(text);
   }
-  text = text
+  text = text.replace(/\s+/g, ' ').trim()
     .replace(/\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})/gi, '$1[REDACTED]')
     .replace(/\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]');
   return text.length > 260 ? `${text.slice(0, 259)}…` : text;
@@ -852,7 +855,7 @@ export async function probeAcpV1Models(
               outcome: 'not_found',
               default_model: null,
               models: [],
-              detail: `无法启动命令 ${executable}（${spawnErrCode}）`,
+              detail: `无法启动引擎（${spawnErrCode}）`,
             });
             return;
           }
@@ -888,13 +891,7 @@ async function probeAntigravityModels(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<CliModelProbeOutcome | null> {
-  const agyEnv: NodeJS.ProcessEnv = {
-    ...env,
-    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-    NO_COLOR: '1',
-    PYTHONUNBUFFERED: '1',
-  };
-  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], agyEnv, timeoutMs);
+  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], env, timeoutMs);
   if (res.outcome !== 'ready' || res.models.length === 0) return null;
   return { default_model: res.default_model, models: res.models };
 }
@@ -1377,7 +1374,9 @@ export class WorkerModelCatalogManager {
         const runtime = launch.id;
         const probe = resolvedProbes.find(item => item.runtime === runtime);
         const fingerprint = acpWorkerConfigFingerprint(launch);
-        if (!probe?.available || !probe.resolved_path) {
+        const privatePath = configuredWorkerPath(launch.env);
+        const executable = privatePath === undefined ? probe?.resolved_path : await resolveWorkerExecutable(launch.command, privatePath);
+        if (!probe?.available || !executable) {
           this.cache.runtimes[runtime] = {
             resolved_path: null,
             default_model: null,
@@ -1398,18 +1397,21 @@ export class WorkerModelCatalogManager {
           return;
         }
         const run = (async () => {
-          const mergedEnv: NodeJS.ProcessEnv = { ...env, ...launch.env, NO_COLOR: '1' };
+          const mergedEnv = mergeCliEnvironment(env, launch.env);
+          const secretValues = Object.values(launch.env);
+          // Spawn failures and stderr can name just the selected PATH entry.
+          if (privatePath !== undefined) secretValues.push(executable, ...privatePath.split(delimiter));
           const outcome = probeCustomFn
-            ? await probeCustomFn(launch, probe.resolved_path!, mergedEnv, acpTimeoutMs).catch(
+            ? await probeCustomFn(launch, executable, mergedEnv, acpTimeoutMs).catch(
                 (error): AcpModelProbeOutcome => ({
                   outcome: 'handshake_failed',
                   default_model: null,
                   models: [],
-                  detail: scrubProbeText(error instanceof Error ? error.message : String(error), Object.values(launch.env)),
+                  detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
                 }),
               )
-            : await probeAcpV1Models(probe.resolved_path!, launch.args, mergedEnv, acpTimeoutMs, {
-                secretValues: Object.values(launch.env),
+            : await probeAcpV1Models(executable, launch.args, mergedEnv, acpTimeoutMs, {
+                secretValues,
                 mode: launch.mode ?? undefined,
               });
           this.cache.runtimes[runtime] = {
@@ -1419,7 +1421,7 @@ export class WorkerModelCatalogManager {
             checked_at: now().toISOString(),
             config_fingerprint: fingerprint,
             probe_outcome: outcome.outcome,
-            ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, Object.values(launch.env)) } : {}),
+            ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, secretValues) } : {}),
           };
           if (outcome.outcome === 'ready') {
             this.fresh.add(runtime);
