@@ -192,3 +192,8 @@ Approved
 独立 design 审查 6fd54084e，R6-W1 指出已有服务超时例外可跳过未测项。M3 及两个 delta 已限定编辑必须全过，复用范围限实际通过项。
 ### Verdict
 Changes Requested
+
+## Round 7
+独立 design closure 复核 d79915ccb，R6-W1 已关闭。已有服务首错即停，仅新增服务允许风险保存且无成功凭据。
+### Verdict
+Approved
