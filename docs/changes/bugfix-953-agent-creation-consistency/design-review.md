@@ -88,3 +88,60 @@ Approved，0 CRITICAL / 0 WARNING。
 ### Recommendations
 
 - **R3-R1**。在临时 HOME 的用户指令和记忆中各放不同的虚构标识，核对真实出站请求里只有虚构名字与 ROLE 对应的数据。这样可以区分成功关闭加载与空目录本来就没有材料。
+
+## Round 4
+
+- reviewer target 为 Codex 独立 reviewer `/root/design953`，HEAD `79510439f`。未提交 design、agents-nodes delta 的 SHA-256 前缀分别为 `e618fa83515a`、`cfdeb586f1f1`。
+- review_mode 为 delta，mode_reason 为 M3 增量仅涉及 Web 与 Desktop 共享的 PA 提示、语言及恢复展示。retained_from: Round 3，M1 选择与权限、M2 签名契约和执行路径均未改。
+- started_at 为 2026-12-13T23:32:12+09:00，completed_at 为 2026-12-13T23:33:15+09:00，duration 为 63s。
+
+### Verdict
+
+Issues Found，0 CRITICAL / 1 WARNING。
+
+### Coverage 与证据
+
+- **权限与措辞**。对照 `docs/specs/im/auth-tenancy.md:158-179`、`docs/specs/gateway/personal-agent.md:97-101,207` 及 `packages/personal-assistant/src/personal-assistant.ts:39-41,496-502,771-777,831-837`，非 dsh 判断包含自定义 ACP。团队公开时回复同事、私有时转给自己名下团队公开或项目级助手，均无额外披露检查。原权限边界仍在。共享正文区分范围、建议 LLM API、详情讲来信及转发、不强制确认符合本轮要求。中英文应同时替换 `src/IM/frontend/src/i18n/{zh,en}.json` 的旧术语，实际双语等价留待验收。
+- **入口与恢复**。亲阅 `.e2e-953/comparison/after/{solo,team,dialog}.png` 的既有入口，精简命名和聊天恢复没有提醒，团队文案集中在范围框内。对照 `onboarding-page.tsx:256-265,293-323,859-901`、`personal-agent-dialog.tsx:24-34`、`agent-detail-page.tsx:1809-1817` 及 `agent-behavior-fields.tsx:127-164`，将提醒从范围框的显隐条件分离、沿用当前选择与请求范围可解决遗漏，不必改变默认值或确认流程。IM `personal-agent.ts:50-55` 可回填 dsh 占位，`im-personal-http.ts:17` 允许缺少创建引擎。恢复时按原节点判断、未确认只作条件说明，不让预判结果改写提交或替换重试键。只读展示沿用已有 setup 与选择规则足够。
+- **安装提示及验收**。当前 `onboarding-page.tsx:691-746,787-791` 已区分卡片状态和全局安装引导，全局引导已按无就绪项判断。设计保留不可选原因、无就绪恢复与 ACP 编辑重试，避免就绪时多余指引。局部共享文案和可键盘展开的详情已有明确决定，无需另建原型。真实 IM 加受控回执、Web 实际操作和同状态截图录屏适合本增量，未改变模型输入或运行载体。M3 不涉及 iOS、统计或一次性迁移。
+
+### 历史问题闭环
+
+R1-W1、R1-R1 维持 closed。R3-R1 为签名测试可选建议，M3 不影响该分支。
+
+### Issues
+
+- **R4-W1 · 修改提示时删去了私聊真实回复的既有保证。** 对比 `docs/specs/im/agents-nodes.md:1439` 和本单元 `specs/im/agents-nodes.md:31`，原有“进入私聊获得真实回复”缩减为“进入私聊”。无 API 用户创建成功、能打开私聊却不能收到回复，以后可能被该条误判为符合契约。请保留主人发出首条消息后能收到真实回复的结果，不要求自动发送第一条消息。M3 只改提示，不需要因此重跑无关模型验收。
+
+### Recommendations
+
+- **R4-R1**。私有态正文可把“对外分享”具体为“转发给你其他助手的内容”，避免与旁边的“不对外发言”产生歧义，英文同步采用相同受众。
+
+### R4 作者处理
+
+R4-W1 接受。首次引导的 delta 已恢复「发出首条消息可获得真实回复」的既有保证。M3 不改变模型调用或首条消息链路，本轮实测范围仍为创建前的提醒和配置回执。
+
+R4-R1 接受。私有提示改为提醒转发给自己其他助手的内容，详情点明团队公开及项目级，保持中英指代一致。
+
+## Round 5
+
+- reviewer target 为 Codex 独立 reviewer `/root/design953`，HEAD `79510439f`。design 与 agents-nodes delta 的 SHA-256 前缀为 `5c525c635ebb`、`91179a8d5f79`。
+- review_mode 为 closure，mode_reason 为作者只恢复原有首次私聊保证并明确私有态提示的转发对象。retained_from: Round 4，其余入口、运行时行为与验收边界未改。
+- started_at 为 2026-12-13T23:33:49+09:00，completed_at 为 2026-12-13T23:34:01+09:00，duration 为 12s。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与历史问题闭环
+
+- **R4-W1 closed**。作者接受。复核本单元 `specs/im/agents-nodes.md:31` 对照 `docs/specs/im/agents-nodes.md:1439`，现已保留无 API 用户进入私聊、发出首条消息后获得真实回复的保证，不引入自动发信。
+- **R4-R1 closed**。作者接受。`design.md:86-87` 现将私有态提示的接收方明确为本人名下其他助手，详情说明团队公开与项目级转发，符合权限边界。中英实际显示留待实施验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
