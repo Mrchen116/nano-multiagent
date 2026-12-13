@@ -1334,6 +1334,19 @@ pub fn spawn_notification_daemon(
     });
 }
 
+fn receipt_badge_update(payload: &Value, hint: Option<&UserStreamNotificationHint>) -> Option<Value> {
+    let hint = hint?;
+    let cid = non_empty_str(&payload["conversation_id"])?;
+    if hint.conversation_id.as_deref() != Some(cid) {
+        return None;
+    }
+    Some(json!({
+        "conversation_id": cid,
+        "unread_count": hint.conversation_unread?,
+        "is_muted": hint.is_muted,
+    }))
+}
+
 async fn sync_conversations_and_cursor(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
@@ -1573,6 +1586,15 @@ async fn run_single_session_stream(
                     | "conversation.deleted"
                     | "message.receipts_changed"
                     | "message.discarded" => {
+                        // A replay can lack the live-only conversation.read frame.
+                        // Without the viewer's count, use the same authoritative sync as membership changes.
+                        let receipt = event_type == "message.receipts_changed";
+                        if receipt {
+                            if let Some(update) = receipt_badge_update(&payload, frame_hint.as_ref()) {
+                                host_state.with_notification_session(active, || center.upsert_conversation(&update, ui.as_ref()));
+                                continue;
+                            }
+                        }
                         if event_type == "message.discarded" {
                             if let Some(mid) = non_empty_str(&payload["message_id"]) {
                                 pending_agent_senders.remove(mid);
@@ -1585,6 +1607,9 @@ async fn run_single_session_stream(
                             &mut access_token,
                         )
                         .await;
+                        if receipt {
+                            continue;
+                        }
                     }
                     "message.created" => {
                         let cid = payload["conversation_id"].as_str().unwrap_or("");
@@ -2184,6 +2209,31 @@ mod tests {
         assert_eq!(publish_card_created.title, "PA · Reply ready");
         assert_eq!(publish_card_created.body, "[Interactive card]");
         assert_eq!(publish_card_created.target_route, "/chat/c-group?thread=root-99");
+    }
+
+    #[test]
+    fn receipt_badge_is_viewer_scoped_and_requires_an_authoritative_count() {
+        let center = NotificationCenterState::default();
+        let ui = NoopUiBridge::default();
+        center.replace_conversations(&[
+            json!({"id":"one","unread_count":3}),
+            json!({"id":"two","unread_count":2}),
+            json!({"id":"watch","is_observer":true}),
+        ], &ui);
+        for (cid, muted, total) in [("one",false,3), ("watch",false,3), ("two",true,1)] {
+            let payload = json!({"conversation_id":cid});
+            let mut hint = parse_frame_notification_hint(&json!({"notification_hint":{
+                "conversation_id":cid, "eligible":false, "replayed":true, "dedupe_key":"receipt:8",
+                "is_muted":muted, "mentions_viewer":false, "conversation_unread":1, "target_route":"/chat"
+            }})).unwrap();
+            let update = receipt_badge_update(&payload, Some(&hint)).unwrap();
+            center.upsert_conversation(&update, &ui);
+            assert_eq!(center.unread(), total);
+            assert!(receipt_badge_update(&json!({"conversation_id":"other"}), Some(&hint)).is_none());
+            hint.conversation_unread = None;
+            assert!(receipt_badge_update(&payload, Some(&hint)).is_none());
+        }
+        assert!(receipt_badge_update(&json!({}), None).is_none());
     }
 
     #[test]

@@ -89,7 +89,10 @@ final class ChatStore {
     var composeRequest: ComposeRequest?
     var selectedID: String? {
         didSet {
-            if let oldValue, oldValue != selectedID { interactionDrafts.leave(oldValue) }
+            if let oldValue, oldValue != selectedID {
+                cancelThreadRefresh()
+                interactionDrafts.leave(oldValue)
+            }
             if let selectedID, selectedID != oldValue { interactionDrafts.resume(selectedID) }
         }
     }
@@ -182,6 +185,9 @@ final class ChatStore {
     var restoreReadingPositions: [String: String] = [:]
     private var needsList = false
     private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var threadRefresh: Task<Void, Never>?
+    @ObservationIgnored private var pendingThreadRoots: Set<String> = []
+    @ObservationIgnored private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
     private var accessRecovery: Task<Void, Never>?
     @ObservationIgnored private var deliveryTask: Task<Void, Never>?
     @ObservationIgnored private var pendingDelivery: Set<String> = []
@@ -619,6 +625,7 @@ final class ChatStore {
     }
 
     func stop() {
+        cancelThreadRefresh()
         epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
         agentContactRead = nil
         agentContactRefresh?.cancel(); agentContactRefresh = nil
@@ -728,22 +735,72 @@ final class ChatStore {
         return page
     }
 
-    func refreshUnreadThreads(_ id: String) async {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-        if let response = try? await client.unreadThreads(id) {
-            unreadThreads[id] = response.unread_threads
+    private func cancelThreadRefresh() {
+        threadRefresh?.cancel()
+        threadRefresh = nil
+        pendingThreadRoots.removeAll()
+    }
+
+    /// Start immediately. Events received during a fetch belong to the next batch,
+    /// including another event for a root that is already being fetched.
+    private func scheduleThreadRefresh(_ id: String, root: String) {
+        pendingThreadRoots.insert(root)
+        guard threadRefresh == nil else { return }
+        threadRefresh = Task {
+            defer { if !Task.isCancelled { threadRefresh = nil } }
+            while !Task.isCancelled, !pendingThreadRoots.isEmpty {
+                // Fast loopback reads can finish between consecutive frames. Bound
+                // the start rate of follow-ups without waiting for a quiet period.
+                let next = ContinuousClock.now + .milliseconds(60)
+                let roots = pendingThreadRoots
+                pendingThreadRoots.removeAll()
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await self.refreshUnreadThreads(id) }
+                    for root in roots {
+                        group.addTask { await self.refreshThreadRoot(id, rootID: root) }
+                    }
+                }
+                try? await Task.sleep(until: next, clock: .continuous)
+            }
         }
     }
 
+    private func refreshUnreadThreads(_ id: String) async {
+        guard !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id),
+              let request = try? await readRequest() else { return }
+        threadReads[request.sequence] = (id, [:])
+        defer { threadReads[request.sequence] = nil }
+        guard let response = try? await client.unreadThreads(id), await isCurrent(request),
+              !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+        unreadThreads[id] = applyingThreadReads(response.unread_threads, request: request)
+    }
+
     func refreshThreadRoot(_ conversationID: String, rootID: String) async {
-        guard !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID) else { return }
-        guard timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
+        guard !Task.isCancelled, !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID),
+              timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true,
+              let request = try? await readRequest() else { return }
+        threadReads[request.sequence] = (conversationID, [:])
+        defer { threadReads[request.sequence] = nil }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
-        guard let updated = (try? await client.get(path) as MessageDetailEnvelope)?.message else { return }
-        if var timeline = timelines[conversationID],
-           let idx = timeline.firstIndex(where: { $0.message?.id == rootID }) {
-            timeline[idx].message = updated
-            timelines[conversationID] = timeline
+        guard let detail = try? await client.get(path) as MessageDetailEnvelope, await isCurrent(request),
+              !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID),
+              detail.execution_cleanup_revision >= threadCleanupRevision(conversationID),
+              let index = timelines[conversationID]?.firstIndex(where: { $0.message?.id == rootID }) else { return }
+        var updated = detail.message
+        if let remaining = threadReads[request.sequence]?.counts[rootID] { updated.thread?.unread_count = remaining }
+        timelines[conversationID]?[index].message = updated
+    }
+
+    /// Only reads which overlapped the event need its watermark. The next server
+    /// request is authoritative again, including replies sent after the read.
+    private func applyingThreadReads(_ list: [UnreadThreadSummary], request: ReadRequest) -> [UnreadThreadSummary] {
+        guard let counts = threadReads[request.sequence]?.counts, !counts.isEmpty else { return list }
+        return list.compactMap { item in
+            guard let remaining = counts[item.root_message_id] else { return item }
+            guard remaining > 0 else { return nil }
+            var updated = item
+            updated.unread_count = remaining
+            return updated
         }
     }
 
@@ -1273,6 +1330,8 @@ final class ChatStore {
         guard token == epoch, !Task.isCancelled else { return }
         if older, before[id] == nil { return }
         guard let request = try? await readRequest() else { return }
+        threadReads[request.sequence] = (id, [:])
+        defer { threadReads[request.sequence] = nil }
         do {
             var page = try await client.messages(id, before: older ? before[id] : nil)
             guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
@@ -1312,7 +1371,7 @@ final class ChatStore {
             }.map(\.id))
             if older || before[id] == nil { before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
-                unreadThreads[id] = serverUnreadThreads
+                unreadThreads[id] = applyingThreadReads(serverUnreadThreads, request: request)
             }
             if !older, let anchor, pendingReadingPositions[id] == anchor {
                 pendingReadingPositions[id] = nil
@@ -1364,6 +1423,12 @@ final class ChatStore {
             guard await isCurrent(request), revision >= (executionCleanupRevisions[id] ?? 0) else { return }
             observeExecutionCleanup(id, revision: revision)
             timelines[id] = TimelineMerge.merge(current: timelines[id] ?? [], page: page.items, older: older, discarded: discarded)
+        }
+        if let counts = threadReads[request.sequence]?.counts, !counts.isEmpty, var items = timelines[id] {
+            for index in items.indices {
+                if let remaining = counts[items[index].id] { items[index].message?.thread?.unread_count = remaining }
+            }
+            timelines[id] = items
         }
         if recordsHistory { receivedTimelineResults.insert(id) }
         reconcileConfirmedMessages(page.items.compactMap(\.message))
@@ -1577,6 +1642,9 @@ final class ChatStore {
             }
             if event.event_type == "conversation.read", let chat, let readRoot = data["thread_root_message_id"].stringValue {
                 let remaining = max(0, data["thread_unread_count"].intValue ?? 0)
+                for sequence in threadReads.keys where threadReads[sequence]?.chat == chat {
+                    threadReads[sequence]?.counts[readRoot] = remaining
+                }
                 if var list = unreadThreads[chat] {
                     if remaining == 0 {
                         list.removeAll { $0.root_message_id == readRoot }
@@ -1637,10 +1705,7 @@ final class ChatStore {
             threadRevision += 1
         }
         if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
-            Task {
-                await refreshUnreadThreads(chat)
-                await refreshThreadRoot(chat, rootID: root)
-            }
+            scheduleThreadRefresh(chat, root: root)
         }
         let notifyUsers = data["thread_notify_user_ids"].arrayValue
         let shouldNotify = notifyUsers?.contains { $0.stringValue == user.id } ?? true
@@ -1742,6 +1807,7 @@ final class ChatStore {
     /// timeline behind the existing "checking access" placeholder, and let the detail response
     /// decide. A transport failure decides nothing — the next successful sync converges.
     private func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
+        if id == selectedID { cancelThreadRefresh() }
         checkingAccess.insert(id)
         if !preserveTimeline {
             timelines[id] = nil; before[id] = nil; olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
@@ -1844,6 +1910,7 @@ final class ChatStore {
     @discardableResult
     private func observeExecutionCleanup(_ id: String, revision: Int) -> Bool {
         guard revision > (executionCleanupRevisions[id] ?? 0) else { return false }
+        if id == selectedID { cancelThreadRefresh() }
         executionCleanupRevisions[id] = revision
         pendingReadingPositions[id] = readingPositions[id] ?? pendingReadingPositions[id]
         timelines[id] = nil
@@ -3082,6 +3149,8 @@ final class ChatStore {
     }
 
     private func clearConversationState(_ id: String) {
+        if id == selectedID { cancelThreadRefresh() }
+        unreadThreads[id] = nil
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
         cancelAllPhotoUploads(for: id)
         localMediaImages.remove(conversationID: id)

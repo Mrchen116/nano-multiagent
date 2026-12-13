@@ -465,6 +465,99 @@ describe("ChatWorkspacePage — integration", () => {
     }));
   }
 
+  it("batches two roots and preserves a newer cross-device read across late detail, unread and history responses", async () => {
+    const roots = ["a", "b"].map((id, index) => ({
+      ...historyMessage(id, index + 1), thread: { reply_count: 1, unread_count: 1 },
+    }));
+    const updated = roots.map(root => ({ ...root, thread: { reply_count: 4, unread_count: 4 } }));
+    const unread_threads = updated.map(root => ({
+      root_message_id: root.id, unread_count: 4, root_created_at: root.created_at, latest_reply_at: root.created_at,
+    }));
+    const history = deferredResponse();
+    const unread = deferredResponse();
+    const details = [deferredResponse(), deferredResponse()];
+    let historyGets = 0;
+    let unreadGets = 0;
+    const detailGets: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/c1/messages?")) return ++historyGets === 1 ? historyPage(roots) : history.promise;
+      if (url.endsWith("/c1/unread-threads")) {
+        unreadGets++;
+        return unread.promise;
+      }
+      const index = roots.findIndex(root => url.endsWith("/c1/messages/" + root.id));
+      if (index >= 0) {
+        detailGets.push(roots[index].id);
+        return details[index].promise;
+      }
+      return fetchSpy(input, init);
+    });
+    const client = createTestQueryClient();
+    renderAtRoute("/chat/c1", client);
+    const rootA = await screen.findByTestId("thread-entry-a");
+    expect(rootA).toHaveAttribute("data-unread-count", "1");
+    act(() => {
+      for (const id of ["a", "a", "b"]) {
+        emitSharedChatEvent({
+          type: "message.completed", conversation_id: "c1", thread_root_message_id: id,
+          message_id: "reply-" + id, content: "done", token_usage: null,
+        });
+      }
+      emitSharedChatEvent({ type: "message.receipts_changed", conversation_id: "c1" });
+    });
+    await waitFor(() => expect(detailGets).toEqual(["a", "b"]));
+    expect(unreadGets).toBe(1);
+    expect(historyGets).toBe(2);
+    act(() => emitSharedChatEvent({
+      type: "conversation.read", conversation_id: "c1", thread_root_message_id: "a", thread_unread_count: 0,
+    }));
+    expect(rootA).not.toHaveAttribute("data-unread-count");
+    await act(async () => {
+      unread.resolve(jsonResponse({ unread_threads }));
+      details.forEach((read, i) => read.resolve(jsonResponse({ message: updated[i], execution_cleanup_revision: 0 })));
+    });
+    await waitFor(() => expect(screen.getByTestId("thread-entry-b")).toHaveAttribute("data-unread-count", "4"));
+    expect(rootA).not.toHaveAttribute("data-unread-count");
+    await act(async () => history.resolve(jsonResponse({ items: messageRows(updated), next_before_message_id: null, unread_threads })));
+    await waitFor(() => expect(client.getQueryData(["chat", "messages", "c1"])).toMatchObject({
+      unread_threads: [unread_threads[1]], items: messageRows([{ ...updated[0], thread: { unread_count: 0 } }, updated[1]]),
+    }));
+    expect(screen.getByTestId("thread-entry-a")).not.toHaveAttribute("data-unread-count");
+    expect(screen.getByTestId("thread-entry-b")).toHaveAttribute("data-unread-count", "4");
+  });
+
+  it("refreshes the open thread immediately and reads the tail once after overlapping replies", async () => {
+    mockThreads();
+    const fetchThreads = globalThis.fetch;
+    const first = deferredResponse();
+    const root = { ...historyMessage("topic-a", 1), conversation_id: "c2" };
+    const page = (id: string) => jsonResponse({ root, following: true, items: messageRows([
+      { ...root, id, content: id, thread_root_message_id: root.id },
+    ]) });
+    let pages = 0;
+    let timeline = 0;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/c2/threads/topic-a?")) return ++pages === 2 ? first.promise : page(pages === 1 ? "initial" : "last");
+      if (url.includes("/c2/messages?")) timeline++;
+      return fetchThreads(input, init);
+    });
+    renderAtRoute("/chat/c2?thread=topic-a");
+    await screen.findByText("initial");
+    const reply = (id: number) => emitSharedChatEvent({
+      type: "message.sent", conversation_id: "c2", thread_root_message_id: root.id, message_id: String(id),
+    }, id);
+    act(() => reply(1));
+    expect(pages).toBe(2);
+    act(() => { for (let id = 2; id <= 20; id++) reply(id); });
+    expect(pages).toBe(2);
+    await act(async () => first.resolve(page("first")));
+    expect(await screen.findByText("last")).toBeVisible();
+    expect(pages).toBe(3);
+    expect(timeline).toBeLessThanOrEqual(3);
+  });
+
   it.each(["Close", "Escape"])("returns to the timeline with one %s after switching threads", async action => {
     mockThreads();
     const user = userEvent.setup();
