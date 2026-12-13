@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-13，M1 补充。按已批准的签名规则重新打开同一单元，新增自动签名全引擎验收。旧版按引擎筛选的证据仅作改前基线。
+
 ## 现状分析
 
 ### 涉及范围
@@ -13,7 +15,7 @@
 ### 可复用能力
 沿用 WorkerRuntimeCatalogItem、AgentDraft.switchMainRuntime、IMTeamProjection.isSimplified、teamDiscoveryEnabled 与 Session.usageRequest。
 ### 相关历史
-feat-952 的 ID、签名、离开确认和角色输入不重排。服务 agent-signatures.ts 仅 global dsh/claude 支持自动签名，手写与清空显式 manual，不公开私人简述，PA 不提交。按 953 的已确认规则核对。
+feat-952 的 ID、签名、离开确认和角色输入不重排。3b987eb21 时手机和服务只允许 dsh/claude 自动生成。本次补充按所有主引擎开放，服务执行由 953 同步。
 
 ## 架构总览与关键决策
 
@@ -24,6 +26,12 @@ feat-952 的 ID、签名、离开确认和角色输入不重排。服务 agent-s
 RootTabs 用团队投影决定发现与创建权限，并随团队状态刷新。新建精简态强制 owner_only，已绑定或恢复中的权限不重置，已有助手保持真实范围，不静默放宽。审批和成员入口保留既有管理权限判断。
 PA 同一待办键、原节点继续时省略协作档位，使用服务绑定记录，避免团队转精简后显式档位被重写导致冲突。换电脑使用新键，精简态显式私有，协作态明确保留已选私有。回归覆盖公开待办遇精简续办、换机新建与私有换机。
 统计 GET/PATCH 使用 application/json; usage=2。仅 active owner 且响应有 team_enabled 时提供团队选择，需 available。团队 PATCH 单独编码 scope=team，校验同一账号、角色和响应，仅合并团队结果，绝不进入本人 gate、身份清理或暂停重试。本人写入仍走原路径。串行操作、独立错误和重试，防止服务回显触发写入。重开页面 team_suspended 仍提示未保存并可重试关闭；说明团队汇总不代成员同意。看板走 canManageTeam。
+
+### 自动签名补充设计
+
+只按 global 工作模式判断自动签名资格，继续在现有普通助手表单和提交入口排除 PA。复用 AgentSignatureField、SignatureIntent、单行 80 Unicode 标量校验、版本冲突与保存确认。保留手写文本，包括显式空串；切换主引擎不再清除自动意图。未编辑的已有签名保留服务端选择，普通全局新建缺省或显式恢复发 signature_mode=auto。手写或显式清空发 manual 和对应 description。单线程不发 auto，不按引擎增列例外。
+
+手机沿用已有创建、配置和 ROLE 接口，不发起独立生成请求、不拼模型提示词、不重复校验生成文本。名字与 ROLE 触发、隔离推理、明显密钥过滤和生成内容规则由 953 验收。服务新版本是全链路生成的依赖，手机可独立实测入口和写入意图。使用隔离 IM 与受控节点，若需联调则只在临时组合目录加载 953 代码，不向本分支引入其他实现。
 
 ## 契约层增量
 见 specs/im/ios-client.md，归并时同步限定原有创建默认和 Solo 隐藏条件。
@@ -42,6 +50,8 @@ PA 同一待办键、原节点继续时省略协作档位，使用服务绑定�
 | 原生契约 | change-code-review | 选择、恢复、签名、授权与 delta，核对 diff、测试和请求 |
 | 手机旅程 | frontend-experience-review、product-journey-review | 专属 iPhone 17 Pro iOS 26.4 竖屏，登录、双节点普通与 PA、编辑、精简和团队恢复、审批、本人及团队设置。改前后同状态截图，录制关键创建换机与授权旅程。原图及录像在 955 本地交付目录 |
 
+签名增量沿用原审查编组。代码核对普通全局各主引擎、手写与清空、恢复自动、切换、冲突、PA、单线程及提交值。界面与旅程使用同机型的 3b987eb21 和候选版，记录无 API 的 Codex、Claude Code、ACP 创建与编辑对照和关键操作录像。受控状态和真实上游结果分开说明。
+
 ## 风险与回退
 仅回退客户端。隔离 IM 下可控节点目录用于纯订阅和网络失败，不声称真实上游推理。无需一次性部署迁移。
 
@@ -51,4 +61,4 @@ PA 同一待办键、原节点继续时省略协作档位，使用服务绑定�
 ## Milestones
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | 原生首发 | Gate 2 | 单组 | src/IM/ios、iOS spec | [reviewer] 复核三项 Requirement、原生画面与旅程 [worker] 失效输入回归、Swift 构建测试、真实模拟器对照、授权请求与录像 |
+| M1 | 原生首发 | Gate 2 | 单组 | src/IM/ios、iOS spec | [reviewer] 复核三项原始 Requirement 及补充签名要求、原生画面与旅程 [worker] 失效输入回归、Swift 构建测试、真实模拟器对照、授权请求与录像 |
