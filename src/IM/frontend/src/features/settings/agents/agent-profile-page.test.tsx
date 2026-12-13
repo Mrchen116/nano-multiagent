@@ -244,3 +244,24 @@ it("keeps an already-loaded agent profile and work view mounted when background 
   expect(screen.queryByText(/Failed to load/i)).not.toBeInTheDocument();
   expect(await screen.findByText(/Could not refresh/i)).toBeVisible();
 });
+
+it("filters the complete directory without per-key requests and drops revoked matches", async () => {
+  const fetch = vi.fn(async () => response({items:[
+    {...contact, signature:"Älpha studio"},
+    {user_id:"person-b",kind:"human",display_name:"Bo",username:"bob"},
+  ],next_cursor:null}));
+  vi.stubGlobal("fetch", fetch);
+  const {client} = view(<NewChatModal onClose={() => {}} onSelect={async () => {}} />);
+  await screen.findByText("Muse");
+  const input = screen.getByRole("searchbox");
+  await userEvent.type(input,"@BO");
+  expect(screen.getByText("Bo")).toBeVisible();
+  expect(screen.queryByText("Muse")).toBeNull();
+  await userEvent.clear(input);
+  await userEvent.type(input,"älpha");
+  expect(screen.getByText("Muse")).toBeVisible();
+  expect(screen.queryByText("Bo")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  act(() => client.setQueryData(["contacts", visitor.id], []));
+  await waitFor(() => expect(screen.queryByText("Muse")).toBeNull());
+});
