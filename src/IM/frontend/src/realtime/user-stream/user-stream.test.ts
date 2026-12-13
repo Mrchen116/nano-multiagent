@@ -123,6 +123,29 @@ describe("user stream runtime", () => {
     sessionStorage.clear();
   });
 
+  it("dispatches task changes only after cursor deduplication and resets on recovery", async () => {
+    const { runtime } = setup();
+    const changed = vi.fn(), reset = vi.fn();
+    window.addEventListener("im:task-graph-changed", changed);
+    window.addEventListener("im:task-access-reset", reset);
+    try {
+      runtime.subscribe({ onEvent: vi.fn() });
+      await settle();
+      const socket = FakeSocket.instances[0]!;
+      socket.open();
+      const frame = { op: "event", event_type: "task_graph.changed", event_id: 1, data: { graph_id: "g1" } };
+      socket.message(frame);
+      socket.message(frame);
+      expect(changed).toHaveBeenCalledTimes(1);
+      socket.message({op: "resync_required"});
+      await settle();
+      expect(reset).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("im:task-graph-changed", changed);
+      window.removeEventListener("im:task-access-reset", reset);
+    }
+  });
+
   it("announces ticket cooldown and honors Retry-After before reconnecting", async () => {
     const resolveUrl = vi.fn().mockRejectedValueOnce(new UserStreamCooldownError(12)).mockResolvedValue("ws://im.test/stream");
     const onConnectionStatus = vi.fn();

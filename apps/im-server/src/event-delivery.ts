@@ -11,59 +11,91 @@ const BATCH_LIMIT = 50;
  * lifecycle_revision validation and ACK-driven completion.
  */
 export class EventDeliveryLoop {
-  private readonly inFlight = new Map<string, number>();
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly pending = new Map<string, { sent: Map<string, number>; full: boolean }>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private running = false;
 
   constructor(private readonly ctx: ImContext) {}
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => {
+    if (this.running) return;
+    this.running = true;
+    for (const nodeId of this.ctx.gateway.nodes.keys()) this.drain(nodeId);
+  }
+
+  stop(): void {
+    this.running = false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending.clear();
+  }
+
+  private schedule(): void {
+    if (!this.running || this.timer || !this.pending.size) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
       this.drain();
+      this.schedule();
     }, DRAIN_INTERVAL_MS);
     this.timer.unref();
   }
 
-  stop(): void {
-    clearInterval(this.timer);
-    this.timer = undefined;
-    this.inFlight.clear();
-  }
-
-  /** Clear in-flight markers for a reconnected node and immediately drain queued rows. */
+  /** A replacement connection can accept outstanding rows immediately. */
   onNodeConnected(nodeId: string): void {
-    const rows = all(
-      this.ctx.db,
-      "SELECT delivery_id FROM agent_event_deliveries WHERE node_id=? AND status='queued'",
-      nodeId,
-    );
-    for (const row of rows) this.inFlight.delete(String(row.delivery_id));
+    this.pending.delete(nodeId);
     this.drain(nodeId);
   }
 
-  /** Immediately attempt delivery for queued rows (optionally scoped to one node). */
+  /** Enqueue and registration wake one node. Only active windows need compensation. */
   drain(targetNodeId?: string): void {
-    const nowMs = Date.now();
-    for (const [id, sentAt] of this.inFlight) {
-      if (nowMs - sentAt >= IN_FLIGHT_RETRY_MS) this.inFlight.delete(id);
+    if (targetNodeId !== undefined) {
+      this.drainNode(targetNodeId);
+      this.schedule();
+      return;
     }
-    const rows = targetNodeId
-      ? all(
-          this.ctx.db,
-          `SELECT * FROM agent_event_deliveries WHERE node_id=? AND status='queued' ORDER BY created_at ASC LIMIT ?`,
-          targetNodeId,
-          BATCH_LIMIT,
-        )
-      : all(
-          this.ctx.db,
-          `SELECT * FROM agent_event_deliveries WHERE status='queued' ORDER BY created_at ASC LIMIT ?`,
-          BATCH_LIMIT,
-        );
+    const cutoff = Date.now() - IN_FLIGHT_RETRY_MS;
+    for (const [nodeId, { sent, full }] of this.pending) {
+      if (!this.ctx.gateway.nodes.has(nodeId)) {
+        this.pending.delete(nodeId);
+        continue;
+      }
+      if (![...sent.values()].some(at => at <= cutoff)) {
+        if (!full) continue;
+        // Cancellation releases slots without an ACK. With a backlog, check
+        // only the window tail instead of reloading every in-flight payload.
+        if (sent.size === BATCH_LIMIT) {
+          const tail = one(this.ctx.db,
+            "SELECT delivery_id FROM agent_event_deliveries WHERE node_id=? AND status='queued' ORDER BY created_at ASC LIMIT 1 OFFSET ?",
+            nodeId, BATCH_LIMIT - 1);
+          if (tail && sent.has(tail.delivery_id)) continue;
+        }
+      }
+      this.drainNode(nodeId);
+    }
+  }
 
+  private drainNode(nodeId: string): void {
+    if (!this.ctx.gateway.nodes.has(nodeId)) return;
+    const nowMs = Date.now();
+    const rows = all(
+      this.ctx.db,
+      "SELECT * FROM agent_event_deliveries WHERE node_id=? AND status='queued' ORDER BY created_at ASC LIMIT ?",
+      nodeId,
+      BATCH_LIMIT + 1,
+    );
+    const full = rows.length > BATCH_LIMIT;
+    if (full) rows.pop();
+    // Source/Agent disable can remove rows without an ACK. Rebuild the window
+    // from the durable queue so those rows cannot block the next delivery.
+    const previous = this.pending.get(nodeId)?.sent;
+    const sent = new Map<string, number>();
     for (const row of rows) {
       const deliveryId = String(row.delivery_id);
-      if (this.inFlight.has(deliveryId)) continue;
-      const nodeId = String(row.node_id);
+      const sentAt = previous?.get(deliveryId);
+      if (sentAt !== undefined && nowMs - sentAt < IN_FLIGHT_RETRY_MS) {
+        sent.set(deliveryId, sentAt);
+        continue;
+      }
       const agentId = String(row.agent_id);
       const sourceId = String(row.source_id);
 
@@ -85,8 +117,6 @@ export class EventDeliveryLoop {
         continue;
       }
 
-      if (!this.ctx.gateway.nodes.has(nodeId)) continue;
-
       let parsedPayload: unknown = undefined;
       if (typeof row.payload_json === 'string' && row.payload_json.length > 0) {
         try { parsedPayload = JSON.parse(row.payload_json); } catch { parsedPayload = undefined; }
@@ -103,14 +133,15 @@ export class EventDeliveryLoop {
         ...(parsedPayload !== undefined ? { payload: parsedPayload } : {}),
         occurred_at: String(row.occurred_at),
       };
-      this.inFlight.set(deliveryId, nowMs);
+      sent.set(deliveryId, nowMs);
       this.ctx.gateway.send(nodeId, { type: 'event.delivery', payload: frame });
     }
+    if (full || sent.size) this.pending.set(nodeId, { sent, full });
+    else this.pending.delete(nodeId);
   }
 
   /** Record Node acknowledgement for a delivered external event. */
   handleAck(nodeId: string, ack: EventDeliveryAckFrame): { outcome: string } {
-    this.inFlight.delete(ack.delivery_id);
     const row = one(
       this.ctx.db,
       'SELECT delivery_id, status FROM agent_event_deliveries WHERE delivery_id=? AND node_id=?',
@@ -118,6 +149,9 @@ export class EventDeliveryLoop {
       nodeId,
     );
     if (!row) return { outcome: 'not_found' };
+    const pending = this.pending.get(nodeId);
+    pending?.sent.delete(ack.delivery_id);
+    if (pending && !pending.full && !pending.sent.size) this.pending.delete(nodeId);
     if (row.status !== 'queued') return { outcome: String(row.status) };
     const nextStatus = ack.outcome === 'dropped_disabled' ? 'dropped_disabled' : 'delivered';
     this.ctx.db

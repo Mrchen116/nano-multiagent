@@ -255,6 +255,24 @@ final class FrontendPolishRegressionTests: XCTestCase {
         XCTAssertEqual(mergedMoved.active.map(\.id), ["g1:n1", "g3:n3"])
     }
 
+    func testCompletedTailDropsReopenedTasksAndResetsAfterAccessChange() throws {
+        var previous = try decodeFocus()
+        previous.completed = try decodeFocus(active: [
+            focusItemJSON("g1", "n1", title: "Reopen", status: "done"),
+            focusItemJSON("g2", "n2", title: "Private", status: "done")
+        ]).active
+        previous.next_cursors.completed = "third"
+        let latest = try decodeFocus(active: [focusItemJSON("g1", "n1", title: "Reopened")])
+        let merged = TasksView.mergePolledPage1(current: previous, fresh: latest,
+            paginatedSections: ["completed"], paginatedTailIDs: ["completed": ["g1:n1", "g2:n2"]])
+        XCTAssertEqual(merged.completed.map(\.id), ["g2:n2"])
+        XCTAssertEqual(merged.next_cursors.completed, "third")
+        let reset = TasksView.mergePolledPage1(current: merged, fresh: latest,
+            paginatedSections: [], paginatedTailIDs: [:])
+        XCTAssertTrue(reset.completed.isEmpty)
+        XCTAssertNil(reset.next_cursors.completed)
+    }
+
     func testAgentWorkPresentationHeaderStatusReflectsActiveDelegatedWork() {
         let runningChild = AgentWorkSession(
             session_id: "child-1", scope: "worker", job_id: nil, trigger: nil,

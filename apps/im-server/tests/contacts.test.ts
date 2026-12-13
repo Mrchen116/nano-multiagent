@@ -424,3 +424,24 @@ it('edits a single-line signature without changing account defaults or disclosin
   expect(broadcast.mock.calls[0]![1].contact_delta.upserts[0]).not.toHaveProperty('signature');
   expect((await get('/im/v1/people/u1')).json().person).not.toHaveProperty('signature');
 });
+
+it('reads contact health once per candidate batch and keeps diagnostics owner-only', async () => {
+  const {db, agent, get} = setup();
+  for (let i = 0; i < 60; i++) agent('peer' + i);
+  db.exec(`INSERT INTO agent_health(agent_id,state,detail,updated_at)
+    SELECT agent_id,'degraded','diagnostic-'||agent_id,'now' FROM agent_profiles`);
+  const gets = vi.spyOn(StatementSync.prototype, 'get');
+  const lists = vi.spyOn(StatementSync.prototype, 'all');
+  try {
+    const first = (await get('/im/v1/contacts?kind=agent')).json();
+    expect(first.items).toHaveLength(50);
+    expect(first.items[0]).toMatchObject({agent_id:'a',health:{state:'degraded',detail:'diagnostic-a'}});
+    expect(first.items[1].health.state).toBe('degraded');
+    expect(JSON.stringify(first.items)).not.toContain('diagnostic-peer');
+    const reads = [...gets.mock.contexts, ...lists.mock.contexts];
+    expect(reads.filter(stmt => /\bagent_health\b/.test(stmt.sourceSQL)).length).toBeLessThanOrEqual(1);
+  } finally {
+    gets.mockRestore();
+    lists.mockRestore();
+  }
+});

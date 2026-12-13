@@ -77,6 +77,27 @@ describe('conversation task collaboration',()=>{
     db.prepare("DELETE FROM conversation_participants WHERE conversation_id='chat' AND user_id='u1'").run();
     expect(s.execute(human,'list',{assignee_type:'user',assignee_id:'u1',limit:1,cursor:first.next_cursor}).items).toEqual([]);
   });
+  it('counts all focus matches before cursor selection, rechecking access on every page', () => {
+    const {db,service:s} = setup();
+    const create = (title:string,status:string) => s.execute(human, 'create', {
+      title, status, conversation_id:'chat', request_key:title, assignee:{type:'user',id:'u1'},
+    });
+    for (let i=0; i<7; i++) create('Work '+i,'doing');
+    create('Finished','done');
+    const all = s.execute(human,'focus',{scope:'mine'});
+    const options = {scope:'mine',section:'active',limit:2};
+    const first = s.execute(human,'focus',options);
+    expect(first.counts).toMatchObject({active:7,completed:1});
+    expect(first.completed).toEqual([]);
+    expect(first.active).toEqual(all.active.slice(0,2));
+    const next = {...options,cursor:first.next_cursors.active};
+    expect(s.execute(human,'focus',next)).toMatchObject({active:all.active.slice(2,4),counts:first.counts});
+    expect(s.execute(human,'focus',{...options,section:'completed'}).completed).toHaveLength(1);
+    expect(() => s.execute(human,'focus',{...next,scope:'all'})).toThrow('Invalid cursor');
+    db.prepare("DELETE FROM conversation_participants WHERE conversation_id='chat' AND user_id='u1'").run();
+    expect(s.execute(human,'focus',next)).toMatchObject({active:[],counts:{active:0,completed:0}});
+  });
+
   it('filters each status column before its limit and binds cursors to that status set',()=>{
     const {db,service:s}=setup();
     const create=(title:string,status:string,key:string)=>s.execute(human,'create',{title,status,mode:'dag',conversation_id:'chat',request_key:key,assignee:{type:'user',id:'u1'}});

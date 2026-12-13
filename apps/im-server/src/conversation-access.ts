@@ -104,12 +104,14 @@ export function conversationAccess(db: DatabaseSync, id: string, userId: string)
 }
 
 /** Evaluate access using the conversation row read for this operation. */
-export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string): Row | undefined {
-  const user = one(db, 'SELECT * FROM users WHERE id=?', userId);
+export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string, list?: {
+  user: Row; members: Row[]; archived: boolean; historical: boolean;
+}): Row | undefined {
+  const user = list?.user ?? one(db, 'SELECT * FROM users WHERE id=?', userId);
   if (!user) return;
   const isAgent = user.username.startsWith('agent:');
-  const archivedDirect = c.type === 'direct' && !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=?',c.id);
-  const member = !!one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', c.id, userId);
+  const archivedDirect = c.type === 'direct' && (list?.archived ?? !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=?',c.id));
+  const member = list?.members.some(m => m.id === userId) ?? !!one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', c.id, userId);
   if (isAgent) {
     const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', user.username.slice(6));
     if (!canAgentAccessConversation(db, profile, c)) return;
@@ -125,13 +127,13 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
     };
   }
   if (!currentActorCanAccess(db,user,c.space_id)) return;
-  const historicalReader = !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=? AND user_id=?',c.id,userId);
+  const historicalReader = list?.historical ?? !!one(db,'SELECT 1 FROM conversation_historical_readers WHERE conversation_id=? AND user_id=?',c.id,userId);
   const observer = !member && (historicalReader || directAgentOwners(db,c).includes(userId));
   if (!member && !observer && !(c.type === 'group' && c.visibility === 'public')) return;
   let canWrite = member && !c.dissolved_at && !archivedDirect;
   let writeBlockedReason: string | null = archivedDirect ? 'agent_transferred' : null;
   if (canWrite && c.type === 'direct' && !c.external_source) {
-    const peer = one(db, `SELECT ap.* FROM conversation_participants cp
+    const peer = list ? list.members.find(m => m.id !== userId && m.agent_id) : one(db, `SELECT ap.* FROM conversation_participants cp
       JOIN users u ON u.id=cp.user_id
       JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
       WHERE cp.conversation_id=? AND cp.user_id!=? LIMIT 1`, c.id, userId);
@@ -153,7 +155,9 @@ export function conversationRowAccess(db: DatabaseSync, c: Row, userId: string):
     can_write: canWrite,
     write_blocked_reason: writeBlockedReason,
     can_join: !member && !observer && c.type === 'group' && c.visibility === 'public' && !c.dissolved_at,
-    can_change_visibility: c.space_id === 'company:default' && member && !c.dissolved_at && c.type === 'group' && !!user.is_company_admin && !groupHasPrivateAgent(db, c.id) && !groupHasProjectAgent(db, c.id),
+    can_change_visibility: c.space_id === 'company:default' && member && !c.dissolved_at && c.type === 'group' && !!user.is_company_admin &&
+      (list ? !list.members.some(m => m.is_stale === 0 && ['owner_only','project'].includes(m.collaboration_scope))
+        : !groupHasPrivateAgent(db, c.id) && !groupHasProjectAgent(db, c.id)),
   };
 }
 

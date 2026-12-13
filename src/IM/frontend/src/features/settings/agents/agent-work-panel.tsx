@@ -374,9 +374,10 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   };
   useEffect(() => {
     let timer: number | undefined;
+    const refreshVisible = () => { if (!document.hidden) refreshCurrent.current(); };
     const schedule = () => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => { timer = undefined; refreshCurrent.current(); }, 500);
+      if (document.hidden || timer !== undefined) return;
+      timer = window.setTimeout(() => { timer = undefined; refreshVisible(); }, 500);
     };
     const unsubscribe = subscribeUserStream({onEvent: event => {
       if (event.eventType === "agent.work.updated" && event.payload.agent_id === agentId && event.payload.readiness_changed === true) {
@@ -388,12 +389,32 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
       }
       if ((event.eventType === "agent.work.updated" || event.eventType === "agent.status_changed") && event.payload.agent_id === agentId) schedule();
     }, onRecovery: schedule});
-    const refreshVisible = () => { if (document.visibilityState !== "hidden") refreshCurrent.current(); };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (document.hidden) return;
+      // Do not cancel a page that was loading before the tab was hidden.
+      // Only those older reads need a follow-up, without delaying other views.
+      const pending = client.getQueryCache().findAll({type: "active", fetchStatus: "fetching",
+        predicate: q => q.queryKey[1] === agentId && (q.queryKey[0] === "agent-work-delegation" ||
+          (q.queryKey[0] === "agent-work" && ["main", "session"].includes(String(q.queryKey[2])))),
+      });
+      refreshVisible();
+      for (const query of pending) {
+        const read = query.promise;
+        const catchUp = () => {
+          if (!document.hidden && query.isActive() && query.promise === read) {
+            void client.refetchQueries({predicate: q => q === query});
+          }
+        };
+        void read?.then(catchUp, catchUp);
+      }
+    };
     const poll = window.setInterval(refreshVisible, 15_000);
-    document.addEventListener("visibilitychange", refreshVisible);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       unsubscribe(); window.clearTimeout(timer); window.clearInterval(poll);
-      document.removeEventListener("visibilitychange", refreshVisible);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [agentId, client]);
   useEffect(() => {
