@@ -42,3 +42,38 @@ Issues Found · 1 CRITICAL / 1 WARNING
 - R1-C1 accepted。docker-im.yml 已具备两套 Compose 实跑环境，Runbook 和 M1 补入镜像授权与回环收发验证、导出隔离与 CI 原件复核。
 - R1-W1 accepted。发行配置改变开关可用性，审查安排补充 Mac 候选授权和撤回录屏及同状态截图。
 - R1-R1 accepted。IM 发送侧缺少令牌时禁用，独立接收侧仍可工作，见关键决策。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design，独立 Gate 2
+- target: 1562374707de1c48a901967f23ef6d33c22c11f9
+- review_mode: delta
+- mode_reason: 缺令牌时的发送侧决定和真实容器验证方案有局部变化。M1 补充现有 Compose 范围的验证载体，单组边界、依赖、退出标准和共享接口不变。
+- started_at: 2026-12-13T18:52:54+09:00
+- completed_at: 2026-12-13T18:53:18+09:00
+- duration: 24s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。核对 4afc0d4f5 至 156237470 的差异，仅涉及设计四处和审查记录。首发范围、授权与指标契约、代理信任、两端发行和来源校验维持原判断。
+- 本轮复核真实容器的收发路径、导出隔离、录屏与发送缺参处理。以下为方案可执行性判定，容器、候选和看板实测仍须由实施与产品旅程审查给出结果。
+
+### 历史问题闭环
+
+- **R1-C1 · closed** — 作者接受并补充两套容器实测。`design.md:69,77` 要求标准和导出 Compose 使用同一受审镜像、隔离令牌和容器内回环，验证未授权、所有者授权到管理员汇总，检查导出内容并复核 Actions 日志。`.github/workflows/docker-im.yml:102-122,165-172,204-211,350-355,367-372` 已有不推镜像的入口、两套镜像选择和所有者身份。`usage.ts:111-113,125-153` 配合显式私网许可支持回环和扩展统计接口，`usage-worker.ts:47-59,93-96` 在团队授权后立即触发采样上报，足以通过轮询验证。
+- **R1-W1 · closed** — 作者接受。`design.md:51` 明确 Mac 候选 Web 面、1440×900、说明与同意至撤回连续录屏，辅以同状态开关对照和看板截图，覆盖首次可见的授权交互。
+- **R1-R1 · closed** — 作者采纳。`design.md:29` 明确发送地址缺写入令牌时不开放发送授权，独立接收令牌仍负责下载计数，与 `server.ts:328-342,507` 的收发配置分工一致。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
