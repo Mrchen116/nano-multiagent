@@ -26,7 +26,25 @@ export interface AgentHealthRecord {
 /** Read persisted runtime health for one Agent, or null if never degraded/recorded. */
 export function readAgentHealth(db: DatabaseSync, agentId: string): AgentHealthRecord | null {
   const row = one(db, 'SELECT * FROM agent_health WHERE agent_id=?', agentId);
-  if (!row) return null;
+  return row ? healthRecord(row) : null;
+}
+
+/** Read runtime health for one authorized directory batch.
+ *
+ * Args:
+ *   db: IM database.
+ *   agentIds: Visible agents whose contact cards need a health projection.
+ */
+export function readContactHealth(db: DatabaseSync, agentIds: string[]): Map<string, AgentHealthRecord> {
+  const records = new Map<string, AgentHealthRecord>();
+  if (agentIds.length) {
+    const rows = all(db, "SELECT * FROM agent_health WHERE state='degraded' AND agent_id IN (SELECT value FROM json_each(?))", JSON.stringify(agentIds));
+    for (const row of rows) records.set(row.agent_id, healthRecord(row));
+  }
+  return records;
+}
+
+function healthRecord(row: Row): AgentHealthRecord {
   return {
     agent_id: String(row.agent_id),
     state: row.state === 'degraded' ? 'degraded' : 'healthy',

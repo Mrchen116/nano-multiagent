@@ -1,3 +1,4 @@
+import { contactMatcher } from "@nano/product-contracts/im-chat-http";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "../../../i18n";
@@ -16,10 +17,20 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
   const [kindFilter, setKindFilter] = useState<ContactFilter>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const query = useQuery({
-    queryKey: q ? ["contacts", self, "search", q] : ["contacts", self],
-    queryFn: ({signal}) => listContacts(q, undefined, signal),
+  const directory = useQuery({
+    queryKey: ["contacts", self],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
   });
+  // The account query publishes only complete directories. Keep server search
+  // available while the first read is incomplete or has failed.
+  const remoteQ = directory.data === undefined ? q : "";
+  const search = useQuery({
+    queryKey: ["contacts", self, "search", remoteQ],
+    queryFn: ({signal}) => listContacts(remoteQ, undefined, signal),
+    enabled: Boolean(remoteQ),
+    gcTime: 0,
+  });
+  const query = remoteQ ? search : directory;
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -33,9 +44,10 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
   }, [onClose]);
 
   const { people, agents, publicPaByOwner } = useMemo(() => {
-    const items = (query.data ?? []).filter(c => c.user_id !== self);
+    const matches = (query.data ?? []).filter(contactMatcher(q));
+    const items = matches.filter(c => c.user_id !== self);
     const paMap = new Map<string, Contact>();
-    for (const item of query.data ?? []) {
+    for (const item of matches) {
       if (item.kind === "agent" && item.role === "personal") {
         const ownerKey = item.owner_user_id ?? item.owner_id;
         if (ownerKey) paMap.set(ownerKey, item);
@@ -47,7 +59,7 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
       agents: visibleItems.filter(c => c.kind === "agent"),
       publicPaByOwner: paMap
     };
-  }, [query.data, self, kindFilter]);
+  }, [query.data, self, kindFilter, q]);
 
   async function select(contact: Contact) {
     setBusy(true); setError(false);

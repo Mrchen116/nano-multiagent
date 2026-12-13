@@ -1,6 +1,7 @@
 import Foundation
 
 extension Notification.Name {
+    static let nanoTaskAccessReset = Notification.Name("NanoIM.TaskGraph.AccessReset")
     static let nanoTaskGraphChanged = Notification.Name("NanoIM.TaskGraph.Changed")
 }
 

@@ -5,7 +5,7 @@ import { externalAvatarId } from './identity.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
-import { fail, now, transaction } from './context.js';
+import { all, fail, now, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
 import { isExternalPeerInboundMessage } from './notification-projector.js';
@@ -27,6 +27,14 @@ interface MessageAgent {agent_id:string}
 interface MessageAuthorName {display_name:string}
 export interface PublicationRecord {dispatch_request_key:string;source_agent_id:string;target_kind:string;target_id:string;conversation_id:string;message_id:string;created_at:string}
 interface MessageUser {id:string; username:string; display_name:string; is_stale?:number}
+type HistoryRow = Omit<MessageRecord,'caller_payload_json'> & {
+  tool_facts?: string|null; thinking_count?: number|null; background_return_count?: number|null; reply_process_counts?: string|null;
+};
+interface HistoryFacts extends MessageUser {
+  avatar_variant: number|null; binding_id: string|null;
+  has_delegation: number; has_replies: number; has_receipts: number; has_proposals: number;
+  has_credentials: number; has_interactive: number; has_relay: number; deleted_work: number;
+}
 export interface MessageMetadata {
   reply_to?:ChatMessage['reply_to'];
   task_cards?:TaskCardRef[];
@@ -45,7 +53,7 @@ export interface MessageRelayRecord {relay_task_id:string; target_node_id:string
 interface Ports {
   interactions:{message(id:string):MessageInteractive|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
   agentUserId(agentId:string):string;
-  messageWait?(id:string):ChatMessage['update_wait'];
+  messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
   publish(frame:MessageEventFrame, enabled:boolean):void;
 }
 export interface StreamMessageIdentity {id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null; delivery_status:string; sender:{id:string}}
@@ -92,10 +100,10 @@ export class MessageRecords {
   /** Read a scoped send attempt without comparing or normalizing its immutable payload. */
   attempt(cid:string,key:string):MessageRecord|undefined {return this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND caller_idempotency_key=?').get(cid,key) as unknown as MessageRecord|undefined;}
   /** Project the stored author while preserving personal-Agent attribution. */
-  actor(u:MessageUser):ChatActor {
-    const profile = u.username.startsWith('agent:')
+  actor(u:MessageUser, loadedProfile?: {avatar_variant?: unknown; binding_id?: unknown}):ChatActor {
+    const profile = loadedProfile ?? (u.username.startsWith('agent:')
       ? this.db.prepare('SELECT a.avatar_variant,b.binding_id FROM agent_profiles a LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id WHERE a.agent_id=?').get(u.username.slice(6))
-      : undefined;
+      : undefined);
     return chatActor(u, profile);
   }
   /** Persist original event data, then invoke the existing publish/wake policy.
@@ -204,8 +212,29 @@ export class MessageRecords {
   process(id:string,items:ChatProcessItem[]):void {this.db.prepare('UPDATE messages SET reply_process_json=? WHERE id=?').run(JSON.stringify(items),id);}
   /** Refresh an already active permission wait after an authorized native heartbeat. */
   heartbeat(id:string):void {this.db.prepare('UPDATE messages SET awaiting_permission_at=? WHERE id=?').run(now(),id);}
+  private receiptsByMessage(ids: string[]) {
+    const byMessage = new Map<string, NonNullable<ChatMessage['receipts']>>();
+    if (!ids.length) return byMessage;
+    for (const row of all(this.db,`
+      SELECT r.message_id, r.recipient_id, u.username, a.avatar_variant, b.binding_id, coalesce(a.display_name,u.display_name) AS display_name,
+        CASE r.status WHEN 2 THEN 'read' WHEN 1 THEN 'received' ELSE 'sent' END AS status
+      FROM message_receipts r JOIN users u ON u.id=r.recipient_id
+      LEFT JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
+      LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
+      WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.message_id,display_name,r.recipient_id
+    `, JSON.stringify(ids))) {
+      const recipient = chatActor({
+        id:String(row.recipient_id), username:String(row.username), display_name:String(row.display_name),
+      }, row);
+      const receipts = byMessage.get(row.message_id) ?? [];
+      receipts.push({recipient_id:recipient.user_id, display_name:recipient.display_name, recipient, status:row.status as 'sent'|'received'|'read'});
+      byMessage.set(row.message_id,receipts);
+    }
+    return byMessage;
+  }
+
   /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
-  senderView<T extends ChatMessage>(message: T, viewerId: string): T {
+  senderView<T extends ChatMessage>(message: T, viewerId: string, pageReceipts?: ChatMessage['receipts']): T {
     let next: T = message;
     if (next.system_notice) {
       const projected = projectFailureNoticeForViewer(this.db, next.system_notice, viewerId);
@@ -222,22 +251,11 @@ export class MessageRecords {
       next = { ...next, thread: { ...message.thread, unread_count: Number(row?.unread_count ?? 0) } };
     }
     if (!next.receipts_requested || next.sender_user_id !== viewerId) return next;
-    const receipts = this.db.prepare(`
-      SELECT r.recipient_id, u.username, a.avatar_variant, b.binding_id, coalesce(a.display_name,u.display_name) AS display_name,
-        CASE r.status WHEN 2 THEN 'read' WHEN 1 THEN 'received' ELSE 'sent' END AS status
-      FROM message_receipts r JOIN users u ON u.id=r.recipient_id
-      LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
-      LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
-      WHERE r.message_id=? ORDER BY display_name,r.recipient_id
-    `).all(next.id).map(row => {
-      const recipient = chatActor({
-        id:String(row.recipient_id), username:String(row.username), display_name:String(row.display_name),
-      }, row);
-      return {recipient_id:recipient.user_id, display_name:recipient.display_name, recipient, status:row.status as 'sent'|'received'|'read'};
-    });
+    const receipts = pageReceipts ?? this.receiptsByMessage([next.id]).get(next.id) ?? [];
     // The relay's transport "sent" does not mean the node acknowledged this message.
     // Only a committed read in a running turn can advance the line past acceptance.
-    if (receipts.length === 1 && receipts[0]!.recipient.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id) {
+    const recipient = receipts.length === 1 ? receipts[0]?.recipient : undefined;
+    if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id) {
       const relay = this.db.prepare(`
         SELECT r.receipt_status, json_extract(t.payload,'$.status') AS turn_status
         FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
@@ -247,7 +265,7 @@ export class MessageRecords {
           AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
           AND COALESCE(d.replied,0)=0
           AND json_extract(r.payload_json,'$.agent_id')=?
-      `).get(next.id, receipts[0]!.recipient.id);
+      `).get(next.id, recipient.id);
       if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {
         next = {...next, agent_handling: relay.turn_status === 'running' ? 'thinking'
           : relay.receipt_status || relay.turn_status ? 'accepted' : 'waiting'};
@@ -271,10 +289,52 @@ export class MessageRecords {
   }
   /** Project collapsed process facts in SQLite so terminal bodies never cross into JS. */
   historySummary(conversationId:string,id:string):ChatHistoryMessage {
-    const m=this.db.prepare(`
+    return this.loadHistory(conversationId,[id],true)[0]!;
+  }
+  /** Load only the authorized page. Keep caller order independent of SQLite's index order.
+   *
+   * Args:
+   *   conversationId: Conversation already checked by the caller.
+   *   ids: Message IDs in timeline order.
+   *   summary: Collapse terminal process details inside SQLite.
+   *   viewerId: Apply viewer-only details when projecting a client page.
+   * Returns:
+   *   Messages in request order.
+   */
+  historyPage(conversationId:string, ids:string[], summary:boolean, viewerId:string):ChatHistoryMessage[] {
+    const messages = this.loadHistory(conversationId,ids,summary);
+    const receipts = this.receiptsByMessage(messages
+      .filter(m => m.sender_user_id === viewerId && m.receipts_requested)
+      .map(m => m.id));
+    return messages.map(m => this.senderView(m,viewerId,receipts.get(m.id) ?? []));
+  }
+  private loadHistory(conversationId:string, ids:string[], summary:boolean):ChatHistoryMessage[] {
+    if (!ids.length) return [];
+    const page = JSON.stringify(ids);
+    // Keep page IDs on the outer side of the join. With IN plus a conversation
+    // filter SQLite otherwise walks every message in the chat for a single page.
+    const pageSource = 'FROM json_each(?) page CROSS JOIN messages m ON m.id=page.value';
+    const facts = new Map(all(this.db, `
+      SELECT m.id AS message_id, u.id,u.username,u.display_name,
+        a.avatar_variant,b.binding_id,
+        EXISTS(SELECT 1 FROM pa_delegated_messages WHERE message_id=m.id) AS has_delegation,
+        EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
+        EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
+        EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+        EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
+        EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
+        EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
+        a.work_mode='global' AND EXISTS(SELECT 1 FROM deleted_agent_work_links
+          WHERE agent_id=a.agent_id AND kind='message' AND target_id=m.id) AS deleted_work
+      ${pageSource} JOIN users u ON u.id=m.sender_user_id
+      LEFT JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
+      LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
+      WHERE m.conversation_id=?`, page,conversationId)
+      .map(row => [row.message_id, row as HistoryFacts]));
+    const rows = all(this.db, summary ? `
       WITH scoped AS (
-        SELECT *,sender_type='agent' AND delivery_status IN ('completed','failed') AS summarized
-        FROM messages WHERE conversation_id=? AND id=?
+        SELECT m.*,m.sender_type='agent' AND m.delivery_status IN ('completed','failed') AS summarized
+        ${pageSource} WHERE m.conversation_id=?
       )
       SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
         delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
@@ -307,13 +367,18 @@ export class MessageRecords {
           )
         ) END AS reply_process_counts
       FROM scoped
-    `).get(conversationId,id) as unknown as Omit<MessageRecord,'caller_payload_json'> & {
-      tool_facts: string|null; thinking_count: number|null; background_return_count: number|null; reply_process_counts: string|null;
-    } | undefined;
-    if(!m)fail(404,'message not found');
-    const message=this.projectMessage(m);
-    if(m.tool_facts===null)return message;
-    const tools=(JSON.parse(m.tool_facts) as ChatToolCall[])
+    ` : `SELECT m.* ${pageSource} WHERE m.conversation_id=?`,
+      page,conversationId) as HistoryRow[];
+    const byId = new Map(rows.map(row => [row.id,row]));
+    return ids.map(id => {
+      const m = byId.get(id), loaded = facts.get(id);
+      if (!m || !loaded) fail(404,'message not found');
+      const message = this.projectMessage(m,loaded);
+      return m.tool_facts == null ? message : this.withSummary(m,message);
+    });
+  }
+  private withSummary(m:HistoryRow,message:ChatMessage):ChatHistoryMessage {
+    const tools=(JSON.parse(m.tool_facts!) as ChatToolCall[])
       .map(call=>withHumanApproval(call,message.permission_requests));
     const summary:ChatProcessSummary={
       tool_count:tools.length,
@@ -355,27 +420,27 @@ export class MessageRecords {
     });
     return {thread:{reply_count:count.count, latest_preview:latest.content.trim().slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
   }
-  private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>):ChatMessage {
+  private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>, loaded?:HistoryFacts):ChatMessage {
     const {id}=m;
-    const u=this.db.prepare('SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
-    const delegation=this.db.prepare('SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
-    const deletedWork=m.sender_type==='agent' && this.db.prepare(`SELECT 1 FROM deleted_agent_work_links w
+    const u=loaded ?? this.db.prepare('SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
+    const delegation=loaded && !loaded.has_delegation ? undefined : this.db.prepare('SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
+    const deletedWork=m.sender_type==='agent' && (loaded ? loaded.deleted_work : this.db.prepare(`SELECT 1 FROM deleted_agent_work_links w
       JOIN agent_profiles a ON a.agent_id=w.agent_id AND a.work_mode='global'
-      WHERE w.agent_id=? AND w.kind='message' AND w.target_id=?`).get(u.username.slice(6),id);
-    const updateWait=this.ports.messageWait?.(id),permissions:ChatPermission[]=JSON.parse(m.permission_request_json??'[]');
+      WHERE w.agent_id=? AND w.kind='message' AND w.target_id=?`).get(u.username.slice(6),id));
+    const updateWait=this.ports.messageWait?.(id, loaded && !!loaded.has_relay),permissions:ChatPermission[]=JSON.parse(m.permission_request_json??'[]');
     // Retain the established wire property order as well as the original stored JSON values.
     const result:ChatMessage={
       id:m.id,conversation_id:m.conversation_id,sender_user_id:m.sender_user_id,sender_type:m.sender_type,
       lifecycle_revision:m.lifecycle_revision,content:m.content,delivery_status:m.delivery_status,created_at:m.created_at,
       timezone:m.timezone,elapsed_ms:m.elapsed_ms,kernel_message_id:m.kernel_message_id,
-      sender:{...this.actor(u),type:m.sender_type,display_name:m.sender_display_name ?? (m.sender_source_id ? '?' : u.display_name),
+      sender:{...this.actor(u,loaded),type:m.sender_type,display_name:m.sender_display_name ?? (m.sender_source_id ? '?' : u.display_name),
         ...(m.sender_source_id ? {avatar_id:externalAvatarId(`external:${m.conversation_id}:${m.sender_source_id}`)} : {})},
       ...(deletedWork ? {work_record_deleted:true} : {}),
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
       ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
       ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
       ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
-      ...(!m.thread_root_id ? this.threadSummary(m.id) : {}),
+      ...(!m.thread_root_id && (!loaded || loaded.has_replies) ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
       ...(m.task_cards_json ? {task_cards:JSON.parse(m.task_cards_json)} : {}),
       tool_calls:(JSON.parse(m.tool_calls_json??'[]') as ChatToolCall[]).map(call=>withHumanApproval(call,permissions)),
@@ -383,9 +448,9 @@ export class MessageRecords {
       reply_process:JSON.parse(m.reply_process_json??'[]'),permission_requests:permissions,
       token_usage:JSON.parse(m.token_usage_json??'null'),system_notice:JSON.parse(m.system_notice_json??'null'),interaction_reply:JSON.parse(m.interaction_reply_json??'null'),
     };
-    if (m.sender_type === 'user' && this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id))
+    if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
-    const proposals = this.db.prepare(
+    const proposals = loaded && !loaded.has_proposals ? [] : this.db.prepare(
       `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
        FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
     ).all(id) as unknown as Array<{
@@ -409,7 +474,7 @@ export class MessageRecords {
         created_source_id: row.created_source_id,
       }));
     }
-    const credRows = this.db.prepare(
+    const credRows = loaded && !loaded.has_credentials ? [] : this.db.prepare(
       `SELECT r.*, k.key_id AS live_key_id, k.public_key AS live_public_key
        FROM credential_requests r
        LEFT JOIN node_credential_keys k ON k.node_id=r.node_id AND k.owner_id=r.owner_id
@@ -438,7 +503,7 @@ export class MessageRecords {
         credential_public_key: String(row.live_public_key ?? row.credential_public_key ?? ''),
       }));
     }
-    const interactive=this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
+    const interactive=loaded && !loaded.has_interactive ? undefined : this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
     Object.defineProperties(result,{
       awaiting_permission_at:{value:m.awaiting_permission_at},
       sender_source_id:{value:m.sender_source_id},

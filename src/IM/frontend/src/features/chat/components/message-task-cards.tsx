@@ -1,5 +1,5 @@
 import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
@@ -8,6 +8,7 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskCardNodes,
+  refreshTaskQueries,
   applyTaskOperations,
   type TaskCardRef,
   type TaskGraphSummary,
@@ -33,7 +34,6 @@ export function MessageTaskCards({
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const query = useTaskCardNodes(refs);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -42,6 +42,15 @@ export function MessageTaskCards({
       Boolean(ref.graph_id && ref.node_id) &&
       list.findIndex(item => item.graph_id === ref.graph_id && item.node_id === ref.node_id) === index,
   );
+  const list = useRef<HTMLDivElement>(null);
+  const [nearby, setNearby] = useState(true);
+  useEffect(() => {
+    if (!list.current || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(([entry]) => setNearby(entry!.isIntersecting), { rootMargin: "600px" });
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, [uniqueRefs.length]);
+  const queries = useTaskCardNodes(uniqueRefs, nearby);
   if (!uniqueRefs.length) return null;
 
   async function applyCardOperation(card: TaskGraphSummary, operation: TaskGraphOperation, key: string) {
@@ -49,7 +58,7 @@ export function MessageTaskCards({
     setErrorMessage(null);
     try {
       await applyTaskOperations(card, [operation]);
-      await queryClient.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(queryClient, card.graph_id);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t("tasks.writeFailed"));
     } finally {
@@ -58,8 +67,9 @@ export function MessageTaskCards({
   }
 
   return (
-    <div className="chat-embed-task-list" data-testid="message-task-cards">
-      {uniqueRefs.map(ref => {
+    <div ref={list} className="chat-embed-task-list" data-testid="message-task-cards">
+      {uniqueRefs.map((ref, index) => {
+        const query = queries[index]!;
         const refKey = `${ref.graph_id}:${ref.node_id}`;
         if (query.isPending) {
           return (
@@ -75,9 +85,7 @@ export function MessageTaskCards({
             </div>
           );
         }
-        const card = query.data?.items.find(
-          item => item.graph_id === ref.graph_id && (item.node_id ?? item.root_node_id) === ref.node_id,
-        );
+        const card = query.data;
         if (!card) {
           if (query.isError) {
             return (

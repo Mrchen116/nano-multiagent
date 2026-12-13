@@ -165,6 +165,24 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
     expect(router.state.location.search).toBe("?scope=root&node=n-prop&return_chat=conv-pa&return_message=m-1");
   });
 
+  it("batches different messages and only refreshes the reopened graph", async () => {
+    cardItems = ["tg-1", "tg-2", "tg-3"].map(graph_id => ({ ...cardItems[0]!, graph_id, status: "done" }));
+    renderChatWithCards(cardItems.map(({ graph_id }, i) => paTaskMessage({
+      id: graph_id, content: "Review", created_at: `2026-11-25T08:05:0${i}Z`,
+      task_cards: [{ graph_id, node_id: "n-prop" }],
+    })));
+    const card = await screen.findByTestId("chat-task-card-tg-2-n-prop");
+    const reads = () => fetchCalls.filter(url => url.includes("/task-graphs/nodes"));
+    expect(reads()).toHaveLength(1);
+    cardItems[1] = { ...cardItems[1]!, title: "Reopened", status: "doing" };
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("im:task-graph-changed", { detail: { graph_id: "tg-2" } }));
+    });
+    expect(await within(card).findByText("Reopened")).toBeVisible();
+    expect(reads()).toHaveLength(2);
+    expect(new URL(reads()[1]!, location.href).searchParams.get("refs")).toBe("tg-2:n-prop");
+  });
+
   it("refreshes embedded task_cards immediately when task_graph.changed arrives and preserves task_cards in reducer", async () => {
     const streamPayload = { graph_id: "tg-1", conversation_id: "conv-pa", revision: 6, node_ids: ["n-prop"] };
     expect(() => validateCanonicalUserStreamEvent("task_graph.changed", streamPayload)).not.toThrow();

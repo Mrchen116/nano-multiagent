@@ -1,6 +1,7 @@
+import { contactMatcher } from '@nano/product-contracts/im-chat-http';
 import { directoryAccess, directoryAgents } from './agent-directory.js';
 import type { DatabaseSync } from 'node:sqlite';
-import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
+import { projectAgentHealthForViewer, readContactHealth } from './agent-health.js';
 import { all, fail, type Row } from './context.js';
 import { allowsAgentCollaboration, canAccessSpace, humanUserSql, sharedProjectsByReader } from './identity.js';
 
@@ -38,20 +39,22 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[], namesOnly = false):
     }
   }
   const allowed = directoryAccess(db, rows, [viewer.id]);
-  return rows.filter(row => {
+  const permitted = rows.filter(row => {
     if (row.kind === 'human') return row.user_id === viewer.id || viewer.membership_status === 'active' && row.membership_status === 'active';
     const owner = owners.get(row.owner_id);
     if (!canAccessSpace(owner, row.space_id)) return false;
     return allowed(viewer, row);
-  }).map(row => {
-    if (namesOnly) return {user_id: row.user_id, display_name: row.display_name};
+  });
+  if (namesOnly) return permitted.map(({user_id, display_name}) => ({user_id, display_name}));
+  const healthByAgent = readContactHealth(db, permitted.filter(row => row.kind === 'agent').map(row => row.agent_id));
+  return permitted.map(row => {
     const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, signature, ...contact} = row;
     if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null,...(signature ? {signature} : {})};
     const owner = owners.get(row.owner_id);
     const owner_display_name = row.owner_display_name ?? owner?.display_name ?? null;
     const owner_user_id = owner?.id;
     const collaboration_scope = row.collaboration_scope ?? 'team';
-    const health = projectAgentHealthForViewer(readAgentHealth(db, row.agent_id), row.owner_id === viewer.owner_id);
+    const health = projectAgentHealthForViewer(healthByAgent.get(row.agent_id), row.owner_id === viewer.owner_id);
     if (binding_id) return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,agent_id:row.agent_id,
       owner_id:row.owner_id,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,avatar_variant:row.avatar_variant,role:'personal',
       collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
@@ -190,8 +193,8 @@ export function contactDetail(db: DatabaseSync, viewer: Row, id: string): Row | 
  *   Up to 50 visible contacts and the next cursor, if more matching contacts exist.
  */
 export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: string; kind?: string; q?: string}): Row {
-  const result: Row[] = [], search = options.q?.trim().toLowerCase();
-  const usernameSearch = search?.startsWith('@') ? search.slice(1) : search;
+  const result: Row[] = [];
+  const matches = contactMatcher(options.q ?? '');
   let cursor = options.cursor;
   while (result.length < 51) {
     const where: string[] = [], args: string[] = [];
@@ -199,13 +202,7 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     if (options.kind) where.push(options.kind === 'human' ? 'ap.agent_id IS NULL' : 'ap.agent_id IS NOT NULL');
     const batch = candidates(db, where.join(' AND ') || '1', args);
     for (const row of visible(db, viewer, batch)) {
-      // SQLite lower() is ASCII-only; retain the directory's existing Unicode matching semantics.
-      if (search) {
-        const matched = [row.display_name,row.user_id,row.agent_id,row.node_name,row.owner_display_name,row.kind === 'agent' && row.signature]
-          .some(value => typeof value === 'string' && value.toLowerCase().includes(search))
-          || (typeof row.username === 'string' && Boolean(usernameSearch) && (row.username.toLowerCase().includes(search) || row.username.toLowerCase().includes(usernameSearch!)));
-        if (!matched) continue;
-      }
+      if (!matches(row)) continue;
       result.push(row);
       if (result.length === 51) break;
     }
