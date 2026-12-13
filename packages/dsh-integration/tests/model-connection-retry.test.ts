@@ -5,7 +5,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
@@ -40,6 +40,25 @@ function submit(client: RuntimeClient, inputId: string) {
   return submitOwnerText(client, 'root', inputId, inputId);
 }
 
+// Submission acknowledges admission. Read the durable result only after this input's turn ends.
+async function submitAndWaitForEnd(client: RuntimeClient, inputId: string) {
+  const ended = Promise.withResolvers<void>();
+  let consumed = false;
+  const unsubscribe = client.rpc.onNotification((method, data) => {
+    if (method !== 'session.event' || data.sessionId !== 'root') return;
+    if (data.event.type === 'user/message' && data.event.data.id === inputId) consumed = true;
+    if (consumed && data.event.type === 'turn/end') ended.resolve();
+  });
+  try {
+    await submit(client, inputId);
+    const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId}`)), 5000);
+    try { await ended.promise; } finally { clearTimeout(timer); }
+    return await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
+  } finally {
+    unsubscribe();
+  }
+}
+
 it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %s connections and resumes original work', async fault => {
   const home = await mkdtemp(join(tmpdir(), 'nano-model-connection-'));
   let client: RuntimeClient | undefined;
@@ -47,6 +66,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   let phase: 'delegate' | 'proxy-offline' | 'recovered' | 'incomplete' | 'server-error' = 'delegate';
   let child: string | undefined;
   let rootDelegated = false;
+  const ordinaryRequests: string[] = [];
   const parked = new Set<string>();
   const recovered = new Map<string, any[]>();
   const server = createServer(async (req, res) => {
@@ -54,6 +74,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     for await (const chunk of req) raw += chunk;
     const { messages } = JSON.parse(raw);
     const session = String(req.headers['x-agent-session-id']);
+    if (phase === 'incomplete' || phase === 'server-error') ordinaryRequests.push(session);
     const firstChild = session !== 'root' && child === undefined;
     if (firstChild) child = session;
     const delegate = phase === 'delegate' && (firstChild || (session === 'root' && !rootDelegated));
@@ -177,10 +198,9 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     for (const failure of ['incomplete', 'server-error'] as const) {
       phase = failure;
       const previousRetries = retryEvents((await observeRoot(client!)).events).length;
-      await submit(client, failure);
-      await expect.poll(async () => (await client!.rpc.request('session.lookup', {
-        sessionId: 'root', inputId: failure,
-      }) as any).terminal?.kind).toBe('error');
+      ordinaryRequests.length = 0;
+      expect(await submitAndWaitForEnd(client, failure), failure).toMatchObject({ terminal: { kind: 'error' } });
+      expect(ordinaryRequests, failure).toEqual(['root', 'root']);
       expect(retryEvents((await observeRoot(client!)).events).slice(previousRetries).map(event => event.data.mode))
         .toEqual(['normal']);
     }
@@ -303,13 +323,17 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
   }
 }); }`);
     await configureProvider(home, `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, 'anthropic-messages', observer);
-    client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
+    // Simulate a launcher with valid, process-scoped Git configuration.
+    vi.stubEnv('GIT_CONFIG_COUNT', '1').stubEnv('GIT_CONFIG_KEY_0', 'nano.fixture').stubEnv('GIT_CONFIG_VALUE_0', 'fixture');
+    try {
+      client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     await ensureRoot(client, home, ['memory_maintenance']);
-    await submit(client, inputId);
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId }) as any).terminal?.kind).toBe('completed');
+    expect(await submitAndWaitForEnd(client, inputId)).toMatchObject({ terminal: { kind: 'completed' } });
     inputId = 'maintain';
     await submit(client, inputId);
-    await expect.poll(() => children.has(inputId)).toBe(true);
     await expect.poll(async () => (await observeChild()).events.filter(e => e.type === 'llm/retry').map(e => e.data.mode), { timeout: 8000 }).toEqual(['always', 'always']);
     const waiting = await observeChild();
     const retries = waiting.events.filter(e => e.type === 'llm/retry');
@@ -324,15 +348,14 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
     await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
 
     inputId = 'cancel-maintain'; phase = 'offline';
-    await submit(client, inputId);
-    await expect.poll(() => children.has(inputId)).toBe(true);
-    await expect.poll(async () => (await observeChild()).events.find(e => e.type === 'llm/retry')?.data.mode).toBe('always');
-    await expect.poll(async () => (await observeChild()).events.find(e => e.type === 'turn/end')?.data.reason.kind).toBe('aborted');
+    expect(await submitAndWaitForEnd(client, inputId)).toMatchObject({ terminal: { kind: 'completed' } });
+    const cancelled = await observeChild();
+    expect(cancelled.events.find(e => e.type === 'llm/retry')?.data.mode).toBe('always');
+    expect(cancelled.events.find(e => e.type === 'turn/end')?.data.reason.kind).toBe('aborted');
     await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
 
     inputId = 'server-error'; phase = 'server-error';
-    await submit(client, inputId);
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId }) as any).terminal).toBeTruthy();
+    expect(await submitAndWaitForEnd(client, inputId)).toMatchObject({ terminal: { kind: 'completed' } });
     expect((await reviews()).find((r: any) => r.childSessionId === children.get(inputId))?.status).toBe('failed');
     await client.shutdown(); client = undefined;
   } finally {
