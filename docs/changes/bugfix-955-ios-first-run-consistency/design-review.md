@@ -190,3 +190,34 @@ R1-R1 关于独立团队重试的交互已由本次授权取代，未保存提�
 ### Author Resolutions
 
 R5 同意。仅在与 954 同版本组合核对后评判所有者两类联动。955 不单独写入团队，不修改其他端的首次预选和安装逻辑。
+
+## Round 6
+
+### Metadata
+
+- reviewer: Codex 独立审查 /root/design955
+- target: d7b0e71346d8ea2ea412a5bd9abba5a69f2e817b
+- review_mode: delta
+- mode_reason: 现场发现后补充聊天列表 PA 的原生导航及统计回执边界。
+- retained_from: Round 4、Round 5，菜单、风险提示与单一授权的其他判断不变。
+- started_at: 2026-12-13T23:57:05+09:00
+- completed_at: 2026-12-13T23:57:38+09:00
+- duration: 33s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING · 三态裁决 pass，仅针对补充设计。
+
+### Coverage 与证据
+
+- .run955-pa/pa-debug.png 连续画面可见“工作节点与模型”展开后收起，未留住菜单。交付目录 pa/me-menu.png 可见同一表单勾选 Codex 并显示四个禁用项的原因。画面支持两入口表现差异，不能单独证明系统重建机制。NanoIMApp.swift:797–800、1229–1239 已有聊天导航与私聊路由，复用 PersonalAssistantSetup 符合 ios-client.md:315–319 的首次设置和恢复目标，无新增步骤、权限或客户端分支。
+- 统计 delta 已删除相互冲突的独立开关表述。954 的 d7f86a563 在 im-usage-http.ts:61 收紧为单次账号选择，usage.ts:135–146 仅对开启校验接收方。关闭回执须确认当前账号适用范围均已关，展示新接收方不授予同意。未确认时 GET 不恢复发送，符合 Round 5。
+- 历史问题无新增。补验时从聊天入口改名后展开，实际操作电脑与引擎菜单，核对取消和选择后展开状态与草稿，点“稍后”返回再进确认身份草稿。提交后核对进入对应私聊，返回列表显示已创建助手且不再回到设置页。统计补验失败后刷新与换接收方撤回。以上沿用 M1 实施验收。
+
+### Issues / Recommendations
+
+无新增项。
+
+### Author Resolutions
+
+R6 同意。保留原 DisclosureGroup 和“稍后”按钮。按界面实测记录菜单收起与再次打开的行为，不断言系统内部重建原因。
