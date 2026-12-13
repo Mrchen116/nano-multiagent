@@ -185,21 +185,13 @@ struct PersonalAssistantSetup: View {
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
                             .disabled(!canSubmit)
-                        // A DisclosureGroup can consume taps intended for its nested engine menu.
-                        Button { choosingRuntime.toggle() } label: {
-                            HStack {
-                                Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer")
-                                Spacer()
-                                Image(systemName: choosingRuntime ? "chevron.down" : "chevron.right")
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .contentShape(Rectangle())
-                        }
-                        if choosingRuntime {
+                        DisclosureGroup(isExpanded: $choosingRuntime) {
                             VStack(alignment: .leading, spacing: 14) {
                                 computerOptions(onboarding)
                                 modelOptions
-                            }
+                            }.padding(.vertical, 10)
+                        } label: {
+                            Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
                         }
                     } else if onboarding.nodes.isEmpty {
                         firstComputer(onboarding)
