@@ -56,7 +56,9 @@ struct ChatListView: View {
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }.foregroundStyle(NanoTheme.accent).padding(.vertical, 8)
-                }.listRowSeparator(.hidden)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
                     .accessibilityIdentifier("team.join-requests")
             }
             if let reason = store.storageDegradedReason {

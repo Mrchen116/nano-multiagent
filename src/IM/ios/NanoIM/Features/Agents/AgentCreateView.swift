@@ -389,6 +389,8 @@ struct AgentCreateView: View {
                 }
             }
         }
+        // The success card replaces a long form and must start at the top.
+        .id(created != nil)
         .capabilityToast($capabilityToast)
         .disabled(busy)
         .navigationTitle(L("新建助手", "New assistant")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
