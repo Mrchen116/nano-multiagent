@@ -25,7 +25,7 @@ docker run -d \
 - 发行方接收 IM 配置 `IM_USAGE_ACCEPT_TOKEN`，用独立的发行写入值启用接收和下载计数。登录该实例的管理员账号，访问 `/settings/usage`。官网经 IM 跳转和内网安装包起始请求可计数，直接访问 GitHub 下载不计。
 - 发送 IM 另设 `IM_USAGE_RECEIVER_URL`（完整 HTTPS 地址，路径为 `/im/v1/usage/ingest`）、`IM_USAGE_TOKEN`（与接收端写入值一致）和 `IM_USAGE_CHANNEL`（例如 `internal`）。仅在明确允许内网 HTTP 时再设 `IM_USAGE_ALLOW_PRIVATE_HTTP=1`。容器内的 127.0.0.1 指向该容器自身。
 - 使用 Cloudflare Tunnel 时，`public-server` 已指定本地 127.0.0.1 代理。Compose 的 `serve` 默认不信任转发头。仅当直连对端是专用代理且会覆盖外部传入的 `CF-Connecting-IP` 时，将 `IM_TRUSTED_PROXY` 设为该对端 IP。不要信任同时转发普通直连流量的共享网关。设置也会影响认证限速。同一出口仍共享每分钟 60 次统计写入额度。
-- 配置不代表同意。按[使用统计契约](../specs/im/usage-telemetry.md)分别确认电脑、本人账号和团队授权。接收地址变更后重新征求同意。
+- 配置不代表同意。按[使用统计契约](../specs/im/usage-telemetry.md)核对「帮助改进 Crewden」的告知范围。只有有效所有者明确开启才包含该团队的匿名汇总，成员个人统计仍须各自同意。接收地址变更后重新征求同意。
 
 ## 准备
 
