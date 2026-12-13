@@ -79,3 +79,10 @@ bd60c35ef 使用 Vitest 默认有界 expect.poll 观察 hibernated，保留 60 m
 #### Scenario: 自动签名
 - **WHEN** 在同一节点生成自动签名
 - **THEN** 仍能使用原生登录，隔离主会话和工具，结束后清理签名工作区，任务不需要覆盖的用户变量保持可用。
+
+### 实施和验收
+
+- fb14029ab 保留启动基线，仅在节点注入内部 owner、浏览器路径和 DSH 启动时记录增改项。DSH 预加载阶段取走差量。外部启动按来源和显式覆盖恢复，认证、模型探测、主引擎、工作委派、整理、签名共用。废止原 ACP 驱动的通用环境干预。保留签名临时目录、登录与工具限制。
+- 4382c3f28 修正 Windows 同名键及私密多目录命令的错误诊断。be7d5dd68 在折叠空白前先对原值脱敏。归并 [Gateway 规范](../../../specs/gateway/agent-capabilities.md#requirement-节点按引擎和任务保留原生启动环境)，同步 area 计数。无需迁移。
+- 同一工作树 .tmp/963/ 保存脱敏回执和可复跑的 entry-check.sh.log、compare-check.sh.log。Node 24.22.1、pnpm 11.7.0。原版 env-before.log 有 7 项失败，env-entry-before.log 显示 6 个子进程继承内部目录，单引擎专属命令未找到。补丁后 env-patch-entry.log 两组本地刷新各启动 7 个实际受控进程，均符合优先级，公开结果与缓存没有私密路径。隔离进程中对完整合成环境做摘要比对，同名值存在与缺失两组，直启和委派均无增删或值差异。
+- env-patch-tests.log 在 4382c3f28 运行 18 文件 98 项通过。最后仅诊断脱敏顺序和回归调整，env-whitespace-green.log 在 be7d5dd68 重跑 3 文件 12 项通过。独立失败对照见 [review.md](review.md)。本机使用回环模型和真实受控 CLI 子进程，未动生产配置，未调用外部订阅账号。
