@@ -139,7 +139,14 @@ struct PersonalAssistantSetup: View {
 
     private struct ModelState: Decodable, IMHTTPReply {
         static let imReplies: Set<IMNativeOperation> = [.onboardingSetup]
-        struct Choice: Decodable { let model: String }
+        struct Choice: Decodable { let model: String; let provider: String; let display_name: String? }
+        struct Service: Decodable { let provider: String; let display_name: String }
+        let services: [Service]
+        func label(_ id: String) -> String {
+            guard let choice = models.first(where: { $0.model == id }),
+                  let service = services.first(where: { $0.provider == choice.provider }) else { return id }
+            return (choice.display_name ?? id) + " · " + service.display_name
+        }
         let default_model: String
         let models: [Choice]
         let main_runtimes: [WorkerRuntimeCatalogItem]?
@@ -383,10 +390,10 @@ struct PersonalAssistantSetup: View {
                 }
             } else if setup.apiModels.count > 1 {
                 Picker(L("模型", "Model"), selection: $draft.defaultModel) {
-                    ForEach(setup.apiModels, id: \.self) { Text($0).tag($0) }
+                    ForEach(setup.apiModels, id: \.self) { Text(setup.label($0)).tag($0) }
                 }.pickerStyle(.menu)
             } else if !draft.defaultModel.isEmpty {
-                Label(draft.defaultModel, systemImage: "checkmark.circle").font(.subheadline)
+                Label(setup.label(draft.defaultModel), systemImage: "checkmark.circle").font(.subheadline)
             }
         }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name) }

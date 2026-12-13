@@ -72,11 +72,16 @@ it('creates one personal assistant and preserves the name and operation key for 
  expect(vi.mocked(createPersonalAgent).mock.calls[1][0].request_key).toBe(first.request_key);
 });
 it('submits the concrete API model selected at first creation', async () => {
- vi.mocked(setupNode).mockResolvedValue({...modelStatus,default_model:'second',models:['first','second'].map(model=>({model,provider:'p'}))});
+ const providers = ['first','second'];
+ vi.mocked(setupNode).mockResolvedValue({...modelStatus,default_model:'second',
+   models:providers.map(provider=>({model:provider,provider,display_name:'gpt-5'})),
+   services:providers.map(provider=>({provider,display_name:provider,source:'custom',native:false,credential_stored:true,models:[]}))});
  vi.mocked(createPersonalAgent).mockResolvedValue(pa);
  mount();
  const model = await screen.findByLabelText('Default Model');
  expect(model).toHaveValue('second');
+ expect(within(model).getByRole('option',{name:'gpt-5 · first'})).toBeVisible();
+ expect(within(model).getByRole('option',{name:'gpt-5 · second'})).toBeVisible();
  await userEvent.selectOptions(model, 'first');
  await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
  await waitFor(()=>expect(createPersonalAgent).toHaveBeenCalledWith(expect.objectContaining({main_runtime:'dsh', default_model:'first'})));
