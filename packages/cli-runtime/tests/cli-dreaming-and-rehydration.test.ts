@@ -169,15 +169,27 @@ describe('CliDreamingRunner sandbox isolation, validation repair, and optimistic
     };
 
     const notified: Array<{ agentId: string; facts: number }> = [];
+    const runtime = new CliMainRuntime({ agents: [cfg] });
+    const { ledger } = (await runtime.dreamingContext(cfg.agentId))!;
+    await runtime.request('knowledge.sources.sync', {
+      agentId: cfg.agentId, snapshot: { revision: '1', allowed: ['dm'], excluded: [] },
+    });
+    ledger.ensureSession({ sessionId: 's', agentId: cfg.agentId, mainRuntime: 'codex', revision: 'rev-1', cwd: workspace, ownerId: 'owner-1' });
+    ledger.appendEvent('s', 1, 'tool/call', { name: 'inbox', callId: 'i', arguments: JSON.stringify({ action: 'read', target: 'dm' }) });
+    ledger.appendEvent('s', 1, 'tool/result', { message: { toolCallId: 'i', isError: false, content: [{
+      type: 'text', text: JSON.stringify({ target: 'dm', delivery: 'participant', messages: [{
+        id: 'm', sender: { type: 'user', is_owner: true }, content: 'I prefer dark mode and concise diffs.',
+      }] }),
+    }] } });
     const runner = new CliDreamingRunner({
-      resolveAgentHome: () => agentHome,
+      getMemoryContext: id => runtime.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
       getConfig: () => cfg,
-      readRecentTranscript: () => 'User: I prefer dark mode and concise diffs.',
       executableOverrides: { codex: fakeCodex },
       onMemoryUpdated: (agentId, facts) => notified.push({ agentId, facts: facts.length }),
     });
 
-    const result = await runner.run('pa-cli');
+    const result = await runner.run('pa-cli').finally(() => runtime.shutdown());
     expect(result.status, JSON.stringify(result)).toBe('completed');
     expect(result.repairTurnsUsed).toBe(1);
     expect(result.changedPaths.sort()).toEqual(['MEMORY.md', 'knowledge/preferences.md']);

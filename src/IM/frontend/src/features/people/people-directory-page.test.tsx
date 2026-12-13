@@ -1,13 +1,28 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { testAuthUser } from "../../test/auth-user";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import type { UserStreamSubscriber } from "../../realtime/user-stream/user-stream-runtime";
+import { useMembershipCache } from "../chat/use-membership-cache";
 import { PeopleDirectoryPage } from "./people-directory-page";
+
+let stream: UserStreamSubscriber;
+vi.mock("../../realtime/user-stream", () => ({
+  subscribeUserStream(subscriber: UserStreamSubscriber) {
+    stream = subscriber;
+    return () => {};
+  },
+}));
+
+function LivePeople() {
+  useMembershipCache();
+  return <PeopleDirectoryPage />;
+}
 
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -19,7 +34,7 @@ function renderPeoplePage() {
     withMemoryRouter(
       client,
       <Routes>
-        <Route path="/people" element={<PeopleDirectoryPage />} />
+        <Route path="/people" element={<LivePeople />} />
         <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
         <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
         <Route path="/settings/company" element={<div>Company Admin</div>} />
@@ -105,13 +120,14 @@ describe("PeopleDirectoryPage", () => {
     expect(within(selfRow).queryByRole("button", { name: "Message" })).toBeNull();
 
     const linRow = screen.getByTestId("person-row-u-lin");
+    expect(linRow.querySelector(".chat-avatar-status")).toBeNull();
     expect(within(linRow).getByText("@linxia")).toBeVisible();
     const managed = within(linRow).getByRole("region", { name: "Managed Agents" });
     expect(within(managed).queryByRole("button", { name: /Lin Assistant/ })).toBeNull();
     expect(within(managed).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
 
     await user.type(screen.getByRole("searchbox"), "@linxia");
-    expect(screen.queryByTestId("person-row-u-self")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("person-row-u-self")).toBeNull());
     expect(await screen.findByTestId("person-row-u-lin")).toBeVisible();
 
     await user.click(within(screen.getByTestId("person-row-u-lin")).getByRole("button", { name: /Lin Assistant/ }));
@@ -123,6 +139,27 @@ describe("PeopleDirectoryPage", () => {
         participants: [{ type: "user", id: "u-self" }, { type: "agent", id: "lin-pa" }]
       }
     ]);
+  });
+
+  it("keeps People independent of status events, even when a legacy snapshot contains health", async () => {
+    const read = vi.fn(async () => jsonResponse({items:[{
+      person:{user_id:"lin", kind:"human", display_name:"Lin", username:"lin"},
+      agents:[{kind:"agent", user_id:"planner-user", agent_id:"planner", display_name:"Planner",
+        status:"online", health:{state:"degraded"}}],
+    }], next_cursor:null}));
+    vi.stubGlobal("fetch", read);
+    renderPeoplePage();
+    const link = await screen.findByRole("link", {name:/Planner/});
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    act(() => {
+      for (const status of ["offline", "online"]) {
+        stream.onEvent({eventType:"agent.status_changed", payload:{agent_id:"planner", status, health:null}});
+      }
+    });
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+    await userEvent.click(link);
+    expect(await screen.findByText("Opened Agent Profile")).toBeVisible();
   });
 
   it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
@@ -151,6 +188,7 @@ describe("PeopleDirectoryPage", () => {
     await user.type(screen.getByRole("searchbox"), "remote");
     expect(await screen.findByTestId("person-row-found")).toBeVisible();
     expect(screen.queryByTestId("person-row-second")).toBeNull();
+    expect(paths).toHaveLength(3);
     expect(paths.at(-1)?.searchParams.get("q")).toBe("remote");
     expect(paths.at(-1)?.searchParams.has("cursor")).toBe(false);
   });

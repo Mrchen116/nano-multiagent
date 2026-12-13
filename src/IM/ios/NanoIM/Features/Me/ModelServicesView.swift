@@ -515,7 +515,10 @@ private struct ModelServiceEditorFields: View {
         ForEach($draft.models, id: \.editorID) { $model in
             let number = (draft.models.firstIndex(where: { $0.editorID == model.editorID }) ?? 0) + 1
             CrewdenSection(L("模型 \(number)", "Model \(number)")) {
-                CrewdenFieldRow(label: L("模型 ID", "Model ID"), prompt: L("服务提供的模型 ID", "Upstream model ID"), text: $model.id, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
+                CrewdenFieldRow(label: L("模型 ID", "Model ID"), prompt: L("服务提供的模型 ID", "Upstream model ID"), text: Binding(
+                    get: { model.id },
+                    set: { model.editID($0, catalog: provider) }
+                ), monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
                 if let provider, !provider.models.isEmpty {
                     CrewdenDivider()
                     Menu {

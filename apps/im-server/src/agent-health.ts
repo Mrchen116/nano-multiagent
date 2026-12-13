@@ -9,7 +9,6 @@ import {
   type UnavailableRecipient,
 } from '@nano/product-contracts';
 import { all, now, one, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent, ownerAccount } from './identity.js';
 
 export interface AgentHealthRecord {
   agent_id: string;
@@ -183,30 +182,6 @@ export function projectFailureNoticeForPeerAgent(notice: Record<string, unknown>
 /** Build strictly desensitized message content safe for FTS indexing, search snippets, and previews. */
 export function desensitizedFailureNoticeContent(agentDisplayName: string, category: AgentFailureCategory): string {
   return `${agentDisplayName} 未能完成处理：${desensitizedFailureReason(category, 'zh')}`;
-}
-
-/** Return all human user IDs authorized to observe presence and health updates for one Agent. */
-export function authorizedAgentStatusRecipients(db: DatabaseSync, agentId: string): string[] {
-  const agent = one(
-    db,
-    'SELECT agent_id,owner_id,space_id,collaboration_scope,is_stale FROM agent_profiles WHERE agent_id=? AND is_stale=0',
-    agentId,
-  );
-  if (!agent) return [];
-  const owner = ownerAccount(db, String(agent.owner_id));
-  if (!owner || !canAccessSpace(owner, agent.space_id)) return [];
-  const viewers = all(
-    db,
-    `SELECT id,owner_id,membership_status FROM users
-     WHERE username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system'
-       AND membership_status='active'`,
-  );
-  return viewers
-    .filter(viewer => {
-      if (viewer.owner_id === agent.owner_id) return canAccessSpace(viewer, agent.space_id);
-      return canCollaborateWithAgent(db, viewer, agent);
-    })
-    .map(viewer => String(viewer.id));
 }
 
 /** Atomically claim one bounce slot for an unbroken degraded health_epoch to prevent retry/bounce storms. */

@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { SourceEligibility } from '../knowledge/memory-documents.js';
+import { selectDreamingBatch, type DreamingReferences, type DreamingRequest, type SourceEvent } from './dreaming-sources.js';
 import type {
   MainAgentRuntime,
   ModelRunProjection,
@@ -114,6 +116,10 @@ export class HostEventLedger {
         conversation_id TEXT,
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS dreaming_consumed (source_key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS dreaming_withdrawn (
+        session_id TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY (session_id, source_id)
       );
       CREATE TABLE IF NOT EXISTS model_runs (
         session_id TEXT NOT NULL,
@@ -505,6 +511,38 @@ export class HostEventLedger {
     const ids = rows.map(r => String(r.input_id));
     this.removePendingContext(ids);
     return ids;
+  }
+
+  /** Exclude withdrawn inputs and Inbox calls from future consolidation without rewriting Work history. */
+  restrictDreamingSource(change: { sessionId: string; inputId?: string; toolCallId?: string }): void {
+    const source = change.inputId ? 'input:' + change.inputId : 'call:' + change.toolCallId;
+    this.db.prepare('INSERT OR IGNORE INTO dreaming_withdrawn VALUES (?, ?)').run(change.sessionId, source);
+  }
+
+  /** Freeze eligible facts in ledger insertion order, including paired host results from open turns. */
+  dreamingBatch(agentId: string, refs: DreamingReferences, policy?: SourceEligibility, request?: DreamingRequest) {
+    const rows = this.db.prepare(`
+      SELECT e.session_id, s.conversation_id, e.turn, e.time, e.type, e.payload_json
+      FROM events e JOIN sessions s ON s.session_id=e.session_id
+      WHERE s.agent_id=? AND e.type IN ('user/message','tool/call','tool/result')
+        AND (e.type!='user/message' OR NOT EXISTS (
+          SELECT 1 FROM inputs i WHERE i.session_id=e.session_id
+            AND i.input_id=json_extract(e.payload_json,'$.id') AND i.status='withdrawn'))
+        AND (e.type='tool/result' OR NOT EXISTS (
+          SELECT 1 FROM dreaming_withdrawn w WHERE w.session_id=e.session_id
+            AND w.source_id=CASE e.type
+              WHEN 'user/message' THEN 'input:' || json_extract(e.payload_json,'$.id')
+              ELSE 'call:' || json_extract(e.payload_json,'$.callId') END))
+      ORDER BY e.rowid
+    `).iterate(agentId);
+    const seen = this.db.prepare('SELECT 1 FROM dreaming_consumed WHERE source_key=?');
+    return selectDreamingBatch(rows as unknown as Iterable<SourceEvent>, agentId, refs,
+      key => !!seen.get(key), policy, request);
+  }
+
+  /** Acknowledge only the frozen source keys, in a single durable SQLite operation. */
+  confirmDreamingBatch(keys: readonly string[]): void {
+    this.db.prepare('INSERT OR IGNORE INTO dreaming_consumed SELECT value FROM json_each(?)').run(JSON.stringify(keys));
   }
 
   /** Build a bounded summary (<= maxBytes) of recent user/assistant/tool exchanges for handoff or rehydration. */

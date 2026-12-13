@@ -90,6 +90,19 @@ export class HostToolSecurityGate {
       ownerRequestRefs: new Set(),
     };
 
+    if (toolName === 'send_user_message') {
+      // Ground the speaker in this turn. The CLI must still check what the owner actually authorized.
+      if (!effectiveTurn.interactive || effectiveTurn.isExternalEvent ||
+          typeof args.request_ref !== 'string' || !effectiveTurn.ownerRequestRefs.has(args.request_ref)) {
+        return {
+          allow: false,
+          code: 'missing_source_message',
+          reason: 'Speaking as the owner requires request_ref from a current participant owner instruction explicitly asking for their identity. Use send_message for ordinary assistant collaboration.',
+        };
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
     // 1. external_credential
     if (toolName === 'external_credential') {
       const action = String(args.action ?? '');

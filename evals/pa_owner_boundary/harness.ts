@@ -78,7 +78,7 @@ async function waitWithWorkerSettle(
  * via `extraProfilePatches` without touching production code.
  *
  * Args:
- *   evalCase: Scenario definition (`B01`–`B10`).
+ *   evalCase: Scenario definition including the individual turn assertions.
  *   runIndex: 1-based repeat index.
  *   options: Model, reviewer, endpoint, and sandbox root settings.
  * Returns:

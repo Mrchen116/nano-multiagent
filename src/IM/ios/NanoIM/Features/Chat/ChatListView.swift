@@ -125,11 +125,7 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
-            .task {
-                async let p: Void = readPersonal()
-                async let h: Void = store.loadAgentHealthContacts()
-                _ = await (p, h)
-            }
+            .task { await readPersonal() }
             .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
                 NavigationStack {
                     PersonalAssistantSetup(client: store.client, user: store.user) { id in
@@ -167,7 +163,7 @@ struct ChatListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
+            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
     private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }

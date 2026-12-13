@@ -1,3 +1,4 @@
+import { contactsRevision } from '../src/contact-changes.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,6 +135,7 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
       expect(paCreated.status).toBe('created');
       expect(paCreated.agent.collaboration_scope).toBe('owner_only');
 
+      const beforeHosting = contactsRevision(app.im.db);
       const enableNoShare = await app.inject({
         method: 'PUT',
         url: '/im/v1/solo/team-hosting',
@@ -141,6 +143,7 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
         payload: { invite_enabled: true },
       });
       expect(enableNoShare.statusCode).toBe(200);
+      expect(contactsRevision(app.im.db)).not.toBe(beforeHosting);
       expect(enableNoShare.json()).toMatchObject({
         invite_enabled: true,
         team_hosting_enabled: true,

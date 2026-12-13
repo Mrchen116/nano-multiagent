@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-932
+> 对齐: feat-948
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -1564,3 +1564,13 @@ Global / PA Agent 配置支持可选的 `worker_policy`：缺省（`null`）表�
 - **WHEN** 宿主检测到校验不通过或运行异常
 - **THEN** 对格式或长度校验不通过的情况，宿主最多向沙箱引擎发起 2 轮带精确错误原因的纠错；仍不合规则放弃提交并清理临时沙箱目录，原正式 `memory/` 目录与游标保持毫发无损，同时在独立 Dreaming 记录中留下可诊断失败原因
 - **AND** 若外部引擎处于未登录或限流异常态，本次 Dreaming 直接中止且不推进游标，待健康态恢复后于下一次调度重试
+
+### Requirement: 外部主引擎能依据实际输入发起整理并判读宿主结果
+
+#### Scenario: 主人同日再次要求整理
+- **WHEN** 外部主引擎用有效的主人请求引用发起新的显式整理
+- **THEN** 当日自动整理不阻挡新请求。整理能取得该主体实际读取的消息及来源，不能把外部陈述作为主人指令。拒绝、未完成与实际写入须能区分。
+
+#### Scenario: 工具调用失败
+- **WHEN** 外部主引擎使用 Nano 宿主工具并提交可判定无效的任务图参数
+- **THEN** 模型可见对应字段约束和可修正的错误，确定未执行的参数错误与写入结果未知可区分。

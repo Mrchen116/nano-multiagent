@@ -1331,8 +1331,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
       void queryClient.invalidateQueries({ queryKey: ["chat"] });
       void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
-      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
-      void queryClient.invalidateQueries({ queryKey: ["public-agents"] });
     },
     onError: (error) => {
       setSaved(false);
@@ -1650,7 +1648,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     >
       <header className="im-agent-panel-header">
         <AgentIdentity
-          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />}
+          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />}
           name={detailQuery.data!.config.display_name || agentId}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
           device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>

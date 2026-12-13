@@ -28,6 +28,7 @@ import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { updateAccount } from '../settings/im-settings-api';
+import { ModelProxyDialog } from '../settings/models/model-proxy-dialog';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
 import { upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
 import { CustomAcpWorkerModal } from '../settings/nodes/custom-acp-worker-modal';
@@ -128,6 +129,7 @@ export function OnboardingPage() {
   const [installMethod, setInstallMethod] = useState<'agent' | 'manual'>('manual');
   const [copied, setCopied] = useState(false), [copyError, setCopyError] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false), [linkCopyError, setLinkCopyError] = useState(false);
+  const [setupCard, setSetupCard] = useState<HTMLElement | null>(null);
   const [editingModel, setEditingModel] = useState(false);
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
   const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
@@ -136,15 +138,21 @@ export function OnboardingPage() {
   );
   const [cliModel, setCliModel] = useState<string>(draft.cliModel ?? '');
   const [cliEffort, setCliEffort] = useState<string>(draft.cliEffort ?? '');
-  const [cliRefreshError, setCliRefreshError] = useState<string | null>(null);
+  const cliProxyTrigger = useRef<HTMLButtonElement>(null);
+  const [cliProxy, setCliProxy] = useState<
+    | { nodeId: string; phase: 'open' | 'checking' }
+    | { nodeId: string; phase: 'waiting'; savedAt: number }
+    | null
+  >(null);
+  const [cliFailure, setCliFailure] = useState<{nodeId:string; message:string} | null>(null);
   const [acpModalOpen, setAcpModalOpen] = useState(false);
   const [editingAcp, setEditingAcp] = useState<WorkerRuntimeCatalogItem | null>(null);
   const [acpModalError, setAcpModalError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
-  const selectedId = reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
+  const selectedId = cliProxy?.nodeId ?? reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
   const node = state.data?.nodes.find(n => n.node_id === selectedId)
-    ?? (bindingTarget === null && !reconnectId ? state.data?.nodes.find(n => n.status === 'online') ?? state.data?.nodes[0] : undefined);
+    ?? (!cliProxy && bindingTarget === null && !reconnectId ? state.data?.nodes.find(n => n.status === 'online') ?? state.data?.nodes[0] : undefined);
   const currentNodeId = node?.node_id;
   useEffect(() => {
     if (!reconnectId || currentNodeId !== reconnectId) return;
@@ -153,21 +161,42 @@ export function OnboardingPage() {
     setSearchParams(params => { params.delete('node'); return params; }, { replace: true });
   }, [reconnectId, currentNodeId, targetKey, setSearchParams]);
   const setup = useQuery({ queryKey: ['node-setup', user.id, currentNodeId], queryFn: () => setupNode(currentNodeId!, { action: 'status' }), enabled: !!currentNodeId && node?.status === 'online', refetchInterval: 2000, retry: false });
+  // Opening or dismissing settings must not make an old ready snapshot valid again.
+  const cliRefreshError = cliFailure && cliFailure.nodeId === currentNodeId ? cliFailure.message : null;
+  const cliWaiting = cliProxy?.phase === 'waiting';
   const refreshCli = useMutation({
-    mutationFn: () => setupNode(currentNodeId!, { action: 'refresh_cli' }),
-    onSuccess: (nextStatus) => {
-      setCliRefreshError(null);
-      cache.setQueryData(['node-setup', user.id, currentNodeId], nextStatus);
+    mutationFn: (id: string) => setupNode(id, { action: 'refresh_cli' }),
+    onSuccess: (nextStatus, id) => {
+      if (id !== currentNodeId) return;
+      if (nextStatus.error || !nextStatus.main_runtimes) {
+        setCliFailure({nodeId:id, message:nextStatus.error?.code === 'network_unreachable'
+          ? text('无法连接到 CLI 服务。请检查网络或配置代理后重试。', 'Cannot reach the CLI service. Check the network or set up a proxy and try again.')
+          : text('检测未完成，请重试。', 'Could not finish checking. Try again.')});
+        return;
+      }
+      setCliFailure(null);
+      cache.setQueryData(['node-setup', user.id, id], nextStatus);
     },
-    onError: () => {
-      setCliRefreshError(text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.'));
+    onError: (_, id) => {
+      if (id === currentNodeId) setCliFailure({nodeId:id, message:text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.')});
     },
+    onSettled: () => setCliProxy(null),
   });
+  const cliChecking = cliWaiting || refreshCli.isPending || cliProxy?.phase === 'checking';
+  const cliStatusCurrent = !cliChecking && !cliRefreshError;
+  const checkCli = refreshCli.mutate;
+  // The existing status poll also covers reconnects. Only a fresh reply may start the post-save check.
+  useEffect(() => {
+    if (cliProxy?.phase !== 'waiting' || node?.status !== 'online' || node.node_id !== cliProxy.nodeId) return;
+    if (!setup.isSuccess || setup.data.error || setup.dataUpdatedAt < cliProxy.savedAt) return;
+    setCliProxy({nodeId: node.node_id, phase:'checking'});
+    checkCli(node.node_id);
+  }, [cliProxy, node?.node_id, node?.status, setup.isSuccess, setup.data?.error, setup.dataUpdatedAt, checkCli]);
   const saveAcpWorker = useMutation({
     mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
       upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
     onSuccess: async (result, { runtimeId }) => {
-      setCliRefreshError(null);
+      setCliFailure(null);
       setAcpModalError(null);
       setAcpModalOpen(false);
       const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);
@@ -198,22 +227,36 @@ export function OnboardingPage() {
   const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
   const hasApiModel = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
   const hasReadyCli = readyCliRuntimes.length > 0;
-  const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
+  const cliProbeFailed = mainRuntimes.some(entry => entry.unready_reason === 'auth_probe_failed');
+  const cliModelsUnavailable = mainRuntimes.some(entry =>
+    entry.available && entry.auth_status === 'authenticated' && entry.model_probe_status === 'unavailable');
+  const cliGuide = cliProbeFailed
+    ? text('部分工具检测未通过。如果网络需要代理，可在这里设置。', 'Some checks failed. If your network requires a proxy, set it up here.')
+    : cliModelsUnavailable
+      ? text('未能获取模型列表。请检查网络，或试试代理。', 'Could not load the model list. Check your network or try a proxy.')
+      : refreshCli.isSuccess
+        ? text('已重新检测本机工具。', 'Local tools checked again.')
+        : text('需要代理才能联网？', 'Need a proxy to connect?');
+  const cliMissing = mainRuntimes.some(entry => entry.unready_reason === 'not_installed');
+  const needsLogin = mainRuntimes.some(entry => entry.unready_reason === 'not_logged_in' || entry.auth_status === 'unauthenticated');
+  const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (editingModel || hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
   const selectedCliEntry = readyCliRuntimes.find(item => item.runtime === cliRuntime) ?? readyCliRuntimes[0] ?? null;
   const effectiveMainRuntime: MainAgentRuntime =
     activeStep2Tab === 'cli' && selectedCliEntry
       ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>)
       : (!hasApiModel && selectedCliEntry ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>) : 'dsh');
   const configured = hasApiModel || hasReadyCli;
-  const step2CanContinue = activeStep2Tab === 'cli' ? Boolean(selectedCliEntry) : hasApiModel;
+  const step2CanContinue = activeStep2Tab === 'cli'
+    ? Boolean(selectedCliEntry) && cliStatusCurrent
+    : hasApiModel;
   useEffect(() => {
-    if (!selectedCliEntry) return;
+    if (!selectedCliEntry || !cliStatusCurrent || cliProxy) return;
     if (cliRuntime !== selectedCliEntry.runtime) {
       setCliRuntime(selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>);
       setCliModel('');
       setCliEffort('');
     }
-  }, [selectedCliEntry, cliRuntime]);
+  }, [selectedCliEntry, cliRuntime, cliStatusCurrent, cliProxy]);
   const cliRuntimeName = (runtime: string, entry?: WorkerRuntimeCatalogItem | null) =>
     runtime === 'codex'
       ? 'Codex CLI'
@@ -300,7 +343,7 @@ export function OnboardingPage() {
       await Promise.all([cache.invalidateQueries({queryKey:['personal-agent']}),cache.invalidateQueries({queryKey:['onboarding',user.id]}),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']})]);
     },
   });
-  const rawStep = !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
+  const rawStep = !cliProxy && !editingModel && !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
   const [connectingModel, setConnectingModel] = useState(false);
@@ -337,7 +380,7 @@ export function OnboardingPage() {
       mutate({...submitted, bindingId: existingAgent.binding_id, input: {...submitted.input, confirm_binding_id: existingAgent.binding_id}});
     }
   }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
-  useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
+  useDesktopUnsavedForm(cliProxy?.phase === 'open' || editingModel || working || (step === 2 && !existingAgent));
   useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,nameTouched,ownerName,started,avatar,collaborationScope:scope,mainRuntime:cliRuntime,cliModel,cliEffort})); }, [draftKey,requestKey,currentNodeId,name,nameTouched,ownerName,started,avatar,scope,cliRuntime,cliModel,cliEffort]);
   const install = state.data?.install;
   const dualDesktopAware = hasDesktopInstallAwareness(install);
@@ -362,12 +405,13 @@ export function OnboardingPage() {
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
+  const modelReady = step === 1 ? step2CanContinue : configured;
   const navSteps = soloMode
     ? [
         {
           label: text('连接模型', 'Connect model'),
           hint: text('本机 CLI 免配或接入 API', 'Local CLI or API service'),
-          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && modelReady),
         },
         {
           label: text('创建个人助手', 'Create personal assistant'),
@@ -384,7 +428,7 @@ export function OnboardingPage() {
         {
           label: text('连接模型', 'Connect model'),
           hint: text('接入你已有的模型服务', 'Use a model service you have'),
-          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && modelReady),
         },
         {
           label: text('创建个人助手', 'Create personal assistant'),
@@ -439,12 +483,12 @@ export function OnboardingPage() {
           </div>
           <div className="onboarding-companion-meta">
             <strong>{name.trim() || text('小助理', 'My assistant')}</strong>
-            <span>{configured ? text('● 模型已就绪', '● Model ready') : text('○ 等待接通模型', '○ Waiting for model')}</span>
+            <span>{modelReady ? text('● 模型已就绪', '● Model ready') : text('○ 等待接通模型', '○ Waiting for model')}</span>
           </div>
         </div>
       )}
       {!soloMode && <p className="onboarding-note">{text('助手在连接的节点上执行任务、保存工作文件。执行时需要保持节点在线。', 'Your assistant runs tasks and saves work files on the connected node. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>}{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{soloMode ? text('先跳过，进入工作台', 'Skip for now, open workspace') : <>{text('稍后继续，返回团队', 'Continue later, open your crew')} <span aria-hidden="true">↗</span></>}</Link></aside>
-        <section className="onboarding-card" aria-live="polite">
+        <section ref={setSetupCard} className="onboarding-card" aria-live="polite">
           {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的团队…', 'Loading your crew…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
           <div className="onboarding-card-body">
           {state.isError && state.data && <div className="onboarding-error" role="status"><p>{text('暂时无法刷新设置进度，已填写的内容会保留。', 'Could not refresh setup progress. Your input is preserved.')}</p><button type="button" className="onboarding-link" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div>}
@@ -536,7 +580,7 @@ export function OnboardingPage() {
                 {soloImportError && <p className="onboarding-error" role="alert" style={{ marginTop: 8 }}>{soloImportError}</p>}
               </div>
             )}
-            {!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
+            {!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' && !cliProxy ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
             <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
               <button
                 type="button"
@@ -546,28 +590,41 @@ export function OnboardingPage() {
                 onClick={() => { setStep2Tab('cli'); setEditingModel(false); }}
               >
                 {text('使用本机 CLI (免 API)', 'Local CLI (No API)')}
-                {hasReadyCli && <span className="onboarding-tab-badge">{readyCliRuntimes.length}</span>}
+                {hasReadyCli && cliStatusCurrent && <span className="onboarding-tab-badge">{readyCliRuntimes.length}</span>}
               </button>
               <button
                 type="button"
                 role="tab"
                 data-testid="onboarding-tab-api"
+                disabled={cliChecking}
                 aria-selected={activeStep2Tab === 'api'}
-                onClick={() => setStep2Tab('api')}
+                onClick={() => { setCliProxy(null); setStep2Tab('api'); }}
               >
                 {text('配置 LLM API 服务商', 'Configure LLM API')}
               </button>
             </div>
             {activeStep2Tab === 'cli' ? (
               <div className="onboarding-cli-panel" data-testid="onboarding-cli-panel">
+                {node && cliProxy?.phase === 'open' && <ModelProxyDialog
+                  node={node}
+                  container={isDesktopClient() ? setupCard : null}
+                  onClose={() => setCliProxy(null)}
+                  restoreFocus={() => cliProxyTrigger.current?.focus()}
+                  onSaved={() => {
+                    setCliProxy({nodeId:node.node_id, phase:'waiting', savedAt:Date.now()});
+                    if (node.status === 'online') void setup.refetch();
+                    void cache.invalidateQueries({queryKey:['desktop','local-node',user.id]});
+                    void cache.invalidateQueries({queryKey:['onboarding',user.id]});
+                  }}
+                />}
                 <div className="onboarding-cli-header">
-                  <span>{text('已检测到的本机 CLI / ACP 引擎', 'Detected local CLI & ACP engines')}</span>
+                  <span>{text('本机工具', 'Local tools')}</span>
                   <div className="onboarding-cli-header-actions">
                     <button
                       type="button"
                       className="onboarding-cli-refresh"
                       data-testid="onboarding-add-acp-btn"
-                      disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
+                      disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending || cliChecking}
                       onClick={() => {
                         setAcpModalError(null);
                         setEditingAcp(null);
@@ -581,16 +638,32 @@ export function OnboardingPage() {
                       type="button"
                       className="onboarding-cli-refresh"
                       data-testid="onboarding-cli-refresh"
-                      disabled={refreshCli.isPending || node?.status !== 'online'}
-                      onClick={() => refreshCli.mutate()}
+                      disabled={cliChecking || node?.status !== 'online'}
+                      onClick={() => checkCli(currentNodeId!)}
                     >
                       <RefreshCw size={13} className={refreshCli.isPending ? 'animate-spin' : ''} aria-hidden="true" />
                       {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
                     </button>
                   </div>
                 </div>
-                {cliRefreshError && error(cliRefreshError)}
-                {hasReadyCli || customAcpRuntimes.length > 0 ? (
+                {cliWaiting ? <div role="status" className="onboarding-cli-guide">
+                  <span>{text('代理已保存，正在重新连接…', 'Proxy saved. Reconnecting…')}</span>
+                  <button type="button" className="onboarding-link" onClick={() => {
+                    void state.refetch();
+                    if (node?.status === 'online') void setup.refetch();
+                  }}>{text('重新检查连接', 'Check connection again')}</button>
+                </div> : <div className="onboarding-cli-guide" role={cliRefreshError ? 'alert' : 'status'}>
+                  <span>{cliChecking ? text('正在检测本机工具…', 'Checking local tools…')
+                    : cliRefreshError || cliGuide}</span>
+                  {node && <button type="button" className="onboarding-link" aria-haspopup="dialog"
+                    ref={cliProxyTrigger} disabled={cliChecking || saveAcpWorker.isPending}
+                    onClick={() => {
+                      setViewStep(1);
+                      setStep2Tab('cli');
+                      setCliProxy({nodeId:node.node_id, phase:'open'});
+                    }}>{text('配置网络代理', 'Configure network proxy')}</button>}
+                </div>}
+                {mainRuntimes.length > 0 ? (
                   <>
                     <div className="onboarding-cli-list" role="radiogroup" aria-label={text('选择本机 CLI 或自定义 ACP 引擎', 'Choose local CLI or custom ACP engine')}>
                       {externalRuntimeOrder.map(rt => {
@@ -598,9 +671,11 @@ export function OnboardingPage() {
                         const ready = entry?.ready_for_main === true;
                         const selected = selectedCliEntry?.runtime === rt;
                         const isCustom = isCustomAcpWorkerRuntime(rt);
-                        const statusText = ready
+                        const statusText = ready && !cliStatusCurrent
+                          ? (cliChecking ? text('检测中…', 'Checking…') : text('待重新检测', 'Check again'))
+                          : ready
                           ? (isCustom ? text('自定义 ACP · 就绪', 'Custom ACP · Ready') : text('已登录 · 就绪', 'Signed in · Ready'))
-                          : entry?.unready_reason === 'acp_handshake_failed'
+                          : entry?.unready_reason === 'acp_handshake_failed' || entry?.unready_reason === 'auth_probe_failed'
                             ? text('检测未通过', 'Check unsuccessful')
                             : entry?.unready_reason === 'not_logged_in' || entry?.auth_status === 'unauthenticated'
                               ? text('已安装 · 未登录', 'Installed · Sign in required')
@@ -613,7 +688,7 @@ export function OnboardingPage() {
                             type="button"
                             role="radio"
                             aria-checked={selected}
-                            disabled={!ready}
+                            disabled={!ready || !cliStatusCurrent}
                             data-testid={`onboarding-cli-option-${rt}`}
                             className={`onboarding-cli-item${selected ? ' selected' : ''}${ready ? ' ready' : ''}`}
                             onClick={() => {
@@ -622,7 +697,7 @@ export function OnboardingPage() {
                               setCliEffort('');
                             }}
                           >
-                            <span className={`onboarding-cli-dot ${ready ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
+                            <span className={`onboarding-cli-dot ${ready && cliStatusCurrent ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
                             <span className="onboarding-cli-item-main">
                               <strong>
                                 <span className="onboarding-cli-name">{cliRuntimeName(rt, entry)}</span>
@@ -630,20 +705,20 @@ export function OnboardingPage() {
                               </strong>
                               <small>{statusText}</small>
                             </span>
-                            {selected && <Check size={15} aria-hidden="true" />}
+                            {selected && cliStatusCurrent && <Check size={15} aria-hidden="true" />}
                           </button>
                           {!ready && isCustom && entry?.detail && <p className="onboarding-cli-detail">{entry.detail}</p>}
                           {isCustom && <div className="onboarding-cli-actions">
                             {isCustom && <button type="button" className="onboarding-link"
                               aria-label={text(`编辑 ${cliRuntimeName(rt, entry)}`, `Edit ${cliRuntimeName(rt, entry)}`)}
-                              disabled={node?.status !== 'online' || saveAcpWorker.isPending || refreshCli.isPending}
+                              disabled={node?.status !== 'online' || saveAcpWorker.isPending || cliChecking}
                               onClick={() => { setEditingAcp(entry!); setAcpModalError(null); setAcpModalOpen(true); }}>
                               {text('编辑', 'Edit')}
                             </button>}
                             {!ready && <button type="button" className="onboarding-link"
                               aria-label={text(`重新检测 ${cliRuntimeName(rt, entry)}`, `Retry ${cliRuntimeName(rt, entry)}`)}
-                              disabled={node?.status !== 'online' || refreshCli.isPending || saveAcpWorker.isPending}
-                              onClick={() => refreshCli.mutate()}>
+                              disabled={node?.status !== 'online' || cliChecking || saveAcpWorker.isPending}
+                              onClick={() => checkCli(currentNodeId!)}>
                               {refreshCli.isPending ? text('检测中…', 'Checking…') : text('重新检测', 'Retry')}
                             </button>}
                           </div>}
@@ -656,6 +731,7 @@ export function OnboardingPage() {
                         <div>
                           <label htmlFor="onboarding-cli-model">{text('模型', 'Model')}</label>
                           <select
+                            disabled={cliChecking}
                             id="onboarding-cli-model"
                             value={cliModel}
                             onChange={(e) => { setCliModel(e.target.value); setCliEffort(''); }}
@@ -674,6 +750,7 @@ export function OnboardingPage() {
                           <div>
                             <label htmlFor="onboarding-cli-effort">{text('推理强度', 'Reasoning effort')}</label>
                             <select
+                              disabled={cliChecking}
                               id="onboarding-cli-effort"
                               value={cliEffort}
                               onChange={(e) => setCliEffort(e.target.value)}
@@ -687,7 +764,11 @@ export function OnboardingPage() {
                         )}
                       </div>
                     )}
-                    <p className="onboarding-detail">{text('免配置任何 LLM API Key，助手将直接使用本机 CLI 或自定义 ACP 引擎完成对话与执行；随时可在设置中切换引擎。', 'No LLM API key needed. Your assistant runs directly on your local CLI or custom ACP engine and can switch runtimes anytime in settings.')}</p>
+                    {(!hasReadyCli && (needsLogin || cliMissing)) && <p className="onboarding-detail">
+                      {cliMissing
+                        ? text('请先安装想用的工具，在终端登录后点击「刷新检测」。', 'Install the tool you want, sign in from the terminal, then refresh.')
+                        : text('未登录的工具，请在终端登录后点击「刷新检测」。', 'For tools that require sign-in, sign in from your terminal and refresh.')}
+                    </p>}
                   </>
                 ) : (
                   <div className="onboarding-dual-empty" data-testid="onboarding-dual-empty">
@@ -698,15 +779,15 @@ export function OnboardingPage() {
                         <button
                           type="button"
                           className="onboarding-secondary"
-                          disabled={refreshCli.isPending || node?.status !== 'online'}
-                          onClick={() => refreshCli.mutate()}
+                          disabled={cliChecking || node?.status !== 'online'}
+                          onClick={() => checkCli(currentNodeId!)}
                         >
                           {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
                         </button>
                         <button
                           type="button"
                           className="onboarding-secondary"
-                          disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
+                          disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending || cliChecking}
                           onClick={() => {
                             setAcpModalError(null);
                             setEditingAcp(null);
@@ -723,7 +804,8 @@ export function OnboardingPage() {
                       <button
                         type="button"
                         className="onboarding-secondary"
-                        onClick={() => setStep2Tab('api')}
+                        disabled={cliChecking}
+                        onClick={() => { setCliProxy(null); setStep2Tab('api'); }}
                       >
                         {text('前往配置 LLM API →', 'Configure LLM API →')}
                       </button>
@@ -732,7 +814,7 @@ export function OnboardingPage() {
                 )}
               </div>
             ) : (
-              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnectionBusy={setConnectingModel} onConnected={modelConnected} />
+              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd proxyContainer={isDesktopClient() ? setupCard : null} formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnectionBusy={setConnectingModel} onConnected={modelConnected} />
             )}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>

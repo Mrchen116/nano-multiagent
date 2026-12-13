@@ -1,6 +1,6 @@
 # IM Specification
 
-> 对齐: feat-935
+> 对齐: feat-940
 >
 > 写法与归并规则见 [长青行为契约编写规范](../CONTRIBUTING.md)。
 
@@ -29,7 +29,7 @@
 | [Agent Work](agent-work.md) | 按团队公开/项目级/私有与主人权限控制的全局主工作轨迹、关联子执行、明细与持久回看（含外部 CLI 主 Agent 工作记录回看、`global_main` 运行时与热切换 `retired` 保留历史 DSH 原生轨迹、以及 Web `prepare` 与 Desktop `authorize` 结构化 `409` 原生轨迹不可用守卫）、增量恢复、按 Agent 确认并刷新工作状态、只读原生轨迹及父子执行范围导航、独立 Dreaming 整理回执与历史复盘用途、卡片内关联入口、回复定位展开且保留完整列表、关联执行与轮次按需分页 | 20 |
 | [Workflows](workflows.md) | Workflow 在既有 tool、permission、slash 与普通消息 surface 中的呈现和开关 | 2 |
 | [Response Metrics](response-metrics.md) | 墙钟耗时、气泡指标、缓存命中率 | 3 |
-| [Agents and Nodes](agents-nodes.md) | 固定版本安装与自部署默认官方发布清单回退（含离线降级）、主动更新电脑、电脑页按需管理与日常 Chrome 引导配对、节点详情在线管理后台执行引擎与工具审批模型（含 Desktop 热更新分流）、首次助手引导（含无 LLM API 时紧凑双页签本机外部 CLI 并行接入路径与 Step 3 默认 `team` PA 风险提示）与模型服务管理、Agent 配置（含主运行引擎 DSH / 外部 CLI 选择、弹窗确认随时热切换、能力收敛与两档/跨档转发 PA 风险提示）与独立停用/重新启用、已停止 Agent 永久删除、创建工作模式与团队公开/项目级/私有权限档位、Global/PA 渐进披露式后台执行引擎与单引擎模型配置、Feature依赖联动与轻提示（含全局模式主动筹划开关与电脑操作特性及专属 Skill 联动管理）、Dreaming 自动整理控制、能力选择、公开/项目级联系人发现与私有助手隐藏、停用摘要与管理入口、节点绑定、设备归属标注、Workflow tool pill、Goal 显式开启、workspace 插件管理及真实概览/关联会话、群成员执行节点身份、全局 Agent 外部事件源管理与公网 Webhook / 对话提案 / Gmail OAuth 2.0 授权闭环 | 67 |
+| [Agents and Nodes](agents-nodes.md) | 固定版本安装与自部署默认官方发布清单回退（含离线降级）、主动更新电脑、电脑页按需管理与日常 Chrome 引导配对、节点详情在线管理后台执行引擎与工具审批模型（含 Desktop 热更新分流）、首次助手引导（含无 LLM API 时紧凑双页签本机外部 CLI 并行接入路径与 Step 3 默认 `team` PA 风险提示）与模型服务管理（含 API 与本机 CLI 网络代理引导）、Agent 配置（含主运行引擎 DSH / 外部 CLI 选择、弹窗确认随时热切换、能力收敛与两档/跨档转发 PA 风险提示）与独立停用/重新启用、已停止 Agent 永久删除、创建工作模式与团队公开/项目级/私有权限档位、Global/PA 渐进披露式后台执行引擎与单引擎模型配置、Feature依赖联动与轻提示（含全局模式主动筹划开关与电脑操作特性及专属 Skill 联动管理）、Dreaming 自动整理控制、能力选择、公开/项目级联系人发现与私有助手隐藏、停用摘要与管理入口、节点绑定、设备归属标注、Workflow tool pill、Goal 显式开启、workspace 插件管理及真实概览/关联会话、群成员执行节点身份、全局 Agent 外部事件源管理与公网 Webhook / 对话提案 / Gmail OAuth 2.0 授权闭环 | 68 |
 | [Gateway Relay](gateway-relay.md) | 消息中继与回执、更新切换时持久等待、配置边界、两种工作模式的投递与过程归属、后台返回持久化和重放去重、事件源加密调和与带代际校验的持久事件投递队列、PA 与普通 Agent 通用受保护凭据加密中继与终态持久唤醒、全局 Agent 与外部 CLI SingleThread 运行健康态（含 `cli_auth_required`/`cli_rate_limited`）与入站处理失败结构化系统提示及重试与对端反馈 | 18 |
 | [Task Graphs](task-graphs.md) | 团队成员资格与会话归属访问、全普通会话伴随式本会话任务栏与就地详情、行动焦点台与北极星全景图、渐进式单卡与多层细分、创建者与负责人、领取和明确删除、通知与聊天活卡片、依赖与衍生、九状态与可选定时/静默等待及原生统一编辑 | 19 |
 | [Personal Agent](personal-agent.md) | 固定主人、创建与配置团队公开/私有两档、双身份历史、消息协助与私有静默旁观、同主人助手内部转发、用户主身份代发与外部隔离边界、来源限制与对外披露边界、主动筹划开关、双端本人配置入口、按主人明确要求聊天创建与查看/修改名下其他独立 Agent（含查看与热切换主运行引擎及外部 CLI 模型）；通用能力复用 Global | 9 |

@@ -218,11 +218,19 @@ describe("chat-api", () => {
     expect(conv.id).toBe("g1");
     const body = JSON.parse((f.mock.calls[0]![1] as RequestInit).body as string);
     expect(body.title).toBe("Sprint");
+    expect(body).not.toHaveProperty("visibility");
     expect(body.participants).toEqual([
       { type: "user", id: "user-1" },
       { type: "agent", id: "agent-a" },
       { type: "agent", id: "agent-b" }
     ]);
+  });
+
+  it.each(["private", "public"] as const)("preserves an explicit %s group choice", async visibility => {
+    const f = vi.mocked(fetch);
+    f.mockResolvedValueOnce(jsonResponse(groupBody(), 201));
+    await createConversation({ title: "Planning", type: "group", participants: [], visibility });
+    expect(JSON.parse(String(f.mock.calls[0]![1]?.body)).visibility).toBe(visibility);
   });
 
   it("creates a human direct chat with explicit type and stable user actor", async () => {

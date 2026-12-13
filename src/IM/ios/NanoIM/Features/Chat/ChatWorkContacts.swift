@@ -26,22 +26,35 @@ private struct ChatWorkContacts: ViewModifier {
         let targets: [WorkContactTarget]
     }
 
+    private func assign(_ value: Contact?, target: WorkContactTarget) {
+        if let value, value.work_mode == "global",
+           value.role != "personal" || value.owner_id == user.id || value.owner_id == user.owner_id {
+            contacts[target.id] = value
+        } else {
+            contacts[target.id] = nil
+        }
+        resolved.insert(target)
+    }
+
     func body(content: Content) -> some View {
         let scope = Scope(conversationID: conversationID, active: phase == .active, invalidation: invalidation)
         content.task(id: Read(scope: scope, targets: targets)) {
+            let recovering = loadedScope?.invalidation != scope.invalidation && scope.invalidation > 0
             if loadedScope != scope { contacts = [:]; resolved = []; loadedScope = scope }
             guard scope.active else { return }
+            if recovering {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
             for target in targets where !resolved.contains(target) {
                 do {
                     let value = try await client.agentContact(id: target.id, userID: target.userID)
                     try Task.checkCancellation()
-                    if let value, value.work_mode == "global",
-                       value.role != "personal" || value.owner_id == user.id || value.owner_id == user.owner_id {
-                        contacts[target.id] = value
-                    }
-                    resolved.insert(target)
+                    guard scope.invalidation == invalidation else { return }
+                    if resolved.contains(target) { continue }
+                    assign(value, target: target)
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || scope.invalidation != invalidation { return }
+                    if resolved.contains(target) { continue }
                     if let api = error as? APIError, [403, 404].contains(api.status) {
                         contacts[target.id] = nil
                         resolved.insert(target)
@@ -49,7 +62,25 @@ private struct ChatWorkContacts: ViewModifier {
                 }
             }
         }.onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
-            if note.object as? IMClient === client { invalidation += 1 }
+            guard note.object as? IMClient === client else { return }
+            guard let delta = note.contactDelta else {
+                contacts = [:]
+                resolved = []
+                invalidation += 1
+                return
+            }
+            // Older messages can leave the viewport while their Work contact remains cached.
+            for target in resolved.union(targets) {
+                if let value = delta.upserts.first(where: { $0.agent_id == target.id }) {
+                    assign(value, target: target)
+                } else if let uid = contacts[target.id]?.id ?? target.userID, delta.removed_user_ids.contains(uid) {
+                    assign(nil, target: target)
+                }
+            }
+            // An in-flight lookup by agent ID alone cannot yet match a removed user ID.
+            if !delta.removed_user_ids.isEmpty, targets.contains(where: { $0.userID == nil && !resolved.contains($0) }) {
+                invalidation += 1
+            }
         }
     }
 }

@@ -39,6 +39,12 @@
 
 用户对具体任务另有明确基线或交付安排时优先遵循；暂不 PR 或尚待试验时保留相应边界。只有用户明确通知试验结束并要求恢复时，才统一将本规则及各入口的默认值改回 `main`；不因单个任务完成、CI 全绿或会话结束自动恢复。目标分支不构成自动合并或部署授权。
 
+## PR 合入检查
+
+收尾同步和合入前执行 [change-merge](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/change-merge/SKILL.md#集成检查)。按变化的业务事实从 `docs/specs/` 和相关 change unit 追到实际读写路径，按影响核对 IM、节点、PA、模型工具及各客户端。共享类型未变也要检查状态含义、权限、默认值和失败恢复是否一致。
+
+例如修改 Agent 在线状态时，用“电脑已连接，但 Agent 最近一轮处理失败”同时核对界面、发送回执和主 PA 查询。若某个入口仅表达电脑连接状态，应核实契约和呈现是否清楚区分这两个概念。
+
 ## 阶段 2：设计
 
 从 [当前包契约](../specs/README.md) 核对行为并按 [Nano 契约约定](../specs/CONTRIBUTING.md) 组织 delta。界面和原型按 [Nano 前端体验与验收](frontend-experience.md) 对齐平台与资源。有一次性部署迁移时按 [Nano 迁移提示词](../changes/README.md#一次性部署提示词) 记录设计。

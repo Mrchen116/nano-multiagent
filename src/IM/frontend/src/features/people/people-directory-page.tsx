@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, MessageCircle } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useTranslation } from "../../i18n";
 import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { createConversation } from "../chat/chat-api";
-import { Avatar, AvatarIdentities, agentPresenceStatus } from "../chat/components/avatar";
+import { Avatar, AvatarIdentities } from "../chat/components/avatar";
 import { contactActor, contactAvatarActor, listPeople, type Contact } from "../chat/contacts-api";
 import "../settings/agents/agent-settings.css";
 import "./people-directory.css";
@@ -29,7 +29,16 @@ export function PeopleDirectoryPage() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState(false);
 
-  const term = search.trim();
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const next = search.trim();
+    if (!next) {
+      setTerm("");
+      return;
+    }
+    const timer = setTimeout(() => setTerm(next), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const directory = useInfiniteQuery({
     queryKey: ["people-directory", selfId, term],
     initialPageParam: undefined as string | undefined,
@@ -159,37 +168,26 @@ export function PeopleDirectoryPage() {
                         {pa && (
                           <button
                             type="button"
-                            className="im-people-agent-row im-people-agent-row--pa"
+                            className="im-people-agent-chip im-people-agent-chip--pa"
                             disabled={pendingId !== null}
                             onClick={() => void openDirectChat(pa)}
                           >
-                            <Avatar id={pa.user_id} size={32} status={agentPresenceStatus(pa.status, pa.health)} />
-                            <span className="im-people-agent-copy">
-                              {pa.display_name}
-                              <small>{t(isSelf ? "pa.label" : "people.personalAssistant")}</small>
-                            </span>
-                            <MessageCircle size={16} aria-hidden="true" />
+                            <Avatar id={pa.user_id} size={20} />
+                            <span>{pa.display_name}</span>
+                            <small>· {t(isSelf ? "pa.label" : "people.personalAssistant")}</small>
                           </button>
                         )}
-                        {specialists.length > 0 && (
-                          <section className="im-people-specialists" aria-label={t("people.managedAgents")}>
-                            <h2>{t("people.managedAgents")} · {specialists.length}</h2>
-                            {specialists.map(agent => (
-                              <Link
-                                key={agent.user_id}
-                                to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}
-                                className="im-people-agent-row"
-                              >
-                                <Avatar id={agent.user_id} size={32} status={agentPresenceStatus(agent.status, agent.health)} />
-                                <span className="im-people-agent-copy">
-                                  {agent.display_name}
-                                  {agent.signature?.trim() && <small title={agent.signature}>{agent.signature}</small>}
-                                </span>
-                                <ArrowUpRight size={16} aria-hidden="true" />
-                              </Link>
-                            ))}
-                          </section>
-                        )}
+                        {specialists.map((agent) => (
+                          <Link
+                            key={agent.user_id}
+                            to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}
+                            className="im-people-agent-chip"
+                          >
+                            <Avatar id={agent.user_id} size={20} />
+                            <span>{agent.display_name}</span>
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                          </Link>
+                        ))}
                       </div>
                     )}
                   </li>

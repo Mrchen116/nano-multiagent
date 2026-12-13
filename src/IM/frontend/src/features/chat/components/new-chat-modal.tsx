@@ -4,7 +4,7 @@ import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useAuthStore } from "../../auth/auth-store";
 import { listContacts, type Contact } from "../contacts-api";
-import { Avatar, agentPresenceStatus } from "./avatar";
+import { Avatar, contactPresenceStatus } from "./avatar";
 
 type ContactFilter = "all" | "human" | "agent";
 
@@ -62,7 +62,7 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
     return (
       <li key={c.user_id}>
         <button type="button" className="chat-modal-agent" disabled={busy} onClick={() => void select(c)}>
-          <Avatar id={c.user_id} size={34} status={c.kind === "agent" ? agentPresenceStatus(c.status, c.health) : c.status} />
+          <Avatar id={c.user_id} size={34} status={c.kind === "agent" ? contactPresenceStatus(c) : c.status} />
           <span className="chat-modal-agent-body">
             <strong className="chat-modal-agent-name">{c.display_name}</strong>
             <span className="chat-modal-agent-meta">{meta}</span>

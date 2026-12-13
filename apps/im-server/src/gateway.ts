@@ -1,14 +1,14 @@
 import {SignatureJobs} from './agent-signatures.js';
+import { directoryAccess, directoryAgents } from './agent-directory.js';
+import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
 import {
-  authorizedAgentStatusRecipients,
   desensitizedFailureNoticeContent,
   isViewerAgentOwner,
   projectAgentHealthForViewer,
   projectFailureNoticeForViewer,
-  readAgentHealth,
   recordBounceIfAllowed,
   upsertAgentHealth,
 } from './agent-health.js';
@@ -24,7 +24,7 @@ import {reportAgentDeletion, requireDeletionOperation, resumableAgentDeletions} 
 import { AgentLifecycles, lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { conversationAccess, conversationReaderIds, conversationRowAccess, directAgentOwners, qualifiedUser, readableConversationIds } from './conversation-access.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import type { ChatMessage } from '@nano/product-contracts';
+import type { AgentHealthSummary, ChatMessage } from '@nano/product-contracts';
 import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
 import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
@@ -215,38 +215,53 @@ export class Gateway {
       op: "event", event_type: "node.status_changed",
       data: { node_id: connection.node_id, status, ...extra },
     });
-    // Agent detail has its own cache consumer; node events alone leave its badge stale.
-    for (const agent of all(this.ctx.db,
-      "SELECT agent_id FROM agent_profiles WHERE node_id=? AND owner_id=? AND is_stale=0",
-      connection.node_id, connection.owner_id)) {
-      const recipients = authorizedAgentStatusRecipients(this.ctx.db, String(agent.agent_id));
-      const health = readAgentHealth(this.ctx.db, String(agent.agent_id));
-      this.broadcast(recipients.length ? recipients : [connection.owner_id], {
-        op: "event", event_type: "agent.status_changed",
-        data: {
-          agent_id: agent.agent_id,
-          node_id: connection.node_id,
-          status,
-          ...(health ? { health } : {}),
-        },
-      });
-    }
+    this.sendAgentStatuses({kind: 'node', nodeId: connection.node_id, ownerId: connection.owner_id, status});
   }
-  publishAgentHealth(agentId: string, nodeId: string, health: Row) {
-    const node = one(this.ctx.db, 'SELECT status FROM nodes WHERE node_id=?', nodeId);
-    const status = String(node?.status ?? (this.isOnline(nodeId) ? 'online' : 'offline'));
-    const recipients = authorizedAgentStatusRecipients(this.ctx.db, agentId);
-    if (!recipients.length) return;
-    this.broadcast(recipients, {
-      op: 'event',
-      event_type: 'agent.status_changed',
-      data: {
-        agent_id: agentId,
-        node_id: nodeId,
-        status,
-        health,
-      },
-    });
+  publishAgentHealth(agentId: string, nodeId: string, health: AgentHealthSummary) {
+    this.sendAgentStatuses({kind: 'health', agentId, nodeId, health});
+  }
+
+  // Presence has no durable cursor or notification hint. A whole node transition
+  // can share the same session and project checks without changing the wire format.
+  private sendAgentStatuses(change:
+    | {kind: 'node'; nodeId: string; ownerId: string; status: string}
+    | {kind: 'health'; agentId: string; nodeId: string; health: AgentHealthSummary}
+    | {kind: 'replay'; browser: Browser; viewer: Row}
+  ) {
+    const db = this.ctx.db;
+    const replay = change.kind === 'replay';
+    let browsers = replay ? [change.browser] : [...this.browsers].filter(b => b.ready);
+    if (!browsers.length) return;
+    // Replay is already authenticated by the resume handler.
+    if (!replay) {
+      const valid = this.validBrowserSessionIds(browsers.map(b => b.sessionId));
+      browsers = browsers.filter(b => {
+        if (valid.has(b.sessionId)) return true;
+        b.socket.close(1008);
+        return false;
+      });
+      if (!browsers.length) return;
+    }
+    const viewers = replay ? [change.viewer] : all(db, `SELECT id, owner_id, membership_status FROM users
+      WHERE id IN (SELECT value FROM json_each(?)) AND membership_status='active'
+        AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system'`,
+      JSON.stringify(browsers.map(b => b.userId)));
+    const byId = new Map(viewers.map(v => [v.id, v]));
+    const agents = directoryAgents(db, change);
+    const allowed = directoryAccess(db, agents, viewers.map(v => v.id));
+    for (const agent of agents) {
+      const nodeId = replay ? agent.node_id : change.nodeId;
+      const status = 'status' in change ? change.status : agent.status ?? (!replay && this.isOnline(nodeId) ? 'online' : 'offline');
+      const health = 'health' in change ? change.health : agent.state ? {...agent, state: agent.state} : null;
+      for (const b of browsers) {
+        const viewer = byId.get(b.userId);
+        if (!viewer || !allowed(viewer, agent)) continue;
+        const projected = projectAgentHealthForViewer(health, viewer.owner_id === agent.owner_id, {includeHealthy: !replay});
+        this.write(b.socket, {op:'event', event_type:'agent.status_changed', data:{
+          agent_id:agent.agent_id, node_id:nodeId, status, ...(projected ? {health:projected} : {}),
+        }});
+      }
+    }
   }
   revokeNode(id: string) {
     const connection = this.nodes.get(id);
@@ -433,7 +448,7 @@ export class Gateway {
   browserValid(b: Pick<Browser, 'sessionId'>) {
     return this.validBrowserSessionIds([b.sessionId]).has(b.sessionId);
   }
-  replay(b: Browser, cursor: number) {
+  replay(b: Browser, cursor: number, contactsAtSync?: string) {
     const db = this.ctx.db;
     const top = one(db, "SELECT COALESCE(MAX(event_id),0) n FROM conversation_events")!.n;
     const user = qualifiedUser(db, b.userId);
@@ -479,39 +494,18 @@ export class Gateway {
     }
     b.cursor = top;
     b.ready = true;
+    if (contactsAtSync && contactsAtSync !== contactsRevision(db)) {
+      this.write(b.socket, {op:'event', event_type:'contacts.changed', data:{}});
+    }
     // Presence is transient: close the gap between the browser's HTTP snapshot
     // and this subscription without adding status rows to the chat event cursor.
-    const viewerRow = one(db, 'SELECT id,owner_id,membership_status FROM users WHERE id=?', b.userId);
-    const viewerOwnerId = viewerRow?.owner_id ?? b.userId;
+    if (!user || user.username.startsWith('agent:') || user.username.startsWith('shadow:') || user.username === 'system') return;
+    const viewerOwnerId = user.owner_id;
     for (const node of all(db,
       "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=? AND revoked_at IS NULL", viewerOwnerId)) {
       this.write(b.socket, { op: "event", event_type: "node.status_changed", data: node });
     }
-    const visibleAgents = all(
-      db,
-      `SELECT a.agent_id,a.owner_id,a.space_id,a.collaboration_scope,a.node_id,COALESCE(n.status,'offline') AS status
-       FROM agent_profiles a
-       LEFT JOIN nodes n ON n.node_id=a.node_id
-       WHERE a.is_stale=0 AND a.node_id IS NOT NULL`,
-    );
-    for (const agent of visibleAgents) {
-      const isOwner = agent.owner_id === viewerOwnerId;
-      if (!isOwner && (!viewerRow || !authorizedAgentStatusRecipients(db, String(agent.agent_id)).includes(b.userId))) {
-        continue;
-      }
-      const health = projectAgentHealthForViewer(readAgentHealth(db, String(agent.agent_id)), isOwner);
-      if (!isOwner && !health) continue;
-      this.write(b.socket, {
-        op: "event",
-        event_type: "agent.status_changed",
-        data: {
-          agent_id: agent.agent_id,
-          node_id: agent.node_id,
-          status: agent.status,
-          ...(health ? { health } : {}),
-        },
-      });
-    }
+    this.sendAgentStatuses({kind:'replay', browser:b, viewer:user});
   }
   register(c: Connection, p: Row): Row {
     const db = this.ctx.db;
@@ -571,6 +565,7 @@ export class Gateway {
       `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version,created_at) VALUES(?,?,?,'online',?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version,created_at=COALESCE(nodes.created_at,excluded.created_at)`,
     ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "", now());
     this.ctx.updates?.register(c, p.release);
+    const publishContacts = captureContactChanges(this.ctx, {nodeId:c.node_id});
     let withdrawals:ChatMessage[]=[];
     transaction(db,()=>{
     const before=captureTaskContextAccess(db,{agentIds:all(db,'SELECT agent_id FROM agent_profiles WHERE node_id=?',c.node_id).map(profile=>profile.agent_id)});
@@ -631,6 +626,7 @@ export class Gateway {
     }
     withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id);
     });
+    publishContacts();
     this.ctx.messaging.publishMessages(withdrawals);
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {
@@ -976,7 +972,7 @@ export class Gateway {
       );
       if (retryNoticeRow && (p.delivery_status === 'completed' || p.delivery_status === 'failed')) {
         const ts = now();
-        let healthBroadcast: Row | null = null;
+        let healthBroadcast: AgentHealthSummary | null = null;
         let reconciledEventId: number | null = null;
         let updatedNoticeMsg: ChatMessage | null = null;
         transaction(db, () => {
@@ -1079,7 +1075,7 @@ export class Gateway {
         const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
         const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
 
-        let healthRecord: Row | null = null;
+        let healthRecord: AgentHealthSummary | null = null;
         let createdNotice: ChatMessage | null = null;
         let bounceAgentProfile: Row | null = null;
 
@@ -1557,7 +1553,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           clearTimeout(timer);
           g.replay(
             b,
-            p.after_event_id,
+            p.after_event_id, p.contacts_revision,
           );
         } else if (p?.op === "ping") g.write(socket,userPong);
       } catch (err) {
