@@ -666,7 +666,7 @@ struct AgentCreateView: View {
             var payload = draft.payload(creating: true, customWorkspace: customWorkspace, confirmed: confirmed, capabilities: capabilities)
             if !teamDiscoveryEnabled { payload["collaboration_scope"] = .string("owner_only") }
             payload["avatar_variant"] = .number(Double(selectedVariant))
-            created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload)
+            created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload, timeout: agentCreationRequestTimeout)
         }
         catch {
             if let api = error as? APIError, api.code == "workspace_confirmation_required" { confirmWorkspace = true }

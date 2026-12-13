@@ -481,7 +481,7 @@ struct PersonalAssistantSetup: View {
         }
         saveDraft()
         do {
-            personal = try await client.send("/im/v1/personal-agent", body: payload)
+            personal = try await client.send("/im/v1/personal-agent", body: payload, timeout: agentCreationRequestTimeout)
             if let id = boundChat {
                 UserDefaults.standard.removeObject(forKey: draftKey)
                 openChat(id)
