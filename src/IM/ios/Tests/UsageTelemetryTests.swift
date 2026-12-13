@@ -9,7 +9,7 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertTrue(gate.interaction(at: 120))
         XCTAssertFalse(gate.interaction(at: 140))
         XCTAssertTrue(gate.interaction(at: 180))
-        gate.pause()
+        gate.beginChange(.init(enabled: false, receiver: "stats", policy_version: "1"))
         XCTAssertFalse(gate.interaction(at: 240))
         gate.update(enabled: true, generation: "second", allowResume: true)
         XCTAssertTrue(gate.interaction(at: 240))
@@ -18,7 +18,7 @@ final class UsageTelemetryTests: XCTestCase {
         var gate = UsageActivityGate()
         gate.update(enabled: true, generation: "first")
         let revision = gate.revision
-        gate.pause()
+        gate.beginChange(.init(enabled: false, receiver: "stats", policy_version: "1"))
         gate.update(enabled: true, generation: "first", expectedRevision: revision)
         XCTAssertFalse(gate.interaction(at: 120))
         gate.update(enabled: true, generation: "first")
@@ -26,13 +26,13 @@ final class UsageTelemetryTests: XCTestCase {
     }
     func testFailedEnableDoesNotBecomeWithdrawalAndAccountResetInvalidatesOldRefresh() {
         var gate = UsageActivityGate()
-        gate.beginChange(enabled: true)
-        XCTAssertFalse(gate.suspended)
+        gate.beginChange(.init(enabled: true, receiver: "stats", policy_version: "1"))
+        XCTAssertEqual(gate.pendingChoice?.enabled, true)
         XCTAssertFalse(gate.enabled)
-        gate.pause()
+        gate.beginChange(.init(enabled: false, receiver: "stats", policy_version: "1"))
         let oldRevision = gate.revision
         gate.resetAccount()
-        XCTAssertFalse(gate.suspended)
+        XCTAssertNil(gate.pendingChoice)
         gate.update(enabled: true, generation: "old-account", expectedRevision: oldRevision)
         XCTAssertFalse(gate.enabled)
         gate.update(enabled: true, generation: "new-account")
@@ -55,6 +55,12 @@ final class UsageTelemetryTests: XCTestCase {
             _ = try await client.setUsageConsent(choice, for: XCTUnwrap(viewer))
             XCTFail("An owner response with team_enabled=false must not confirm enabling the combined choice")
         } catch {}
+        let unconfirmed = await client.refreshUsageConsent()
+        XCTAssertEqual(unconfirmed?.pendingChoice, true)
+        XCTAssertEqual(unconfirmed?.canSendActivity, false)
+        await client.recordUsageInteraction()
+        let events = await transport.events
+        XCTAssertEqual(events, 0)
         await transport.confirmWrites()
         let confirmed = try await client.setUsageConsent(choice, for: XCTUnwrap(viewer))
         XCTAssertEqual(confirmed.team_enabled, true)
@@ -78,6 +84,10 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertFalse(state(true, paused: true).canSendActivity)
         XCTAssertFalse(state(nil, available: false).canSendActivity)
         XCTAssertFalse(state(nil, receiver: "other").confirms(choice, owner: false))
+        let changed = UsageConsent(enabled: false, available: true, receiver: "other", policy_version: "1",
+                                   retention_days: 90, scope: "current_server_account", generation: "",
+                                   suspended: false, team_enabled: false, team_suspended: false)
+        XCTAssertTrue(changed.confirms(.init(enabled: false, receiver: "stats", policy_version: "1"), owner: true))
     }
 
     func testOnlyActiveViewerCanSaveAndNonOwnersOnlySaveTheirOwnChoice() async throws {
@@ -120,7 +130,7 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(first?.enabled, true)
         do { _ = try await client.setUsageConsent(.init(enabled: false, receiver: first!.receiver, policy_version: "1"), for: XCTUnwrap(viewer)); XCTFail("Controlled off failure") } catch {}
         let pending = await client.refreshUsageConsent()
-        XCTAssertEqual(pending?.suspended, true)
+        XCTAssertEqual(pending?.pendingChoice, false)
         _ = try await session.login(username: "bob", password: "password")
         let second = await client.refreshUsageConsent()
         XCTAssertEqual(second?.enabled, true)
@@ -131,11 +141,15 @@ final class UsageTelemetryTests: XCTestCase {
 private actor UsageAccountTransport: HTTPTransport {
     private var userID = "alice"
     private var confirm = false
+    private(set) var events = 0
     private(set) var writes = 0
     func confirmWrites() { confirm = true }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
-        if request.url!.path == "/im/v1/auth/login" {
+        if request.url!.path == "/im/v1/usage/activity" {
+            events += 1
+            data = Data(#"{"status":"ok"}"#.utf8)
+        } else if request.url!.path == "/im/v1/auth/login" {
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
             userID = body["username"]!
             let user = AuthUser(id: userID, username: userID, display_name: userID, owner_id: userID, locale: "en", membership_status: userID == "restricted" ? "suspended" : "active", is_company_admin: false, default_entry_node_id: nil, owned_node_ids: [], created_at: "2026-01-01", team_role: ["owner", "admin"].contains(userID) ? userID : "member")

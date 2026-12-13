@@ -70,6 +70,10 @@ struct UsageConsentSection: View {
         Text(L("关闭后清除待发送数据。已发送的数据保留 \(consent.retention_days) 天。", "Turning this off clears pending data. Sent data is kept for \(consent.retention_days) days."))
     }
 
+    private var enableError: String {
+        L("尚未确认开启成功，这台设备已暂停发送。请重试。", "We couldn’t confirm that sharing started. Sending is paused on this device. Please retry.")
+    }
+
     private var withdrawalError: String {
         L("这台设备已暂停发送，尚未确认关闭成功。请重试。", "Sending is paused on this device. We couldn’t confirm that sharing stopped. Please retry.")
     }
@@ -80,10 +84,10 @@ struct UsageConsentSection: View {
         defer { busy = false }
         viewer = await client.session.currentUser()
         consent = await client.refreshUsageConsent()
-        pendingChoice = consent?.hasSuspendedChoice == true ? false : nil
+        pendingChoice = consent?.pendingChoice ?? (consent?.hasSuspendedChoice == true ? false : nil)
         if consent == nil {
             error = L("暂时无法读取统计设置，这台设备已暂停发送。", "Statistics settings are unavailable. Sending is paused on this device.")
-        } else { error = pendingChoice == false ? withdrawalError : nil }
+        } else { error = pendingChoice.map { $0 ? enableError : withdrawalError } }
     }
 
     private func save(_ enabled: Bool) async {
@@ -97,9 +101,7 @@ struct UsageConsentSection: View {
             error = nil
         } catch {
             pendingChoice = enabled
-            self.error = enabled
-                ? L("尚未确认开启成功，这台设备已暂停发送。请重试。", "We couldn’t confirm that sharing started. Sending is paused on this device. Please retry.")
-                : withdrawalError
+            self.error = enabled ? enableError : withdrawalError
             if (error as? APIError)?.status == 409, let latest = await client.refreshUsageConsent(),
                latest.receiver != consent.receiver || latest.policy_version != consent.policy_version {
                 self.consent = latest

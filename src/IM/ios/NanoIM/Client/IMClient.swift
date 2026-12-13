@@ -72,8 +72,14 @@ actor IMClient {
             guard let userID, await session.currentUser()?.id == userID,
                   revision == usageGate.revision else { return nil }
             usageUserID = userID
-            usageGate.update(enabled: consent.canSendActivity, generation: consent.generation, expectedRevision: revision)
-            consent.suspended = consent.suspended || usageGate.suspended
+            if let pending = usageGate.pendingChoice {
+                if pending.receiver != consent.receiver || pending.policy_version != consent.policy_version {
+                    usageGate.resetAccount()
+                } else {
+                    consent.pendingChoice = pending.enabled
+                }
+            }
+            usageGate.update(enabled: consent.canSendActivity, generation: consent.generation)
             return consent
         } catch {
             usageGate.update(enabled: false, generation: "", expectedRevision: revision)
@@ -84,7 +90,7 @@ actor IMClient {
         guard let user = await session.currentUser(), user.accountEnabled, user.id == viewer.id,
               user.team_role == viewer.team_role else { throw CancellationError() }
         if usageUserID != user.id { usageGate.resetAccount(); usageUserID = user.id }
-        usageGate.beginChange(enabled: input.enabled)
+        usageGate.beginChange(input)
         let revision = usageGate.revision
         let encoded = try JSONEncoder().encode(input)
         let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: user.id)

@@ -9,17 +9,20 @@ struct UsageConsent: Decodable, Sendable, IMHTTPReply {
     let retention_days: Int
     let scope: String
     let generation: String
-    var suspended: Bool
+    let suspended: Bool
+    var pendingChoice: Bool?
     let team_enabled: Bool?
     let team_suspended: Bool?
 
     var hasSuspendedChoice: Bool { suspended || team_suspended == true }
-    var canSendActivity: Bool { available && enabled && !hasSuspendedChoice && !generation.isEmpty }
+    var canSendActivity: Bool { available && pendingChoice == nil && enabled && !hasSuspendedChoice && !generation.isEmpty }
 
     func confirms(_ choice: UsageConsentInput, owner: Bool) -> Bool {
-        guard available, receiver == choice.receiver, policy_version == choice.policy_version,
+        // A successful withdrawal can report the new receiver. It never authorizes it.
+        guard !choice.enabled || (available && receiver == choice.receiver && policy_version == choice.policy_version),
               !hasSuspendedChoice, enabled == choice.enabled, !enabled || !generation.isEmpty else { return false }
-        return owner ? team_enabled == enabled && team_suspended == false : team_enabled == nil
+        if owner && available { return team_enabled == enabled && team_suspended == false }
+        return team_enabled == nil
     }
 }
 
