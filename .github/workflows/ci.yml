@@ -38,6 +38,9 @@ jobs:
       eval_tests: ${{ steps.scope.outputs.eval_tests }}
       frontend: ${{ steps.scope.outputs.frontend }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      package_mac: ${{ steps.scope.outputs.package_mac }}
+      package_win: ${{ steps.scope.outputs.package_win }}
+      package_node: ${{ steps.scope.outputs.package_node }}
       ios_test: ${{ steps.scope.outputs.ios_test }}
       ios_archive: ${{ steps.scope.outputs.ios_archive }}
       ios_journey: ${{ steps.scope.outputs.ios_journey }}
@@ -51,6 +54,26 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
         run: python3 scripts/ci_change_scope.py --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
+
+  desktop-candidate:
+    needs: changes
+    if: github.event_name == 'pull_request' && (needs.changes.outputs.package_mac == 'true' || needs.changes.outputs.package_win == 'true')
+    uses: ./.github/workflows/desktop-candidate.yml
+    with:
+      package_mac: ${{ needs.changes.outputs.package_mac == 'true' }}
+      package_win: ${{ needs.changes.outputs.package_win == 'true' }}
+      commit: ${{ github.sha }}
+      version: ''
+      im_image: ''
+      usage_distribution: ''
+
+  windows-candidate:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.package_node == 'true'
+    uses: ./.github/workflows/windows-candidate.yml
+    with:
+      commit: ${{ github.sha }}
+      version: ''
 
   tooling:
     name: Documentation, parity and Python tooling
@@ -203,11 +226,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select iPhone simulator
-        run: |
-          DEVICE_ID=$(xcrun simctl create 'NanoIM CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-26-4)
-          echo "NANO_IOS_SIMULATOR_ID=$DEVICE_ID" >> "$GITHUB_ENV"
-
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
@@ -233,14 +251,18 @@ jobs:
           pnpm install --frozen-lockfile
           npm --prefix src/IM/frontend ci
 
+      - name: Build iOS tests once
+        env:
+          NANO_IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
+        run: ./src/IM/ios/scripts/build.sh ci-build
       - name: Run iOS test
-        run: ./src/IM/ios/scripts/build.sh test
-
+        run: ./src/IM/ios/scripts/ci-test.sh regular
       - name: Verify native search, draft, settings and consent against IM
         if: needs.changes.outputs.ios_journey == 'true'
-        env:
-          NANO_IOS_SKIP_WEB_BUILD: "1"
-        run: ./src/IM/ios/scripts/build.sh journey
+        run: ./src/IM/ios/scripts/ci-test.sh journey
+      - name: Remove dedicated simulator
+        if: always() && env.NANO_IOS_SIMULATOR_ID != ''
+        run: xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"
 
   ios-archive:
     name: iOS archive
@@ -316,6 +338,30 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
           npm --prefix src/IM/frontend ci
+      # Keep native tests when the corresponding installer is out of scope.
+      - name: Verify native platform conformance
+        if: (runner.os == 'Windows' && needs.changes.outputs.package_win != 'true') || (runner.os == 'macOS' && needs.changes.outputs.package_mac != 'true')
+        run: pnpm exec vitest run apps/node/tests/platform-conformance.test.ts
+      - name: Exercise UNC workspace URLs
+        if: runner.os == 'Windows' && needs.changes.outputs.package_win != 'true'
+        run: |
+          $env:CREWDEN_TEST_UNC_PARENT = '\\127.0.0.1\' + $env:RUNNER_TEMP.Replace(':', '$')
+          pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'resolves workspace file URLs'
+      - name: Exercise desktop-discovered CLI workers
+        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
+        run: node --test tests/integration/windows-worker-launch.test.mjs
+      - name: Exercise Windows update publication, workspace recovery and plugin paths
+        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
+        run: >-
+          pnpm exec vitest run apps/node/tests/desktop-update-publication.test.ts
+          apps/node/tests/windows-directory-recovery.test.ts apps/node/tests/device-binding.test.ts
+          apps/node/tests/event-plugin-host.test.ts
+      - name: Exercise offline migrations on NTFS
+        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
+        run: |
+          python -m pip install "PyYAML>=6,<7" "pytest>=8,<9" pytest-timeout pytest-asyncio
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests/unit/test_role_memory_migration.py tests/unit/test_dreaming_protocol_migration.py
       - name: Build the Windows process identity helpers used by the real Node
         if: runner.os == 'Windows'
         shell: pwsh

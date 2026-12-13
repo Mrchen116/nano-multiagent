@@ -460,6 +460,8 @@ def classify_changed_paths(
             UI_TEST,
             "src/IM/ios/scripts/tests/contract-server.ts",
             "src/IM/ios/scripts/build.sh",
+            "src/IM/ios/scripts/ci-test.sh",
+            "src/IM/ios/NanoIM.xcodeproj/xcshareddata/xcschemes/NanoIMJourney.xcscheme",
             "src/IM/frontend/tests/team-membership.browser.ts",
         }
     ):
@@ -668,21 +670,147 @@ def _git_touched_paths(repo_root: Path, base_ref: str, head_sha: str) -> list[st
     return paths
 
 
-def _write_github_output(output_path: Path, decision: ScopeDecision) -> None:
+def candidate_packages(paths: list[str]) -> dict[str, bool]:
+    """Select full PR packages independently of the wider compilation/test scopes."""
+    mac = win = node = False
+    for path in paths:
+        path = Path(path).as_posix()
+        name = Path(path).name
+        if (
+            path.startswith(
+                (
+                    "packaging/desktop/macos/",
+                    "scripts/package-macos-",
+                    "scripts/build-macos-",
+                )
+            )
+            or path == "apps/desktop/gen/schemas/macOS-schema.json"
+        ):
+            mac = True
+        elif path.startswith(
+            (
+                "packaging/desktop/windows/",
+                "scripts/build-desktop-windows",
+                "apps/node/tests/desktop-windows-",
+            )
+        ):
+            win = True
+        elif path.startswith(
+            (
+                "packaging/windows-host/",
+                "apps/node/src/windows-",
+                "apps/node/tests/windows-",
+                "scripts/render-windows-",
+                "scripts/contract-inventory/windows-host",
+            )
+        ):
+            win = node = True
+        elif path.startswith(
+            ("packaging/windows/", "scripts/build-windows-")
+        ) or path in {
+            ".github/workflows/windows-candidate.yml",
+            "tests/integration/windows-worker-launch.test.mjs",
+            "scripts/migrate_role_memory.py",
+            "scripts/migrate_dreaming_protocol.py",
+            "tests/unit/test_role_memory_migration.py",
+            "tests/unit/test_dreaming_protocol_migration.py",
+        }:
+            node = True
+        elif (
+            path.startswith(
+                (
+                    "apps/desktop/",
+                    "packaging/desktop/",
+                    "scripts/build-desktop-",
+                    "scripts/publish-desktop-",
+                    "src/IM/frontend/src/desktop/",
+                    "packages/product-contracts/src/desktop-",
+                    "packages/product-contracts/src/window-bridge",
+                    "apps/node/src/local-admin",
+                    "apps/node/src/local-bridge",
+                    "packages/dsh-trajectory-viewer/",
+                )
+            )
+            or path
+            in {
+                ".github/workflows/desktop-candidate.yml",
+                "scripts/release-im-image.mjs",
+                "docker-compose.yml",
+                "scripts/render-desktop-local.ts",
+                "scripts/generate-desktop-http.ts",
+                "scripts/render-window-bridge.ts",
+                "tests/unit/test_desktop_packaging.py",
+            }
+            or (
+                path.startswith("src/IM/frontend/")
+                and (
+                    name.startswith(("vite.", "tsconfig", "package"))
+                    or name == "index.html"
+                )
+            )
+        ):
+            mac = win = True
+        elif (
+            path.startswith(
+                (
+                    "packaging/",
+                    "patches/",
+                    "scripts/build-",
+                    "scripts/publish-",
+                    "scripts/package-",
+                    "scripts/release-",
+                )
+            )
+            or path
+            in {
+                ".github/workflows/ci.yml",
+                ".github/workflows/node-release.yml",
+                "scripts/ci_change_scope.py",
+                "scripts/desktop_archive_graph.py",
+                "package.json",
+                "pnpm-lock.yaml",
+                "pnpm-workspace.yaml",
+                "tsconfig.base.json",
+                ".npmrc",
+                ".pnpmfile.cjs",
+                "apps/im-server/src/install.ts",
+                "packages/dsh-integration/cordis.patch.yml",
+                "apps/node/src/cli.ts",
+                "apps/node/src/bootstrap.ts",
+                "apps/node/src/release.ts",
+                "apps/node/src/node-updater.ts",
+                "apps/node/src/update-worker.ts",
+                "apps/node/src/service-path.ts",
+            }
+            or _is_runtime_asset_path(path)
+            or (
+                path.startswith(("apps/", "packages/"))
+                and (
+                    name == "package.json"
+                    or name.startswith(("tsconfig", "vite.config", "build."))
+                )
+            )
+        ):
+            mac = win = node = True
+    return {"package_mac": mac, "package_win": win, "package_node": node}
+
+
+def _write_github_output(output_path: Path, outputs: dict[str, bool]) -> None:
     lines = [
-        f"{key}={'true' if value else 'false'}\n"
-        for key, value in decision.as_dict().items()
+        f"{key}={'true' if value else 'false'}\n" for key, value in outputs.items()
     ]
     with output_path.open("a", encoding="utf-8") as handle:
         handle.writelines(lines)
 
 
-def _write_step_summary(summary_path: Path, decision: ScopeDecision) -> None:
+def _write_step_summary(
+    summary_path: Path, decision: ScopeDecision, outputs: dict[str, bool]
+) -> None:
     rows = [
         "### CI Change Scope\n\n",
         "| Scope | Run |\n|---|---|\n",
     ]
-    for key, value in decision.as_dict().items():
+    for key, value in outputs.items():
         rows.append(f"| `{key}` | `{'true' if value else 'false'}` |\n")
     if decision.reasons:
         rows.append("\n- " + "\n- ".join(decision.reasons[:25]) + "\n")
@@ -711,9 +839,11 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     repo_root = (args.repo_root or Path.cwd()).resolve()
 
+    paths = None
     if args.event_name != "pull_request":
         decision = classify_changed_paths([], event_name=args.event_name)
     elif args.changed_files is not None:
+        paths = args.changed_files
         decision = classify_changed_paths(
             args.changed_files, event_name=args.event_name
         )
@@ -726,14 +856,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[fail-safe] {exc}", file=sys.stderr)
             decision = _all_true(f"git diff unavailable ({exc}) -> fail-safe full run")
 
+    # A missing diff must never look like a docs-only PR.
+    packages = (
+        candidate_packages(paths)
+        if paths is not None
+        else dict.fromkeys(candidate_packages([]), True)
+    )
+    outputs = {**decision.as_dict(), **packages}
     if args.github_output:
-        _write_github_output(Path(args.github_output), decision)
+        _write_github_output(Path(args.github_output), outputs)
     if args.step_summary:
-        _write_step_summary(Path(args.step_summary), decision)
+        _write_step_summary(Path(args.step_summary), decision, outputs)
 
     print(
         json.dumps(
-            {**decision.as_dict(), "reasons": list(decision.reasons)},
+            {**outputs, "reasons": list(decision.reasons)},
             ensure_ascii=False,
         )
     )
