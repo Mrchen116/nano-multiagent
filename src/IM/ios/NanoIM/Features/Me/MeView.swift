@@ -426,6 +426,7 @@ struct SettingsAccountView: View {
                 )
             }
         }
+        .disabled(busy)
         .navigationTitle(L("个人资料与语言", "Profile and language"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .nanoUnsavedChanges(dirty)
@@ -484,11 +485,11 @@ struct SettingsAccountView: View {
         do {
             let updated = try await client.uploadSettingsAvatar(data, mimeType: mimeType)
             try Task.checkCancellation()
-            // Update only saved profile snapshot without touching unsaved form drafts!
+            // An avatar response must not move the comparison baseline for unrelated fields.
             guard await client.session.currentUser()?.id == updated.user_id else { return }
             let uid = updated.user_id.isEmpty ? updated.id : updated.user_id
             avatarImages?.evict(userID: uid, keepingVersion: updated.avatar_version)
-            profile = updated
+            profile?.avatar_version = updated.avatar_version
             cropCandidate = nil
             success = L("个人头像已更新", "Profile photo updated")
             onAccountUpdated()
@@ -506,7 +507,7 @@ struct SettingsAccountView: View {
             guard await client.session.currentUser()?.id == updated.user_id else { return }
             let uid = updated.user_id.isEmpty ? updated.id : updated.user_id
             avatarImages?.evict(userID: uid, keepingVersion: nil)
-            profile = updated
+            profile?.avatar_version = updated.avatar_version
             success = L("已移除自定义头像", "Removed custom photo")
             onAccountUpdated()
         } catch is CancellationError {} catch { self.error = settingsError(error) }

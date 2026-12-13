@@ -43,6 +43,7 @@ struct AgentCreateView: View {
     private var nodes: [AgentNode] { directory.nodes }
     private var nodeOnline: Bool { nodes.first { $0.id == selectedNode }?.status == "online" }
     @State private var selectedNode = ""
+    @State private var initialNode = ""
     @State private var capabilities: AgentCapabilities?
     @State private var draft: AgentDraft
     @State private var initialDraft: AgentDraft
@@ -56,7 +57,7 @@ struct AgentCreateView: View {
         let initial = AgentDraft()
         _draft = State(initialValue: initial); _initialDraft = State(initialValue: initial)
     }
-    private var hasEdits: Bool { draft != initialDraft || customWorkspace || selectedVariant != 0 }
+    private var hasEdits: Bool { selectedNode != initialNode || draft != initialDraft || customWorkspace || selectedVariant != 0 }
 
     @State private var customWorkspace = false
     @State private var proactiveDisabledInGlobal = false
@@ -653,6 +654,7 @@ struct AgentCreateView: View {
             if selectedNode.isEmpty || !nodes.contains(where: { $0.id == selectedNode }) {
                 selectedNode = nodeID.flatMap { requested in nodes.first { $0.id == requested }?.id }
                     ?? nodes.first { $0.status == "online" }?.id ?? nodes.first?.id ?? ""
+                initialNode = selectedNode
             }
             nodesError = nil
         } catch {
