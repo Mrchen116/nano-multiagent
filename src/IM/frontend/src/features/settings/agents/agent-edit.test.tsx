@@ -704,12 +704,22 @@ it("accepts a delayed signature receipt without replaying the request", async ()
   expect(patches()).toHaveLength(1);
 });
 
-it("offers manual signatures without an unusable generation action on Codex", async () => {
-  config = {...config, work_mode: "global", main_runtime: "codex", signature_source: "auto"};
+it.each(["codex","claude","antigravity","acp:local"] as const)("offers automatic and manual signatures on %s", async main_runtime => {
+  config = {...config, work_mode: "global", main_runtime, signature_source: "auto"};
   open();
-  expect(await screen.findByLabelText("Signature")).toBeInTheDocument();
-  expect(screen.queryByText("Generate with AI")).toBeNull();
-  expect(screen.queryByText(/AI updates it/)).toBeNull();
+  const field = await screen.findByLabelText("Signature");
+  expect(screen.getByText("Generate with AI")).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", {name: "About signatures"}));
+  expect(screen.getByText(/AI updates it/)).toBeVisible();
+  fireEvent.change(field, {target: {value: "Atlas"}});
+  expect(field).toHaveValue("Atlas");
+});
+
+it("keeps the last signature editable without announcing a failed background update", async () => {
+  config = {...config, work_mode: "global", signature_source: "auto", signature_status: "failed", signature: "Atlas"};
+  open();
+  expect(await screen.findByLabelText("Signature")).toHaveValue("Atlas");
+  expect(screen.queryByText(/Generation failed/)).toBeNull();
 });
 
 it("keeps signature help behind a hoverable, keyboard and click disclosure", async () => {

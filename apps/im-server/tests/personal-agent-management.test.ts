@@ -407,3 +407,20 @@ it('does not let PA override or clear the approval strategy', async () => {
   expect(f.db.prepare("SELECT approval_mode,profile_version FROM agent_profiles WHERE agent_id='managed'").get())
     .toMatchObject({approval_mode:'codex',profile_version:1});
 });
+
+it('resets inherited model and effort only on runtime change and blocks an unavailable switch', async () => {
+  const f=setup();
+  insertManagedAgent(f,{agentId:'managed'});
+  const request=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>method==='node.capabilities.resolve'
+    ? {capabilities:{models:[],worker_runtimes:[{runtime:'codex',ready_for_main:true}]}}
+    : request(node,method,args);
+  const update=(expected_profile_version:number,changes:Record<string,unknown>)=>f.call({
+    action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,expected_profile_version,changes});
+  await update(1,{display_name:'Changed'});
+  expect(f.appliedIntents[0].agent).toMatchObject({default_model:'gpt-5',reasoning_effort:'medium'});
+  await update(2,{main_runtime:'codex'});
+  expect(f.appliedIntents[1].agent).toMatchObject({main_runtime:'codex',default_model:null,reasoning_effort:null});
+  await expect(update(3,{main_runtime:'dsh'})).rejects.toMatchObject({statusCode:422});
+  expect(f.appliedIntents).toHaveLength(2);
+});

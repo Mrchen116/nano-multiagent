@@ -1,3 +1,4 @@
+import {isGeneratedSignature} from '@nano/product-contracts';
 import {captureContactChanges} from './contact-changes.js';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
@@ -10,21 +11,23 @@ import type {ConfigurationCandidate} from './configuration-input.js';
 export function signatureView(db: DatabaseSync, profile: Row) {
   if (isPersonalAgent(db, profile.agent_id)) return {};
   const saved = one(db,'SELECT * FROM agent_signatures WHERE agent_id=? AND owner_id=?',profile.agent_id,profile.owner_id);
-  const automatic = profile.work_mode === 'global' && ['dsh','claude'].includes(profile.main_runtime ?? 'dsh');
+  const automatic = profile.work_mode === 'global';
   const fallback = profile.description?.trim() ? 'legacy' : automatic ? 'auto' : 'manual';
   return {signature:saved?.signature ?? '', signature_source:saved?.mode ?? fallback, signature_status:saved?.status ?? 'empty'};
 }
 
 /** Commit explicit publication intent in the same transaction as the owner's configuration. */
-export function storeSignatureChoice(db: DatabaseSync, c: ConfigurationCandidate, owner: string) {
-  if (!c.signature_mode || isPersonalAgent(db,c.agent_id)) return;
-  const manual = c.signature_mode === 'manual';
-  const text = manual ? c.description!.trim() : '';
+export function storeSignatureChoice(db: DatabaseSync, c: ConfigurationCandidate, owner: string, creating: boolean) {
+  if ((!creating && !c.signature_mode) || isPersonalAgent(db,c.agent_id)) return;
+  const automatic = c.work_mode === 'global';
+  const mode = c.signature_mode ?? (automatic ? 'auto' : 'manual');
+  // Only an explicit manual choice makes the description public.
+  const text = c.signature_mode === 'manual' ? c.description!.trim() : '';
   db.prepare(`INSERT INTO agent_signatures(agent_id,owner_id,mode,signature,status,generation) VALUES(?,?,?,?,?,?)
     ON CONFLICT(agent_id) DO UPDATE SET owner_id=excluded.owner_id,mode=excluded.mode,
     signature=CASE WHEN excluded.mode='auto' AND owner_id=excluded.owner_id THEN signature ELSE excluded.signature END,
     status=excluded.status,generation=excluded.generation,source_name=NULL,role_hash=NULL,attempts=0,retry_at=0`)
-    .run(c.agent_id,owner,c.signature_mode,text,manual ? (text ? 'ready':'empty') : 'pending',randomUUID());
+    .run(c.agent_id,owner,mode,text,mode === 'manual' ? (text ? 'ready':'empty') : 'pending',randomUUID());
 }
 
 /** Run optional work outside heartbeat processing. Only the node sees the ROLE text. */
@@ -35,11 +38,11 @@ export class SignatureJobs {
   private current(c: Connection, id: string) {
     const {db,gateway} = this.ctx;
     if (gateway.nodes.get(c.node_id)!==c || !gateway.valid(c)) return;
-    const row = one(db,`SELECT p.display_name,p.description,p.space_id,s.mode,s.source_name,s.role_hash,s.status,
+    const row = one(db,`SELECT p.display_name,p.profile_version,p.description,p.space_id,s.mode,s.source_name,s.role_hash,s.status,
         s.attempts,s.retry_at,s.generation,s.signature
       FROM agent_profiles p LEFT JOIN agent_signatures s ON s.agent_id=p.agent_id AND s.owner_id=p.owner_id
       WHERE p.agent_id=? AND p.node_id=? AND p.owner_id=? AND p.work_mode='global' AND p.is_stale=0
-      AND COALESCE(p.main_runtime,'dsh') IN ('dsh','claude') AND p.pending_create_operation_id IS NULL
+      AND p.pending_create_operation_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM personal_agent_bindings WHERE agent_id=p.agent_id)
       AND NOT EXISTS(SELECT 1 FROM agent_lifecycle WHERE agent_id=p.agent_id AND desired!='enabled')
       AND NOT EXISTS(SELECT 1 FROM agent_config_operations WHERE agent_id=p.agent_id AND status IN ('pending','gateway_applied','compensating'))`,
@@ -79,12 +82,12 @@ export class SignatureJobs {
         const result=await gateway.request(c.node_id,'node.agent.signature.request',
           {agent_id:id,display_name:row.display_name,role_hash:hash});
         transient='error' in result && result.error!=='unsafe';
-        if ('signature' in result && [...result.signature].length<=80 && !/[\r\n\u2028\u2029]/.test(result.signature))
+        if ('signature' in result && isGeneratedSignature(result.signature.trim()))
           text=result.signature.trim();
       } catch { /* Offline nodes retry on a later heartbeat. */ }
       finally { this.busy.delete(c.node_id); }
       const latest=this.current(c,id);
-      if (latest?.generation===generation && latest.display_name===row.display_name) {
+      if (latest?.generation===generation && latest.display_name===row.display_name && latest.profile_version===row.profile_version) {
         const publish = text && text !== latest.signature ? captureContactChanges(this.ctx,{agentIds:[id]}) : undefined;
         db.prepare(`UPDATE agent_signatures SET status=?,signature=COALESCE(NULLIF(?,''),signature),retry_at=?
           WHERE agent_id=? AND generation=?`).run(text?'ready':'failed',text,transient && attempts<3 ? Date.now()+attempts*60_000 : 0,id,generation);

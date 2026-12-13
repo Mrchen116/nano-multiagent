@@ -293,7 +293,7 @@ it("isolates external shadow senders, broadcasts user.profile_updated, and keeps
   db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('pa-node',?,1)").run(admin.user.id);
   app.im.gateway.request = async (_n, method, p: any) =>
     method === "node.capabilities.resolve"
-      ? { capabilities: { tools: [{ name: "send_message", default_on: true }] } }
+      ? { capabilities: { models: ['model'], tools: [{ name: "send_message", default_on: true }] } }
       : { status: "applied", operation_id: p.operation_id, candidate_fingerprint: p.candidate_fingerprint, agent: { ...p.agent, workspace_root: "/pa", workspace_is_default: true } };
   const paBinding = (await req(admin.access_token, "POST", "/im/v1/personal-agent", {
     request_key: "pa-init",

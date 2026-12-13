@@ -124,14 +124,36 @@ it('does not interpret a client echoing a complete read as publication intent',a
  expect(generate).toHaveBeenCalledOnce();
  expect(contact()?.signature).toBe('帮你把想法变成计划');
 });
-it('does not dispatch a generation request for a runtime without tool isolation',async()=>{
- const {db,run,generate,read,app}=setup();
- db.prepare("UPDATE agent_profiles SET main_runtime='codex'").run();
+it.each(['codex','claude','antigravity','acp:local'])('supports auto and manual signatures on %s',async runtime=>{
+ const {db,run,generate,read,write}=setup();
+ db.prepare('UPDATE agent_profiles SET main_runtime=?').run(runtime);
+ expect(await read()).toMatchObject({signature_source:'auto'});
+ await write('auto','');
  await run();
- expect(generate).not.toHaveBeenCalled();
- expect(await read()).toMatchObject({signature_source:'manual'});
- const res=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Agent',profile_version:1,signature_mode:'auto'}});
- expect(res.statusCode).toBe(422);
+ expect(generate).toHaveBeenCalledOnce();
+ for(const text of ['x'.repeat(80),'']){
+   await write('manual',text);
+   db.prepare("UPDATE agent_profiles SET main_runtime='dsh'").run();
+   await run('b'.repeat(64));
+   expect(await read()).toMatchObject({signature_source:'manual',signature:text});
+   expect(generate).toHaveBeenCalledOnce();
+   db.prepare('UPDATE agent_profiles SET main_runtime=?').run(runtime);
+ }
+});
+it('drops a late result on a main engine switch and checks the replacement before publishing',async()=>{
+ const {db,run,generate,contact}=setup();
+ generate.mockImplementationOnce(async()=>{
+   db.prepare("UPDATE agent_profiles SET main_runtime='codex',profile_version=2").run();
+   return {signature:'outdated'};
+ });
+ await run();
+ expect(contact()?.signature).toBeUndefined();
+ generate.mockResolvedValueOnce({signature:'x'.repeat(31)});
+ await run();
+ expect(generate).toHaveBeenCalledTimes(2);
+ expect(contact()?.signature).toBeUndefined();
+ await run('b'.repeat(64));
+ expect(contact()?.signature).toBe('帮你把想法变成计划');
 });
 it('never schedules automatic retries of an unsafe result for the same material',async()=>{
  const {run,db,generate,contact}=setup();

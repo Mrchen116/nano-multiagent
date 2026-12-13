@@ -500,9 +500,9 @@ export class NodeConfiguration {
         );
       }
       const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
-      if (catalogEntry && catalogEntry.ready_for_main === false) {
+      if (catalogEntry?.ready_for_main !== true) {
         throw Object.assign(
-          new Error(`Main runtime "${mainRuntime}" is not ready on this node (${catalogEntry.unready_reason ?? 'unavailable'})`),
+          new Error(`Main runtime "${mainRuntime}" is not ready on this node (${catalogEntry?.unready_reason ?? 'unavailable'})`),
           { error_code: 'cli_runtime_unready' },
         );
       }

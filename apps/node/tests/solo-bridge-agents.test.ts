@@ -261,6 +261,8 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
     const createBody = controlHttp.create.bodySchema.parse(prepared.create_payload);
     expect(createBody).toMatchObject({
       agent_id: prepared.target_agent_id,
+      main_runtime: 'dsh',
+      description: 'Reviews PRs and architecture boundaries',
       display_name: 'Team PR Reviewer',
       collaboration_scope: 'project',
       default_model: 'nano-team-custom/gpt-5',
@@ -271,6 +273,8 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
       skills: ['disabled-skill'],
       initial_role: '# Code Reviewer\n\nCheck security and contracts.\n',
     });
+    expect(createBody.tool_allowlist).toEqual(expect.arrayContaining(['skill','plugin_manager','task_graph','schedule_create','read']));
+    expect(createBody).not.toHaveProperty('signature_mode');
     expect(createBody).not.toHaveProperty('knowledge');
     expect(createBody).not.toHaveProperty('approval_mode');
     expect(createBody).not.toHaveProperty('dreaming');

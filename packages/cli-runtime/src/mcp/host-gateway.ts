@@ -450,7 +450,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         agent_id: { type: 'string' },
         source_message_id: { type: 'string' },
         expected_profile_version: { type: 'integer' },
-        changes: { type: 'object', additionalProperties: true },
+        changes: { type: 'object', description: 'Partial configuration patch including main_runtime. Check target readiness with get. Switching resets omitted model and effort. Approval strategy, workspace_root and work_mode are read-only.', additionalProperties: true },
         expected_role_version: { type: ['string', 'null'] },
         content: { type: 'string' },
       },

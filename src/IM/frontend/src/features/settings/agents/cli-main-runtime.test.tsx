@@ -51,6 +51,7 @@ describe("cli main runtime frontend UX", () => {
   });
 
   afterEach(() => {
+    localStorage.clear();
     setDesktopBootContextForTest(undefined);
     vi.restoreAllMocks();
   });
@@ -129,10 +130,15 @@ describe("cli main runtime frontend UX", () => {
     const { rerender } = render(
       <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,
     );
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toBeInTheDocument();
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toHaveTextContent("助手回复同事前");
+    expect(screen.getByText(/助手回复同事前/)).toBeVisible();
 
     rerender(<CollaborationScopeField value="owner_only" personal mainRuntime="codex" onChange={vi.fn()} />);
-    expect(screen.getByTestId("pa-external-cli-risk-notice")).toBeInTheDocument();
+    const notice = screen.getByTestId("pa-external-cli-risk-notice");
+    expect(notice).toHaveTextContent("转发给你其他助手");
+    expect(notice).not.toHaveTextContent("助手回复同事前");
+    fireEvent.click(notice.querySelector("summary")!);
+    expect(screen.getByText(/你名下.*项目级/)).toBeVisible();
 
     rerender(<CollaborationScopeField value="team" personal mainRuntime="dsh" onChange={vi.fn()} />);
     expect(screen.queryByTestId("pa-external-cli-risk-notice")).not.toBeInTheDocument();
@@ -300,6 +306,46 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked","true");
     expect(attempts).toBe(2);
     expect(createPaSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(["codex", "claude", "antigravity", "acp:studio"] as const)("shows the privacy trade-off before confirming %s and follows scope", async runtime => {
+    renderSetup([{ ...READY_CODEX, runtime }, UNAUTH_CLAUDE]);
+    const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    expect(note).toHaveTextContent("助手回复同事前");
+    expect(note).toHaveTextContent("LLM API");
+    fireEvent.click(screen.getByRole("button", {name:/私有/}));
+    expect(screen.getByTestId("onboarding-pa-cli-risk-notice")).toHaveTextContent("转发给你其他助手");
+    expect(screen.getByRole("button", {name:"创建个人助手"})).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
+    expect(await screen.findByTestId("onboarding-cli-option-claude")).not.toHaveTextContent("未登录");
+  });
+
+  it("keeps privacy guidance even when Solo hides the scope control", async () => {
+    setDesktopBootContextForTest({platform:"darwin-arm64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
+    const {createPaSpy} = renderSetup([READY_CODEX]);
+    useAuthStore.setState({user: {...useAuthStore.getState().user!,team_role:"owner",team:{
+      active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0,
+    }} as any});
+    const note = await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    expect(note).toHaveTextContent("转发给你其他助手");
+    expect(screen.queryByRole("group",{name:"协作范围"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"创建个人助手"}));
+    await waitFor(()=>expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({main_runtime:"codex",collaboration_scope:"owner_only"})));
+  });
+
+  it("keeps the chosen CLI when polling reports only another engine", async () => {
+    const {client, createPaSpy} = renderSetup([READY_CODEX]);
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    const key = ["node-setup", "u1", "n1"];
+    const previous = client.getQueryData(key) as object;
+    client.setQueryData(key, {...previous, main_runtimes: [{...READY_CODEX, runtime:"claude"}]});
+    expect(await screen.findByText(/所选引擎已不可用/)).toBeVisible();
+    expect(screen.getByRole("button", {name:"创建个人助手"})).toBeDisabled();
+    expect(createPaSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
+    fireEvent.click(await screen.findByTestId("onboarding-cli-option-claude"));
+    fireEvent.click(screen.getByRole("button", {name:"继续"}));
+    expect(await screen.findByRole("button", {name:"创建个人助手"})).toBeEnabled();
   });
 
   it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {

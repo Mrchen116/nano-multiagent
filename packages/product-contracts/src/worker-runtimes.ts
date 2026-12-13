@@ -476,3 +476,23 @@ export function normalizeAgentWorkerPolicy(raw: unknown): AgentWorkerPolicy | nu
     ...(runtime_models ? { runtime_models } : {}),
   };
 }
+
+/** Select a usable main engine. A requested runtime is a constraint, never a fallback hint. */
+export function selectMainRuntime(
+  apiModels: readonly string[],
+  platformDefault: string | null | undefined,
+  runtimes: readonly Pick<WorkerRuntimeCatalogItem, 'runtime' | 'ready_for_main'>[] | undefined,
+  requested?: MainAgentRuntime,
+  model?: string | null,
+): {main_runtime: MainAgentRuntime; default_model: string | null} | null {
+  if (!requested || requested === 'dsh') {
+    const inherits = !!platformDefault && apiModels.includes(platformDefault);
+    if (apiModels.length && (!model || apiModels.includes(model))) {
+      return {main_runtime:'dsh', default_model:model || (inherits ? null : apiModels[0]!)};
+    }
+    if (requested || model) return null;
+  }
+  const ready = runtimes?.find(item => isExternalCliMainRuntime(item.runtime) && item.ready_for_main === true
+    && (!requested || item.runtime === requested));
+  return ready ? {main_runtime:ready.runtime, default_model:model || null} : null;
+}

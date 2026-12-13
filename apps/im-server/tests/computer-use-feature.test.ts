@@ -30,7 +30,7 @@ describe('computer_use feature in IM server', () => {
         if (method === 'node.capabilities.resolve') {
           return {
             capabilities: {
-              platform_default_model: 'gpt-5.4',
+              models: ['gpt-5.4'], platform_default_model: 'gpt-5.4',
               tools: [
                 { name: 'read', description: 'read', default_on: true },
                 { name: 'send_message', description: 'send', default_on: false },

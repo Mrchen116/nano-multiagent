@@ -1,3 +1,4 @@
+import { PersonalAgentPrivacyNote } from "../../personal-agent/personal-agent-privacy-note";
 import { CircleHelp } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -127,7 +128,8 @@ interface ScopeFieldProps {
 export function CollaborationScopeField({ value, savedScope, personal, workMode, mainRuntime = "dsh", readOnly, onChange }: ScopeFieldProps) {
   const { t } = useTranslation();
   const { isSoloPersonalOnly } = useSoloWorkspaceState();
-  if (isSoloPersonalOnly) return null;
+  const privacy = personal ? <PersonalAgentPrivacyNote runtime={mainRuntime} privateScope={isSoloPersonalOnly || value === "owner_only"} /> : null;
+  if (isSoloPersonalOnly) return privacy;
   const single = workMode === "single_thread";
   const help = {
     team: personal ? "agents.form.behavior.teamPaHelp"
@@ -153,15 +155,7 @@ export function CollaborationScopeField({ value, savedScope, personal, workMode,
         <option value="owner_only">{t("agents.form.behavior.ownerOnly")}</option>
       </select>
       <p className="im-settings-feature-help">{t(help[value] ?? help.team)}</p>
-      {personal && mainRuntime !== "dsh" && (
-        <p
-          role="note"
-          data-testid="pa-external-cli-risk-notice"
-          className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] leading-[1.5] text-amber-900"
-        >
-          {t("agents.form.behavior.paExternalCliRiskNotice")}
-        </p>
-      )}
+      {privacy}
       {savedScope && savedScope !== "owner_only" && value === "owner_only" && (
         <p className="im-settings-feature-help" role="status">{t("agents.form.behavior.tightenScopeNotice")}</p>
       )}

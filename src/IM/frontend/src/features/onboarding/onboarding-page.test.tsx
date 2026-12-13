@@ -58,12 +58,13 @@ it('creates one personal assistant and preserves the name and operation key for 
  vi.mocked(createPersonalAgent).mockRejectedValue(new Error('offline'));
  mount();
  await screen.findByRole('heading', { name: 'Name your personal assistant' });
+ expect(screen.queryByTestId('onboarding-pa-cli-risk-notice')).toBeNull();
  const button = screen.getByRole('button', { name: 'Create personal assistant' });
  await waitFor(() => expect(button).toBeEnabled());
  await userEvent.click(button);
  await screen.findByRole('alert');
  const first = vi.mocked(createPersonalAgent).mock.calls[0][0];
- expect(first).toMatchObject({node_id:'device'});
+ expect(first).toMatchObject({node_id:'device',main_runtime:'dsh'});
  expect(first).not.toHaveProperty('observation_enabled');
  expect(first).not.toHaveProperty('history_days');
  await userEvent.click(screen.getByRole('button', { name: 'Check and retry' }));
@@ -476,4 +477,14 @@ it('keeps the active onboarding form and typed assistant name mounted when backg
   expect(await screen.findByText(/Could not refresh setup progress/)).toBeVisible();
   expect(screen.queryByText(/Setup progress could not be loaded/)).not.toBeInTheDocument();
   expect(screen.getByLabelText('Name your assistant')).toHaveValue('Draft PA');
+});
+
+it('keeps the displayed API choice when the node loses its model before submit', async () => {
+ vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'api', models:[{provider:'p',model:'api'}]});
+ vi.mocked(createPersonalAgent).mockRejectedValue(Object.assign(new Error('lost API'),{code:'main_runtime_unavailable'}));
+ mount();
+ await userEvent.click(await screen.findByRole('button',{name:'Create personal assistant'}));
+ expect(vi.mocked(createPersonalAgent).mock.calls[0][0].main_runtime).toBe('dsh');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Go back to reconnect');
+ expect(screen.getByRole('button',{name:'Check and retry'})).toBeDisabled();
 });
