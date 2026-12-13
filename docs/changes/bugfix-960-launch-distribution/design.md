@@ -4,6 +4,8 @@
 
 ## Changelog
 
+2026-12-14 M1 候选实测补充免密本地模型首聊。原件为隔离候选的 details.png、http.log 与模型日志。其余决策保留。
+
 ## 现状分析
 
 ### 涉及范围
@@ -28,6 +30,8 @@ bugfix-811 区分 Mac 测试、未公证与已公证。bugfix-954 处理统计�
 - 发布时附上已固定镜像的 docker-compose.yml，复用现有匿名校验。源码模板要求显式 CREWDEN_IM_IMAGE；中英文 README 与运维统一指向同次发行，保留显式镜像和内网配置。既有 IM 官方清单在线发现策略不变。
 - 桌面归档内的 .nano-release.json 随实际应用版本携带固定引用，发布前同时检查两端真实 app 归档的提交、版本、镜像与外部清单。IM 从当前包读取引用，生成的初始化和服务两处默认相同；源码或未绑定的本地候选要求显式指定，迁移指南和复制命令旁的中英文条件提示说明「自建包未绑定镜像时，先在目标服务器导出 CREWDEN_IM_IMAGE」，不新增协议或配置界面。镜像不会启用统计或改变接收方。
 
+- 新装免密回环模型复用 model.setup.stage 已写入的本地占位记录。保存时和后续构造运行配置时都避免让 apiKeyEnv 遮蔽该记录。已有手写配置未标记 credential_stored 时仍沿用启动环境占位，已保存的免密配置显式为 false，真实密钥仍走原路径。保持 Gemini 必填、原接入范围和用户侧无密钥语义。模型收到的消息与工具集合不变，不修改 DSH。
+
 ## 接口与数据流
 
 docker-im → GHCR 版本 → node-release source 校验 → workflow_call 传递镜像摘要到 desktop-candidate → build-desktop-archives → 桌面内置 IM 导出。发布器将同一引用代入根 Compose，与安装器一起验证。Rust 复用官方地址常量，宿主与 Web 示例保持一致；不覆盖已选远端，不向官网发探测请求。
@@ -40,7 +44,7 @@ docker-im → GHCR 版本 → node-release source 校验 → workflow_call 传�
 | Desktop (macOS) | native-sync | 候选 DMG、隔离启动与真实导出 |
 | Desktop (Windows) | native-sync | 共用 Rust 及归档，Windows CI 安装启动 |
 | iOS | platform-exempt | 官方地址已一致，入口沿用有效 HTTPS 配置，无原生改动 |
-| Node (macOS / Windows / Linux) | platform-exempt | 节点接入和会话协议不变，镜像由 IM 消费 |
+| Node (macOS / Windows / Linux) | shared | 三端共用模型保存和路由，检查免密回环首聊与必填密钥回归 |
 
 ## 本次审查安排
 
@@ -52,7 +56,7 @@ docker-im → GHCR 版本 → node-release source 校验 → workflow_call 传�
 
 ## 契约层增量 (delta-spec)
 
-docs/specs/im/desktop-client.md 在本机团队与导出场景补充官方远端缺省及双服务默认固定同次发行镜像、显式覆盖。docs/specs/im/agents-nodes.md 在显式发布场景补充两架构同版同源与固定摘要 Compose。认证、统计 no spec delta。
+docs/specs/im/desktop-client.md 在本机团队与导出场景补充官方远端缺省及双服务默认固定同次发行镜像、显式覆盖。docs/specs/im/agents-nodes.md 在显式发布场景补充两架构同版同源与固定摘要 Compose。认证、统计、gateway/agent-capabilities no spec delta。恢复已验证模型可立即使用的保证。
 
 ## 风险与回退
 
@@ -69,10 +73,10 @@ docs/specs/im/desktop-client.md 在本机团队与导出场景补充官方远端
 | Mac 候选 | dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$PWD/.e2e-960/iso" --stop | bash .e2e-960/host.sh | .e2e-960/iso/desktop/host-state.json |
 | 隔离接收 IM | kill "$(cat .e2e-960/im.pid)" | bash .e2e-960/im.sh | curl -f http://127.0.0.1:19601/health |
 
-验收前置为本工作树 Node 24、Rust、Python 3.12、dmgbuild 和浏览器。仅使用隔离目录与回环。原件在 .e2e-960/evidence。真实打包时使用明确标注的测试摘要，检查实际迁移 tar 和新装 Compose，验证错误来源、缺架构及缺配置，绝不发布。经候选 bootstrap 进入本机团队，检查地址、首聊和授权回流，受控模型与真实上游分开记录。检查隔离官网有无 iOS 配置及统计跳转。Windows 与 Docker 本机无执行环境，PR 运行安装器 smoke、标准及迁移 Compose 真实启动、登录和统计。先用测试摘要解析两种 Compose 的 config --images，再显式覆盖本地镜像启动，分开记录未实测的正式 GHCR 拉取与签名等条件。
+验收前置为本工作树 Node 24、Rust、Python 3.12、dmgbuild 和浏览器。仅使用隔离目录与回环。原件在 .e2e-960/evidence。新装用本机 MLX 模型（bash .e2e-960/model.sh，127.0.0.1:19602/v1，kill 服务 PID 停止）验证免密连接、首聊与停接收端；复核真实模型记录及 UI，补测新建、保存后投影和 Gemini。真实打包时使用明确标注的测试摘要，检查实际迁移 tar 和新装 Compose，验证错误来源、缺架构及缺配置，绝不发布。经候选 bootstrap 进入本机团队，检查地址、首聊和授权回流，受控模型与真实上游分开记录。检查隔离官网有无 iOS 配置及统计跳转。Windows 与 Docker 本机无执行环境，PR 运行安装器 smoke、标准及迁移 Compose 真实启动、登录和统计。先用测试摘要解析两种 Compose 的 config --images，再显式覆盖本地镜像启动，分开记录未实测的正式 GHCR 拉取与签名等条件。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-distribution | 安装到分发 | 无 | 单组 | Desktop、Web、IM 导出、发行工作流和说明 | [reviewer] 远端缺省一致，导出和新装同源，错误候选阻断，平台和授权边界如实呈现。[worker] 窄测、实包隔离验收、平台 CI 和证据归档。 |
+| M1-distribution | 安装到分发 | 无 | 单组 | Desktop、Web、Node 模型、IM 导出、发行工作流和说明 | [reviewer] 免密回环模型验证后可直接首聊，远端缺省一致，导出和新装同源，错误候选阻断，平台和授权边界如实呈现。[worker] 窄测、实包隔离验收、平台 CI 和证据归档。 |
