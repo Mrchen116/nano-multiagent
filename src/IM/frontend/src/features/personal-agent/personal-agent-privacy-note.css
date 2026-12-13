@@ -1,0 +1,17 @@
+.pa-privacy-note {
+  margin: 6px 0 10px;
+  color: var(--im-text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.pa-privacy-note > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.pa-privacy-note > summary::-webkit-details-marker { display: none; }
+.pa-privacy-note > summary:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+.pa-privacy-note > summary > svg { flex: none; color: var(--im-accent); }
+.pa-privacy-note > p { margin: 6px 0 0; color: var(--im-text-muted); font-size: inherit; line-height: inherit; }

@@ -933,7 +933,6 @@
 .onboarding-dual-empty-col strong { font-size: 13px; color: var(--im-text); }
 .onboarding-dual-empty-col p { margin: 0; color: var(--im-text-muted); line-height: 1.55; }
 .onboarding-dual-empty-col .onboarding-secondary { width: fit-content; padding: 7px 12px; font-size: 12px; }
-.onboarding-cli-risk-notice { margin: 6px 0 0; padding: 8px 10px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 12px; line-height: 1.5; }
 @media (max-width: 767px) {
   .onboarding-cli-list, .onboarding-dual-empty { grid-template-columns: 1fr; }
 }

@@ -58,6 +58,7 @@ it('creates one personal assistant and preserves the name and operation key for 
  vi.mocked(createPersonalAgent).mockRejectedValue(new Error('offline'));
  mount();
  await screen.findByRole('heading', { name: 'Name your personal assistant' });
+ expect(screen.queryByTestId('onboarding-pa-cli-risk-notice')).toBeNull();
  const button = screen.getByRole('button', { name: 'Create personal assistant' });
  await waitFor(() => expect(button).toBeEnabled());
  await userEvent.click(button);

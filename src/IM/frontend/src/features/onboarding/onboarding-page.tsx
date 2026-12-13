@@ -1,3 +1,4 @@
+import { pendingMainRuntime, PersonalAgentPrivacyNote } from '../personal-agent/personal-agent-privacy-note';
 import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { useOnboardingUsage } from '../usage/usage-consent';
 import { randomUuid } from "../../random-uuid";
@@ -283,6 +284,8 @@ export function OnboardingPage() {
   const selectedCliModelOption = selectedCliEntry?.models.find(m => m.id === (cliModel || selectedCliEntry.default_model));
   const selectedCliEfforts = selectedCliModelOption?.reasoning_efforts ?? [];
   const existingAgent = personal.data?.binding;
+  const retryRuntime = existingAgent?.node_id === currentNodeId && personal.data
+    ? pendingMainRuntime(personal.data) : undefined;
   const suggestedStep = soloMode
     ? (existingAgent ? 3 : configured ? 2 : 1)
     : (node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1);
@@ -691,6 +694,8 @@ export function OnboardingPage() {
                         const ready = entry?.ready_for_main === true;
                         const selected = selectedCliEntry?.runtime === rt;
                         const isCustom = isCustomAcpWorkerRuntime(rt);
+                        const quiet = hasReadyCli && !ready && !isCustom && cliRuntime !== rt
+                          && (entry?.available === false || entry?.unready_reason === 'not_logged_in' || entry?.auth_status === 'unauthenticated');
                         const statusText = ready && !cliStatusCurrent
                           ? (cliChecking ? text('检测中…', 'Checking…') : text('待重新检测', 'Check again'))
                           : ready
@@ -723,7 +728,7 @@ export function OnboardingPage() {
                                 <span className="onboarding-cli-name">{cliRuntimeName(rt, entry)}</span>
                                 {isCustom && <span className="onboarding-cli-tag">ACP</span>}
                               </strong>
-                              <small>{statusText}</small>
+                              <small title={quiet ? statusText : undefined}>{quiet ? text('未就绪', 'Not ready') : statusText}</small>
                             </span>
                             {selected && cliStatusCurrent && <Check size={15} aria-hidden="true" />}
                           </button>
@@ -867,11 +872,7 @@ export function OnboardingPage() {
                   <p className="onboarding-scope-help">{scope === 'owner_only'
                     ? text('对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。', 'Hidden from teammates and never messages externally; still silently observes allowed chats.')
                     : text('团队同事可见并可发起协作；创建后随时可在设置中调整。', 'Visible to teammates for collaboration; change anytime in settings.')}</p>
-                  {effectiveMainRuntime !== 'dsh' && (
-                    <p className="onboarding-cli-risk-notice" role="note" data-testid="onboarding-pa-cli-risk-notice">
-                      {t('agents.form.behavior.paExternalCliRiskNotice')}
-                    </p>
-                  )}
+                  <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope={scope === 'owner_only'} />
                 </div>
               )}
             </div>
@@ -885,6 +886,7 @@ export function OnboardingPage() {
                   : setup.data?.models.find(model => model.model === apiModel)?.display_name || apiModel || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
+            {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {create.error && error(createErrorMessage)}
@@ -894,6 +896,9 @@ export function OnboardingPage() {
             {setup.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认模型连接，请重新检查。', 'We couldn’t confirm the model connection. Please check again.')}</p><button className="onboarding-link" onClick={() => void setup.refetch()}>{text('重新检查模型', 'Check model again')}</button></div>}
           </>}
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
+          {step === 3 && personal.data?.creation && <PersonalAgentPrivacyNote onboarding
+            runtime={retryRuntime ?? (step2CanContinue ? effectiveMainRuntime : undefined)}
+            privateScope={isSoloPersonalOnly || (existingAgent?.collaboration_scope ?? personal.data.creation.collaboration_scope ?? scope) === 'owner_only'} />}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && (showStep1Footer || usage.choice) && <div className="onboarding-footer onboarding-create-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{usage.choice}{step1RightAction}</div>}
