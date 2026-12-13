@@ -24,3 +24,18 @@
 - R1-W2 — design.md「前端原型」已作废旧演示，未提供可核对的新布局或交互示意。桌面双栏初始与选中、手机从搜索进入主页再返回、本人编辑与他人发消息、助手搜索跨我的和团队的结果归属均是本次新增决策。请以最小宽窄屏示意或可复用画面说明这些关系及操作顺序，避免把助手再次常驻平铺，或让跨组命中看似属于当前分组。无需预先实现后端。
 
 Recommendations：无。
+
+## Round 2
+
+- reviewer: Codex /root/m11design，target: b45572b8b，previous_target: f610d6b3c，integration_target: 1c90031dc
+- review_mode: closure，mode_reason: 复核 Round 1 三项修订，范围和权限模型未扩展。
+- started_at: 2026-12-13T15:53:10+09:00，completed_at: 2026-12-13T15:53:33+09:00，duration: 23s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### 历史问题闭环
+
+- R1-C1 — Author Resolution 见 design.md:52–53、68。签名不进入共享会话资料广播、标题补齐和 namesOnly，改走按权限裁剪的联系人差量或失效重读。单人资料使用独立的查看者和目标键，避开分页补丁。收权或重连时取消旧请求、重置并按有效身份重查。已打开页面、项目收紧及仅共享聊天者均列入验收。closed。
+- R1-W1 — Author Resolution 见 specs/im/web-chat-ux.md:1–23。比对 1c90031dc 的同名文档 :46–54、649–658，两处 MODIFIED 均保留原有场景。首屏只列真人，主页承接账号、助手与私聊，保留搜索、防抖、分页、名片提及和语言切换。closed。
+- R1-W2 — Author Resolution 见 design.md:55–69。独立查看 feat951/before/people-1280.png 和 search-390.png。前者一个成员下列出七个助手，后者搜「工程」仍须从整组挑选。新示意区分桌面默认选中首人与窄屏进退，明确本人编辑、别人发消息，以及跨组搜索时按归属标识、清空恢复原选择。足以指导实施，实际操作与新 Compare 留待验收。closed。
+
+Issues：无。Recommendations：无。
