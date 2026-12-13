@@ -1664,7 +1664,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     setErrorMessage(null);
     if (!editing || saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
     setSaved(false);
-    if (configDirty && switchingMainRuntime && check.status?.phase !== "failed") {
+    if (!globalEngine && configDirty && switchingMainRuntime) {
       setConfirmingRuntimeSwitch(true);
       return;
     }
@@ -2088,7 +2088,12 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           }}
         >
           {switchEngine && !errorMessage && !confirmationPending && !versionConflict && !hasValidationErrors
-            ? <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
+            ? <div className="min-w-0">
+                <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
+                {switchingMainRuntime && !check.status && <p className="text-xs text-slate-600">
+                  {zh ? "新引擎将从近期对话摘要开始，保留历史记录。" : "The new engine starts from a recent summary. Your history is preserved."}
+                </p>}
+              </div>
             : <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>}
           {versionConflict ? (
             <AgentSettingsComparison
@@ -2139,9 +2144,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                 {t("agents.form.behavior.runtimeSwitchBody")}
               </p>
               <p className="mt-3 text-sm font-medium [overflow-wrap:anywhere]">{current} → {target}</p>
-              <p className="mt-1 text-sm text-slate-600">
-                {globalEngine && (zh ? "将先验证能否回复，可能使用少量额度。通过后可能中断当前处理。" : "A test reply may use a small amount of credit. Switching may interrupt work in progress.")}
-              </p>
             </div>
             <footer className="chat-modal-footer bg-white">
               <button

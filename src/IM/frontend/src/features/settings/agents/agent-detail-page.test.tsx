@@ -792,7 +792,7 @@ describe("agent behavior settings", () => {
     expect(apiMocks.verify).not.toHaveBeenCalled();
     async function save() {
       await user.click(screen.getByRole("button",{name:/Save Agent/i}));
-      await user.click(await screen.findByRole("button",{name:"Confirm switch and save"}));
+      expect(screen.queryByTestId("runtime-switch-confirm-modal")).not.toBeInTheDocument();
     }
     await save();
     expect(await screen.findByText(/No reply from the model/i)).toBeInTheDocument();
