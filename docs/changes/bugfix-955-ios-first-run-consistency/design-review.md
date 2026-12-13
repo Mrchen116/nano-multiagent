@@ -68,3 +68,7 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Issues / Recommendations
 
 无新增项。
+
+### Author Resolutions
+
+同意 R2 裁决。归档前将原有跨端范围表按 Nano 固定名称逐行展开，明确 iOS 走原生同步。无新增平台行为、依赖或验收范围，保留 R2 结论。

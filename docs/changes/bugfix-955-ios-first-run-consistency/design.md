@@ -27,11 +27,14 @@ PA 同一待办键、原节点继续时省略协作档位，使用服务绑定�
 
 ## 契约层增量
 见 specs/im/ios-client.md，归并时同步限定原有创建默认和 Solo 隐藏条件。
-## 跨端影响
-| 平台 | 状态 | 理由 |
+## 五端对齐矩阵
+| 平台 | 处置 | 验证投影 |
 |---|---|---|
-| Web、Desktop、Node | platform-exempt | 已有契约，独立 953、954 |
-| iOS | shared | 本次实现及验收 |
+| Web | platform-exempt | 本次只改手机，复用相同的团队、引擎和统计契约 |
+| Desktop (macOS) | platform-exempt | 仅指向既有模型服务代理设置，无宿主更改 |
+| Desktop (Windows) | platform-exempt | 无宿主或发行变化 |
+| iOS | native-sync | 原生构建、测试、真实模拟器及前后对照 |
+| Node (macOS / Windows / Linux) | platform-exempt | 只消费已有能力与就绪原因，不改节点或 CLI |
 
 ## 本次审查安排
 | 编组 | 能力 | 问题及原证据 |
