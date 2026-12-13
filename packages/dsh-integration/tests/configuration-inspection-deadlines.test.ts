@@ -7,7 +7,7 @@ import {ConfigurationInspector, prepareProfile, RuntimeClient} from '../lib/clie
 
 const cleanups: (()=>Promise<unknown>)[] = [];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse()) await cleanup();});
-async function fixture(options: {startupMs?:number; idleMs?:number; preload?:string} = {}) {
+async function fixture(options: {startupMs?:number; idleMs?:number; preload?:string; productionLimits?:boolean} = {}) {
   const home = await mkdtemp(join(tmpdir(),'nano-inspection-deadlines-'));
   cleanups.push(()=>rm(home,{recursive:true,force:true}));
   const preload = join(home,'slow-boot.cjs'), root = join(home,'inspections');
@@ -15,7 +15,8 @@ async function fixture(options: {startupMs?:number; idleMs?:number; preload?:str
   const failures: string[]=[];
   const elapsed: Record<string,number>={};
   const events: {event:string;modules?:number;timeout_reason?:string}[]=[];
-  const inspector = new ConfigurationInspector({root,timeoutMs:1200,startupTimeoutMs:options.startupMs ?? 12_000,startupIdleMs:options.idleMs,
+  const inspector = new ConfigurationInspector({root,
+    ...(!options.productionLimits && {timeoutMs:1200,startupTimeoutMs:options.startupMs ?? 12_000,startupIdleMs:options.idleMs}),
     env:{NODE_OPTIONS:'--require='+JSON.stringify(preload)},onLog:line=>{
       if(line.startsWith('{"component":"node.configuration-inspector"')) {
         const event=JSON.parse(line);
@@ -95,16 +96,17 @@ it('fails a stalled managed bootstrap without waiting for its hard limit',async(
   expect(events.find(e=>e.event==='inspection.operation_failed')).toMatchObject({timeout_reason:'startup_stalled',modules:0});
 },10_000);
 
-it.each(['ready','hard cap'])('counts real file loads through a slow bootstrap and respects %s',async outcome=>{
+it.each(['ready','hard cap','node catalog'])('counts real file loads through a slow bootstrap and respects %s',async outcome=>{
   // Slow real module reads while leaving the DSH launcher, load results and transport intact.
   const preload=`const start=performance.now(),lock=new Int32Array(new SharedArrayBuffer(4));
     require('node:module').registerHooks({load(url,ctx,next){
       if(url.startsWith('file:') && performance.now()-start<8000) Atomics.wait(lock,0,0,30);
       return next(url,ctx);
     }});`;
-  const {inspector,input,events,elapsed}=await fixture({preload,idleMs:6500,startupMs:outcome==='ready'?16_000:7500});
-  if(outcome==='ready') {
-    await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+  const nodeCatalog=outcome==='node catalog';
+  const {inspector,input,events,elapsed}=await fixture({preload,idleMs:6500,startupMs:outcome==='ready'?16_000:7500,productionLimits:nodeCatalog});
+  if(outcome!=='hard cap') {
+    await expect(inspector.inspect({...input,nodeCatalog})).resolves.toMatchObject({tools:expect.any(Array)});
     expect(events.find(e=>e.event==='inspection.loaded')?.modules).toBeGreaterThan(100);
     expect(elapsed['inspection.loaded']).toBeGreaterThan(6500);
   } else {

@@ -44,7 +44,7 @@ export class NodeRpc<Connection> {
     const verification = command === 'node.runtime.verify';
     const applying = command === 'agent.runtime.reconnect' || command === 'agent.config.apply' || command === 'agent.create';
     const carriesDeadline = verification || applying || inspection || slowReply || waitsForCliProbe;
-    const timeoutMs = verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows).rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
+    const timeoutMs = verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);

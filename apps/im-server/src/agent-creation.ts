@@ -140,7 +140,7 @@ export async function readNodeCapabilitiesRaw(
     }
     const scope: CatalogScope = { owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection };
     let legacyFallback: NodeCapabilities | null = null;
-    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true).rpcMs;
+    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true, true).rpcMs;
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw timedOut();
     let timer: ReturnType<typeof setTimeout> | undefined;
