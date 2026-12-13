@@ -5,47 +5,49 @@ struct UsageConsentSection: View {
     @State private var consent: UsageConsent?
     @State private var busy = false
     @State private var error: String?
-    @State private var paused = false
     @State private var viewer: AuthUser?
-    @State private var pendingTeamChoice: Bool?
     @State private var pendingChoice: Bool?
+    @State private var showDetails = false
+
+    private var owner: Bool { viewer?.accountEnabled == true && viewer?.team_role == "owner" }
 
     var body: some View {
         CrewdenSection(L("隐私与使用统计", "Privacy & usage statistics")) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 Toggle(L("帮助改进 Crewden", "Help improve Crewden"), isOn: Binding(
-                    get: { consent?.enabled == true && !paused && consent?.suspended != true },
+                    get: { consent?.canSendActivity == true && pendingChoice == nil },
                     set: { value in Task { await save(value) } }
                 ))
                 .accessibilityIdentifier("usage-consent-toggle")
-                .disabled(busy || consent?.available != true)
-                Text(L("仅统计当前服务中你同意后的使用。不开启也能使用全部功能。", "Only your use of this server after consent is measured. All features remain available without it."))
-                Text(L("发送使用次数、时长、功能类别和运行结果，不包含聊天、文件内容或密钥。", "Sends usage counts, durations, feature categories and outcomes, without chats, file contents or credentials."))
+                .disabled(busy || consent?.available != true || pendingChoice != nil)
                 if let consent, consent.available {
-                    Text(L("接收方：", "Receiver: ") + consent.receiver).textSelection(.enabled)
-                    Text(L("保留 90 天。关闭后清除待发送数据；已发送数据按期限保留。", "Retained for 90 days. Turning off clears pending data; received data follows the retention period."))
+                    Text(L("分享你的使用次数和时长等统计，不含聊天或文件内容。", "Share usage counts and time spent, without chat or file contents."))
+                    if owner {
+                        Text(L("还包括你创建的团队的成员人数等匿名汇总，不含名单，也不会替成员开启个人统计。", "Also shares anonymous totals such as member counts for the team you created. No member list is shared, and members’ own statistics stay under their control."))
+                        if consent.enabled && consent.team_enabled == false && error == nil {
+                            Text(L("目前仅分享你本人的统计。关闭后重新开启才会包含团队汇总。", "Only your own usage is shared now. Turn this off and back on to include team totals."))
+                        }
+                    }
+                    Button {
+                        showDetails.toggle()
+                    } label: {
+                        Label(L("了解详情", "Learn more"), systemImage: "info.circle")
+                    }
+                    .tint(NanoTheme.accent)
+                    if showDetails { details(consent) }
                 } else if consent != nil {
                     Text(L("此服务尚未配置使用统计。", "Usage statistics are not configured on this server."))
                 }
                 if let error {
                     Text(error).foregroundStyle(Color.red)
-                    Button(L("重试", "Retry")) { Task { if let pendingChoice { await save(pendingChoice) } else if paused { await save(false) } else { await load() } } }.accessibilityIdentifier("usage-consent-retry")
-                }
-                if let consent, consent.canSetTeamConsent(viewer) {
-                    Divider()
-                    Toggle(L("团队汇总统计", "Team statistics"), isOn: Binding(
-                        get: { consent.team_enabled == true && consent.team_suspended != true && pendingTeamChoice != false },
-                        set: { value in Task { await saveTeam(value) } }
-                    ))
-                    .accessibilityIdentifier("team-usage-consent-toggle")
-                    .disabled(busy)
-                    Text(L("仅分享成员、邀请、申请、助手和电脑等数量，不含名单。活跃人数只计入本人已同意的成员，不会替成员开启个人统计。", "Shares counts of members, invites, applications, assistants and computers, without names. Active counts include only consenting members. Personal preferences stay unchanged."))
-                    if pendingTeamChoice != nil || consent.team_suspended == true {
-                        Text(L("团队统计设置未确认保存。", "Team preference could not be confirmed.")).foregroundStyle(Color.red)
-                        Button(L("重试保存团队设置", "Retry team preference")) {
-                            Task { await saveTeam(pendingTeamChoice ?? false) }
-                        }.disabled(busy)
+                    Button(L("重试", "Retry")) {
+                        Task {
+                            if let pendingChoice { await save(pendingChoice) }
+                            else { await load() }
+                        }
                     }
+                    .accessibilityIdentifier("usage-consent-retry")
+                    .disabled(busy)
                 }
                 if viewer?.canManageTeam == true {
                     Link(L("在网页中查看产品使用统计", "View product statistics on the web"), destination: client.baseURL.appendingPathComponent("settings/usage"))
@@ -58,44 +60,52 @@ struct UsageConsentSection: View {
         }
         .task { await load() }
     }
+
+    @ViewBuilder private func details(_ consent: UsageConsent) -> some View {
+        Text(L("仅统计你同意后在当前服务上的使用次数、时长、功能类别和运行结果，不含密钥。关闭不影响任何功能。", "Counts, time spent, feature categories and outcomes are measured only on this server after you agree. No credentials are shared. All features work with this off."))
+        if owner {
+            Text(L("团队汇总还包括邀请、申请、助手和电脑数量。只有自己同意的成员才计入活跃人数。", "Team totals also count invitations, applications, assistants and computers. Active member counts include only members who opted in."))
+        }
+        Text(L("接收方：", "Receiver: ") + consent.receiver).textSelection(.enabled)
+        Text(L("关闭后清除待发送数据。已发送的数据保留 \(consent.retention_days) 天。", "Turning this off clears pending data. Sent data is kept for \(consent.retention_days) days."))
+    }
+
+    private var withdrawalError: String {
+        L("这台设备已暂停发送，尚未确认关闭成功。请重试。", "Sending is paused on this device. We couldn’t confirm that sharing stopped. Please retry.")
+    }
+
     private func load() async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         viewer = await client.session.currentUser()
         consent = await client.refreshUsageConsent()
-        if consent == nil { error = L("暂时无法读取统计设置，此客户端暂停发送使用数据。", "Statistics settings are unavailable; this client is not sending usage data.") }
-        else if consent?.suspended == true {
-            paused = true
-            error = L("此客户端已暂停发送，但关闭设置未确认保存。请重试，保存成功后再重启应用。", "This client has stopped sending, but saving the off setting is unconfirmed. Retry before restarting the app.")
-        } else { paused = false; error = nil }
+        pendingChoice = consent?.hasSuspendedChoice == true ? false : nil
+        if consent == nil {
+            error = L("暂时无法读取统计设置，这台设备已暂停发送。", "Statistics settings are unavailable. Sending is paused on this device.")
+        } else { error = pendingChoice == false ? withdrawalError : nil }
     }
-    private func saveTeam(_ enabled: Bool) async {
-        guard !busy, let consent, let viewer else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            self.consent = try await client.setTeamUsageConsent(enabled, consent: consent, ownerID: viewer.id)
-            pendingTeamChoice = nil
-        } catch {
-            self.viewer = await client.session.currentUser()
-            pendingTeamChoice = enabled
-        }
-    }
+
     private func save(_ enabled: Bool) async {
-        guard let consent, !busy else { return }
+        guard let consent, let viewer, !busy else { return }
         busy = true
-        pendingChoice = enabled
-        paused = !enabled
         defer { busy = false }
         do {
-            self.consent = try await client.setUsageConsent(.init(enabled: enabled, receiver: consent.receiver, policy_version: consent.policy_version))
-            pendingChoice = nil; paused = false; error = nil
+            let choice = UsageConsentInput(enabled: enabled, receiver: consent.receiver, policy_version: consent.policy_version)
+            self.consent = try await client.setUsageConsent(choice, for: viewer)
+            pendingChoice = nil
+            error = nil
         } catch {
-            paused = true
+            pendingChoice = enabled
             self.error = enabled
-                ? L("未能确认同意已保存，此客户端暂停发送。请重试。", "Saving consent is unconfirmed; this client is not sending. Please retry.")
-                : L("此客户端已暂停发送，但关闭设置未确认保存。请重试，保存成功后再重启应用。", "This client has stopped sending, but saving the off setting is unconfirmed. Retry before restarting the app.")
+                ? L("尚未确认开启成功，这台设备已暂停发送。请重试。", "We couldn’t confirm that sharing started. Sending is paused on this device. Please retry.")
+                : withdrawalError
+            if (error as? APIError)?.status == 409, let latest = await client.refreshUsageConsent(),
+               latest.receiver != consent.receiver || latest.policy_version != consent.policy_version {
+                self.consent = latest
+                pendingChoice = nil
+                self.error = L("统计接收方或规则已变化，请查看详情后重新选择。", "The receiver or policy has changed. Review the details and choose again.")
+            }
         }
     }
 }

@@ -10,17 +10,21 @@ struct UsageConsent: Decodable, Sendable, IMHTTPReply {
     let scope: String
     let generation: String
     var suspended: Bool
-    var team_enabled: Bool?
-    var team_suspended: Bool?
+    let team_enabled: Bool?
+    let team_suspended: Bool?
 
-    func canSetTeamConsent(_ user: AuthUser?) -> Bool {
-        available && team_enabled != nil && user?.accountEnabled == true && user?.team_role == "owner"
+    var hasSuspendedChoice: Bool { suspended || team_suspended == true }
+    var canSendActivity: Bool { available && enabled && !hasSuspendedChoice && !generation.isEmpty }
+
+    func confirms(_ choice: UsageConsentInput, owner: Bool) -> Bool {
+        guard available, receiver == choice.receiver, policy_version == choice.policy_version,
+              !hasSuspendedChoice, enabled == choice.enabled, !enabled || !generation.isEmpty else { return false }
+        return owner ? team_enabled == enabled && team_suspended == false : team_enabled == nil
     }
 }
+
 struct UsageConsentInput: Encodable, Sendable, IMHTTPBody {
     static let imRequests: Set<IMNativeOperation> = [.usageSetConsent]
-    enum Scope: String, Encodable { case team }
-    var scope: Scope? = nil
     let enabled: Bool
     let receiver: String
     let policy_version: String

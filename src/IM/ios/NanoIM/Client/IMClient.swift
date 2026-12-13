@@ -69,9 +69,10 @@ actor IMClient {
             let (data, response) = try await session.usageRequest(operation: .usageConsent, expectedUserID: userID)
             try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "GET", operations: [.usageConsent], status: response.statusCode)
             var consent = try JSONDecoder().decode(UsageConsent.self, from: data)
-            guard let userID, await session.currentUser()?.id == userID else { return nil }
+            guard let userID, await session.currentUser()?.id == userID,
+                  revision == usageGate.revision else { return nil }
             usageUserID = userID
-            usageGate.update(enabled: consent.enabled && !consent.suspended, generation: consent.generation, expectedRevision: revision)
+            usageGate.update(enabled: consent.canSendActivity, generation: consent.generation, expectedRevision: revision)
             consent.suspended = consent.suspended || usageGate.suspended
             return consent
         } catch {
@@ -79,38 +80,21 @@ actor IMClient {
             return nil
         }
     }
-    func setUsageConsent(_ input: UsageConsentInput) async throws -> UsageConsent {
-        let userID = await session.currentUser()?.id
-        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
-        guard input.scope == nil else { throw CancellationError() }
+    func setUsageConsent(_ input: UsageConsentInput, for viewer: AuthUser) async throws -> UsageConsent {
+        guard let user = await session.currentUser(), user.accountEnabled, user.id == viewer.id,
+              user.team_role == viewer.team_role else { throw CancellationError() }
+        if usageUserID != user.id { usageGate.resetAccount(); usageUserID = user.id }
         usageGate.beginChange(enabled: input.enabled)
-        let result = try await patchUsageConsent(input, userID: userID)
-        usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
-        if !result.enabled, let userID {
-            UserDefaults.standard.removeObject(forKey: usageIdentityKey(userID))
-        }
-        return result
-    }
-
-    // Team aggregates never authorize personal activity or resolve a pending local withdrawal.
-    func setTeamUsageConsent(_ enabled: Bool, consent: UsageConsent, ownerID: String) async throws -> UsageConsent {
-        let user = await session.currentUser()
-        guard user?.id == ownerID, consent.canSetTeamConsent(user) else { throw CancellationError() }
-        let input = UsageConsentInput(scope: .team, enabled: enabled, receiver: consent.receiver, policy_version: consent.policy_version)
-        let result = try await patchUsageConsent(input, userID: ownerID)
-        guard result.canSetTeamConsent(await session.currentUser()) else { throw CancellationError() }
-        var updated = consent
-        updated.team_enabled = result.team_enabled
-        updated.team_suspended = result.team_suspended
-        return updated
-    }
-
-    private func patchUsageConsent(_ input: UsageConsentInput, userID: String?) async throws -> UsageConsent {
+        let revision = usageGate.revision
         let encoded = try JSONEncoder().encode(input)
-        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: userID)
+        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: user.id)
         try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "PATCH", operations: [.usageSetConsent], status: response.statusCode)
         let result = try JSONDecoder().decode(UsageConsent.self, from: data)
-        guard let userID, await session.currentUser()?.id == userID else { throw CancellationError() }
+        guard let current = await session.currentUser(), current.id == user.id, current.accountEnabled,
+              current.team_role == user.team_role, revision == usageGate.revision,
+              result.confirms(input, owner: user.team_role == "owner") else { throw CancellationError() }
+        usageGate.update(enabled: result.enabled, generation: result.generation, allowResume: true)
+        if !result.enabled { UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id)) }
         return result
     }
     private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + baseURL.absoluteString + "." + userID }
