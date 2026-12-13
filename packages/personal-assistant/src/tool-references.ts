@@ -789,14 +789,15 @@ export class ToolReferences {
       return body;
     }
     if (method === 'send_message' || method === 'send_user_message') {
-      // A direct address is not a conversation ID. Return the actual chat for follow-up reads.
+      // Direct sends expose conversation_id as well as a reusable target for follow-up reads.
+      if ('conversation_id' in body) body.conversation_id = this.conversationRef(agent, String(body.conversation_id));
       if (body.status === 'sent' && typeof body.conversation_id === 'string' &&
           typeof body.target === 'string' && /^(user|agent):[^:]+$/.test(body.target)) {
         body.target = body.conversation_id;
+      } else if ('target' in body) {
+        body.target = this.targetRef(agent, body.target);
+        if (typeof body.target === 'string' && splitThreadTarget(body.target.replace(/^conversation:/, '')).base === body.conversation_id) delete body.conversation_id;
       }
-      if ('target' in body) body.target = this.targetRef(agent, body.target);
-      if ('conversation_id' in body) body.conversation_id = this.conversationRef(agent, String(body.conversation_id));
-      if (typeof body.target === 'string' && splitThreadTarget(body.target.replace(/^conversation:/, '')).base === body.conversation_id) delete body.conversation_id;
       if (typeof body.message_id === 'string') body.message_id = this.messageRef(agent, body.message_id);
       if (typeof body.operation_id === 'string') body.operation_id = this.operationRef(agent, body.operation_id);
       if (Array.isArray(body.inbox_targets)) body.inbox_targets = body.inbox_targets.map(target => this.targetRef(agent, target));

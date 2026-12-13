@@ -1,6 +1,6 @@
 # IM Personal Agent (delta for feat-936)
 
-> 目标契约: [IM PA](../../../../specs/im/personal-agent.md)
+> 目标契约: [IM PA](../../../../../specs/im/personal-agent.md)
 
 ## ADDED Requirements
 
