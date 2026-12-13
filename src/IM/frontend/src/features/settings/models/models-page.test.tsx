@@ -163,6 +163,20 @@ it('keeps offline drafts and asks for a review after recovery instead of silentl
   expect(screen.getByLabelText('API Key')).toHaveValue('');
   expect(screen.getByLabelText('Service name')).toHaveValue('Team service');
 });
+it('keeps a replacement ID editable and links to the assistant still using the original model', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  await userEvent.clear(screen.getByLabelText('Model ID'));
+  await userEvent.type(screen.getByLabelText('Model ID'), 'gpt-6.3-astra');
+  vi.mocked(setupNode).mockResolvedValue({...snapshot, error: {code: 'in_use', message: 'Change the model first',
+    dependencies: [{agent_id: 'research', display_name: 'Research assistant'}]}});
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  const alert = await screen.findByRole('alert');
+  expect(within(alert).getByRole('link', { name: 'Research assistant' })).toHaveAttribute('href', '/settings/agents/research');
+  expect(screen.getByLabelText('Model ID')).toHaveValue('gpt-6.3-astra');
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+});
+
 it('shows dependency names without removing a service and waits for confirmation', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', {name: 'Remove Team service'}));
