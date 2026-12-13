@@ -232,6 +232,16 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         eligible:false, replayed:true, conversation_id:'team-grp', conversation_unread:1,
       });
 
+      // Dissolution preserves the participant's historical unread count, but
+      // late acknowledgements must not put it back in the joined-chat badge.
+      db.prepare("UPDATE conversations SET dissolved_at=? WHERE id='team-grp'").run(now);
+      app.im.messaging.event('team-grp', null, 'message.receipts_changed', {});
+      expect(lastHint(carolStream)).toMatchObject({eligible:false, conversation_unread:0});
+      expect(projectReplayNotificationHints(db, 'carol', [receipt, carolNormal])[0]).toMatchObject({
+        eligible:false, replayed:true, conversation_unread:0,
+      });
+      db.exec("UPDATE conversations SET dissolved_at=NULL WHERE id='team-grp'");
+
       // 5) publishAgent dual-event shares identical dedupe_key and backfills slim message.completed
       ownerStream.frames.length = 0;
       const pubReceipt = app.im.messaging.publishAgent(
