@@ -48,3 +48,6 @@
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
 | M1 | 从同事到助手协作 | 已确认方案 | 同期 | IM、契约、Web | 权限及更新回归、真实宽窄屏验证与独立 Compare |
+
+### M1 集成边界
+用独立缓存键 ['person-profile', viewerId, userId]，不参与 people-directory 分页数据补丁。联系人撤权同步剔除或清空资料、取消在途请求，成员变化和断线恢复重查。公开签名严禁放入仅因共处会话就可见的 profile 通知、标题补齐或 namesOnly 投影。签名变化走 contacts.changed 权限差量或目录失效。保留 profile 快捷提及、私聊与现有管理人私聊能力。目录按 display_name NOCASE 和 user id 进行稳定游标排序，不特判本人。
