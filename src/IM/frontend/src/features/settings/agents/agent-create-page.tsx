@@ -375,7 +375,7 @@ export function AgentCreatePage() {
         return next;
       });
     }
-  }, [capabilities]);
+  }, [capabilities, selectedNodeId]);
 
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const mutation = useMutation({
@@ -815,7 +815,7 @@ export function AgentCreatePage() {
                   setErrorMessage(null);
                   setIsDirty(true);
                   setDraft((current) => {
-                    const next = { ...current, ...patchForMainRuntimeChange(current, nextRuntime) };
+                    const next = { ...current, ...patchForMainRuntimeChange(current, nextRuntime, false, capabilities) };
                     if (next.signature_mode === "auto" && !supportsSignatureGeneration(next)) delete next.signature_mode;
                     return next;
                   });

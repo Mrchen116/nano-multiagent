@@ -187,6 +187,10 @@ it('updates the dialog warning when switching computers without changing the aut
  await waitFor(()=>expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull());
  expect(screen.getByRole('button',{name:'Create personal assistant'})).toBeEnabled();
  expect(api.createPersonalAgent).not.toHaveBeenCalled();
+ expect(await screen.findByText('model')).toBeVisible();
+ vi.mocked(api.createPersonalAgent).mockResolvedValue(state);
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ await waitFor(()=>expect(api.createPersonalAgent).toHaveBeenCalledWith(expect.objectContaining({main_runtime:'dsh',default_model:'model'})));
 });
 
 it('explains private forwarding when retrying a pending external PA even with a placeholder DSH binding',async()=>{

@@ -1,3 +1,4 @@
+import { useAssistantModel } from '../personal-agent/assistant-model';
 import { pendingMainRuntime, PersonalAgentPrivacyNote } from '../personal-agent/personal-agent-privacy-note';
 import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { useOnboardingUsage } from '../usage/usage-consent';
@@ -9,7 +10,6 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Check, Copy, Plus } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  selectMainRuntime,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
   type CustomAcpWorkerRuntime,
@@ -238,9 +238,8 @@ export function OnboardingPage() {
     ...customAcpRuntimes.map(item => item.runtime as Exclude<MainAgentRuntime, 'dsh'>),
   ];
   const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
-  const apiChoice = selectMainRuntime(setup.data?.models.map(m => m.model) ?? [], setup.data?.default_model, mainRuntimes, 'dsh');
-  const hasApiModel = !!apiChoice;
-  const apiModel = apiChoice?.default_model ?? setup.data?.default_model;
+  const api = useAssistantModel(currentNodeId, setup.data);
+  const hasApiModel = !!api.model;
   const hasReadyCli = readyCliRuntimes.length > 0;
   const cliProbeFailed = mainRuntimes.some(entry => entry.unready_reason === 'auth_probe_failed');
   const cliModelsUnavailable = mainRuntimes.some(entry =>
@@ -321,7 +320,7 @@ export function OnboardingPage() {
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
       ...(!existingAgent || useExternalCli ? {main_runtime:effectiveMainRuntime} : {}),
-      ...(!useExternalCli && apiChoice?.default_model ? {default_model: apiChoice.default_model} : {}),
+      ...(!existingAgent && !useExternalCli && api.model ? {default_model: api.model} : {}),
       ...(useExternalCli ? {
         ...(cliModel.trim() ? { default_model: cliModel.trim() } : {}),
         ...(cliEffort.trim() ? { reasoning_effort: cliEffort.trim() } : {}),
@@ -883,7 +882,7 @@ export function OnboardingPage() {
                 {modelReady && !setup.isError ? '✓ ' : ''}
                 {effectiveMainRuntime !== 'dsh'
                   ? `${cliRuntimeName(effectiveMainRuntime, selectedCliEntry)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
-                  : setup.data?.models.find(model => model.model === apiModel)?.display_name || apiModel || text('等待模型确认', 'Waiting for model confirmation')}
+                  : api.field || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
             {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}

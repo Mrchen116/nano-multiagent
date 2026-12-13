@@ -194,7 +194,7 @@ struct AgentConfigView: View {
         if isExternalCli {
             return L("跟随引擎默认", "Engine default") + (activeDefaultModel.map { " · " + modelLabel($0) } ?? "")
         }
-        return L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+        return activeDefaultModel.map(modelLabel) ?? "—"
     }
     private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
 
@@ -517,6 +517,7 @@ struct AgentConfigView: View {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
                               computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
                     draft.switchMainRuntime(to: $0)
+                    if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
                 .disabled(configurationDisabled)
                 .task(id: config.node_id) {
@@ -543,7 +544,7 @@ struct AgentConfigView: View {
             // Primary model
             Menu {
                 Picker(L("主模型", "Primary model"), selection: Binding(
-                    get: { draft.default_model },
+                    get: { !isExternalCli && draft.default_model.isEmpty ? activeDefaultModel ?? "" : draft.default_model },
                     set: { next in
                         guard next != draft.default_model else { return }
                         draft.default_model = next
@@ -552,7 +553,7 @@ struct AgentConfigView: View {
                         draft.model_fallbacks.removeAll { $0 == effective }
                     }
                 )) {
-                    Text(defaultModelLabel).tag("")
+                    if isExternalCli { Text(defaultModelLabel).tag("") }
                     if !draft.default_model.isEmpty && !models.contains(where: { $0.name == draft.default_model }) {
                         Text(draft.default_model + L("（当前不可用）", " (unavailable)")).tag(draft.default_model)
                     }
