@@ -32,7 +32,7 @@ function setup(personal=false){
    }});
    expect(res.statusCode,res.body).toBe(200);return res.json();
  };
- return {db,app,run,generate,contact,read,write};
+ return {ctx,db,app,run,generate,contact,read,write};
 }
 
 it('publishes only a signature to visible contacts and deduplicates unchanged role and name',async()=>{
@@ -141,4 +141,25 @@ it('never schedules automatic retries of an unsafe result for the same material'
  await run();expect(generate).toHaveBeenCalledOnce();
  expect(contact()?.signature).toBeUndefined();
  await run('c'.repeat(64));expect(generate).toHaveBeenCalledTimes(2);
+});
+
+it('publishes generated, cleared and manually edited signatures only to authorized readers', async()=>{
+ const {ctx,db,run,write}=setup();
+ const broadcast=vi.fn();
+ ctx.gateway.broadcast=broadcast;
+ ctx.gateway.browsers.add({userId:'u2'} as never);
+ await run();
+ expect(broadcast).toHaveBeenCalledWith(['u2'],expect.objectContaining({event_type:'contacts.changed',
+   contact_delta:expect.objectContaining({upserts:[expect.objectContaining({signature:'帮你把想法变成计划'})]})}));
+ broadcast.mockClear();
+ await run('');
+ expect(broadcast.mock.calls[0]![1].contact_delta.upserts[0]).not.toHaveProperty('signature');
+ broadcast.mockClear();
+ await write('manual','Published');
+ expect(broadcast.mock.calls.some(([,event])=>event.contact_delta?.upserts[0]?.signature==='Published')).toBe(true);
+ db.exec("UPDATE agent_profiles SET collaboration_scope='owner_only'");
+ broadcast.mockClear();
+ await write('auto','');
+ await run();
+ expect(JSON.stringify(broadcast.mock.calls)).not.toContain('帮你把想法变成计划');
 });

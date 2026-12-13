@@ -67,6 +67,7 @@ export function formatAccountProfile(user: User) {
       "id",
       "username",
       "display_name",
+      ...(user.signature ? ["signature"] : []),
       "owner_id",
       "owned_node_ids",
       "default_entry_node_id",
@@ -901,13 +902,15 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         throw new IdentityError(400, "default_entry_node_id not owned by user");
       const locale =
         payload.locale == null ? user.locale : string(payload, "locale", 0, 8).trim() || user.locale;
+      const signature = payload.signature === undefined ? user.signature : payload.signature || null;
+      const publishContacts = signature !== user.signature
+        ? captureContactChanges(ctx, {memberId:user.id}) : undefined;
       identity.run(
-        "UPDATE users SET display_name=?,default_entry_node_id=?,locale=? WHERE id=?",
-        displayName,
-        defaultNode,
-        locale,
-        user.id,
+        `UPDATE users SET display_name=?,default_entry_node_id=CASE WHEN ? THEN default_entry_node_id ELSE ? END,
+          locale=?,signature=? WHERE id=?`,
+        displayName, Number(payload.default_entry_node_id === undefined), defaultNode, locale, signature, user.id,
       );
+      publishContacts?.();
       const updated = identity.user(user.id)!;
       if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
       return formatAccountProfile(updated);

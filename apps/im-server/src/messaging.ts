@@ -31,7 +31,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage, mentionContactNames, peoplePage } from './contacts.js';
+import { contactDetail, contactPage, mentionContactNames, peoplePage, personProfile } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -1554,6 +1554,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const viewer = ctx.identity.authenticateRequest(req);
     return peoplePage(db, viewer, query(req, chatHttp.listPeople.route));
   } });
+  app.route({ ...chatRoute('getPerson'), handler: req =>
+    personProfile(db, ctx.identity.authenticateRequest(req), params(req).user_id)
+  });
   app.route({ ...chatRoute('listContacts'), handler: (req) => {
     const viewer = ctx.identity.authenticateRequest(req), q = query(req, chatHttp.listContacts.route);
     if (q.kind && !chatHttp.listContacts.query.shape.kind.safeParse(q.kind).success) fail(400, "invalid kind");

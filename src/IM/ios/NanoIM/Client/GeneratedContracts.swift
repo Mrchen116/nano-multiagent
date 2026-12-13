@@ -271,6 +271,7 @@ extension IMHTTPRoute {
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
         .init("/im/v1/solo/devices/:device_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
+        .init("/im/v1/people/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id", ["GET": .none, "HEAD": .none, "PATCH": .json, "DELETE": .none]),
         .init("/im/v1/task-graphs/:graph_id", ["GET": .none, "HEAD": .none, "DELETE": .json]),

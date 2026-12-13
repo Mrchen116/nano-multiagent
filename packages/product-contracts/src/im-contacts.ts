@@ -12,7 +12,7 @@ const contactBase = z.object({
   collaboration_scope:z.enum(['team','project','owner_only']).optional(),
   health:agentHealthSummarySchema.nullish(),
 });
-export const humanContact = contactBase.extend({kind:z.literal('human'),username:string});
+export const humanContact = contactBase.extend({kind:z.literal('human'),username:string,signature:string.optional()});
 export const agentContact = contactBase.extend({kind:z.literal('agent'),agent_id:string,signature:string.optional()});
 export const contact = z.discriminatedUnion('kind',[humanContact,agentContact]);
 

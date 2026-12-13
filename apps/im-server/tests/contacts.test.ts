@@ -1,4 +1,5 @@
 import {broadcastContactDirectoryChange, captureContactChanges, contactsRevision} from '../src/contact-changes.js';
+import {registerIdentityRoutes} from '../src/identity-routes.js';
 import {peoplePage} from '../src/contacts.js';
 import {Gateway} from '../src/gateway.js';
 import {userEventFrame, userResume, userControl} from '@nano/product-contracts/im-chat-http';
@@ -147,7 +148,7 @@ it('pages by human, searches unseen owners by username or visible assistant, and
   const first = (await get('/im/v1/people')).json();
   expect(first.items.map((row:any) => row.person.user_id)).toEqual(ids.slice(0,50));
   const next = (await get('/im/v1/people?cursor=' + first.next_cursor)).json();
-  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u2','u1']);
+  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u1','u2']);
   expect(next.next_cursor).toBeNull();
   const matched = (await get('/im/v1/people?q=' + encodeURIComponent('älpha linked'))).json().items;
   expect(matched).toEqual([{person:{kind:'human',user_id:'p54',display_name:'A teammate',username:'p54',avatar_version:'photo-v1'},
@@ -277,7 +278,7 @@ it('reads a page of identities without touching node or health data', () => {
   const viewer = ctx.identity.user('u1')!;
   const reads = readsDuring(() => {
     const page = peoplePage(db, viewer, {});
-    expect(page.items[0].agents).toHaveLength(100);
+    expect(page.items.find((item:any) => item.person.user_id === 'u2').agents).toHaveLength(100);
   });
   expect(reads.join(' ')).not.toMatch(/\b(nodes|agent_health|agent_lifecycle)\b/i);
   expect(reads.length).toBeLessThanOrEqual(10);
@@ -306,7 +307,7 @@ it('bounds replay and live status queries as both the team and its assistants gr
 });
 
 it('keeps People, live delivery and replay scoped after project, PA and owner changes', async () => {
-  const {db, ctx, agent, get} = setup();
+  const {db, ctx, agent, get, app} = setup();
   const gateway = new Gateway(ctx);
   const peer = ctx.identity.user('u2')!;
   const alerts = new Map<string, any[]>();
@@ -340,6 +341,21 @@ it('keeps People, live delivery and replay scoped after project, PA and owner ch
   };
   expect(names()).toEqual(['a','pa','project']);
   const mine = (await get('/im/v1/people')).json().items.find((p:any) => p.person.user_id === 'u1');
+  db.exec(`UPDATE users SET signature='Human' WHERE id='u1';
+    INSERT INTO agent_signatures(agent_id,owner_id,mode,signature,status,generation)
+      SELECT agent_id,owner_id,'manual','Public '||agent_id,'ready','gen' FROM agent_profiles`);
+  const profile = () => app.inject({url:'/im/v1/people/u1',headers:{'x-user':'u2'}});
+  const peerView = (await profile()).json();
+  expect(peerView.person).toMatchObject({signature:'Human',user_id:'u1'});
+  expect(peerView.agents.map((a:any)=>a.agent_id)).toEqual(['a','pa','project']);
+  expect(peerView.agents[0]).toMatchObject({owner_user_id:'u1',signature:'Public a'});
+  expect(peerView.agents[1]).not.toHaveProperty('signature');
+  expect(JSON.stringify(peerView)).not.toContain('owner diagnostic');
+  expect((await get('/im/v1/people/u1')).json().agents.map((a:any)=>a.agent_id)).toEqual(['a','pa']);
+  expect((await get('/im/v1/people/a1')).statusCode).toBe(404);
+  expect((await get('/im/v1/people/o1')).statusCode).toBe(404);
+  expect((await get('/im/v1/people')).body).not.toContain('signature');
+  expect(mine.agents.map((a:any)=>a.agent_id)).toEqual(['a','pa']);
   expect(mine.agents.find((a:any) => a.agent_id === 'pa')).toMatchObject({role:'personal'});
   publish();
   expect(ids('owner')).toEqual(['a','pa','private','project']);
@@ -354,11 +370,13 @@ it('keeps People, live delivery and replay scoped after project, PA and owner ch
 
   db.exec("UPDATE conversations SET dissolved_at='now' WHERE id='chat'; UPDATE personal_agent_bindings SET status='pending'");
   expect(names()).toEqual(['a']);
+  expect((await profile()).json().agents.map((a:any)=>a.agent_id)).toEqual(['a']);
   alerts.get('peer')!.length = 0;
   publish();
   expect(ids('peer')).toEqual(['a']);
   db.exec("UPDATE users SET membership_status='suspended' WHERE id='u1'");
   expect(names()).toEqual([]);
+  expect((await profile()).statusCode).toBe(404);
   alerts.get('peer')!.length = 0;
   gateway.replay(reader, 0);
   publish();
@@ -379,4 +397,30 @@ it('publishes a whole node going offline with one batch of visibility checks', (
   expect(frames).toHaveLength(51);
   expect(frames.every(f => f.event_type === 'agent.status_changed' && f.data.status === 'offline')).toBe(true);
   expect(reads.length).toBeLessThanOrEqual(10);
+});
+
+it('edits a single-line signature without changing account defaults or disclosing it in profile events', async () => {
+  const {app,ctx,db,get} = setup();
+  registerIdentityRoutes(app,ctx);
+  db.exec("UPDATE users SET default_entry_node_id='n',avatar_version='v1' WHERE id='u1'");
+  ctx.gateway.browsers.add({userId:'u2',ready:true} as never);
+  const broadcast = vi.fn();
+  ctx.gateway.broadcast = broadcast;
+  const patch = (signature?:unknown) => app.inject({method:'PATCH',url:'/im/v1/me',payload:{display_name:'Alice',signature}});
+  const signature = '🌲'.repeat(80);
+  expect((await patch('  '+signature+'  ')).json()).toMatchObject({signature,avatar_version:'v1'});
+  expect(db.prepare("SELECT default_entry_node_id FROM users WHERE id='u1'").get()).toMatchObject({default_entry_node_id:'n'});
+  const frames = broadcast.mock.calls.map(([,event]) => event);
+  expect(frames.find(event=>event.event_type==='contacts.changed').contact_delta.upserts).toContainEqual(expect.objectContaining({user_id:'u1',signature}));
+  expect(frames.find(event=>event.event_type==='user.profile_updated').data).not.toHaveProperty('signature');
+  for (const invalid of [signature+'a','a\nb','a\rb','a\u2028b','a\u2029b',null,42]) {
+    expect((await patch(invalid)).statusCode).toBe(422);
+  }
+  expect((await patch()).json().signature).toBe(signature);
+  expect((await get('/im/v1/me')).json().signature).toBe(signature);
+  expect((await get('/im/v1/contacts/u1')).json().signature).toBe(signature);
+  broadcast.mockClear();
+  expect((await patch('  ')).json()).not.toHaveProperty('signature');
+  expect(broadcast.mock.calls[0]![1].contact_delta.upserts[0]).not.toHaveProperty('signature');
+  expect((await get('/im/v1/people/u1')).json().person).not.toHaveProperty('signature');
 });

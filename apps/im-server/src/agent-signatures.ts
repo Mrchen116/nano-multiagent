@@ -1,3 +1,4 @@
+import {captureContactChanges} from './contact-changes.js';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {one, type ImContext, type Row} from './context.js';
@@ -35,7 +36,7 @@ export class SignatureJobs {
     const {db,gateway} = this.ctx;
     if (gateway.nodes.get(c.node_id)!==c || !gateway.valid(c)) return;
     const row = one(db,`SELECT p.display_name,p.description,p.space_id,s.mode,s.source_name,s.role_hash,s.status,
-        s.attempts,s.retry_at,s.generation
+        s.attempts,s.retry_at,s.generation,s.signature
       FROM agent_profiles p LEFT JOIN agent_signatures s ON s.agent_id=p.agent_id AND s.owner_id=p.owner_id
       WHERE p.agent_id=? AND p.node_id=? AND p.owner_id=? AND p.work_mode='global' AND p.is_stale=0
       AND COALESCE(p.main_runtime,'dsh') IN ('dsh','claude') AND p.pending_create_operation_id IS NULL
@@ -62,12 +63,14 @@ export class SignatureJobs {
       const dispatch=!!hash && !this.busy.has(c.node_id);
       const attempts=(same ? row.attempts : 0)+Number(dispatch);
       // A changed source invalidates an outstanding reply even while the node is busy.
+      const publishClear = !hash && row.signature ? captureContactChanges(this.ctx,{agentIds:[id]}) : undefined;
       db.prepare(`INSERT INTO agent_signatures(agent_id,owner_id,mode,status,source_name,role_hash,generation,attempts)
         VALUES(?,?,'auto',?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET owner_id=excluded.owner_id,
         signature=CASE WHEN excluded.role_hash='' OR owner_id!=excluded.owner_id THEN '' ELSE signature END,
         mode='auto',status=excluded.status,source_name=excluded.source_name,role_hash=excluded.role_hash,
         generation=excluded.generation,attempts=excluded.attempts,retry_at=0`)
         .run(id,c.owner_id,hash?'pending':'empty',row.display_name,hash,generation,attempts);
+      publishClear?.();
       if (!dispatch) continue;
       this.busy.add(c.node_id);
       let text='';
@@ -82,8 +85,10 @@ export class SignatureJobs {
       finally { this.busy.delete(c.node_id); }
       const latest=this.current(c,id);
       if (latest?.generation===generation && latest.display_name===row.display_name) {
+        const publish = text && text !== latest.signature ? captureContactChanges(this.ctx,{agentIds:[id]}) : undefined;
         db.prepare(`UPDATE agent_signatures SET status=?,signature=COALESCE(NULLIF(?,''),signature),retry_at=?
           WHERE agent_id=? AND generation=?`).run(text?'ready':'failed',text,transient && attempts<3 ? Date.now()+attempts*60_000 : 0,id,generation);
+        publish?.();
       }
       return;
     }

@@ -114,6 +114,7 @@ const routes = {
   '/im/v1/company/members/:user_id/:action': route({ POST: 'json' }),
   '/im/v1/company/members/:user_id/password-reset-link': route({ POST: 'json' }),
   '/im/v1/people': read,
+  '/im/v1/people/:user_id': read,
   '/im/v1/contacts': read,
   '/im/v1/contacts/:user_id': read,
   '/im/v1/conversations': route({ ...get, POST: 'json' }),
