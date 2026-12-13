@@ -566,7 +566,7 @@ extension IMClient {
         switch operation.state {
         case "succeeded":
             closeEditor(); error = nil
-            notice = trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("连接验证成功，已保存。可在助手配置中选择模型。", "Connection verified and saved. Choose the model in assistant settings.")
+            notice = trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("模型服务已保存。可在助手配置中选择模型。", "Model service saved. Choose a model in assistant settings.")
         case "failed":
             error = operation.error ?? .init(code: "connection_failed", message: L("连接验证失败，请检查地址、模型和密钥后重试。", "Connection verification failed. Check the URL, models and key, then retry."))
         case "cancelled":
@@ -586,7 +586,7 @@ extension IMClient {
               draft.provider == nil || comparison.services.contains(where: { $0.provider == draft.provider }) else { return }
         draft.revision = comparison.revision
         self.draft = draft; clearFeedback()
-        notice = L("已核对最新版本，草稿保留。可测试并保存。", "Latest version reviewed; your draft is preserved. You can test and save.")
+        notice = L("已核对最新版本，草稿保留。可以重新保存。", "Latest version reviewed; your draft is preserved. You can save again.")
     }
 
     func replaceDraft() {
@@ -598,18 +598,24 @@ extension IMClient {
 }
 
 func formatModelServiceError(_ error: ModelServiceSetupError, computer: String = L("运行助手的电脑", "the host computer")) -> String {
+    let message = modelServiceErrorMessage(error, computer: computer)
+    guard let model = error.failed_model else { return message }
+    return L("模型「\(model)」：\(message)", "Model \"\(model)\": \(message)")
+}
+
+private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer: String) -> String {
     let statusTag = error.http_status.map { " (HTTP \($0))" } ?? ""
-    let modelZh = error.failed_model.map { "「\($0)」" } ?? ""
-    let modelEn = error.failed_model.map { " \"\($0)\"" } ?? ""
     switch error.code {
     case "anthropic_base_url_v1":
         return L("Anthropic Messages 协议会自动拼接 /v1/messages\(statusTag)，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，草稿与原配置保留。", "Anthropic Messages appends /v1/messages automatically\(statusTag). Remove the trailing /v1 from the API URL and retry.")
+    case "access_denied":
+        return L("服务拒绝了请求\(statusTag)。请检查模型权限和服务访问策略。草稿已保留，原配置未更改。", "The service denied access\(statusTag). Check model permissions and service access policies. Your draft and settings are preserved.")
     case "auth_failed":
         return L("API 密钥鉴权失败\(statusTag)。请检查 API Key 或权限后重试，草稿与原配置保留。", "Authentication failed\(statusTag). Check the API key and permissions, then retry.")
     case "endpoint_not_found":
         return L("接口地址路径不可用\(statusTag)。请检查 API 地址和协议是否匹配后重试，草稿与原配置保留。", "The API endpoint path was not found\(statusTag). Check the API URL and protocol, then retry.")
     case "model_not_found":
-        return L("上游服务不支持模型\(modelZh)或无权访问\(statusTag)。请检查模型 ID 后重试，草稿与原配置保留。", "Model\(modelEn) was not found or is not accessible\(statusTag). Check the model ID and retry.")
+        return L("上游服务不支持模型或无权访问\(statusTag)。请检查模型 ID 后重试，草稿与原配置保留。", "Model was not found or is not accessible\(statusTag). Check the model ID and retry.")
     case "quota_or_rate_limited":
         return L("上游服务触发限流或额度不足\(statusTag)。请检查额度或稍后重试，草稿与原配置保留。", "The service rate-limited or rejected the request due to quota\(statusTag). Check quota or retry shortly.")
     case "invalid_request":
@@ -619,7 +625,7 @@ func formatModelServiceError(_ error: ModelServiceSetupError, computer: String =
     case "network_unreachable":
         return L("「\(computer)」无法连接模型服务。请检查 API 地址，或在这台电脑的 Crewden 桌面端打开「模型服务 → 配置网络代理」后重试。草稿和原配置已保留。", "Cannot reach the model service from \(computer). Check the API URL or open Model services → Configure network proxy in Crewden Desktop on that computer, then retry. Your draft and settings are preserved.")
     case "empty_response":
-        return L("模型\(modelZh)未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model\(modelEn) returned no text response. Check that it supports text replies and retry.")
+        return L("模型未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model returned no text response. Check that it supports text replies and retry.")
     case "discovery_unsupported":
         return L("当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。", "Automatic model listing is not supported for this protocol. Enter model IDs manually.")
     case "verifier_unavailable":

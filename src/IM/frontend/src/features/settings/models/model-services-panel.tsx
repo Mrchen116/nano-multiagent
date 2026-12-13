@@ -29,14 +29,24 @@ export interface LiftedModelPrimaryAction {
 /** Map redacted setup and discovery error codes into actionable localized text. */
 export function formatSetupError(error: SetupError | null | undefined, text: (zh: string, en: string) => string): string | undefined {
   if (!error) return undefined;
+  const message = setupErrorMessage(error, text);
+  return error.failed_model
+    ? text(`模型「${error.failed_model}」：${message}`, `Model "${error.failed_model}": ${message}`)
+    : message;
+}
+
+function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => string): string {
   const statusTag = error.http_status ? ` (HTTP ${error.http_status})` : '';
-  const modelTag = error.failed_model ? `「${error.failed_model}」` : '';
-  const modelTagEn = error.failed_model ? ` "${error.failed_model}"` : '';
   switch (error.code) {
     case 'anthropic_base_url_v1':
       return text(
         `Anthropic Messages 协议会自动拼接 /v1/messages${statusTag}，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，原连接保持可用。`,
         `Anthropic Messages appends /v1/messages automatically${statusTag}. Remove the trailing /v1 from the API URL and retry.`,
+      );
+    case 'access_denied':
+      return text(
+        `服务拒绝了请求${statusTag}。请检查模型权限和服务访问策略。草稿已保留，原配置未更改。`,
+        `The service denied access${statusTag}. Check model permissions and service access policies. Your draft and settings are preserved.`,
       );
     case 'auth_failed':
       return text(
@@ -50,8 +60,8 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
       );
     case 'model_not_found':
       return text(
-        `上游服务不支持模型${modelTag}或无权访问${statusTag}。请检查模型 ID 后重试，原连接保持可用。`,
-        `Model${modelTagEn} was not found or is not accessible${statusTag}. Check the model ID and retry.`,
+        `上游服务不支持模型或无权访问${statusTag}。请检查模型 ID 后重试，原连接保持可用。`,
+        `Model was not found or is not accessible${statusTag}. Check the model ID and retry.`,
       );
     case 'quota_or_rate_limited':
       return text(
@@ -75,8 +85,8 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
       );
     case 'empty_response':
       return text(
-        `模型${modelTag}未返回有效文本回复。请确认该模型支持文本对话后重试，原连接保持可用。`,
-        `Model${modelTagEn} returned no text response. Check that it supports text replies and retry.`,
+        `模型未返回有效文本回复。请确认该模型支持文本对话后重试，原连接保持可用。`,
+        `Model returned no text response. Check that it supports text replies and retry.`,
       );
     case 'discovery_unsupported':
       return text(
@@ -86,14 +96,14 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
     case 'connection_failed':
       return text(
         `连接验证失败${statusTag}。请检查 API 地址、模型和密钥后重试，原连接保持可用。`,
-        error.message,
+        `Connection verification failed${statusTag}. Check the API URL, models and credentials and retry.`,
       );
     case 'verifier_unavailable':
       return text('本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。', error.message);
     case 'verifier_prepare_timeout':
       return text('准备模型服务超时。请检查这台电脑的运行环境后重试。', error.message);
     case 'verification_timeout':
-      return text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', error.message);
+      return text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', 'Verification timed out. Check that this computer can reach the service and retry.');
     case 'in_use':
       return text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message);
     case 'busy':
@@ -228,7 +238,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       setSubscriptionFeedback(false);
       setDraft(null); setRemoving(null); setComparison(null); setNeedsReview(false); setError(null);
       setDiscoveredModels(null); setDiscoverError(null);
-      setNotice(tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('连接验证成功，已保存。模型可在助手设置中选择。', 'Connection verified and saved. Models are available in assistant settings.'));
+      setNotice(tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('模型服务已保存。可在助手设置中选择模型。', 'Model service saved. Choose a model in assistant settings.'));
       void cache.invalidateQueries({ queryKey: ['settings'] });
       void cache.invalidateQueries({ queryKey: ['onboarding-capabilities'] });
       if (tracked.action === 'save' || tracked.action === 'login') tracked.onConnected?.();
@@ -329,7 +339,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       }),
     });
   }
-  const errorMessage = initialAdd && error?.code === 'network_unreachable'
+  const errorMessage = initialAdd && error?.code === 'network_unreachable' && !error.failed_model
     ? text('连不上模型服务。请检查 API 地址，或试试网络代理。', 'Can’t reach the model service. Check the API URL or try a network proxy.')
     : formatSetupError(error, text);
   const latestService = draft?.provider ? comparison?.services.find(s => s.provider === draft.provider) : undefined;
@@ -352,7 +362,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   }
   const firstConnection = initialAdd && !data?.services.length;
   const liftPrimaryAction = Boolean(firstConnection && !(accessMethod === 'subscription' && codex) && draft && formId && onPrimaryActionChange);
-  const primaryLabel = busy ? text('正在验证…', 'Verifying…') : firstConnection ? text('验证并继续', 'Verify and continue') : text('测试并保存', 'Test and save');
+  const primaryLabel = draft?.provider
+    ? (busy ? text('保存中…', 'Saving…') : text('保存修改', 'Save changes'))
+    : busy ? text('正在验证…', 'Verifying…') : firstConnection ? text('验证并继续', 'Verify and continue') : text('测试并保存', 'Test and save');
   const primaryDisabled = Boolean(!canWrite || conflict);
   useEffect(() => {
     if (!onPrimaryActionChange) return;
@@ -427,8 +439,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       </div>
     ) : (
       <div className="model-notice" role="status">
-        <strong>{text('正在测试模型连接…', 'Testing model connections…')}</strong>
-        <p>{text('测试期间原有服务继续可用。', 'Existing services remain available during testing.')}</p>
+        <strong>{draft?.provider ? text('正在保存修改…', 'Saving changes…') : text('正在测试模型连接…', 'Testing model connections…')}</strong>
+        <p>{text('保存完成前，原有服务继续可用。', 'Existing services remain available until changes are saved.')}</p>
         <div className="model-authorization-actions">
           <button type="button" className="model-link" disabled={mutation.isPending} onClick={() => mutation.mutate({ action: 'cancel' })}>{text('取消验证', 'Cancel verification')}</button>
         </div>
@@ -490,7 +502,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{subscriptionFields}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
       {!(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{t('settings.models.backToModels')}</button>
       <h2>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h2>
-      <p className="model-hint">{text('修改后先测试连接，成功才会保存。', 'Changes are tested before they are saved.')}</p></>}
+      <p className="model-hint">{draft.provider
+        ? text('只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。', 'Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models.')
+        : text('先测试连接，成功才会保存。', 'The connection is tested before saving.')}</p></>}
       {!catalog.length && <p className="model-hint">{text('服务商目录暂不可用。可继续使用自定义 API，或重新检查连接。', 'The provider catalog is unavailable. You can use a custom API or check the connection again.')}</p>}
       <ModelServiceEditor
         draft={draft}
@@ -513,7 +527,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           <div className="model-comparison"><div><strong>{text('电脑上的配置', 'On the computer')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>
           <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用电脑上的配置', 'Use computer configuration')}</button>
-            <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。点击测试并保存以重新应用草稿。', 'Latest version reviewed. Test and save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
+            <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>}
       {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>{!firstConnection && <button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button>}<button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button></div>}
       {discoveredModels && (

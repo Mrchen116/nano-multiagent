@@ -10,6 +10,7 @@ export interface ProbeResult {
 
 const KNOWN_DIAGNOSTIC_CODES = new Set<ModelSetupErrorCode>([
   'anthropic_base_url_v1',
+  'access_denied',
   'auth_failed',
   'endpoint_not_found',
   'model_not_found',
@@ -34,6 +35,9 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
   switch (code) {
     case 'anthropic_base_url_v1':
       message = `Anthropic Messages appends /v1/messages automatically${statusSuffix}. Remove the trailing /v1 from the API URL and retry.`;
+      break;
+    case 'access_denied':
+      message = `The service denied access${statusSuffix}. Check model permissions and service access policies.`;
       break;
     case 'auth_failed':
       message = `Authentication failed${statusSuffix}. Check the API key and permissions, then retry.`;
@@ -69,6 +73,7 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
       message = `Connection could not be verified${statusSuffix}. Check the service, models and credentials, then retry.`;
       break;
   }
+  if (modelLabel && code !== 'model_not_found' && code !== 'empty_response') message = `Model${modelLabel}: ${message}`;
   return new ModelSetupError(code, message, undefined, {
     ...(data?.http_status !== undefined ? { http_status: data.http_status } : {}),
     ...(data?.failed_model ? { failed_model: data.failed_model } : {}),
