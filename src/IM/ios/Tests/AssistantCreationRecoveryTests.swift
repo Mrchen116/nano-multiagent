@@ -180,16 +180,16 @@ extension AssistantCreationRecoveryTests {
     func testPersonalAssistantPrivacyNoticeMatchesVisibleChoiceAndSubmission() {
         var draft = AssistantCreationDraft()
         XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("team"))
-        XCTAssertNil(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true))
+        XCTAssertNil(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true))
         for runtime in ["codex", "claude", "antigravity", "acp:studio"] {
             draft.selectRuntime(runtime)
-            XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true), "team")
-            XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: false), "owner_only")
+            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .team)
+            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false), .privateForwarding)
             XCTAssertEqual(draft.submission(for: .init(), teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
         }
         draft.collaborationScope = "owner_only"
         draft.selectRuntime("codex")
-        XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true), "owner_only")
+        XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .privateForwarding)
         XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("owner_only"))
         var bound = pending()
         bound.binding?.collaboration_scope = "team"
@@ -197,8 +197,25 @@ extension AssistantCreationRecoveryTests {
         draft.nodeID = "old"
         draft.reconcile(.init(hasAPI: false, entries: []))
         XCTAssertEqual(draft.mainRuntime, "dsh")
-        XCTAssertEqual(draft.externalPrivacyScope(binding: bound.binding, teamDiscoveryEnabled: false), "team")
+        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false), .team)
         XCTAssertNil(draft.submission(for: bound, teamDiscoveryEnabled: false)["collaboration_scope"])
+    }
+
+    func testPendingRuntimePlaceholderWarnsBeforeResumingAnUnconfirmedOperation() {
+        var state = pending()
+        state.binding?.main_runtime = "dsh"
+        state.binding?.collaboration_scope = "team"
+        var draft = AssistantCreationDraft(nodeID: "old")
+        draft.reconcile(.init(hasAPI: true, entries: []))
+        XCTAssertNil(draft.privacyNotice(for: .init(), teamDiscoveryEnabled: true))
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: true), .unknownTeam)
+        XCTAssertEqual(draft.submission(for: state)["request_key"], .string("old-key"))
+        state.binding?.collaboration_scope = "owner_only"
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: true), .privateForwarding)
+        state.creation = .object(["main_runtime": .string("dsh")])
+        XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: true))
+        state.creation = .object(["main_runtime": .string("codex")])
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: false), .privateForwarding)
     }
 
     func testMainRuntimeMenuKeepsUnavailableOptionsAndOnlyShowsRecoveryWhenNoneAreReady() {

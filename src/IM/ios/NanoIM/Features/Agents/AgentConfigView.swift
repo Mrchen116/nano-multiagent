@@ -491,7 +491,7 @@ struct AgentConfigView: View {
                     CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
                 }
                 if personal && isExternalCli {
-                    PersonalAssistantPrivacyNote(scope: draft.collaboration_scope)
+                    PersonalAssistantPrivacyNote(notice: draft.collaboration_scope == "team" ? .team : .privateForwarding)
                 }
             }
         }

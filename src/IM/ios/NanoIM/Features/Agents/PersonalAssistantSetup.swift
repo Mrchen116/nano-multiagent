@@ -50,14 +50,21 @@ struct AssistantCreationDraft: Equatable {
             ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
     }
 
-    func externalPrivacyScope(binding: NativePersonalAgentState.Binding?, teamDiscoveryEnabled: Bool) -> String? {
-        // Resuming a committed operation can restore the external engine even when discovery now falls back to built-in.
-        if let binding, let runtime = binding.main_runtime, runtime != "dsh" {
-            return binding.collaboration_scope ?? collaborationScope
+    func privacyNotice(for state: NativePersonalAgentState?, teamDiscoveryEnabled: Bool) -> PersonalAssistantPrivacyNotice? {
+        let binding = state?.binding
+        if let creation = state?.creation {
+            // Until a profile is committed, a binding reports dsh even for an external operation.
+            let saved = binding?.main_runtime
+            let original = creation["main_runtime"].stringValue ?? (saved == "dsh" ? nil : saved)
+            if original != "dsh" {
+                let scope = binding?.collaboration_scope ?? creation["collaboration_scope"].stringValue ?? collaborationScope
+                if scope == "owner_only" { return .privateForwarding }
+                return original == nil ? .unknownTeam : .team
+            }
         }
         guard mainRuntime != "dsh" else { return nil }
-        if let binding, binding.node_id == nodeID { return binding.collaboration_scope ?? collaborationScope }
-        return teamDiscoveryEnabled ? collaborationScope : "owner_only"
+        let scope = teamDiscoveryEnabled ? collaborationScope : "owner_only"
+        return scope == "team" ? .team : .privateForwarding
     }
 
     mutating func submission(for state: NativePersonalAgentState, teamDiscoveryEnabled: Bool = true) -> [String: JSONValue] {
@@ -176,8 +183,8 @@ struct PersonalAssistantSetup: View {
                 } else if let onboarding {
                     if canSetIdentity {
                         assistantIdentity
-                        if let scope = draft.externalPrivacyScope(binding: personal?.binding, teamDiscoveryEnabled: teamDiscoveryEnabled) {
-                            PersonalAssistantPrivacyNote(scope: scope)
+                        if let notice = draft.privacyNotice(for: personal, teamDiscoveryEnabled: teamDiscoveryEnabled) {
+                            PersonalAssistantPrivacyNote(notice: notice)
                         }
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
@@ -465,16 +472,29 @@ func assistantAccessLost(_ error: Error) -> Bool {
     return [401, 403, 404].contains(api.status)
 }
 
+enum PersonalAssistantPrivacyNotice {
+    case team, unknownTeam, privateForwarding
+
+    var message: String {
+        switch self {
+        case .team:
+            return L("助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。", "Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+        case .unknownTeam:
+            return L("如果使用外部引擎，Crewden 不会在助手回复同事前额外检查私人信息。建议使用内置引擎（LLM API）获得这项保护。", "If you use an external engine, Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+        case .privateForwarding:
+            return L("使用外部引擎时，向你名下的团队公开或项目级助手转发内容没有额外的隐私检查。建议使用内置引擎（LLM API）。", "With an external engine, messages forwarded to your own team-public or project assistants get no extra privacy check. We recommend the built-in engine (LLM API).")
+        }
+    }
+}
+
 struct PersonalAssistantPrivacyNote: View {
-    let scope: String
+    let notice: PersonalAssistantPrivacyNotice
     @State private var showDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Text(scope == "team"
-                     ? L("助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。", "Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
-                     : L("使用外部引擎时，向你名下的团队公开或项目级助手转发内容没有额外的隐私检查。建议使用内置引擎（LLM API）。", "With an external engine, messages forwarded to your own team-public or project assistants get no extra privacy check. We recommend the built-in engine (LLM API)."))
+                Text(notice.message)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { showDetails.toggle() } label: {
                     Image(systemName: "questionmark.circle").font(.body)
