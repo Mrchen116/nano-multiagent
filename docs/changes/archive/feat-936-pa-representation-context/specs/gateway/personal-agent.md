@@ -1,6 +1,6 @@
 # Gateway Personal Agent (delta for feat-936)
 
-> 目标契约: [Gateway PA](../../../../specs/gateway/personal-agent.md)
+> 目标契约: [Gateway PA](../../../../../specs/gateway/personal-agent.md)
 
 ## ADDED Requirements
 

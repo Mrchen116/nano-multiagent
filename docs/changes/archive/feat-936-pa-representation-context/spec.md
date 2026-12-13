@@ -35,7 +35,7 @@
 
 ## 现状与证据
 
-[产品愿景](../../../product/vision.md)允许专业 Agent 按职责接受 PA 的协作请求。[PA 契约](../../specs/gateway/personal-agent.md)已覆盖 PA 以用户身份代发的情况。本次补齐 PA 以自己身份沟通时的代表关系。受众与可见范围遵循[协作权限矩阵](../../specs/im/auth-tenancy.md)。
+[产品愿景](../../../product/vision.md)允许专业 Agent 按职责接受 PA 的协作请求。[PA 契约](../../../specs/gateway/personal-agent.md)已覆盖 PA 以用户身份代发的情况。本次补齐 PA 以自己身份沟通时的代表关系。受众与可见范围遵循[协作权限矩阵](../../../specs/im/auth-tenancy.md)。
 
 2026-12-12 线上版本 `3884ba453`，以下均为东京时间，记录脱敏事实。
 
