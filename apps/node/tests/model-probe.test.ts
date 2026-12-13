@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {expect, it, vi} from 'vitest';
 import {probeModels} from '../src/model-probe.js';
 
-it('uses isolated real DSH for all candidate models and removes its private home after success and cancellation', async () => {
+it('uses isolated real DSH for all candidate models and removes its private home after success, denial and cancellation', async () => {
   const calls: {model: string; key?: string}[] = [];
   let probeBundles: string[] | undefined;
   let hanging = false;
@@ -19,6 +19,11 @@ it('uses isolated real DSH for all candidate models and removes its private home
       probeBundles = JSON.parse(manifest).dsh.profile.bundles;
     }
     if (hanging) return;
+    if (body.model === 'kimi-k2') {
+      res.writeHead(403, {'content-type': 'application/json'});
+      res.end(JSON.stringify({error:{message:'sensitive-body'}}));
+      return;
+    }
     res.writeHead(200, {'content-type': 'text/event-stream'});
     res.write(`data: ${JSON.stringify({id: 'probe', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{index: 0, delta: {content: 'READY'}, finish_reason: null}]})}\n\n`);
     res.end(`data: ${JSON.stringify({id: 'probe', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`);
@@ -34,10 +39,16 @@ it('uses isolated real DSH for all candidate models and removes its private home
     expect(probeBundles).not.toContain('@deepseek-ai/dsh-base');
     expect(probeBundles).not.toContain('@nano/dsh-integration');
     expect(await homes()).toEqual(before);
+    const failure = await probeModels({...candidate, models:['kimi-k2'], providers: {
+      'test-service': {...candidate.providers['test-service'], models:[{id:'kimi-k2'}]},
+    }}, new AbortController().signal).catch(error => error);
+    expect(failure).toMatchObject({code:'access_denied', failed_model:'kimi-k2', http_status:403});
+    expect(failure.message).toContain('kimi-k2');
+    expect(failure.message).not.toMatch(/sensitive-body|probe-key|authentication/i);
     hanging = true;
     const abort = new AbortController();
     const cancelled = probeModels(candidate, abort.signal).then(() => undefined, error => error);
-    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(3);}
+    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(4);}
     finally {abort.abort();}
     expect(await cancelled).toBeInstanceOf(Error);
     expect(await homes()).toEqual(before);
@@ -96,11 +107,15 @@ it.each(['success', 'preparation timeout', 'stream timeout'])('separates credent
   `);
   const headersSent = Promise.withResolvers<void>();
   const sendBody = Promise.withResolvers<void>();
-  const server = createServer(async (_req, res) => {
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const {model} = JSON.parse(raw);
     res.writeHead(200, {'content-type': 'text/event-stream'}).flushHeaders();
-    headersSent.resolve();
-    await sendBody.promise;
-    const chunk = {id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'one'};
+    if (model === 'two') {
+      headersSent.resolve();
+      await sendBody.promise;
+    }
+    const chunk = {id: 'fixture', object: 'chat.completion.chunk', created: 1, model};
     for (const choice of [{delta: {content:'READY'}, finish_reason:null}, {delta:{}, finish_reason:'stop'}]) {
       res.write('data: ' + JSON.stringify({...chunk, choices:[{index:0, ...choice}]}) + '\n\n');
     }
@@ -114,8 +129,8 @@ it.each(['success', 'preparation timeout', 'stream timeout'])('separates credent
     // Advance only the parent watchdog: native DSH, credential I/O, and SSE remain real.
     vi.useFakeTimers({toFake:['setTimeout', 'clearTimeout']});
     probe = probeModels({provider:'probe', providers:{probe:{api:'openai-completions',
-      baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`, models:[{id:'one'}]}},
-      models:['one'], api_key:'fixture-key'}, abort.signal).catch(error => error);
+      baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`, models:[{id:'one'}, {id:'two'}]}},
+      models:['one', 'two'], api_key:'fixture-key'}, abort.signal).catch(error => error);
     await vi.waitFor(() => expect(existsSync(preparing)).toBe(true), {timeout:10000});
     if (outcome === 'preparation timeout') {
       vi.advanceTimersByTime(120_000);
@@ -125,9 +140,9 @@ it.each(['success', 'preparation timeout', 'stream timeout'])('separates credent
     vi.advanceTimersByTime(20_000);
     await writeFile(release, '');
     await headersSent.promise;
-    vi.advanceTimersByTime(outcome === 'stream timeout' ? 75_000 : 60_000);
+    vi.advanceTimersByTime(outcome === 'stream timeout' ? 120_000 : 105_000);
     sendBody.resolve();
-    if (outcome === 'stream timeout') expect(await probe).toMatchObject({code:'verification_timeout'});
+    if (outcome === 'stream timeout') expect(await probe).toMatchObject({code:'verification_timeout', failed_model:'two'});
     else expect(await probe).toEqual({});
   } finally {
     sendBody.resolve(); abort.abort(); await probe;

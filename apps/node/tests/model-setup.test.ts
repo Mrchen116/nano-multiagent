@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { selectMainRuntime } from '@nano/product-contracts/worker-runtimes';
 import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
 import { ModelSetupError } from '../src/model-types.js';
@@ -53,6 +54,51 @@ it('probes away from live routes, supports duplicate wire IDs, edits blank-key c
   expect((await NodeConfiguration.read(f.path)).value.im_service.token).toBe('preserve');
 }));
 
+it('tests only changed IDs or capabilities and persists the entire service without retesting labels', async () => fixture(async f => {
+  const models = Array.from({length: 12}, (_, i) => ({id: i === 1 ? 'kimi-k2' : i === 9 ? 'gpt-6-astra' : `model-${i + 1}`}));
+  await f.save({models}); await f.done();
+  expect(f.probe.mock.calls[0]?.[0].models).toEqual(models.map(m => m.id));
+  const edit = {provider: f.config.value.llm.providers[0]!.name, api_key: '', models};
+  f.probe.mockClear();
+  await f.save({...edit, display_name: 'New label', models: models.map(m => ({...m, display_name: 'Label ' + m.id}))});
+  await f.done();
+  expect(f.probe).not.toHaveBeenCalled();
+  expect((await NodeConfiguration.read(f.path)).value.llm.providers[0]).toMatchObject({display_name: 'New label'});
+
+  models[9] = {id: 'gpt-6.3-astra'};
+  await f.save(edit); await f.done();
+  expect(f.probe.mock.calls[0]?.[0].models).toEqual(['gpt-6.3-astra']);
+  expect((await NodeConfiguration.read(f.path)).value.llm.providers[0]?.models.map(m => m.id)).toEqual(models.map(m => m.id));
+  const updated = [...models.slice(0, -1), {id: 'new-model'}];
+  await f.save({...edit, models: updated}); await f.done();
+  expect(f.probe.mock.calls[1]?.[0].models).toEqual(['new-model']);
+  await f.save({...edit, models: updated.map((m, i) => i === 3 ? {...m, reasoning_efforts: {high: 'high'}} : m)}); await f.done();
+  expect(f.probe.mock.calls[2]?.[0].models).toEqual(['model-4']);
+  await f.save({...edit, models: updated.slice(0, -1).reverse()}); await f.done();
+  expect(f.probe).toHaveBeenCalledTimes(3);
+}));
+
+it.each([{base_url: 'http://localhost:2345/v1'}, {protocol: 'openai-responses'}, {api_key: 'rotated'}])(
+  'checks every remaining model for a connection change %j', async change => fixture(async f => {
+    const models = [{id: 'one'}, {id: 'two'}];
+    await f.save({models}); await f.done();
+    f.probe.mockClear();
+    await f.save({provider: f.config.value.llm.providers[0]!.name, api_key: '', models, ...change}); await f.done();
+    expect(f.probe.mock.calls[0]?.[0].models).toEqual(['one', 'two']);
+  }),
+);
+
+it('keeps the reasoning catalog of untested native models', async () => fixture(async f => {
+  const reasoning = {default: 'medium', levels: ['medium', 'high']};
+  const options = {source: 'openai', base_url: undefined, protocol: undefined, models: [{id: 'test'}]};
+  f.probe.mockResolvedValueOnce({resolved_models: [{id: 'test', reasoning}]} as any);
+  await f.save(options); await f.done();
+  f.probe.mockResolvedValueOnce({resolved_models: [{id: 'next', reasoning}]} as any);
+  await f.save({...options, provider: 'openai', api_key: '', models: [...options.models, {id: 'next'}]}); await f.done();
+  expect(f.probe.mock.calls[1]?.[0].models).toEqual(['next']);
+  expect(f.config.value.llm.providers[0]?.models.map(m => m.reasoning)).toEqual([reasoning, reasoning]);
+}));
+
 it('preserves existing routes on failed probes, cancellation, busy operations and stale drafts', async () => fixture(async f => {
   await f.save(); await f.done();
   const original = JSON.stringify(f.config.value.llm);
@@ -66,6 +112,28 @@ it('preserves existing routes on failed probes, cancellation, busy operations an
   await f.setup.handle({action: 'cancel'}); await f.done('cancelled');
   expect(JSON.stringify(f.config.value.llm)).toBe(original);
   expect((await f.save({revision: 'outdated'})).error?.code).toBe('conflict');
+}));
+
+it('protects a saved concrete model until its assistant moves, then retires the old ID', async () => fixture(async f => {
+  await f.save({models: [{id: 'other'}, {id: 'gpt-6-astra'}]}); await f.done();
+  const status = await f.setup.handle({action: 'status'});
+  const references = status.models.map(m => m.model);
+  const selected = selectMainRuntime(references, status.default_model, [], 'dsh', references[1]);
+  expect(selected?.default_model).toBe(references[1]);
+  f.config.value.agents.push({agent_id: 'pinned', title: 'Research', default_model: selected!.default_model!,
+    workspace_root: f.home, skills_selection_mode: 'explicit_denylist'});
+  const edit = {provider: status.services[0]!.provider, api_key: '', models: [{id: 'other'}, {id: 'gpt-6.3-astra'}]};
+  f.probe.mockClear();
+  expect((await f.save(edit)).error).toMatchObject({code: 'in_use', dependencies: [{agent_id: 'pinned', display_name: 'Research'}]});
+  expect(f.probe).not.toHaveBeenCalled();
+  expect(f.config.modelRevision).toBe(status.revision);
+  f.config.value.agents[0]!.default_model = references[0]!;
+  await f.save(edit); await f.done();
+  expect(f.probe.mock.calls[0]?.[0].models).toEqual(['gpt-6.3-astra']);
+  const updated = await f.setup.handle({action: 'status'});
+  expect(updated.models.map(m => m.model)).toEqual([references[0], edit.provider + '/gpt-6.3-astra']);
+  expect(selectMainRuntime(updated.models.map(m => m.model), updated.default_model, [], 'dsh', references[1])).toBeNull();
+  expect((await NodeConfiguration.read(f.path)).value.agents[0]?.default_model).toBe(references[0]);
 }));
 
 it('blocks used model removal and rolls back live credentials if YAML publication fails', async () => fixture(async f => {
@@ -97,7 +165,7 @@ it('restores a staged key after the child exits before config publication', asyn
   await expect.poll(() => f.runtime.request.mock.calls.some(([method]) => method === 'model.setup.restore')).toBe(true);
   expect((await f.save()).error?.code).toBe('busy');
   unavailable = false; await f.setup.recover(); await f.done('failed');
-  await f.save({provider: provider.name, api_key: ''}); await f.done();
+  await f.save({provider: provider.name, api_key: '', models: [{id: 'shared-model'}, {id: 'retry'}]}); await f.done();
   expect(f.probe.mock.calls.at(-1)?.[0].api_key).toBe('initial-secret');
 }));
 

@@ -120,6 +120,25 @@ struct ModelServiceContractsTests {
         #expect(actions == ["save", "status", "save"])
     }
 
+    @MainActor @Test func accessDeniedIdentifiesTheModelAndPreservesTheDraft() async throws {
+        let failure = #"{"id":"own","state":"failed","error":{"code":"access_denied","message":"raw","failed_model":"gpt-6.3-astra","http_status":403}}"#
+        let transport = ModelServiceTestTransport(responses: [try snapshotData(revision: "r1", operation: failure)])
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
+        state.status = try snapshot(revision: "r1")
+        state.open(try #require(state.status?.services.first))
+        state.draft?.models[1].id = "gpt-6.3-astra"
+        await state.save()
+        let message = formatModelServiceError(try #require(state.error))
+        #expect(message.contains("gpt-6.3-astra") && message.contains("HTTP 403"))
+        #expect(!message.contains("raw") && !message.contains("密钥") && !message.contains("API key"))
+        #expect(state.draft?.models[1].id == "gpt-6.3-astra")
+        #expect(state.status?.services.first?.models[1].id == "fast-model")
+        #expect(state.canWrite)
+    }
+
     @MainActor @Test func overwrittenOperationRequiresReviewAndCanRecoverWithoutClaimingSuccess() async throws {
         let transport = ModelServiceTestTransport(responses: [
             try snapshotData(revision: "r1", operation: #"{"id":"own","state":"testing"}"#),
@@ -229,6 +248,9 @@ struct ModelServiceContractsTests {
 
         let v1Err = ModelServiceSetupError(code: "anthropic_base_url_v1", message: "raw", http_status: 401)
         #expect(formatModelServiceError(v1Err).contains("/v1"))
+        let timeout = ModelServiceSetupError(code: "verification_timeout", message: "raw", http_status: 408, failed_model: "model-b")
+        #expect(formatModelServiceError(timeout).contains("HTTP 408"))
+        #expect(formatModelServiceError(timeout).contains("model-b"))
         let missingErr = ModelServiceSetupError(code: "model_not_found", message: "raw", http_status: 404, failed_model: "ghost-m")
         #expect(formatModelServiceError(missingErr).contains("ghost-m"))
     }
