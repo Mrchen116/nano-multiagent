@@ -33,45 +33,51 @@ struct PeopleView: View {
     }
 
     var body: some View {
-        List {
-            ForEach(rows) { row in
-                NavigationLink {
-                    PersonProfileView(client: client, user: user, userID: row.id, onOpenChat: onOpenChat)
-                } label: {
-                    IdentityRow(contact: row.person, subtitle: row.person.username.map { "@" + $0 })
-                }.accessibilityIdentifier("person-row-" + row.id)
-            }
-            if !matches.isEmpty {
-                Section(L("助手", "Assistants")) {
-                    ForEach(matches) { agent in
-                        if agent.role == "personal" {
-                            Button {
-                                messaging = true
-                                Task {
-                                    defer { messaging = false }
-                                    do { try await client.message(agent, from: user, open: onOpenChat) }
-                                    catch { messageFailed = true }
-                                }
-                            } label: { IdentityRow(contact: agent, subtitle: agent.owner_display_name) }
-                                .disabled(messaging)
-                        } else {
-                            NavigationLink {
-                                SearchAgentDestination(client: client, user: user, agent: agent, onOpenChat: onOpenChat)
-                            } label: { IdentityRow(contact: agent, subtitle: agent.owner_display_name) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(rows) { row in
+                    NavigationLink {
+                        PersonProfileView(client: client, user: user, userID: row.id, onOpenChat: onOpenChat)
+                    } label: {
+                        IdentityRow(contact: row.person, subtitle: row.person.username.map { "@" + $0 })
+                    }.accessibilityIdentifier("person-row-" + row.id)
+                    if row.id != rows.last?.id { Divider().padding(.leading, 56) }
+                }
+                if !matches.isEmpty {
+                    Section(L("助手", "Assistants")) {
+                        ForEach(matches) { agent in
+                            if agent.role == "personal" {
+                                Button {
+                                    messaging = true
+                                    Task {
+                                        defer { messaging = false }
+                                        do { try await client.message(agent, from: user, open: onOpenChat) }
+                                        catch { messageFailed = true }
+                                    }
+                                } label: { IdentityRow(contact: agent, subtitle: agent.owner_display_name) }
+                                    .disabled(messaging)
+                            } else {
+                                NavigationLink {
+                                    SearchAgentDestination(client: client, user: user, agent: agent, onOpenChat: onOpenChat)
+                                } label: { IdentityRow(contact: agent, subtitle: agent.owner_display_name) }
+                            }
                         }
                     }
                 }
+                if loading { ProgressView().frame(maxWidth: .infinity) }
+                else if failure {
+                    Button(L("加载失败，点击重试", "Couldn’t load. Try again")) { Task { await load(cursor) } }
+                } else if let cursor {
+                    Button(L("更多同事", "More people")) { Task { await load(cursor) } }
+                } else if rows.isEmpty {
+                    ContentUnavailableView.search(text: term)
+                }
             }
-            if loading { ProgressView().frame(maxWidth: .infinity) }
-            else if failure {
-                Button(L("加载失败，点击重试", "Couldn’t load. Try again")) { Task { await load(cursor) } }
-            } else if let cursor {
-                Button(L("更多同事", "More people")) { Task { await load(cursor) } }
-            } else if rows.isEmpty {
-                ContentUnavailableView.search(text: term)
-            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
         }
-        .listStyle(.plain)
+        .scrollDismissesKeyboard(.interactively)
         .nanoRootTitle(L("同事", "People"))
         .alert(L("无法发起私聊，请重试", "Couldn’t start chat. Try again."), isPresented: $messageFailed) {
             Button(L("好", "OK")) {}

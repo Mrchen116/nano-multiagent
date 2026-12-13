@@ -68,6 +68,7 @@ final class CrewdenParityUITests: XCTestCase {
         id.typeText("8")
         let manual = id.value as? String
         XCTAssertNotEqual(manual, "atlas")
+        id.typeText("\n")
         name.tap()
         name.typeText(" Pro")
         XCTAssertEqual(id.value as? String, manual)
