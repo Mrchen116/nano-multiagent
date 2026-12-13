@@ -79,14 +79,17 @@ it('retries only outstanding rows on timeout, reconnect or restart and stops cle
 it('does not reserve slots for cancelled rows or send a revoked generation', () => {
   const { loop, enqueue, sent, db } = setup();
   for (let i = 0; i < 50; i++) enqueue(String(i));
-  loop.onNodeConnected('n');
-  db.exec("UPDATE agent_event_deliveries SET status='dropped_disabled' WHERE source_id='s'");
+  loop.start();
   enqueue('new', 'n', 'other');
   loop.drain('n');
+  expect(sent).toHaveLength(50);
+  db.exec("UPDATE agent_event_deliveries SET status='dropped_disabled' WHERE source_id='s'");
+  vi.advanceTimersByTime(250);
   expect(sent.slice(50)).toEqual(['new']);
   db.exec('UPDATE agent_lifecycle SET revision=3');
   loop.onNodeConnected('n');
   expect(sent).toHaveLength(51);
   expect(db.prepare("SELECT status FROM agent_event_deliveries WHERE delivery_id='new'").get())
     .toMatchObject({ status: 'dropped_disabled' });
+  loop.stop();
 });

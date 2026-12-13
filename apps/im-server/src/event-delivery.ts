@@ -55,10 +55,22 @@ export class EventDeliveryLoop {
     }
     const cutoff = Date.now() - IN_FLIGHT_RETRY_MS;
     for (const [nodeId, { sent, full }] of this.pending) {
-      if (!this.ctx.gateway.nodes.has(nodeId)) this.pending.delete(nodeId);
-      else if ((full && sent.size < BATCH_LIMIT) || [...sent.values()].some(at => at <= cutoff)) {
-        this.drainNode(nodeId);
+      if (!this.ctx.gateway.nodes.has(nodeId)) {
+        this.pending.delete(nodeId);
+        continue;
       }
+      if (![...sent.values()].some(at => at <= cutoff)) {
+        if (!full) continue;
+        // Cancellation releases slots without an ACK. With a backlog, check
+        // only the window tail instead of reloading every in-flight payload.
+        if (sent.size === BATCH_LIMIT) {
+          const tail = one(this.ctx.db,
+            "SELECT delivery_id FROM agent_event_deliveries WHERE node_id=? AND status='queued' ORDER BY created_at ASC LIMIT 1 OFFSET ?",
+            nodeId, BATCH_LIMIT - 1);
+          if (tail && sent.has(tail.delivery_id)) continue;
+        }
+      }
+      this.drainNode(nodeId);
     }
   }
 
@@ -69,8 +81,10 @@ export class EventDeliveryLoop {
       this.ctx.db,
       "SELECT * FROM agent_event_deliveries WHERE node_id=? AND status='queued' ORDER BY created_at ASC LIMIT ?",
       nodeId,
-      BATCH_LIMIT,
+      BATCH_LIMIT + 1,
     );
+    const full = rows.length > BATCH_LIMIT;
+    if (full) rows.pop();
     // Source/Agent disable can remove rows without an ACK. Rebuild the window
     // from the durable queue so those rows cannot block the next delivery.
     const previous = this.pending.get(nodeId)?.sent;
@@ -122,7 +136,6 @@ export class EventDeliveryLoop {
       sent.set(deliveryId, nowMs);
       this.ctx.gateway.send(nodeId, { type: 'event.delivery', payload: frame });
     }
-    const full = rows.length === BATCH_LIMIT;
     if (full || sent.size) this.pending.set(nodeId, { sent, full });
     else this.pending.delete(nodeId);
   }

@@ -1210,13 +1210,16 @@ async fn stream_credentials(
     retry_token: Option<String>,
 ) -> Option<(String, Value)> {
     if let Some(token) = retry_token {
-        let response = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
-            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await.ok()?;
-        if response.status().is_success() {
-            let user = response.json::<Value>().await.ok()?;
-            return (user["id"] == active.session.user_id).then_some((token, user));
+        if let Ok(response) = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
+            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
+        {
+            if response.status().is_success() {
+                if let Ok(user) = response.json::<Value>().await {
+                    return (user["id"] == active.session.user_id).then_some((token, user));
+                }
+            }
         }
-        if !matches!(response.status().as_u16(), 401 | 403) { return None; }
+        // A failed profile lookup must not consume the whole reconnect attempt.
     }
     let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
     if session["user"]["id"] != active.session.user_id { return None; }
@@ -1319,11 +1322,11 @@ pub fn spawn_notification_daemon(
                     if changed.is_err() { return; }
                 }
                 _ = async {
-                    let mut retry_token = None;
+                    let mut retry = StreamRetry::default();
                     loop {
-                        run_single_session_stream(&host_state, &active, tracker_ref, &mut retry_token).await;
+                        run_single_session_stream(&host_state, &active, tracker_ref, &mut retry).await;
                         host_state.notification_center.set_ws_connected(false);
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        tokio::time::sleep(retry.delay()).await;
                     }
                 } => return,
             }
@@ -1372,17 +1375,31 @@ async fn sync_conversations_and_cursor(
     None
 }
 
+#[derive(Default)]
+struct StreamRetry {
+    token: Option<String>,
+    ticket_after: Option<tokio::time::Instant>,
+}
+
+impl StreamRetry {
+    fn delay(&self) -> Duration {
+        let usual = Duration::from_secs(2);
+        let now = tokio::time::Instant::now();
+        self.ticket_after.filter(|at| *at > now).map_or(usual, |at| (at - now).min(usual))
+    }
+}
+
 async fn run_single_session_stream(
     host_state: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker,
-    retry_token: &mut Option<String>,
+    retry: &mut StreamRetry,
 ) {
     let http_client = &host_state.http_client;
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
-    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry_token.take()).await else {
+    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry.token.take()).await else {
         return;
     };
     let self_user_id = active.session.user_id.clone();
@@ -1410,7 +1427,13 @@ async fn run_single_session_stream(
     };
 
     // 3. Mint WS ticket and connect to /im/ws/user
-    *retry_token = Some(access_token.clone());
+    retry.token = Some(access_token.clone());
+    // IM limits tickets per session. Keep the HTTP snapshots current even
+    // while another upgrade would be rejected by the server.
+    if retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now()) {
+        return;
+    }
+    retry.ticket_after = None;
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
@@ -1418,6 +1441,15 @@ async fn run_single_session_stream(
     else {
         return;
     };
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        if let Some(seconds) = ticket_res.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+        {
+            retry.ticket_after = Some(tokio::time::Instant::now() + Duration::from_secs(seconds.min(60)));
+        }
+        return;
+    }
     if !ticket_res.status().is_success() {
         return;
     }
@@ -1465,7 +1497,7 @@ async fn run_single_session_stream(
     {
         return;
     }
-    *retry_token = None;
+    retry.token = None;
     host_state.with_notification_session(active, || center.set_ws_connected(true));
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
@@ -1728,8 +1760,19 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = rotations.clone();
+        let tickets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = tickets.clone();
         let app = Router::new()
-            .route("/im/v1/auth/me", get(|| async { Json(json!({"id":"owner","team_role":"admin"})) }))
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
+            }))
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                if headers["authorization"] == "Bearer unavailable" {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
+            }))
             .route("/im/v1/auth/refresh", post(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 async { Json(json!({
@@ -1766,6 +1809,16 @@ mod tests {
         sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
         assert_eq!(expired, "fresh");
         assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
+        assert_eq!(renewed, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 3);
+        let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
+        for _ in 0..2 {
+            tracker.cursor = None;
+            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+            assert_eq!(tracker.cursor, Some(42));
+        }
+        assert_eq!(tickets.load(Ordering::SeqCst), 1);
         assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
         server.abort();
     }
