@@ -25,6 +25,14 @@ case "$MODE" in
     DEVICE_ID="${NANO_IOS_SIMULATOR_ID:?Set NANO_IOS_SIMULATOR_ID to an available iPhone simulator UDID}"
     pnpm --dir "$IOS_ROOT/../../.." exec tsx "$IOS_ROOT/scripts/tests/contract-server.ts" -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIM NANO_IM_BUILD_REVISION="$BUILD_REVISION" -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath "$BUILD_ROOT" test
     ;;
+  journey)
+    DEVICE_ID="${NANO_IOS_SIMULATOR_ID:?Set NANO_IOS_SIMULATOR_ID to a fresh dedicated simulator}"
+    pnpm --dir "$IOS_ROOT/../../.." --filter @nano/im-server build
+    pnpm --dir "$IOS_ROOT/../../.." exec tsx "$IOS_ROOT/scripts/tests/contract-server.ts" \
+      -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIMJourney NANO_IM_BUILD_REVISION="$BUILD_REVISION" \
+      -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath "$BUILD_ROOT" \
+      -only-testing:NanoIMUITests/LocalFirstLaunchUITests/testTeamSearchDraftAndPreferences test
+    ;;
   archive)
     xcodebuild -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIM NANO_IM_BUILD_REVISION="$BUILD_REVISION" -destination 'generic/platform=iOS' -configuration Release -archivePath "$BUILD_ROOT/NanoIM.xcarchive" -derivedDataPath "$BUILD_ROOT" CODE_SIGNING_ALLOWED=NO archive
     STAGE="$(mktemp -d "$BUILD_ROOT/ipa.XXXXXX")"
@@ -35,5 +43,5 @@ case "$MODE" in
     /usr/bin/file "$STAGE/Payload/NanoIM.app/NanoIM"
     printf 'Unsigned IPA for AltStore re-signing: %s\n' "$BUILD_ROOT/NanoIM-unsigned.ipa"
     ;;
-  *) printf 'Usage: %s [build|unit-test|test|archive]\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s [build|unit-test|test|journey|archive]\n' "$0" >&2; exit 2 ;;
 esac

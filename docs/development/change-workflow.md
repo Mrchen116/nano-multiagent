@@ -15,7 +15,7 @@
 本仓 CI 的 `Change unit is archived` job（[`scripts/check_change_unit_archived.py`](../../scripts/check_change_unit_archived.py)）对**所有修改代码的 PR** 生效，面向项目维护者与所有开源贡献者统一执行：
 
 1. **常规代码 PR（必须走 change unit）**：
-   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
+   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf` / `chore`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
    - 归档目录须包含对应路径的最小闭环产物（均须非空）：
      - **Full（事前设计）**：首文档（`spec.md` / `incident.md` / `motivation.md`）+ `design.md` + `design-review.md`（末轮 `## Round` 的 `### Verdict` 明确为 `Approved`）+ `review.md`。
      - **Bugfix lite**：`fix.md` + `review.md`。
@@ -62,6 +62,20 @@
 | `Node (macOS / Windows / Linux)` | `shared` \| `native-sync` \| `platform-exempt` | `apps/node` 跨三系统运行与 CLI 生命周期；Linux 沿用后台 Node + Web IM 边界 |
 
 PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM/shared`）、`apps/im-server` 客户端接口/事件或 `src/IM/frontend/src` 时，各受影响端须同步修改或由关联 unit 的《五端对齐矩阵》声明 `shared` / `platform-exempt`；符合“不建 unit”的小修或 Bugfix lite 若无需多端同步，须在提交说明或 PR 正文中声明 `Platform-Parity-Exempt: <具体理由>`。
+
+Web 的 `native-sync` 需要前端源码，iOS 需要原生 Swift 源码。仅改共享契约、生成契约或测试不能满足该声明。
+
+#### 关键场景复核
+
+[CI 选路](../../scripts/ci_change_scope.py) 的 `JOURNEYS` 列出找人、创建与引擎、使用统计、助手设置、账号保存的关键入口。新增或搬迁入口时同步更新。命中后，五端检查逐场景核对 Web 和 iOS，整单豁免、矩阵说明、修改其他页面都不能代替这一步。若某端已有实现仍适用，在本单 `review.md` 补下表，每个未改端按检查提示填一行，由审查者核实理由与测试覆盖。下例仅适用于确实只改桌面分栏的变更。
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 仅调整桌面分栏，原生单栏仍按姓名搜索并打开同事主页，已核对 testTeamSearchDraftAndPreferences |
+
+CI 仍运行 Web 组件、Chromium 和 iOS 测试。创建与助手设置还触发后端测试，核对 PA 代建、主引擎与审批边界、实际模型请求中的工具说明、随包 Skill 和帮助。普通文档或聊天列表 PR 不新增原生旅程。既有全量选路沿用全量。路径和断言仅覆盖已登记场景，审查者仍须判断新语义和帮助是否一致。
+
+[原生旅程](../../src/IM/ios/UITests/LocalFirstLaunchUITests.swift) 用独立模拟器和临时 IM。按 iOS 开发说明安装依赖，指定全新模拟器的 `NANO_IOS_SIMULATOR_ID` 和独占的 `NANO_IOS_BUILD_ROOT` 后执行 `./src/IM/ios/scripts/build.sh journey`。用例通过界面找人、填写创建草稿、重试保存、开启并撤回统计，IM 核对实际请求和保存结果。首个资料保存注入 503，统计不发往正式接收方。代建与引擎由业务测试另验，不代表实机、真实订阅或发行通过。
 
 ### 随包内置 Skill 同步
 

@@ -177,7 +177,7 @@ def test_unit_branch_fails_when_unit_is_missing_or_duplicated(
     assert "multiple locations" in dup.stderr
 
 
-@pytest.mark.parametrize("kind", ["feat", "bugfix", "refactor", "perf"])
+@pytest.mark.parametrize("kind", ["feat", "bugfix", "refactor", "perf", "chore"])
 def test_unit_branch_with_suffix_extracts_unit_id(
     tmp_path: Path, branch_prefix: str, kind: str
 ) -> None:

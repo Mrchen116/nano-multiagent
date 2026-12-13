@@ -20,6 +20,7 @@ SCOPE_KEYS = (
     "desktop",
     "ios_test",
     "ios_archive",
+    "ios_journey",
 )
 
 FULL_TRIGGER_FILES = frozenset(
@@ -192,6 +193,116 @@ IOS_ARCHIVE_PREFIXES = (
 IOS_ARCHIVE_SUFFIXES = (".plist", ".xcconfig", ".entitlements")
 
 
+# Keep impact routing and the parity gate on the same, narrow set of product entry points.
+WEB = "src/IM/frontend/src/features/"
+IOS = "src/IM/ios/NanoIM/Features/"
+AGENTS = WEB + "settings/agents/"
+CONTRACT = "packages/product-contracts/src/"
+IM = "apps/im-server/src/"
+SKILLS = "packages/personal-assistant/assets/"
+UI_TEST = "src/IM/ios/UITests/LocalFirstLaunchUITests.swift"
+
+
+@dataclass(frozen=True)
+class Journey:
+    """Production consumers, shared triggers and executable evidence for each client."""
+
+    web: tuple[str, ...]
+    ios: tuple[str, ...]
+    shared: tuple[str, ...]
+    web_test: str
+    ios_test: str
+
+
+JOURNEYS = {
+    "people": Journey(
+        (
+            WEB + "people/people-directory-page.tsx",
+            AGENTS + "agent-directory.tsx",
+            AGENTS + "agents-list-page.tsx",
+            AGENTS + "agent-profile-page.tsx",
+        ),
+        (
+            IOS + "People/PeopleView.swift",
+            IOS + "People/PersonProfileView.swift",
+            IOS + "Agents/AgentsView.swift",
+        ),
+        (CONTRACT + "im-contacts.ts", CONTRACT + "im-chat-http.ts", IM + "contacts.ts"),
+        WEB + "people/people-directory-page.test.tsx",
+        UI_TEST,
+    ),
+    "creation": Journey(
+        (
+            AGENTS + "agent-create-page.tsx",
+            AGENTS + "agent-model-field.tsx",
+            WEB + "onboarding/onboarding-page.tsx",
+            WEB + "personal-agent/personal-agent-dialog.tsx",
+        ),
+        (
+            IOS + "Agents/AgentCreateView.swift",
+            IOS + "Agents/PersonalAssistantSetup.swift",
+            IOS + "Agents/WorkerRuntimeCatalog.swift",
+        ),
+        (
+            CONTRACT + "worker-runtimes.ts",
+            CONTRACT + "agent-signature.ts",
+            CONTRACT + "im-onboarding-http.ts",
+            CONTRACT + "im-personal-http.ts",
+            CONTRACT + "personal-agent.ts",
+            IM + "agent-creation.ts",
+            IM + "personal-agent-creation.ts",
+            SKILLS + "skills/nano-agent-creation/SKILL.md",
+        ),
+        AGENTS + "cli-main-runtime.test.tsx",
+        "src/IM/ios/Tests/AssistantCreationRecoveryTests.swift",
+    ),
+    "usage": Journey(
+        (WEB + "usage/usage-consent.tsx", WEB + "usage/usage-api.ts"),
+        (
+            IOS + "Me/UsageConsentSection.swift",
+            "src/IM/ios/NanoIM/Client/UsageTelemetry.swift",
+        ),
+        (CONTRACT + "im-usage-http.ts", IM + "usage.ts", IM + "usage-team.ts"),
+        WEB + "usage/usage.test.tsx",
+        "src/IM/ios/Tests/UsageTelemetryTests.swift",
+    ),
+    "settings": Journey(
+        (
+            AGENTS + "agent-detail-page.tsx",
+            WEB + "personal-agent/personal-agent-settings.tsx",
+        ),
+        (IOS + "Agents/AgentConfigView.swift", IOS + "Agents/AgentModels.swift"),
+        (
+            CONTRACT + "im-control-http.ts",
+            CONTRACT + "im-settings-http.ts",
+            IM + "personal-agent-management.ts",
+            IM + "control-routes.ts",
+            "packages/dsh-integration/src/personal-security.ts",
+            SKILLS + "personal-skills/nano-agent-management/SKILL.md",
+            SKILLS + "skills/nanoassistant-docs/references/web-im-and-agents.md",
+        ),
+        AGENTS + "agent-edit.test.tsx",
+        "src/IM/ios/Tests/AgentContractsTests.swift",
+    ),
+    "account": Journey(
+        (WEB + "settings/account/account-page.tsx",),
+        (IOS + "Me/MeView.swift", IOS + "Me/SettingsModels.swift"),
+        (CONTRACT + "im-identity-http.ts", IM + "identity-routes.ts"),
+        WEB + "settings/account/account-page.test.tsx",
+        UI_TEST,
+    ),
+}
+
+
+def affected_journeys(paths: set[str]) -> dict[str, Journey]:
+    """Return scenarios touched by production paths, excluding generated artifacts."""
+    return {
+        key: journey
+        for key, journey in JOURNEYS.items()
+        if paths.intersection(journey.shared + journey.web + journey.ios)
+    }
+
+
 @dataclass(frozen=True)
 class ScopeDecision:
     """Computed CI scope switches and human-readable reasons."""
@@ -203,10 +314,11 @@ class ScopeDecision:
     desktop: bool
     ios_test: bool
     ios_archive: bool
+    ios_journey: bool
     reasons: tuple[str, ...]
 
     def as_dict(self) -> dict[str, bool]:
-        """Return boolean switch mapping for all 7 CI scopes."""
+        """Return boolean switch mapping for all CI scopes."""
         return {
             "repo_contracts": self.repo_contracts,
             "backend_tests": self.backend_tests,
@@ -215,15 +327,16 @@ class ScopeDecision:
             "desktop": self.desktop,
             "ios_test": self.ios_test,
             "ios_archive": self.ios_archive,
+            "ios_journey": self.ios_journey,
         }
 
 
 def _all_true(reason: str) -> ScopeDecision:
-    return ScopeDecision(True, True, True, True, True, True, True, (reason,))
+    return ScopeDecision(**dict.fromkeys(SCOPE_KEYS, True), reasons=(reason,))
 
 
 def _all_false(reason: str) -> ScopeDecision:
-    return ScopeDecision(False, False, False, False, False, False, False, (reason,))
+    return ScopeDecision(**dict.fromkeys(SCOPE_KEYS, False), reasons=(reason,))
 
 
 def _is_frontend_tsconfig(path: str) -> bool:
@@ -315,7 +428,7 @@ def classify_changed_paths(
         event_name: GitHub Actions event name (`pull_request`, `push`, `merge_group`).
 
     Returns:
-        ScopeDecision with the 7 boolean triggers and diagnostic reasons.
+        ScopeDecision with the boolean triggers and diagnostic reasons.
     """
     if event_name != "pull_request":
         return _all_true(f"non-PR event ({event_name}) -> full run")
@@ -324,6 +437,21 @@ def classify_changed_paths(
 
     flags = {key: False for key in SCOPE_KEYS}
     reasons: list[str] = []
+
+    paths = {Path(raw.strip()).as_posix() for raw in changed_paths}
+    affected = affected_journeys(paths)
+    if affected or paths.intersection(
+        {
+            UI_TEST,
+            "src/IM/ios/scripts/tests/contract-server.ts",
+            "src/IM/ios/scripts/build.sh",
+            "src/IM/frontend/tests/team-membership.browser.ts",
+        }
+    ):
+        flags.update(frontend=True, ios_test=True, ios_journey=True)
+        reasons.append(f"client journeys: {', '.join(affected) or 'test harness'}")
+    if {"creation", "settings"}.intersection(affected):
+        flags["backend_tests"] = True
 
     for raw_path in changed_paths:
         path = raw_path.strip()
@@ -474,16 +602,7 @@ def classify_changed_paths(
         enabled = [k for k in SCOPE_KEYS if flags[k]]
         reasons.append(f"{path} -> {', '.join(enabled)}")
 
-    return ScopeDecision(
-        repo_contracts=flags["repo_contracts"],
-        backend_tests=flags["backend_tests"],
-        eval_tests=flags["eval_tests"],
-        frontend=flags["frontend"],
-        desktop=flags["desktop"],
-        ios_test=flags["ios_test"],
-        ios_archive=flags["ios_archive"],
-        reasons=tuple(reasons),
-    )
+    return ScopeDecision(**flags, reasons=tuple(reasons))
 
 
 def _resolve_base_ref(repo_root: Path, raw_base_ref: str) -> str:

@@ -22,6 +22,7 @@ ALL_TRUE = {
     "desktop": True,
     "ios_test": True,
     "ios_archive": True,
+    "ios_journey": True,
 }
 ALL_FALSE = {key: False for key in ALL_TRUE}
 
@@ -267,7 +268,7 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
         ),
         (
             "src/IM/ios/scripts/build.sh",
-            {"repo_contracts", "ios_test", "ios_archive"},
+            {"repo_contracts", "frontend", "ios_test", "ios_archive", "ios_journey"},
         ),
         (
             "src/IM/ios/Runtime/interactive-runtime.ts",
@@ -468,6 +469,12 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "6",
     ]
     assert jobs["ios-test"]["if"] == "needs.changes.outputs.ios_test == 'true'"
+    journey_step = next(
+        step
+        for step in jobs["ios-test"]["steps"]
+        if "build.sh journey" in step.get("run", "")
+    )
+    assert journey_step["if"] == "needs.changes.outputs.ios_journey == 'true'"
     assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
     assert jobs["desktop-contracts"]["if"] == "needs.changes.outputs.desktop == 'true'"
     assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
@@ -557,3 +564,22 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
             if "npm " in s.get("run", "") and " ci" in s.get("run", "")
         )
         assert npm_ci_step["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/IM/frontend/src/features/people/people-directory-page.tsx",
+        "src/IM/ios/NanoIM/Features/Agents/AgentCreateView.swift",
+        "src/IM/ios/NanoIM/Features/Me/UsageConsentSection.swift",
+        "apps/im-server/src/personal-agent-creation.ts",
+        "packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md",
+        "packages/dsh-integration/src/personal-security.ts",
+    ],
+)
+def test_journey_changes_run_both_clients_without_archiving(path: str) -> None:
+    result = _run_scope([path])
+    assert result["ios_journey"] and result["ios_test"] and result["frontend"]
+    assert not result["ios_archive"]
+    if "AgentCreate" in path or path.startswith("packages/"):
+        assert result["backend_tests"]

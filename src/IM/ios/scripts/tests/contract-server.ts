@@ -6,10 +6,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ImContext } from '../../../../../apps/im-server/src/context.js';
+import { registerActiveUser } from '../../../../../apps/im-server/tests/helpers/team-fixture.js';
 import { createServer } from '../../../../../apps/im-server/src/server.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'nano-ios-im-contract-'));
 type ImServer = Awaited<ReturnType<typeof createServer>>;
+const journey = process.argv.includes('NanoIMJourney');
+const consent: boolean[][] = [];
+const saves: number[] = [];
+let searched = false;
 const companyRequests: { action: string; media?: string; bytes: Buffer[] }[] = [];
 const programResponses = new Set<string>();
 const discards = new Set<number>();
@@ -17,6 +22,25 @@ let threadWithoutAttachments = false;
 const initializing = channel('fastify.initialization');
 function observe(message: unknown) {
   const { fastify } = message as { fastify: ImServer };
+  if (journey) {
+    // Reject the first save before the handler writes anything. Retry goes through real IM.
+    fastify.addHook('preHandler', async (request, reply) => {
+      if (request.method === 'PATCH' && request.url === '/im/v1/me' && !saves.length) {
+        return reply.code(503).send({detail: 'test outage'});
+      }
+    });
+    fastify.addHook('onSend', async (request, reply, payload) => {
+      if (request.method === 'PATCH' && request.url === '/im/v1/me') saves.push(reply.statusCode);
+      if (request.method === 'PATCH' && request.url === '/im/v1/usage/consent') {
+        const state = JSON.parse(String(payload));
+        consent.push([state.enabled, state.team_enabled]);
+      }
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname === '/im/v1/people' && url.searchParams.get('q')?.toLowerCase() === 'taylor') searched = true;
+      return payload;
+    });
+    return;
+  }
   fastify.addHook('preParsing', (request, _reply, payload, done) => {
     const action = /^\/im\/v1\/company\/(?:members\/[^/]+\/)?(approve|reject|suspend)$/.exec(request.url)?.[1];
     if (request.method === 'POST' && action) {
@@ -50,7 +74,8 @@ try {
   initializing.subscribe(observe);
   let opening;
   try {
-    opening = createServer({ dbPath: join(directory, 'im.db'), uploadDir: join(directory, 'uploads'), publicUrl: 'http://127.0.0.1', jwtSecret: 'ios-contract-test' });
+    opening = createServer({ dbPath: join(directory, 'im.db'), uploadDir: join(directory, 'uploads'), publicUrl: 'http://127.0.0.1', jwtSecret: 'ios-contract-test',
+      usage: journey ? {receiverUrl: 'http://127.0.0.1:1/im/v1/usage/ingest', allowPrivateHttp: true, token: 'isolated-test'} : undefined });
   } finally {
     initializing.unsubscribe(observe);
   }
@@ -63,10 +88,13 @@ try {
     VALUES('contract-planner',?,'Planner','team',?,?)`).run(admin.user.owner_id, now, now);
   messaging.agentUser('contract-planner');
   identity.updateTeamSettings(identity.user(admin.user.id)!, {public_application_enabled: true});
+  const person = journey && await registerActiveUser(identity, 'taylor', 'isolated-test-password', 'Taylor');
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   const runner = spawn('xcodebuild', process.argv.slice(2), {
     stdio: 'inherit',
-    env: { ...process.env, TEST_RUNNER_NANO_IOS_CONTRACT_ORIGIN: origin, TEST_RUNNER_NANO_IM_BASE_URL: origin },
+    env: { ...process.env, TEST_RUNNER_NANO_IOS_CONTRACT_ORIGIN: origin, TEST_RUNNER_NANO_IM_BASE_URL: origin,
+      ...(person && {TEST_RUNNER_NANO_UI_ORIGIN: origin, TEST_RUNNER_NANO_UI_PERSON_ID: person.user.id,
+        TEST_RUNNER_NANO_UI_USERNAME: admin.user.username, TEST_RUNNER_NANO_UI_PASSWORD: 'isolated-contract-password'}) },
   });
   const cancel = () => { runner.kill('SIGTERM'); };
   process.once('SIGTERM', cancel);
@@ -78,15 +106,23 @@ try {
     process.off('SIGTERM', cancel);
     process.off('SIGINT', cancel);
   }
-  assert.deepEqual([...programResponses].sort(), ['/im/v1/auth/login', '/im/v1/auth/register']);
-  assert.deepEqual([...new Set(companyRequests.map(request => request.action))].sort(), ['approve', 'reject', 'suspend']);
-  for (const request of companyRequests) {
-    assert.equal(request.media?.split(';')[0], 'application/json', request.action);
-    assert.deepEqual(JSON.parse(Buffer.concat(request.bytes).toString('utf8')), {}, request.action);
+  if (journey) {
+    assert.ok(searched, 'Missing directory query');
+    assert.deepEqual(saves, [503, 200]);
+    assert.equal(identity.user(admin.user.id)?.signature, 'Atlas');
+    assert.deepEqual(consent, [[true, true], [false, false]]);
+    console.log('NanoIMJourney + IM: search, draft, failed save, retry and owner consent on/off passed');
+  } else {
+    assert.deepEqual([...programResponses].sort(), ['/im/v1/auth/login', '/im/v1/auth/register']);
+    assert.deepEqual([...new Set(companyRequests.map(request => request.action))].sort(), ['approve', 'reject', 'suspend']);
+    for (const request of companyRequests) {
+      assert.equal(request.media?.split(';')[0], 'application/json', request.action);
+      assert.deepEqual(JSON.parse(Buffer.concat(request.bytes).toString('utf8')), {}, request.action);
+    }
+    assert.deepEqual([...discards].sort(), [200,204]);
+    assert.ok(threadWithoutAttachments, 'Thread send did not exercise the optional attachments input');
+    console.log('iOS program register/login and team registration/approve/reject/invite recovery/suspend passed on the IM listener.');
   }
-  assert.deepEqual([...discards].sort(), [200,204]);
-  assert.ok(threadWithoutAttachments, 'Thread send did not exercise the optional attachments input');
-  console.log('iOS program register/login and team registration/approve/reject/invite recovery/suspend passed on the IM listener.');
 } finally {
   try { await app?.close(); }
   finally { await rm(directory, { recursive: true, force: true }); }
