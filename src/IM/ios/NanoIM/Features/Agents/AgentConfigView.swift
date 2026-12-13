@@ -157,6 +157,7 @@ struct AgentConfigView: View {
     @State private var saved = false
     @State private var lifecycleUserID: String?
     @State private var lifecycleContact: Contact?
+    @State private var personalComputerName: String?
     @State private var deleting = false
     @State private var roleHasUnsavedChanges = false
     @State private var showFallbacks = false
@@ -519,10 +520,17 @@ struct AgentConfigView: View {
             : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
             if capabilities != nil {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
-                              computer: lifecycleContact?.node_name ?? config.node_id ?? "") {
+                              computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
                     draft.switchMainRuntime(to: $0)
                 }
                 .disabled(configurationDisabled)
+                .task(id: config.node_id) {
+                    // PA contacts omit computer names even for their owner.
+                    personalComputerName = nil
+                    guard personal, let id = config.node_id else { return }
+                    let computers = try? await client.settingsNodes()
+                    if !Task.isCancelled { personalComputerName = computers?.first { $0.id == id }?.name }
+                }
 
                 if isExternalCli && !personal {
                     Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
