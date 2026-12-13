@@ -1630,14 +1630,11 @@ struct RuntimePicker: View {
     var body: some View {
         if !catalog.external.isEmpty || runtime != "dsh" {
             Menu {
-                Picker(L("主运行引擎", "Main runtime"), selection: Binding(get: { runtime }, set: { if catalog.allows($0) { select($0) } })) {
-                    if catalog.hasAPI || runtime == "dsh" {
-                        Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh").disabled(!catalog.hasAPI)
-                    }
-                    ForEach(catalog.external) { item in
-                        Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external))
-                            .tag(item.runtime).disabled(item.ready_for_main != true)
-                    }
+                if catalog.hasAPI {
+                    option("dsh", title: L("内置引擎 (LLM API)", "Built-in engine (LLM API)"))
+                }
+                ForEach(catalog.ready) { item in
+                    option(item.runtime, title: WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external))
                 }
             } label: {
                 CrewdenRow(L("主运行引擎", "Main runtime"),
@@ -1650,6 +1647,13 @@ struct RuntimePicker: View {
             .disabled(!catalog.hasAPI && catalog.ready.isEmpty)
         }
         RuntimeRecovery(catalog: catalog, computer: computer).padding(.horizontal, 14)
+    }
+
+    private func option(_ id: String, title: String) -> some View {
+        Button { select(id) } label: {
+            if id == runtime { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
     }
 }
 
