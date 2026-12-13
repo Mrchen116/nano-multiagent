@@ -4,10 +4,10 @@
 
 - 需求、方案与校正契约见 incident.md、design.md 和 specs/im。独立审查者为 review953，作者串行归集。
 - executed_base: de596407056989e38535f2e5a9e3de00120bcb22
-- validated_at: a9716b70482e87fca86ed202a2a188c615c7f049
-- effective_base: de596407056989e38535f2e5a9e3de00120bcb22
-- effective_through: a9716b70482e87fca86ed202a2a188c615c7f049
-- 整体结论为 Approved。首轮完整审查 7f744beac，增量核对生成器 97de0cbae，复验 d6a52b3e6。M2 在原 PR 的 b58132f62 上重开同一单元，沿用原审查者，增量复核至 a9716b704。此后仅归并已审契约与归档记录。
+- validated_at: 72b584a327279b2ad62e56ef1493c48136d62320
+- effective_base: 7e7d038fedca6daa30d8825d65e561af7e25f112
+- effective_through: 72b584a327279b2ad62e56ef1493c48136d62320
+- 整体结论为 Approved。首轮完整审查 7f744beac，增量核对生成器 97de0cbae，复验 d6a52b3e6。M2 在原 PR 的 b58132f62 上重开同一单元，沿用原审查者，增量复核至 a9716b704。M3 审查 4f0eb6169 至 4672fd238，并复核同步组合候选 72b584a32。此后仅归并已审契约与归档记录。
 
 ## 审查结果
 
@@ -31,6 +31,17 @@ review953 对 b58132f62 至 a9716b704 的裁决为 Approved。原有 M1 结论�
 | 签名真实旅程和界面 | product-journey-review、frontend-experience-review，review953 | pass | 亲阅 Chromium 三段视频、前后截图及原始 ACP 记录。仅 Codex 时新建与设置均可生成。离线 ACP 真实推理经 IM、Node 和 Web 确认一次生成、手写及清空。使用受控网关和配置回执。 |
 | 最终 delta、分支集成 | corrected-delta，review953 | aligned | IM 的新建和签名规则与服务端、调用方一致。沿用已有字段。目标分支仍为 de596407。 |
 
+## M3 独立增量及集成审查
+
+review953 审查 4f0eb6169 至 4672fd238，并复核目标分支由 de596407 至 7e7d038fe 的 #740–743，组合版本 72b584a32，树 99b4c0cfbd47f0c965dd24b907539792b493203e。裁决 Approved，未发现待修复项。
+
+| 目标 | 能力与执行者 | 判断 | 依据与限制 |
+|---|---|---|---|
+| 风险说明和真实边界 | change-code-review，review953 | pass | 对照 PA 的 selfGoverned 入口和权限矩阵，团队回复、私有转发、外部来信、既有电脑与聊天权限相符。设置跟随草稿，确认和引擎逻辑未变。 |
+| 前端和实际操作 | frontend-experience-review、product-journey-review，review953 | pass | 亲阅 1440 × 900 中文引导、弹窗和设置，以及 1280 × 720 英文 ACP、前后录屏和组合回放。内置无提示，单人私有、团队默认公开、键盘展开均符合要求。真实 IM 创建 Codex PA 存为 team。恢复 GET、节点回执及 Desktop 宿主为夹具。 |
+| #740–743 组合 | change-code-review，review953 | pass | 目录、聊天和任务读取优化保留待恢复入口。独立内存 IM 验证授权成员可搜索签名但不能搜索私人简述，清空后无匹配，改私有后收到移除事件且不再收到后续签名。四次均为 contacts.changed，不触发消息通知。未实测系统级推送。组合构建、232 项 Web 与 70 项 IM 测试通过。 |
+| 契约归并 | corrected-delta，review953 | aligned | 引导、编辑两项 IM 保证同当前需求和实现一致，保留私聊首条消息真实回复保证。仅调整可见提醒，无新协议或模型输入。 |
+
 ## Findings 与关闭
 
 - 953-R1 首次 PA 未发送明确的 API 引擎，目录变化会换成 CLI，轮询也会替换已选 CLI。d6a52b3e6 固定已选引擎并提示重选。独立复验 POST 带 dsh，返回 422、未创建，主动改选 Codex 后保留名字、头像、请求键且仅创建一次。轮询失去 Codex 后未自动改用 Claude。待恢复弹窗提供登录与连接模型指引。
@@ -38,9 +49,9 @@ review953 对 b58132f62 至 a9716b704 的裁决为 Approved。原有 M1 结论�
 
 ## 流程收口
 
-- 重要目标和关键设计覆盖见上表、M1-consistency/progress.md 和 M2-signatures/progress.md。
+- 重要目标和关键设计覆盖见上表、M1-consistency/progress.md、M2-signatures/progress.md 和 M3-privacy/progress.md。
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对为 aligned。复验保留未改的真实模型、签名、克隆和授权证据。
-- 关键旅程录屏（M2 新建、设置与离线生成，版本 b58132f62 / a9716b704）与对照截图在本机随交付说明提供，不入仓。
+- 关键旅程录屏（M2 新建、设置与离线生成，版本 b58132f62 / a9716b704。M3 个人助手提醒，版本 4f0eb6169 / 72b584a32）与对照截图在本机随交付说明提供，不入仓。
 - 审查者临时浏览器与 IM 均关闭。作者在独立复验后停止本单隔离栈，核对 53561 端口释放，工作树保留供审阅。
 - 交付至 develop 的独立 Draft PR，未授权合并或部署。
