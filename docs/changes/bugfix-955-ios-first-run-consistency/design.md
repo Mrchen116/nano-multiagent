@@ -22,7 +22,8 @@ feat-952 的 ID、签名、离开确认和角色输入不重排。服务 agent-s
 ## 接口与数据流
 
 RootTabs 用团队投影决定发现与创建权限，并随团队状态刷新。新建精简态强制 owner_only，已绑定或恢复中的权限不重置，已有助手保持真实范围，不静默放宽。审批和成员入口保留既有管理权限判断。
-统计 GET/PATCH 使用 application/json; usage=2。仅 active owner 且响应有 team_enabled 时提供团队选择，需 available。团队 PATCH 单独编码 scope=team，校验同一账号、角色和响应，仅合并团队结果，绝不进入本人 gate、身份清理或暂停重试。本人写入仍走原路径。串行操作、独立错误和重试，防止服务回显触发写入。看板走 canManageTeam。
+PA 同一待办键、原节点继续时省略协作档位，使用服务绑定记录，避免团队转精简后显式档位被重写导致冲突。换电脑使用新键，精简态显式私有，协作态明确保留已选私有。回归覆盖公开待办遇精简续办、换机新建与私有换机。
+统计 GET/PATCH 使用 application/json; usage=2。仅 active owner 且响应有 team_enabled 时提供团队选择，需 available。团队 PATCH 单独编码 scope=team，校验同一账号、角色和响应，仅合并团队结果，绝不进入本人 gate、身份清理或暂停重试。本人写入仍走原路径。串行操作、独立错误和重试，防止服务回显触发写入。重开页面 team_suspended 仍提示未保存并可重试关闭；说明团队汇总不代成员同意。看板走 canManageTeam。
 
 ## 契约层增量
 见 specs/im/ios-client.md，归并时同步限定原有创建默认和 Solo 隐藏条件。
