@@ -519,6 +519,22 @@ export class PersonalAssistant {
     return this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation});
   }
 
+  private async ownerReplyPosition({sessionId,callId}: ProductCall) {
+    const {store,inbox,runtime}=this.options;
+    const mirrored=store.toolCall(sessionId,callId);
+    if (mirrored && typeof mirrored.data.turn==='number') return {turn:mirrored.data.turn,seq:mirrored.seq};
+    // The CLI can dispatch the product call before its Work page is mirrored.
+    // Only ask for the unresolved tail, never scan old turns or retry delivery.
+    const afterSeq=inbox.workCut(sessionId)?.throughSeq ?? -1;
+    try {
+      const evidence=await runtime.request('session.publication',{sessionId,afterSeq,callId,readIds:[]});
+      return evidence.durable ? evidence.call : undefined;
+    } catch {
+      // IM has already accepted the reply. A missing position cannot undo it.
+      return undefined;
+    }
+  }
+
   private isScopeRestricted(error: unknown): boolean {
     const e = error as { code?: unknown; detail?: { code?: unknown }; message?: string } | undefined;
     return e?.detail?.code === 'collaboration_scope_restricted'
@@ -731,12 +747,12 @@ export class PersonalAssistant {
         const result={status:'sent',target,message_id:response.payload.message_id,conversation_id:response.payload.conversation_id};
         // Only an acknowledged owner reply with a durable call position can
         // settle the corresponding Inbox turn. Work needs the receipt, not the text.
-        const source = !incident && call.sessionId === binding.sessionId && this.options.store.toolCall(call.sessionId,call.callId);
-        if (source && typeof source.data.turn === 'number') {
+        const source = !incident && call.sessionId === binding.sessionId && await this.ownerReplyPosition(call);
+        if (source) {
           const receipt={call_id:call.callId,message_id:response.payload.message_id};
           inbox.settlePublicationWithWork(operationId,'confirmed',result,{
             event_id:binding.sessionId+':publication:'+operationId,root_agent_id:binding.agentId,
-            session_id:binding.sessionId,turn_id:String(source.data.turn),observed_at:new Date(this.now()).toISOString(),
+            session_id:binding.sessionId,turn_id:String(source.turn),observed_at:new Date(this.now()).toISOString(),
             type:'message_sent',payload:receipt,
           },source.seq);
           this.options.onWork?.();

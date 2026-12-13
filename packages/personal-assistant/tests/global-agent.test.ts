@@ -903,20 +903,33 @@ it('adds the non-owner principal boundary reminder to Inbox wake notices only fo
   }
 });
 
-it('links a confirmed PA owner reply to its Work turn once, without copying private text',async()=>{
+it.each(['mirrored','delayed','unavailable'])('links a confirmed PA owner reply once with %s Work evidence',async evidence=>{
   const { store, inbox, binding } = agentSessionStores();
   const config = {...testAgent('global'), personal:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}};
-  store.recordEvents(binding.sessionId,[{seq:1,time:1,type:'tool/call',data:{turn:9,callId:'reply',name:'send_message',arguments:'{}'}}]);
-  inbox.commitWork(binding.sessionId,{rootSessionId:binding.sessionId,throughSeq:1,replayFrom:2,modelVersion:'none'},[]);
+  const mirror=()=>{
+    store.recordEvents(binding.sessionId,[{seq:1,time:1,type:'tool/call',data:{turn:9,callId:'reply',name:'send_message',arguments:'{}'}}]);
+    inbox.commitWork(binding.sessionId,{rootSessionId:binding.sessionId,throughSeq:1,replayFrom:2,modelVersion:'none'},[]);
+  };
+  if(evidence==='mirrored')mirror();
+  const publication=vi.fn(async()=>{
+    if(evidence==='unavailable')throw Error('runtime offline');
+    return {durable:true,call:{turn:9,seq:1},reads:[],head:1,throughSeq:1};
+  });
   const request=vi.fn(async()=>({type:'ack',payload:{message_id:'sent',conversation_id:'c_owner'}}));
-  const product=createGlobalAgent({store,inbox,agents:[config],runtime:{request:async()=>({})},relay:{request}});
+  const product=createGlobalAgent({store,inbox,agents:[config],runtime:{request:async method=>method==='session.publication'?publication():{}},relay:{request}});
   const call:ProductCall={method:'send_message',args:{target:'c_owner',text:'Private reply'},operationId:'main:reply',callId:'reply',
     sessionId:binding.sessionId,rootSessionId:binding.sessionId,agentId:'a',ownerId:'owner'};
   try {
-    for(let i=0;i<2;i++)expect(await product.call(call)).toMatchObject({status:'sent',message_id:'sent'});
+    expect(await product.call(call)).toMatchObject({status:'sent',message_id:'sent'});
+    if(evidence==='delayed'){
+      expect(inbox.journal(0).some(row=>row.type==='message_sent')).toBe(false);
+      mirror();
+    }
+    expect(await product.call(call)).toMatchObject({status:'sent',message_id:'sent'});
     const sent=inbox.journal(0).filter(row=>row.type==='message_sent');
-    expect(sent).toMatchObject([{turn_id:'9',payload:{call_id:'reply',message_id:'sent'}}]);
+    expect(sent).toMatchObject(evidence==='unavailable'?[]:[{turn_id:'9',payload:{call_id:'reply',message_id:'sent'}}]);
     expect(JSON.stringify(sent)).not.toContain('Private reply');
     expect(request).toHaveBeenCalledTimes(1);
+    expect(publication).toHaveBeenCalledTimes(evidence==='mirrored'?0:1);
   } finally {await product.stop();inbox.close();store.close();}
 });
