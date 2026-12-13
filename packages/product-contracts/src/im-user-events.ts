@@ -30,6 +30,8 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'relay.delivery_receipt':conversation.extend({message_id:id,relay_task_id:id,delivery_status:id}),
   'relay.failed':conversation.extend({message_id:id,progress_state:z.literal('failed'),semantic:id,detail:z.string(),reason:id}),
   'contacts.changed':z.strictObject({}),
+  'team.join_requests_changed':z.strictObject({pending_count:z.number().int().nonnegative()}),
+  'team.settings_changed':z.strictObject({name:z.string(),public_application_enabled:z.boolean()}),
   'user.profile_updated':z.object({user_id:id,display_name:z.string(),avatar_version:z.string().nullable()}),
 };
 

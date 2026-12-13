@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { isDesktopClient } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { AuthApiError } from "./auth-api";
 import { AuthPageFrame } from "./auth-page-frame";
@@ -51,10 +52,10 @@ export function OAuthCompletePage() {
     if (error) {
       pendingExchange = null;
       window.history.replaceState(null, "", window.location.pathname);
-      const target =
-        error === "invite_code_required" || error === "invite_code_invalid" || error === "registration_closed"
-          ? "/register"
-          : "/login";
+      const target = error === "invite_invalid" || error === "invite_code_invalid"
+        ? "/join?reason=invalid"
+        : error === "invite_required" || error === "invite_code_required" || error === "registration_closed"
+          ? "/join" : "/login";
       navigate(target, { replace: true, state: { oauthError: error, from: returnTo } });
       return () => {
         active = false;
@@ -92,7 +93,7 @@ export function OAuthCompletePage() {
           return;
         }
         const safeNext = safeReturnPath(exchanged.return_to ?? activeEntry.returnTo);
-        if (exchanged.is_new_user && !safeNext.startsWith("/bind/confirm")) {
+        if (exchanged.is_new_user && !isDesktopClient() && !safeNext.startsWith("/bind/confirm")) {
           navigate("/onboarding", { replace: true, state: { from: safeNext } });
           return;
         }

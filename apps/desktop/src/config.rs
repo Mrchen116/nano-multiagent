@@ -202,6 +202,8 @@ pub enum DeepLinkConnectOutcome {
     Valid {
         origin: String,
         is_cleartext_http: bool,
+        pairing_code: Option<String>,
+        pairing_kind: Option<String>,
     },
     RejectedPublicHttp {
         attempted_origin: String,
@@ -209,7 +211,7 @@ pub enum DeepLinkConnectOutcome {
     Invalid(String),
 }
 
-/// Classify `crewden-desktop://connect?origin=<encoded>` without mutating saved configuration.
+/// Classify `crewden-desktop://connect?origin=<encoded>` or `crewden-desktop://pair(-node)?im=<encoded>&code=<code>` without mutating saved configuration.
 pub fn classify_deep_link_connect(raw: &str) -> DeepLinkConnectOutcome {
     let Ok(parsed) = Url::parse(raw.trim()) else {
         return DeepLinkConnectOutcome::Invalid("Malformed crewden-desktop:// URL".to_string());
@@ -217,27 +219,93 @@ pub fn classify_deep_link_connect(raw: &str) -> DeepLinkConnectOutcome {
     if parsed.scheme() != "crewden-desktop" {
         return DeepLinkConnectOutcome::NotConnectUrl;
     }
-    let action = parsed.host_str().unwrap_or("");
-    if action != "connect" && parsed.path().trim_matches('/') != "connect" {
-        return DeepLinkConnectOutcome::NotConnectUrl;
-    }
-    for (k, v) in parsed.query_pairs() {
-        if k == "origin" {
-            return match classify_im_origin(&v) {
-                Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
-                    DeepLinkConnectOutcome::RejectedPublicHttp {
-                        attempted_origin: origin,
+    let host_action = parsed.host_str().unwrap_or("");
+    let path_action = parsed.path().trim_matches('/');
+    let action = if !host_action.is_empty() {
+        host_action
+    } else {
+        path_action
+    };
+
+    if action == "connect" {
+        for (k, v) in parsed.query_pairs() {
+            if k == "origin" {
+                return match classify_im_origin(&v) {
+                    Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
+                        DeepLinkConnectOutcome::RejectedPublicHttp {
+                            attempted_origin: origin,
+                        }
                     }
-                }
-                Ok((origin, security)) => DeepLinkConnectOutcome::Valid {
-                    origin,
-                    is_cleartext_http: security.is_cleartext_http(),
-                },
-                Err(reason) => DeepLinkConnectOutcome::Invalid(reason),
-            };
+                    Ok((origin, security)) => DeepLinkConnectOutcome::Valid {
+                        origin,
+                        is_cleartext_http: security.is_cleartext_http(),
+                        pairing_code: None,
+                        pairing_kind: None,
+                    },
+                    Err(reason) => DeepLinkConnectOutcome::Invalid(reason),
+                };
+            }
         }
+        return DeepLinkConnectOutcome::Invalid("Missing origin parameter".to_string());
     }
-    DeepLinkConnectOutcome::Invalid("Missing origin parameter".to_string())
+
+    if action == "pair-node" || action == "pair" {
+        let mut im_param: Option<String> = None;
+        let mut code_param: Option<String> = None;
+        let mut kind_param: Option<String> = None;
+        for (k, v) in parsed.query_pairs() {
+            match k.as_ref() {
+                "im" => im_param = Some(v.into_owned()),
+                "origin" if im_param.is_none() => im_param = Some(v.into_owned()),
+                "code" => code_param = Some(v.into_owned()),
+                "kind" => kind_param = Some(v.into_owned()),
+                _ => {}
+            }
+        }
+        let Some(raw_im) = im_param else {
+            return DeepLinkConnectOutcome::Invalid("Missing im parameter".to_string());
+        };
+        let (origin, security) = match classify_im_origin(&raw_im) {
+            Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
+                return DeepLinkConnectOutcome::RejectedPublicHttp {
+                    attempted_origin: origin,
+                };
+            }
+            Ok(pair) => pair,
+            Err(reason) => return DeepLinkConnectOutcome::Invalid(reason),
+        };
+        let Some(raw_code) = code_param else {
+            return DeepLinkConnectOutcome::Invalid("Missing code parameter".to_string());
+        };
+        let trimmed_code = raw_code.trim();
+        let code_chars = trimmed_code.chars().count();
+        if !(4..=128).contains(&code_chars) || trimmed_code.chars().any(char::is_control) {
+            return DeepLinkConnectOutcome::Invalid("Invalid pairing code parameter".to_string());
+        }
+        let resolved_kind = if action == "pair-node" {
+            "node".to_string()
+        } else if let Some(ref k) = kind_param {
+            match k.trim() {
+                "node" => "node".to_string(),
+                "client" | "" => "client".to_string(),
+                _ => {
+                    return DeepLinkConnectOutcome::Invalid(
+                        "Invalid pairing kind parameter".to_string(),
+                    );
+                }
+            }
+        } else {
+            "client".to_string()
+        };
+        return DeepLinkConnectOutcome::Valid {
+            origin,
+            is_cleartext_http: security.is_cleartext_http(),
+            pairing_code: Some(trimmed_code.to_string()),
+            pairing_kind: Some(resolved_kind),
+        };
+    }
+
+    DeepLinkConnectOutcome::NotConnectUrl
 }
 
 /// Parse `crewden-desktop://connect?origin=<encoded>` safely, rejecting public cleartext HTTP or bad schemes.
@@ -446,22 +514,57 @@ impl DesktopPaths {
         self.desktop_home.join("webview-ui-cache.json")
     }
 
+    pub fn exports_dir(&self) -> PathBuf {
+        self.desktop_home.join("exports")
+    }
+
     pub fn is_isolated_autostart(&self) -> bool {
         self.test_autostart_dir.is_some()
     }
 
-    pub fn connection_dir(&self, im_origin: &str) -> Result<PathBuf, String> {
-        let normalized = normalize_im_origin(im_origin)?;
+    pub fn solo_im_data_dir(&self) -> PathBuf {
+        self.nano_install_root.join("solo-im")
+    }
+
+    pub fn solo_im_db_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join("im_service.sqlite3")
+    }
+
+    pub fn solo_im_uploads_dir(&self) -> PathBuf {
+        self.solo_im_data_dir().join("uploads")
+    }
+
+    pub fn solo_im_pid_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join(".solo-im.pid")
+    }
+
+    pub fn solo_im_log_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join("im-server.log")
+    }
+
+    pub fn solo_connection_dir(&self) -> PathBuf {
+        self.nano_install_root.join("connections").join("solo-local")
+    }
+
+    pub fn connection_dir_for_key(&self, storage_key: &str) -> Result<PathBuf, String> {
+        self.connection_dir(storage_key)
+    }
+
+    pub fn connection_dir(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        if key_or_origin == SOLO_STORAGE_KEY {
+            return Ok(self.solo_connection_dir());
+        }
+        let normalized = normalize_im_origin(key_or_origin)?;
         let hash = &sha256_hex(normalized.as_bytes())[..16];
         Ok(self.nano_install_root.join("connections").join(hash))
     }
 
-    pub fn connection_config_path(&self, im_origin: &str) -> Result<PathBuf, String> {
-        Ok(self.connection_dir(im_origin)?.join("config.yaml"))
+    pub fn connection_config_path(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        Ok(self.connection_dir(key_or_origin)?.join("config.yaml"))
     }
 
-    pub fn desktop_active_path(&self, im_origin: &str) -> Result<PathBuf, String> {
-        Ok(self.connection_dir(im_origin)?.join(".desktop-active.json"))
+    pub fn desktop_active_path(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        Ok(self.connection_dir(key_or_origin)?.join(".desktop-active.json"))
     }
 }
 
@@ -518,11 +621,43 @@ pub struct DesktopDefaultsFile {
     pub trusted_release_base_url: Option<String>,
     #[serde(default)]
     pub allow_private_http_release_base: Option<bool>,
+    #[serde(default)]
+    pub usage_receiver_url: Option<String>,
+    #[serde(default)]
+    pub usage_channel: Option<String>,
+    #[serde(default)]
+    pub usage_write_token: Option<String>,
+    #[serde(default)]
+    pub usage_allow_private_http: Option<bool>,
 }
 
-/// Resolve the default IM origin from `<desktop_home>/desktop-defaults.json`,
-/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or `https://im.crewden.work`.
-pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> String {
+/// Resolve only explicit statistics metadata; malformed configuration disables reporting.
+/// This does not grant consent and never derives a receiver from a connected workspace.
+pub fn resolve_usage_distribution(paths: &DesktopPaths, seed_dir: Option<&Path>) -> Option<(String, String, bool, String)> {
+    let mut candidates = vec![paths.desktop_defaults_path()];
+    if let Some(dir) = seed_dir { candidates.push(dir.join("desktop-defaults.json")); }
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(path) else { continue };
+        let Ok(defaults) = serde_json::from_str::<DesktopDefaultsFile>(&raw) else { return None };
+        let Some(receiver) = defaults.usage_receiver_url else { continue };
+        let url = url::Url::parse(receiver.trim()).ok()?;
+        if url.path() != crate::host_server::desktop_http::USAGE_INGEST.path { return None; }
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() { return None; }
+        let (_, security) = classify_im_origin(url.origin().ascii_serialization().as_str()).ok()?;
+        let private_http = matches!(security, ImOriginSecurity::LoopbackHttp | ImOriginSecurity::PrivateHttp);
+        if security != ImOriginSecurity::Https && !(private_http && defaults.usage_allow_private_http == Some(true)) { return None; }
+        let channel = defaults.usage_channel.unwrap_or_else(|| "official".to_string());
+        if channel.is_empty() || channel.len() > 80 || !channel.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) { return None; }
+        let token = defaults.usage_write_token.unwrap_or_default();
+        if token.len() > 512 || token.chars().any(char::is_control) { return None; }
+        return Some((url.to_string(), channel, private_http, token));
+    }
+    None
+}
+
+/// Resolve an explicitly preset IM origin from `<desktop_home>/desktop-defaults.json`,
+/// bundled `seed-archives/desktop-defaults.json`, or `CREWDEN_DEFAULT_IM_ORIGIN` (returning `None` for generic official installs).
+pub fn resolve_preset_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> Option<String> {
     let mut candidate_paths = vec![paths.desktop_defaults_path()];
     if let Some(dir) = seed_dir {
         candidate_paths.push(dir.join("desktop-defaults.json"));
@@ -532,7 +667,7 @@ pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) 
             if let Ok(defaults) = serde_json::from_str::<DesktopDefaultsFile>(&raw) {
                 if let Some(ref origin) = defaults.default_im_origin {
                     if let Ok(normalized) = normalize_im_origin(origin) {
-                        return normalized;
+                        return Some(normalized);
                     }
                 }
             }
@@ -541,13 +676,60 @@ pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) 
     std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
         .ok()
         .and_then(|v| normalize_im_origin(&v).ok())
+}
+
+/// Resolve the default IM origin from `<desktop_home>/desktop-defaults.json`,
+/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or `https://im.crewden.work`.
+pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> String {
+    resolve_preset_default_im_origin(paths, seed_dir)
         .unwrap_or_else(|| "https://im.crewden.work".to_string())
+}
+
+pub const SOLO_STORAGE_KEY: &str = "solo://local";
+pub const DEFAULT_SOLO_IM_PORT: u16 = 18011;
+pub const DEFAULT_SOLO_WORKSPACE_LABEL: &str = "本机团队";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Remote,
+    Solo,
+}
+
+pub type DesktopWorkspaceMode = WorkspaceMode;
+
+impl WorkspaceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Solo => "solo",
+            Self::Remote => "remote",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedWorkspaceEntry {
+    pub storage_key: String,
+    pub mode: DesktopWorkspaceMode,
+    pub im_origin: String,
+    pub label: String,
+    pub keep_alive_in_background: bool,
+    pub last_used_at: u64,
+}
+
+fn default_solo_im_port() -> u16 {
+    DEFAULT_SOLO_IM_PORT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingServerSwitch {
     pub target_origin: String,
     pub is_cleartext_http: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -555,18 +737,323 @@ pub struct PersistedHostConfig {
     pub persisted_port: u16,
     pub im_origin: String,
     pub context_epoch: u64,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default = "default_solo_im_port")]
+    pub solo_im_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_remote_im_origin: Option<String>,
+    #[serde(default)]
+    pub solo_lan_enabled: bool,
+    #[serde(default)]
+    pub solo_tailscale_enabled: bool,
+    #[serde(default)]
+    pub workspaces_initialized: bool,
+    #[serde(default)]
+    pub saved_workspaces: Vec<SavedWorkspaceEntry>,
+}
+
+impl PersistedHostConfig {
+    pub fn is_solo(&self) -> bool {
+        self.workspace_mode == WorkspaceMode::Solo
+    }
+
+    pub fn storage_key(&self) -> String {
+        if self.is_solo() {
+            SOLO_STORAGE_KEY.to_string()
+        } else {
+            self.im_origin.clone()
+        }
+    }
+
+    /// Always return `http://127.0.0.1:<solo_im_port>`, completely decoupled from foreground `workspace_mode`.
+    pub fn solo_runtime_im_origin(&self) -> String {
+        let port = if self.solo_im_port > 0 {
+            self.solo_im_port
+        } else {
+            DEFAULT_SOLO_IM_PORT
+        };
+        format!("http://127.0.0.1:{}", port)
+    }
+
+    pub fn runtime_im_origin(&self) -> String {
+        if self.is_solo() {
+            self.solo_runtime_im_origin()
+        } else {
+            self.im_origin.clone()
+        }
+    }
+
+    pub fn default_remote_label(origin: &str) -> String {
+        if let Ok(parsed) = Url::parse(origin) {
+            if let Some(host) = parsed.host_str() {
+                return match parsed.port() {
+                    Some(port) => format!("{}:{}", host, port),
+                    None => host.to_string(),
+                };
+            }
+        }
+        origin.to_string()
+    }
+
+    /// Keep `solo://local`'s `im_origin` in `saved_workspaces` synchronized with `solo_im_port`.
+    pub fn sync_solo_workspace_origin(&mut self) -> bool {
+        let solo_origin = self.solo_runtime_im_origin();
+        let mut changed = false;
+        for entry in &mut self.saved_workspaces {
+            if entry.storage_key == SOLO_STORAGE_KEY && entry.im_origin != solo_origin {
+                entry.im_origin = solo_origin.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Insert or update a saved workspace entry while preserving its cached name and `keep_alive_in_background`.
+    pub fn upsert_workspace(
+        &mut self,
+        storage_key: &str,
+        mode: DesktopWorkspaceMode,
+        im_origin: &str,
+        default_label: Option<&str>,
+        last_used_at: u64,
+    ) {
+        if let Some(existing) = self
+            .saved_workspaces
+            .iter_mut()
+            .find(|w| w.storage_key == storage_key)
+        {
+            existing.mode = mode;
+            existing.im_origin = im_origin.to_string();
+            if last_used_at > existing.last_used_at {
+                existing.last_used_at = last_used_at;
+            }
+            return;
+        }
+        let label = default_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if mode == WorkspaceMode::Solo {
+                    DEFAULT_SOLO_WORKSPACE_LABEL.to_string()
+                } else {
+                    Self::default_remote_label(im_origin)
+                }
+            });
+        let entry = SavedWorkspaceEntry {
+            storage_key: storage_key.to_string(),
+            mode,
+            im_origin: im_origin.to_string(),
+            label,
+            keep_alive_in_background: true,
+            last_used_at,
+        };
+        if mode == WorkspaceMode::Solo {
+            self.saved_workspaces.insert(0, entry);
+        } else {
+            self.saved_workspaces.push(entry);
+        }
+    }
+
+    /// Perform one-time migration backfill ONLY when `!self.workspaces_initialized`.
+    /// Once `workspaces_initialized == true`, removed remote workspaces are never re-added on restart.
+    pub fn ensure_workspaces_initialized(
+        &mut self,
+        solo_available: bool,
+        solo_has_data: bool,
+        sessions: &StoredSessionsFile,
+        now_epoch: u64,
+    ) -> bool {
+        if self.workspaces_initialized {
+            let mut changed = self.sync_solo_workspace_origin();
+            if (self.is_solo() || solo_available || solo_has_data)
+                && !self
+                    .saved_workspaces
+                    .iter()
+                    .any(|w| w.storage_key == SOLO_STORAGE_KEY)
+            {
+                let solo_origin = self.solo_runtime_im_origin();
+                let ts = if self.is_solo() {
+                    now_epoch
+                } else {
+                    sessions
+                        .by_origin
+                        .get(SOLO_STORAGE_KEY)
+                        .map(|s| s.updated_at)
+                        .unwrap_or(1)
+                };
+                self.upsert_workspace(
+                    SOLO_STORAGE_KEY,
+                    WorkspaceMode::Solo,
+                    &solo_origin,
+                    Some(DEFAULT_SOLO_WORKSPACE_LABEL),
+                    ts,
+                );
+                changed = true;
+            }
+            return changed;
+        }
+
+        let now = now_epoch.max(10);
+        if self.is_solo()
+            || solo_available
+            || solo_has_data
+            || sessions.by_origin.contains_key(SOLO_STORAGE_KEY)
+        {
+            let solo_origin = self.solo_runtime_im_origin();
+            let ts = if self.is_solo() {
+                now
+            } else {
+                sessions
+                    .by_origin
+                    .get(SOLO_STORAGE_KEY)
+                    .map(|s| s.updated_at)
+                    .unwrap_or(now.saturating_sub(1))
+            };
+            self.upsert_workspace(
+                SOLO_STORAGE_KEY,
+                WorkspaceMode::Solo,
+                &solo_origin,
+                Some(DEFAULT_SOLO_WORKSPACE_LABEL),
+                ts,
+            );
+        }
+
+        if !self.is_solo() {
+            if let Ok(norm) = normalize_im_origin(&self.im_origin) {
+                self.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, now);
+            }
+        }
+
+        if let Some(last_rem) = self.last_remote_im_origin.clone() {
+            if let Ok(norm) = normalize_im_origin(&last_rem) {
+                let ts = sessions
+                    .by_origin
+                    .get(&norm)
+                    .map(|s| s.updated_at)
+                    .unwrap_or(now.saturating_sub(2));
+                self.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, ts);
+            }
+        }
+
+        let mut session_remotes: Vec<(String, u64)> = sessions
+            .by_origin
+            .iter()
+            .filter(|(k, _)| k.as_str() != SOLO_STORAGE_KEY)
+            .filter_map(|(k, v)| normalize_im_origin(k).ok().map(|norm| (norm, v.updated_at)))
+            .collect();
+        session_remotes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (norm, updated_at) in session_remotes {
+            self.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, updated_at.max(1));
+        }
+
+        self.workspaces_initialized = true;
+        true
+    }
+
+    pub fn update_workspace(
+        &mut self,
+        storage_key: &str,
+        keep_alive_in_background: Option<bool>,
+    ) -> Result<SavedWorkspaceEntry, (u16, String)> {
+        let key = if storage_key == SOLO_STORAGE_KEY {
+            SOLO_STORAGE_KEY.to_string()
+        } else {
+            normalize_im_origin(storage_key).map_err(|msg| (400, msg))?
+        };
+        if !self.saved_workspaces.iter().any(|w| w.storage_key == key) {
+            if key == SOLO_STORAGE_KEY {
+                let solo_origin = self.solo_runtime_im_origin();
+                self.upsert_workspace(
+                    SOLO_STORAGE_KEY,
+                    WorkspaceMode::Solo,
+                    &solo_origin,
+                    Some(DEFAULT_SOLO_WORKSPACE_LABEL),
+                    1,
+                );
+            } else if self.storage_key() == key {
+                self.upsert_workspace(&key, WorkspaceMode::Remote, &key, None, 1);
+            } else {
+                return Err((404, "未找到该团队".to_string()));
+            }
+        }
+        let entry = self
+            .saved_workspaces
+            .iter_mut()
+            .find(|w| w.storage_key == key)
+            .ok_or_else(|| (404, "未找到该团队".to_string()))?;
+        if let Some(keep_alive) = keep_alive_in_background {
+            entry.keep_alive_in_background = keep_alive;
+        }
+        Ok(entry.clone())
+    }
+
+    pub fn remove_remote_workspace(&mut self, storage_key: &str) -> Result<(), (u16, String)> {
+        if storage_key.trim() == SOLO_STORAGE_KEY {
+            return Err((400, "本机团队为内置团队，不支持移除".to_string()));
+        }
+        let key = normalize_im_origin(storage_key)
+            .unwrap_or_else(|_| storage_key.trim().to_string());
+        if self.storage_key() == key || self.storage_key() == storage_key.trim() {
+            return Err((409, "当前正在使用该空间，请先切换到其他空间后再移除".to_string()));
+        }
+        let prev_len = self.saved_workspaces.len();
+        self.saved_workspaces
+            .retain(|w| w.storage_key != key && w.storage_key != storage_key.trim());
+        if self.saved_workspaces.len() == prev_len {
+            return Err((404, "未找到该团队".to_string()));
+        }
+        if !self.is_solo() {
+            self.last_remote_im_origin = Some(self.im_origin.clone());
+        } else {
+            self.last_remote_im_origin = self
+                .saved_workspaces
+                .iter()
+                .filter(|w| w.mode == WorkspaceMode::Remote)
+                .max_by_key(|w| w.last_used_at)
+                .map(|w| w.im_origin.clone());
+        }
+        Ok(())
+    }
+
+    pub fn workspace_keep_alive(&self, storage_key: &str) -> bool {
+        self.saved_workspaces
+            .iter()
+            .find(|w| w.storage_key == storage_key)
+            .map(|w| w.keep_alive_in_background)
+            .unwrap_or(true)
+    }
+
+    pub fn should_keep_solo_running(&self, solo_db_exists: bool) -> bool {
+        self.is_solo()
+            || (solo_db_exists
+                && self
+                    .saved_workspaces
+                    .iter()
+                    .any(|w| w.storage_key == SOLO_STORAGE_KEY && w.keep_alive_in_background))
+    }
 }
 
 impl Default for PersistedHostConfig {
     fn default() -> Self {
-        let default_origin = std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
+        let preset = std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
             .ok()
-            .and_then(|v| normalize_im_origin(&v).ok())
+            .and_then(|v| normalize_im_origin(&v).ok());
+        let default_origin = preset
+            .clone()
             .unwrap_or_else(|| "https://im.crewden.work".to_string());
         Self {
             persisted_port: 0,
             im_origin: default_origin,
             context_epoch: 1,
+            workspace_mode: WorkspaceMode::Remote,
+            solo_im_port: DEFAULT_SOLO_IM_PORT,
+            last_remote_im_origin: preset,
+            solo_lan_enabled: false,
+            solo_tailscale_enabled: false,
+            workspaces_initialized: false,
+            saved_workspaces: Vec::new(),
         }
     }
 }
@@ -587,6 +1074,12 @@ pub struct HostRuntimeStateFile {
     pub im_origin: String,
     pub reload_token: String,
     pub boot_nonce: String,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_startup_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_startup_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -825,6 +1318,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usage_distribution_is_explicit_and_rejects_unsafe_receivers() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths { desktop_home:root.path().into(), nano_install_root:root.path().join("nano"), webview_data_dir:root.path().join("web"), test_autostart_dir:None };
+        assert!(resolve_usage_distribution(&paths,None).is_none());
+        fs::write(paths.desktop_defaults_path(), r#"{"default_im_origin":"https://im.example.com"}"#).unwrap();
+        assert!(resolve_usage_distribution(&paths,None).is_none());
+        fs::write(paths.desktop_defaults_path(), r#"{"usage_receiver_url":"http://10.0.0.2:8011/im/v1/usage/ingest","usage_channel":"internal"}"#).unwrap();
+        assert!(resolve_usage_distribution(&paths,None).is_none());
+        fs::write(paths.desktop_defaults_path(), r#"{"usage_receiver_url":"http://10.0.0.2:8011/im/v1/usage/ingest","usage_channel":"internal","usage_allow_private_http":true}"#).unwrap();
+        assert_eq!(resolve_usage_distribution(&paths,None),Some(("http://10.0.0.2:8011/im/v1/usage/ingest".into(),"internal".into(),true,String::new())));
+        for receiver in ["https://example.com/other", "http://public.example.com/ingest", "https://secret@example.com/ingest", "https://example.com/ingest?token=x"] {
+            fs::write(paths.desktop_defaults_path(), serde_json::json!({"usage_receiver_url":receiver,"usage_allow_private_http":true}).to_string()).unwrap();
+            assert!(resolve_usage_distribution(&paths,None).is_none());
+        }
+    }
+
+    #[test]
     fn parses_deep_link_and_enforces_strict_origin_security() {
         let ok = parse_deep_link_origin(
             "crewden-desktop://connect?origin=https%3A%2F%2Fim.crewden.work%2F",
@@ -846,8 +1356,46 @@ mod tests {
             DeepLinkConnectOutcome::Valid {
                 origin: "http://10.24.8.15:8011".to_string(),
                 is_cleartext_http: true,
+                pairing_code: None,
+                pairing_kind: None,
             }
         );
+
+        // `crewden-desktop://pair-node` and `crewden-desktop://pair` parse origin + pairing metadata and reject public cleartext HTTP.
+        assert_eq!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=https%3A%2F%2Fmacbook.tail1234.ts.net&code=CRWD-1234-5678-9ABC"
+            ),
+            DeepLinkConnectOutcome::Valid {
+                origin: "https://macbook.tail1234.ts.net".to_string(),
+                is_cleartext_http: false,
+                pairing_code: Some("CRWD-1234-5678-9ABC".to_string()),
+                pairing_kind: Some("node".to_string()),
+            }
+        );
+        assert_eq!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair?im=http%3A%2F%2F192.168.1.25%3A18011&code=CRWD-AAAA-BBBB-CCCC"
+            ),
+            DeepLinkConnectOutcome::Valid {
+                origin: "http://192.168.1.25:18011".to_string(),
+                is_cleartext_http: true,
+                pairing_code: Some("CRWD-AAAA-BBBB-CCCC".to_string()),
+                pairing_kind: Some("client".to_string()),
+            }
+        );
+        assert!(matches!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=http%3A%2F%2Fevil.example&code=CRWD-1234-5678-9ABC"
+            ),
+            DeepLinkConnectOutcome::RejectedPublicHttp { .. }
+        ));
+        assert!(matches!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=https%3A%2F%2Fmacbook.tail1234.ts.net"
+            ),
+            DeepLinkConnectOutcome::Invalid(_)
+        ));
 
         // Public domains, official *.crewden.work, 10.evil.com, and CGNAT 100.64.x MUST reject cleartext HTTP!
         for bad in [
@@ -925,5 +1473,101 @@ mod tests {
             );
             assert_eq!(actual, case.expected_endpoint, "case {}", case.id);
         }
+    }
+
+    #[test]
+    fn workspaces_migration_backfills_once_and_never_resurrects_removed_remotes() {
+        let mut sessions = StoredSessionsFile::default();
+        sessions.by_origin.insert(
+            "https://team-a.example.com".to_string(),
+            StoredSessionEntry {
+                user_id: "u-a".into(),
+                owner_id: "u-a".into(),
+                username: "alice".into(),
+                refresh_token: "ref-a".into(),
+                updated_at: 100,
+                cached_user: None,
+            },
+        );
+        sessions.by_origin.insert(
+            "https://team-b.example.com".to_string(),
+            StoredSessionEntry {
+                user_id: "u-b".into(),
+                owner_id: "u-b".into(),
+                username: "bob".into(),
+                refresh_token: "ref-b".into(),
+                updated_at: 200,
+                cached_user: None,
+            },
+        );
+
+        let mut cfg = PersistedHostConfig {
+            persisted_port: 19000,
+            im_origin: "http://127.0.0.1:18019".into(),
+            context_epoch: 1,
+            workspace_mode: WorkspaceMode::Solo,
+            solo_im_port: 18019,
+            last_remote_im_origin: Some("https://team-b.example.com".into()),
+            solo_lan_enabled: false,
+            solo_tailscale_enabled: false,
+            workspaces_initialized: false,
+            saved_workspaces: Vec::new(),
+        };
+
+        assert!(cfg.ensure_workspaces_initialized(true, true, &sessions, 300));
+        assert!(cfg.workspaces_initialized);
+        assert_eq!(cfg.saved_workspaces.len(), 3);
+        assert_eq!(cfg.saved_workspaces[0].storage_key, SOLO_STORAGE_KEY);
+        assert_eq!(cfg.saved_workspaces[0].label, "本机团队");
+        assert!(cfg.saved_workspaces.iter().all(|w| w.keep_alive_in_background));
+
+        // Cannot remove built-in Solo workspace or currently active foreground workspace.
+        assert_eq!(
+            cfg.remove_remote_workspace(SOLO_STORAGE_KEY).unwrap_err().0,
+            400
+        );
+
+        // Removing team-b updates last_remote_im_origin to most recent remaining remote (team-a).
+        cfg.remove_remote_workspace("https://team-b.example.com").unwrap();
+        assert_eq!(
+            cfg.last_remote_im_origin.as_deref(),
+            Some("https://team-a.example.com")
+        );
+
+        // Even if sessions still contained team-b on a hypothetical crash before session flush,
+        // restarting with `workspaces_initialized == true` MUST NEVER resurrect team-b!
+        assert!(!cfg.ensure_workspaces_initialized(true, true, &sessions, 400));
+        assert!(
+            !cfg.saved_workspaces
+                .iter()
+                .any(|w| w.storage_key == "https://team-b.example.com")
+        );
+
+        // Removing the last remaining remote workspace clears `last_remote_im_origin` to None.
+        cfg.remove_remote_workspace("https://team-a.example.com").unwrap();
+        assert_eq!(cfg.last_remote_im_origin, None);
+
+        // Switch foreground to Remote -> `solo_runtime_im_origin()` stays decoupled from foreground `im_origin`!
+        cfg.workspace_mode = WorkspaceMode::Remote;
+        cfg.im_origin = "https://team-c.example.com".into();
+        cfg.upsert_workspace(
+            "https://team-c.example.com",
+            WorkspaceMode::Remote,
+            "https://team-c.example.com",
+            None,
+            500,
+        );
+        assert_eq!(cfg.solo_runtime_im_origin(), "http://127.0.0.1:18019");
+        assert_eq!(cfg.runtime_im_origin(), "https://team-c.example.com");
+        assert_eq!(
+            cfg.remove_remote_workspace("https://team-c.example.com")
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert!(cfg.should_keep_solo_running(true));
+        assert!(!cfg.should_keep_solo_running(false));
+        cfg.update_workspace(SOLO_STORAGE_KEY, Some(false)).unwrap();
+        assert!(!cfg.should_keep_solo_running(true));
     }
 }

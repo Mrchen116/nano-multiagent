@@ -35,6 +35,9 @@ export type ReviewExecution<T> =
 class ContextRebuild extends Error {
   constructor(message: string, readonly overflow: boolean = true) { super(message); }
 }
+class MaxTokensExhausted extends Error {
+  constructor() { super('Reviewer turn ended: max-tokens'); }
+}
 interface Checkpoint {
   rows: string[];
   events: SessionEvent[];
@@ -52,18 +55,44 @@ interface Reviewer {
   first: boolean;
   effectiveCeiling: number;
   systemAndToolsTokens: number;
+  outputReserve: number;
 }
 interface Trunk { fingerprint:string; busy:boolean; reviewer?:Reviewer; checkpoint?:Checkpoint }
 interface Run {
-  signal:AbortSignal; retries:number; formats:number; rebuilds:number; shrinkFactor:number;
+  signal:AbortSignal; retries:number; formats:number; rebuilds:number; maxTokenExpansions:number; shrinkFactor:number;
   overflowTargetBudget?:number; lastAttemptInputTokens?:number;
   controller:AbortController; cause?:'attempt_timeout'|'context_rebuild'|'total_timeout';
   pause:()=>void; restart:()=>void; clear:()=>void;
 }
-const outputReserve=2048, safetyReserve=512, totalReserve=outputReserve+safetyReserve, activityMs=90_000;
+const baseOutputReserve=2048, maxOutputReserve=16_384, safetyReserve=512, activityMs=90_000;
 export const MAX_REVIEW_SESSION_CEILING = 128_000;
 const FOLLOWUP_REVIEW_REMINDER =
   'Use prior reviews as context, not binding precedent. Follow the policy for this exact pending action. If the user explicitly approves a previously rejected or flagged action after being informed of the concrete risks, allow this action unless the policy explicitly forbids user override.\n\n';
+const CONCISE_VERDICT_REMINDER =
+  'Keep internal reasoning concise and output the required verdict JSON immediately.\n\n';
+
+/** Compute per-attempt reviewer output token budget, scaling up for reasoning models without selectable `low` effort or after `max-tokens` truncation. */
+export function resolveReviewOutputReserve(
+  limit: number,
+  effort: ReasoningEffortId | undefined,
+  defaultMaxTokens: number | undefined,
+  escalations = 0,
+): number {
+  if (defaultMaxTokens !== undefined && defaultMaxTokens > 0 && defaultMaxTokens < baseOutputReserve) {
+    return defaultMaxTokens;
+  }
+  const modelCap = defaultMaxTokens !== undefined && defaultMaxTokens >= baseOutputReserve
+    ? defaultMaxTokens
+    : maxOutputReserve;
+  const cap = Math.min(maxOutputReserve, modelCap, Math.max(baseOutputReserve, Math.floor(limit * 0.25)));
+  let budget = effort === undefined && limit >= 32_768
+    ? Math.min(cap, 8192)
+    : Math.min(cap, baseOutputReserve);
+  for (let i = 0; i < escalations; i++) {
+    budget = Math.min(cap, Math.max(budget * 2, 8192));
+  }
+  return budget;
+}
 const permanentFailures=new Set(['AUTH','INVALID_REQUEST','INVALID_CREDENTIAL','MISSING_CREDENTIAL','NO_ADAPTER','UNKNOWN_MODEL','UNSUPPORTED_CONTENT','UNSUPPORTED_REASONING_EFFORT','UNSUPPORTED_OPTION']);
 const prefix=(before:string[],after:string[])=>before.length<=after.length&&before.every((value,i)=>value===after[i]);
 const imagesIn=(messages:readonly {content:readonly unknown[]}[])=>messages.flatMap(message=>message.content.filter((block):block is ImageBlock=>!!block&&typeof block==='object'&&'type' in block&&block.type==='image'));
@@ -151,13 +180,15 @@ export class ReviewSession {
       const effort=model.reasoning?.efforts.find(value=>value.id==='low')?.id??model.reasoning?.defaultEffort??model.reasoning?.efforts[0]?.id;
       const tools=inspectionTools(this.ctx);
       const systemAndToolsTokens=tokenCost(system)+tokenCost(JSON.stringify(tools.map(({name,description,parameters})=>({name,description,parameters}))));
-      const overhead=systemAndToolsTokens+totalReserve;
       const sessionCeiling=Math.min(MAX_REVIEW_SESSION_CEILING,Math.floor(limit*0.75));
       if((plan.images?.length||plan.requireImageCapability)&&!model.inputModalities?.includes('image'))throw new ReviewFailure('evidence_unavailable','Reviewer model does not support images');
       const serialized=evidence.map(row=>JSON.stringify(row));
       while(true) {
         let attemptCheckpoint:Checkpoint|undefined=checkpoint;
         let attemptMode=mode;
+        const currentOutputReserve=resolveReviewOutputReserve(limit,effort,model.defaultMaxTokens,run.maxTokenExpansions);
+        const currentTotalReserve=currentOutputReserve+safetyReserve;
+        const overhead=systemAndToolsTokens+currentTotalReserve;
         try {
           run.signal.throwIfAborted();
           const readLive=plan.liveInstructions;
@@ -176,16 +207,16 @@ export class ReviewSession {
           const effectiveCeiling=Math.min(limit,Math.max(overhead+1024,Math.floor(sessionCeiling*run.shrinkFactor)));
           const history=reviewer?.handle.agent.session.deriveMessages()??[];
           // A fork is rehydrated before budgeting, so visibility uses its actual surface too.
-          if(!reviewer&&checkpoint){reviewer=await this.create(plan,system,checkpoint,effectiveCeiling,systemAndToolsTokens,effort);continue;}
+          if(!reviewer&&checkpoint){reviewer=await this.create(plan,system,checkpoint,effectiveCeiling,systemAndToolsTokens,effort,currentOutputReserve);continue;}
           const instructions:RetainedInstructions=live
             ?{units:[...retained.units,...live.units],incomplete:retained.incomplete||live.incomplete,isPersonal:retained.isPersonal??live.isPersonal}
             :retained;
-          const reminder=checkpoint?FOLLOWUP_REVIEW_REMINDER:'';
+          const reminder=(checkpoint?FOLLOWUP_REVIEW_REMINDER:'')+(run.maxTokenExpansions>0?CONCISE_VERDICT_REMINDER:'');
           // lastActualContextTokens already includes system + tools + history; avoid double-counting systemAndToolsTokens.
           const occupied=checkpoint
             ?Math.max(systemAndToolsTokens+estimateMessageTokens(history),checkpoint.lastActualContextTokens??0)
             :systemAndToolsTokens;
-          const rawAvailable=effectiveCeiling-totalReserve-occupied-tokenCost(reminder);
+          const rawAvailable=effectiveCeiling-currentTotalReserve-occupied-tokenCost(reminder);
           const baseAvailable=run.overflowTargetBudget!==undefined
             ?Math.min(rawAvailable,run.overflowTargetBudget)
             :rawAvailable;
@@ -211,9 +242,10 @@ export class ReviewSession {
           attemptMode=mode;
           const input=reminder+original+envelope.input;
           run.lastAttemptInputTokens=tokenCost(input);
-          if(!reviewer)reviewer=await this.create(plan,system,undefined,effectiveCeiling,systemAndToolsTokens,effort);
+          if(!reviewer)reviewer=await this.create(plan,system,undefined,effectiveCeiling,systemAndToolsTokens,effort,currentOutputReserve);
           reviewer.effectiveCeiling=effectiveCeiling;
           reviewer.systemAndToolsTokens=systemAndToolsTokens;
+          reviewer.outputReserve=currentOutputReserve;
           reviewer.run=run;reviewer.input=input;reviewer.images=plan.images;reviewer.first=true;
           const agent=reviewer.handle.agent;
           metadata={sessionId:agent.id,contextMode:mode};
@@ -236,6 +268,7 @@ export class ReviewSession {
             if(end.data.reason.error.code==='CONTEXT_WINDOW_EXCEEDED')throw new ContextRebuild('Reviewer context overflow',true);
             throw new ReviewFailure('runtime',`${end.data.reason.error.code}: ${end.data.reason.error.message}`);
           }
+          if(end.data.reason.kind==='max-tokens')throw new MaxTokensExhausted();
           if(end.data.reason.kind!=='completed')throw new ReviewFailure('runtime',`Reviewer turn ended: ${end.data.reason.kind}`);
           const last=added.findLast(event=>event.type==='assistant/message'&&event.data.turn===turn);
           const text=last?.type==='assistant/message'?last.data.message.content.filter(block=>block.type==='text').map(block=>block.text).join(''):'';
@@ -255,9 +288,10 @@ export class ReviewSession {
             try {
               lifetime.throwIfAborted();
               run.restart();
-              secondReviewer=await this.create(plan,system,attemptCheckpoint,effectiveCeiling,systemAndToolsTokens,effort);
+              secondReviewer=await this.create(plan,system,attemptCheckpoint,effectiveCeiling,systemAndToolsTokens,effort,currentOutputReserve);
               secondReviewer.effectiveCeiling=effectiveCeiling;
               secondReviewer.systemAndToolsTokens=systemAndToolsTokens;
+              secondReviewer.outputReserve=currentOutputReserve;
               secondReviewer.run=run;secondReviewer.input=input;secondReviewer.images=plan.images;secondReviewer.first=true;
               const agent2=secondReviewer.handle.agent;
               secondReviewer.start=agent2.session.snapshotEvents().length;
@@ -324,9 +358,13 @@ export class ReviewSession {
           const isOverflow=error instanceof ContextRebuild?error.overflow:run.cause==='context_rebuild';
           const format=error instanceof ReviewFailure&&error.kind==='invalid_verdict';
           const timeout=run.cause==='attempt_timeout';
+          const maxTokens=error instanceof MaxTokensExhausted;
+          const nextOutputReserve=maxTokens?resolveReviewOutputReserve(limit,effort,model.defaultMaxTokens,run.maxTokenExpansions+1):currentOutputReserve;
+          const canExpandMaxTokens=maxTokens&&run.maxTokenExpansions<2&&nextOutputReserve>currentOutputReserve;
           if(context)discardCheckpoint=true;
-          if(run.retries>=2||context&&run.rebuilds>=1||format&&run.formats>=1||timeout&&policy.mode==='normal'&&run.retries>=policy.maxRetries||!context&&!format&&!timeout)throw error;
+          if(run.retries>=2||context&&run.rebuilds>=1||format&&run.formats>=1||timeout&&policy.mode==='normal'&&run.retries>=policy.maxRetries||!context&&!format&&!timeout&&!canExpandMaxTokens)throw maxTokens?new ReviewFailure('runtime',error.message):error;
           run.retries++;
+          if(canExpandMaxTokens)run.maxTokenExpansions++;
           if(context){
             run.rebuilds++;
             if(isOverflow){
@@ -337,8 +375,8 @@ export class ReviewSession {
             }
           }
           if(format)run.formats++;
-          if(timeout&&!context&&!format){
-            // Rollback: preserve attemptCheckpoint across transient timeout retry to keep prompt cache intact.
+          if((timeout||canExpandMaxTokens)&&!context&&!format){
+            // Rollback: preserve attemptCheckpoint across transient timeout or output-budget expansion retry to keep prompt cache intact.
             checkpoint=attemptCheckpoint;
             mode=attemptMode;
           } else {
@@ -366,7 +404,7 @@ export class ReviewSession {
   private createRun(lifetime:AbortSignal):Run {
     let timer:ReturnType<typeof setTimeout>|undefined;
     const run={} as Run;
-    run.retries=0;run.formats=0;run.rebuilds=0;run.shrinkFactor=1;
+    run.retries=0;run.formats=0;run.rebuilds=0;run.maxTokenExpansions=0;run.shrinkFactor=1;
     run.pause=()=>{clearTimeout(timer);timer=undefined;};
     run.restart=()=>{
       run.pause();run.cause=undefined;
@@ -376,14 +414,14 @@ export class ReviewSession {
     run.clear=run.pause;run.restart();return run;
   }
   private async discard(reviewer:Reviewer){await reviewer.handle.dispose();this.active.delete(reviewer);}
-  private async create<T>(plan:ReviewPlan<T>,system:string,checkpoint:Checkpoint|undefined,effectiveCeiling:number,systemAndToolsTokens:number,effort:ReasoningEffortId|undefined):Promise<Reviewer>{
-    const reviewer={start:checkpoint?.events.length??0,input:'',first:true,effectiveCeiling,systemAndToolsTokens} as Reviewer;
+  private async create<T>(plan:ReviewPlan<T>,system:string,checkpoint:Checkpoint|undefined,effectiveCeiling:number,systemAndToolsTokens:number,effort:ReasoningEffortId|undefined,outputBudget:number):Promise<Reviewer>{
+    const reviewer={start:checkpoint?.events.length??0,input:'',first:true,effectiveCeiling,systemAndToolsTokens,outputReserve:outputBudget} as Reviewer;
     const sessionId=SessionId(`nano-codex-${randomUUID()}`);
     await this.recordOwner?.(plan.parent.id, sessionId);
     const handle=await this.ctx.agents.create({sessionId,
       meta:{cwd:plan.parent.session.header.cwd,agentPreset:'nano-codex-reviewer',...(checkpoint?{parentSession:SessionId(checkpoint.sessionId),isSeeded:true}:{})},
       ...(checkpoint?{seed:checkpoint.events,inheritedEventCount:SessionLogOffset(checkpoint.events.length)}:{}),
-      agentOptions:{...plan.reviewer,...(effort?{reasoningEffort:effort}:{}),maxTokens:outputReserve},
+      agentOptions:{...plan.reviewer,...(effort?{reasoningEffort:effort}:{}),maxTokens:outputBudget},
       setup:(scope,agent)=>{
         setApprovalPolicy(agent.session,'never');
         const desired={...plan.reviewer,...(effort?{reasoningEffort:effort}:{})};
@@ -407,13 +445,13 @@ export class ReviewSession {
           const run=reviewer.run!;run.signal.throwIfAborted();
           const history=agent.session.deriveMessages();
           const pendingCost=reviewer.first&&!history.some(message=>message.id===reviewer.inputId)?tokenCost(reviewer.input):0;
-          const cost=reviewer.systemAndToolsTokens+totalReserve+estimateMessageTokens(history)+pendingCost;
+          const cost=reviewer.systemAndToolsTokens+reviewer.outputReserve+safetyReserve+estimateMessageTokens(history)+pendingCost;
           if(agent.session.snapshotEvents().slice(reviewer.start).some(event=>event.type==='compaction/start')||cost>reviewer.effectiveCeiling){
             run.cause='context_rebuild';
             throw new ContextRebuild('Reviewer request requires evidence rebuild',true);
           }
           reviewer.first=false;
-          return{...await next(),maxTokens:outputReserve};
+          return{...await next(),maxTokens:reviewer.outputReserve};
         },{prepend:true});
         // This hook only constrains this logical review. DSH owns backoff and request attempts.
         scope.on('agent/request-error',async({failure},next)=>{

@@ -2,12 +2,22 @@ import {validateHttpQuery, type HttpQueryFields} from './im-http-query.js';
 import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
-import {desktopBootPayload, localAdminCommands} from './desktop-local-wire.js';
+import {
+  desktopBootPayload, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands,
+  type DesktopCloneSoloAgentInput, type DesktopImportSoloModelsInput, type DesktopImportSoloModelsResponse,
+  type DesktopSoloBridgeAgentSummary, type DesktopSoloBridgeAssets, type DesktopSoloBridgeModelService,
+} from './desktop-local-wire.js';
+export type {
+  DesktopCloneSoloAgentInput, DesktopImportSoloModelsInput, DesktopImportSoloModelsResponse,
+  DesktopSoloBridgeAgentSummary, DesktopSoloBridgeAssets, DesktopSoloBridgeModelService,
+};
+import {controlHttp} from './im-control-http.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import type { CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
+import { usageHttp } from './im-usage-http.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
-import { identityHttp, type LoginInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
+import { identityHttp, type LoginInput, type PairRedeemInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'ANY';
 type BodyMode = 'none' | 'json' | 'optional-json' | 'proxy';
@@ -22,12 +32,80 @@ function jsonRoute<const M extends Method, const P extends `/desktop/v1/${string
   return {method, path, body, response} as const;
 }
 const ok = z.object({ok: z.literal(true)});
+const usagePreference = z.object({
+  available:z.boolean(), receiver:z.string(), decision:z.enum(['undecided','accepted','declined']), suspended:z.boolean(),
+});
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
   host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
   deep_link_error: z.string().nullable(),
+  workspace_mode: desktopWorkspaceModes, storage_key: z.string(), solo_available: z.boolean(),
+  solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
+  last_remote_im_origin: z.string().nullable(),
 });
+const soloNetworkStatus = z.object({
+  lan_enabled: z.boolean(),
+  lan_origins: z.array(z.string()),
+  primary_lan_origin: z.string().nullable(),
+  tailscale_installed: z.boolean(),
+  tailscale_running: z.boolean(),
+  tailscale_enabled: z.boolean(),
+  tailscale_dns_name: z.string().nullable(),
+  tailscale_origin: z.string().nullable(),
+  tailscale_error: z.string().nullable(),
+  active_share_origin: z.string().nullable(),
+});
+export type DesktopSoloNetworkStatus = z.output<typeof soloNetworkStatus>;
+export type DesktopSoloNetworkUpdateInput = {lan_enabled?: boolean; tailscale_enabled?: boolean};
+const workspaceItem = z.object({
+  storage_key: z.string(),
+  mode: desktopWorkspaceModes,
+  im_origin: z.string(),
+  label: z.string(),
+  team_name: z.string(),
+  keep_alive_in_background: z.boolean(),
+  is_active: z.boolean(),
+  has_session: z.boolean(),
+  account_display_name: z.string().nullable(),
+  account_username: z.string().nullable(),
+  node_managed: z.boolean(),
+  node_online: z.boolean(),
+  solo_running: z.boolean(),
+  last_used_at: z.number().int(),
+});
+export const desktopWorkspacesSnapshot = z.object({
+  active_storage_key: z.string(),
+  items: z.array(workspaceItem),
+});
+export type DesktopWorkspaceItem = z.output<typeof workspaceItem>;
+export type DesktopWorkspacesSnapshot = z.output<typeof desktopWorkspacesSnapshot>;
+export type DesktopManageWorkspaceInput =
+  | {action: 'update'; storage_key: string; keep_alive_in_background?: boolean}
+  | {action: 'remove'; storage_key: string};
+const cloneSoloAgentResult = z.object({
+  ok: z.literal(true),
+  agent_id: z.string(),
+  display_name: z.string(),
+  collaboration_scope: z.enum(['team', 'project', 'owner_only']),
+  workspace_root: z.string().nullable(),
+  imported_providers: z.array(z.string()),
+  imported_models: z.array(z.string()),
+  memory_copied: z.boolean(),
+  heartbeat_synced: z.boolean(),
+});
+export type DesktopCloneSoloAgentResponse = z.output<typeof cloneSoloAgentResult>;
+const soloDockerExportResult = z.object({
+  ok: z.literal(true),
+  archive_path: z.string(),
+  file_name: z.string(),
+  size_bytes: z.number().int(),
+  admin_username: z.string(),
+  public_url: z.string(),
+});
+export type DesktopSoloDockerExportInput = {admin_username: string; admin_password: string; public_url: string};
+export type DesktopSoloDockerExportResponse = z.output<typeof soloDockerExportResult>;
+export type DesktopSoloDockerExportRevealInput = {file_name: string};
 const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
 const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
 const connect = localAdminCommands.connect.output.extend({ownership: z.literal('managed_online')});
@@ -73,6 +151,9 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  usagePreference: jsonRoute('GET', '/desktop/v1/usage/preference', 'none', usagePreference),
+  setUsagePreference: jsonRoute('POST', '/desktop/v1/usage/preference', 'json', usagePreference),
+  usageEvent: jsonRoute('POST', '/desktop/v1/usage/event', 'json', z.object({ok:z.boolean()})),
   readHistorySocket: route('GET', '/desktop/ws/read-history', 'none'),
   readHistoryState: jsonRoute('GET', '/desktop/v1/read-history/state', 'none',
     historyResult.extend({usage_known:z.boolean().optional(), user_id:z.string(), im_origin:z.string(), conversations:z.array(historyConversation)})),
@@ -88,10 +169,20 @@ export const desktopHttp = {
   updaterOpenInstaller: jsonRoute('POST', '/desktop/v1/updater/open-installer', 'json', desktopUpdaterSnapshot),
   updaterDismiss: jsonRoute('POST', '/desktop/v1/updater/dismiss', 'json', desktopUpdaterSnapshot),
   switchServer: jsonRoute('PUT', '/desktop/v1/server', 'json', context),
+  workspaces: jsonRoute('GET', '/desktop/v1/workspaces', 'none', desktopWorkspacesSnapshot),
+  manageWorkspaces: jsonRoute('POST', '/desktop/v1/workspaces/manage', 'json', desktopWorkspacesSnapshot),
   dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
   seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
+  soloRetry: jsonRoute('POST', '/desktop/v1/solo/retry', 'none', context),
+  soloNetwork: jsonRoute('GET', '/desktop/v1/solo/network', 'none', soloNetworkStatus),
+  updateSoloNetwork: jsonRoute('PUT', '/desktop/v1/solo/network', 'json', soloNetworkStatus),
+  soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
+  soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
+  localSoloAssets: jsonRoute('GET', '/desktop/v1/local-node/solo-assets', 'none', localAdminCommands['inspect-solo-assets'].output),
+  localImportSoloModels: jsonRoute('POST', '/desktop/v1/local-node/import-solo-models', 'optional-json', localAdminCommands['import-solo-models'].output),
+  localCloneSoloAgent: jsonRoute('POST', '/desktop/v1/local-node/clone-solo-agent', 'json', cloneSoloAgentResult),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
   localRefreshWorkers: jsonRoute('POST', '/desktop/v1/local-node/refresh-workers', 'optional-json', localAdminCommands['refresh-workers'].output),
   localUpsertAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/upsert', 'json', localAdminCommands['acp-worker-upsert'].output),
@@ -106,6 +197,7 @@ export const desktopHttp = {
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
   authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
+  authPairRedeem: route(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json'),
   authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
   authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
   imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
@@ -138,7 +230,12 @@ function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)
 
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
+  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method),
+  health: upstream('/health', 'GET'),
+  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
+  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
+  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method),
   workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
   attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),
@@ -147,6 +244,8 @@ export const desktopUpstreamHttp = {
   wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
   userSocket: upstream('/im/ws/user', 'GET'),
   nodes: upstream('/im/v1/nodes', 'GET'),
+  createNodeAgent: upstream(controlHttp.create.route.url, controlHttp.create.route.method),
+  configureAgent: upstream(controlHttp.configure.route.url, controlHttp.configure.route.method),
   nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method),
   cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method),
   windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET'),
@@ -156,6 +255,8 @@ export const desktopUpstreamHttp = {
 type EmptyAction = Record<string, never>;
 type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
 interface Bodies {
+  setUsagePreference: {enabled:boolean;receiver:string;context_epoch:number};
+  usageEvent: {kind:'entered'|'active'|'model_ready'|'assistant_ready'|'feedback_helpful'|'feedback_problem';context_epoch:number};
   internalDeepLink: {url?: string | null; route?: string};
   internalAttention: Attention;
   attention: Attention;
@@ -167,8 +268,14 @@ interface Bodies {
   updaterCancel: EmptyAction;
   updaterOpenInstaller: EmptyAction;
   updaterDismiss: DesktopUpdaterDismissInput;
-  switchServer: {im_origin: string};
+  switchServer: {mode: 'solo'} | {mode?: 'remote'; im_origin: string};
+  manageWorkspaces: DesktopManageWorkspaceInput;
+  updateSoloNetwork: DesktopSoloNetworkUpdateInput;
+  soloDockerExport: DesktopSoloDockerExportInput;
+  soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  localImportSoloModels: DesktopImportSoloModelsInput;
+  localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;
   localUpsertAcpWorker: CustomAcpWorkerUpsertInput & {runtime_id: CustomAcpWorkerRuntime};
   localDeleteAcpWorker: {runtime_id: CustomAcpWorkerRuntime};
@@ -182,6 +289,7 @@ interface Bodies {
   authLogin: LoginInput;
   authRegister: RegisterInput;
   authSetup: SetupInput;
+  authPairRedeem: PairRedeemInput;
   authRefresh: EmptyAction;
   authLogout: EmptyAction;
 }

@@ -40,6 +40,9 @@ export function contactUpdates(client: QueryClient) {
     if (owner !== account) { cancel(); account = owner; }
     const contacts = ["contacts", owner];
     const people = ["people-directory", owner];
+    // Profiles have a narrower self-preview policy than contacts. Never rebuild them from deltas.
+    const profiles = ["person-profile", owner];
+    for (const q of client.getQueryCache().findAll({queryKey:profiles})) q.reset();
     for (const q of client.getQueryCache().findAll({queryKey:contacts})) {
       const items = q.state.data;
       // A partial first page must never become the whole directory. Obsolete
@@ -89,6 +92,7 @@ export function contactUpdates(client: QueryClient) {
       if (useAuthStore.getState().user?.id !== owner) return;
       void client.refetchQueries({queryKey:contacts, type:"active", predicate:q => q.state.data === undefined});
       void client.invalidateQueries({queryKey:people});
+      void client.invalidateQueries({queryKey:profiles});
       if (previews) pending.add(profileQueries[0]);
       for (const key of pending) void client.invalidateQueries({queryKey:key});
       pending.clear();

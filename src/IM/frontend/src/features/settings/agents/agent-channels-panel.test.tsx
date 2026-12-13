@@ -75,10 +75,12 @@ describe("AgentChannelsPanel", () => {
 
     renderAgentChannels();
 
-    await screen.findByText("还没有外部通道");
+    await screen.findByText("还没有外部连接");
+    expect(screen.getByText(/通过飞书应用机器人/)).toBeVisible();
+    expect(screen.getByText(/仅限本人 1:1 私聊/)).toBeVisible();
     expect(screen.queryByText(/Web IM/i)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "连接通道" }));
-    const picker = screen.getByRole("dialog", { name: "添加通道" });
+    await user.click(screen.getByRole("button", { name: "添加连接" }));
+    const picker = screen.getByRole("dialog", { name: "添加连接" });
     await user.click(within(picker).getByRole("button", { name: /飞书/ }));
 
     expect(screen.getByText("在飞书开放平台创建应用、开启机器人能力并选择长连接接收事件。")).toBeInTheDocument();
@@ -98,7 +100,7 @@ describe("AgentChannelsPanel", () => {
 
     renderAgentChannels();
     await screen.findByText("当前配置已应用");
-    await user.click(screen.getByRole("button", { name: "连接通道" }));
+    await user.click(screen.getByRole("button", { name: "添加连接" }));
 
     const provider = screen.getByRole("button", { name: /飞书.*已添加/ });
     expect(provider).toBeDisabled();
@@ -124,8 +126,8 @@ describe("AgentChannelsPanel", () => {
     );
 
     renderAgentChannels();
-    await screen.findByText("还没有外部通道");
-    await user.click(screen.getByRole("button", { name: "连接通道" }));
+    await screen.findByText("还没有外部连接");
+    await user.click(screen.getByRole("button", { name: "添加连接" }));
     await user.click(screen.getByRole("button", { name: /飞书/ }));
     await user.type(screen.getByLabelText("App ID"), "cli_created");
     await user.type(screen.getByLabelText("App Secret"), "secret-value");
@@ -172,7 +174,7 @@ describe("AgentChannelsPanel", () => {
 
     expect(await screen.findByText("配置已保存")).toBeInTheDocument();
     expect(screen.getByText("节点上线后自动应用")).toBeInTheDocument();
-    for (const name of ["连接通道", "编辑", "停用", "删除", "节点离线"]) {
+    for (const name of ["添加连接", "编辑", "停用", "删除", "节点离线"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     await user.click(screen.getByRole("button", { name: "停用" }));
@@ -197,7 +199,7 @@ describe("AgentChannelsPanel", () => {
 
     expect(await screen.findByText("删除未完成")).toBeInTheDocument();
     expect(screen.getByText("worker 退出超时")).toBeInTheDocument();
-    expect(screen.queryByText("还没有外部通道")).toBeNull();
+    expect(screen.queryByText("还没有外部连接")).toBeNull();
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
     expect(await screen.findByText("删除待应用")).toBeInTheDocument();
     expect(apiMocks.retryAgentChannelRemoval).toHaveBeenCalledWith(
@@ -337,7 +339,7 @@ describe("AgentChannelsPanel", () => {
         [],
       );
     });
-    expect(await screen.findByText("还没有外部通道")).toBeInTheDocument();
+    expect(await screen.findByText("还没有外部连接")).toBeInTheDocument();
     expect(screen.queryByText("等待节点上线后继续删除")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });

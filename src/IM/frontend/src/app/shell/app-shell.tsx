@@ -1,3 +1,4 @@
+import { useUsageActivity } from '../../features/usage/usage-consent';
 import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
 import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { PropsWithChildren, useEffect } from "react";
@@ -6,11 +7,13 @@ import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
 import { isDesktopClient } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
 import {
   DesktopNarrowUpdateBanner,
   DesktopRailUpdatePill,
 } from "../../desktop/desktop-update-pill";
+import { DesktopRailWorkspacePill } from "../../desktop/desktop-rail-workspace-pill";
 import { useDesktopAttentionReporter } from "../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
@@ -32,10 +35,12 @@ import { UserMenu } from "./user-menu";
  */
 export function AppShell({ children }: PropsWithChildren) {
   useNodeDirectoryEvents();
+  useUsageActivity();
   const isMobile = useIsMobile();
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
+  const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
   const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();
@@ -70,6 +75,7 @@ export function AppShell({ children }: PropsWithChildren) {
       {!isMobile && (
         <header role="banner" className="im-shell-rail">
           <Link to="/chat" className="im-shell-brand-link" aria-label={t("shell.home")}><NanoBrand className="im-shell-brand" /></Link>
+          <DesktopRailWorkspacePill />
           <nav aria-label="primary" className="im-shell-tabs">
             <NavLink to="/chat" end={false}>
               <span className="im-shell-rail-icon-wrap">
@@ -82,7 +88,7 @@ export function AppShell({ children }: PropsWithChildren) {
               </span>
               <span>{t("shell.tabs.chat")}</span>
             </NavLink>
-            <NavLink to="/people"><PeopleNavIcon /><span>{t("shell.tabs.people")}</span></NavLink>
+            {!soloMode && <NavLink to="/people"><PeopleNavIcon /><span>{t("shell.tabs.people")}</span></NavLink>}
             <NavLink to="/tasks"><TasksNavIcon /><span>{t("shell.tabs.tasks")}</span></NavLink>
             <NavLink to="/settings/agents"><AgentsNavIcon /><span>{t("shell.tabs.agents")}</span></NavLink>
           </nav>
@@ -110,12 +116,14 @@ export function AppShell({ children }: PropsWithChildren) {
             </span>
             <span>{t("shell.tabs.chat")}</span>
           </NavLink>
-          <NavLink to="/people" className="im-shell-bottomtab">
-            <span className="im-shell-bottomtab-icon-wrap">
-              <span aria-hidden className="im-shell-bottomtab-icon"><PeopleNavIcon /></span>
-            </span>
-            <span>{t("shell.tabs.people")}</span>
-          </NavLink>
+          {!soloMode && (
+            <NavLink to="/people" className="im-shell-bottomtab">
+              <span className="im-shell-bottomtab-icon-wrap">
+                <span aria-hidden className="im-shell-bottomtab-icon"><PeopleNavIcon /></span>
+              </span>
+              <span>{t("shell.tabs.people")}</span>
+            </NavLink>
+          )}
           <NavLink to="/tasks" className="im-shell-bottomtab">
             <span className="im-shell-bottomtab-icon-wrap">
               <span aria-hidden className="im-shell-bottomtab-icon"><TasksNavIcon /></span>

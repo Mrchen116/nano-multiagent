@@ -17,6 +17,14 @@ function readPersistedLocale(): Locale {
   if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") return "en";
   const raw = window.localStorage.getItem(I18N_STORAGE_KEY);
   if (raw && isSupported(raw)) return raw;
+  const win = window as Window & { __CREWDEN_DESKTOP__?: unknown };
+  if (
+    win.__CREWDEN_DESKTOP__ &&
+    typeof window.navigator?.language === "string" &&
+    window.navigator.language.toLowerCase().startsWith("zh")
+  ) {
+    return "zh";
+  }
   return "en";
 }
 

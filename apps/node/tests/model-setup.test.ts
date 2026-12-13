@@ -307,3 +307,47 @@ it('gates discover credential reuse to same-origin URLs, persists native resolve
     failed_model: 'ghost-model',
   });
 }));
+
+it('registers all ChatGPT subscription models on login with the flagship model first as default_model', async () => fixture(async f => {
+  f.runtime.request.mockImplementation(async (method: string, _value: any): Promise<any> => {
+    if (method === 'model.setup.catalog') {
+      return [
+        {
+          provider: 'openai-codex',
+          display_name: 'ChatGPT',
+          models: [
+            { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+            { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
+            { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+          ],
+        },
+      ];
+    }
+    if (method === 'model.setup.test') {
+      return {
+        resolved_models: [
+          { id: 'gpt-6.2-sol', reasoning: { default: 'medium', levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+          { id: 'gpt-6.2-astra', reasoning: { default: 'medium', levels: ['low', 'medium', 'high'] } },
+        ],
+      };
+    }
+    return {};
+  });
+
+  await f.setup.handle({
+    action: 'login',
+    revision: f.config.modelRevision,
+    provider: 'openai-codex',
+    model: 'gpt-6.2-sol',
+  });
+  await f.done();
+
+  const chatgptProvider = f.config.value.llm.providers.find(p => p.name === 'openai-codex')!;
+  expect(chatgptProvider.display_name).toBe('ChatGPT');
+  expect(chatgptProvider.models.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-5.6-luna', 'gpt-6.2-astra']);
+  expect(f.config.value.llm.default_model).toBe('openai-codex/gpt-6.2-sol');
+  expect(chatgptProvider.models.find(m => m.id === 'gpt-6.2-astra')?.reasoning).toEqual({
+    default: 'medium',
+    levels: ['low', 'medium', 'high'],
+  });
+}));

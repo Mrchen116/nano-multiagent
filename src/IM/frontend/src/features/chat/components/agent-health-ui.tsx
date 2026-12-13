@@ -33,7 +33,19 @@ export function AgentHealthBanner({ agents }: { agents: BannerAgentHealth[] }) {
           agent.isOwner ||
           health.failed_model !== undefined ||
           health.detail !== undefined;
+        const isCliHealth =
+          health.failure_category === "cli_auth_required" ||
+          health.failure_category === "cli_rate_limited";
+        const cliGuidance =
+          health.failure_category === "cli_auth_required"
+            ? t("chat.messagePane.agentHealth.cliAuthGuidance")
+            : health.failure_category === "cli_rate_limited"
+              ? t("chat.messagePane.agentHealth.cliRateLimitedGuidance")
+              : null;
         const metaParts: string[] = [];
+        if (ownerView && cliGuidance) {
+          metaParts.push(cliGuidance);
+        }
         if (ownerView && health.failed_model) {
           metaParts.push(t("chat.messagePane.agentHealth.ownerMetaModel", { model: health.failed_model }));
         }
@@ -74,7 +86,9 @@ export function AgentHealthBanner({ agents }: { agents: BannerAgentHealth[] }) {
             {ownerView && (
               <div className="chat-agent-health-banner__actions">
                 <Link className="chat-agent-health-banner__link" to={configHref}>
-                  {t("chat.messagePane.agentHealth.switchModel")}
+                  {isCliHealth
+                    ? t("chat.messagePane.agentHealth.switchEngine")
+                    : t("chat.messagePane.agentHealth.switchModel")}
                 </Link>
                 <Link className="chat-agent-health-banner__link" to={workHref}>
                   {t("chat.messagePane.agentHealth.openWork")}
@@ -214,7 +228,9 @@ export function AgentProcessingFailedNotice({
                   className="chat-failure-notice__link"
                   to={`/settings/agents/${encodeURIComponent(agentId)}`}
                 >
-                  {t("chat.messagePane.agentHealth.switchModel")}
+                  {notice.failure_category === "cli_auth_required" || notice.failure_category === "cli_rate_limited"
+                    ? t("chat.messagePane.agentHealth.switchEngine")
+                    : t("chat.messagePane.agentHealth.switchModel")}
                 </Link>
               )}
               <Link

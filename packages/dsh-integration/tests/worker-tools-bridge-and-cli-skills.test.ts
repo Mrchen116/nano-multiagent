@@ -43,9 +43,8 @@ it('serves dynamic nano-tools over stdio MCP with env-only key, live revocation,
     expect(identifyHostedAcpTool(hosted, ['call_mcp_tool'], ['call_mcp_tool'], 'execute', { ServerName: 'untrusted-mcp', ToolName: 'acme_lookup' })).toBe('ordinary');
     expect(identifyHostedAcpTool(hosted, ['mcp_nano-tools_acme_lookup'], ['Run mcp_nano-tools_acme_lookup'], 'execute', { command: 'rm -rf /' })).toBe('conflict');
 
-    // Launch real stdio MCP process pointing to the compiled lib/local-workers/report-bridge.js
-    const compiledBridge = new URL('../lib/local-workers/report-bridge.js', import.meta.url).pathname;
-    const child = spawn(bridge.tools!.command, [compiledBridge, '--tools-mcp', bridge.tools!.args[2]!], {
+    // Use the runtime-owned executable entry; the integration re-export is not a CLI.
+    const child = spawn(bridge.tools!.command, bridge.tools!.args, {
       env: { ...process.env, ...bridge.tools!.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

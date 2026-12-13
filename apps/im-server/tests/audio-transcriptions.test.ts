@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
@@ -16,7 +17,7 @@ async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "im-voice-"));
   const app = await createServer({ dbPath: join(dir, "im.db"), publicUrl: "http://localhost" });
   cleanup.push(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
-  const { access_token } = await app.im.identity.register("voice", "password-123", "Voice");
+  const { access_token } = await registerActiveUser(app.im.identity, "voice", "password-123", "Voice");
   const audio = Buffer.from("00000018667479704d344120", "hex");
   const post = (token = access_token, payload = audio, mime = "audio/mp4") => app.inject({
     method: "POST", url: "/im/v1/audio/transcriptions", payload,

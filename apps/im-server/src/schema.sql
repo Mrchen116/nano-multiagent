@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT,
     created_at TEXT NOT NULL
-, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT);
+, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT);
 CREATE TABLE IF NOT EXISTS settings_policies (
     singleton_key TEXT PRIMARY KEY,
     default_model TEXT NOT NULL,
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
     profile_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT);
+, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT, main_runtime TEXT NOT NULL DEFAULT 'dsh');
 CREATE TABLE IF NOT EXISTS agent_create_operations (
     operation_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -110,7 +110,9 @@ CREATE TABLE IF NOT EXISTS nodes (
     relay_enabled INTEGER NOT NULL DEFAULT 1,
     reporting_enabled INTEGER NOT NULL DEFAULT 1,
     alias TEXT,
-    last_error TEXT
+    last_error TEXT,
+    created_at TEXT,
+    revoked_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS bind_requests (
     bind_id TEXT PRIMARY KEY,
@@ -369,7 +371,11 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
             refresh_hash TEXT NOT NULL,
             browser_session INTEGER NOT NULL DEFAULT 0,
             expires_at INTEGER NOT NULL,
-            revoked INTEGER NOT NULL DEFAULT 0
+            revoked INTEGER NOT NULL DEFAULT 0,
+            device_label TEXT,
+            paired_via_code_id TEXT,
+            created_at INTEGER,
+            last_seen_at INTEGER
         );
 CREATE TABLE IF NOT EXISTS auth_login_events (
             id INTEGER PRIMARY KEY,
@@ -462,6 +468,12 @@ CREATE TABLE IF NOT EXISTS agent_work_sessions (
 CREATE TABLE IF NOT EXISTS agent_work_turns (
  session_id TEXT, turn_id TEXT, seq INTEGER, payload TEXT NOT NULL,
  PRIMARY KEY(session_id,turn_id));
+-- A committed Inbox read links a direct message to its actual turn, even across reconnects.
+CREATE TABLE IF NOT EXISTS direct_message_turns (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ session_id TEXT NOT NULL, turn_id TEXT NOT NULL, replied INTEGER NOT NULL DEFAULT 0,
+ FOREIGN KEY(session_id,turn_id) REFERENCES agent_work_turns(session_id,turn_id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS direct_message_turns_execution ON direct_message_turns(session_id,turn_id);
 -- An empty session key holds the Agent's total across all its main sessions.
 CREATE TABLE IF NOT EXISTS agent_work_lifetime_usage (
  root_agent_id TEXT NOT NULL, session_id TEXT NOT NULL, ended_turns INTEGER NOT NULL,
@@ -1216,3 +1228,48 @@ CREATE TABLE IF NOT EXISTS agent_failure_notices (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_message ON agent_failure_notices(notice_message_id);
 CREATE INDEX IF NOT EXISTS agent_failure_notices_retry ON agent_failure_notices(active_retry_relay_id);
+
+CREATE TABLE IF NOT EXISTS solo_pairing_codes (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('client','node')),
+  owner_user_id TEXT NOT NULL REFERENCES users(id),
+  label TEXT NOT NULL DEFAULT '',
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  consumed_session_id TEXT,
+  consumed_node_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS solo_pairing_codes_owner ON solo_pairing_codes(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS solo_team_hosting (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  invite_enabled INTEGER NOT NULL DEFAULT 0,
+  active_invite_id TEXT,
+  primary_host_node_id TEXT,
+  share_origin TEXT,
+  allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversation_historical_readers (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    archived_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, user_id)
+);
+
+-- Public text is separate from the owner's historical private description.
+CREATE TABLE IF NOT EXISTS agent_signatures (
+  agent_id TEXT PRIMARY KEY REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+  owner_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  signature TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  source_name TEXT,
+  role_hash TEXT,
+  generation TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0
+);

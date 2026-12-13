@@ -35,6 +35,11 @@ interface Options {
 
 const MAX_REVIEW_BATCH = 20;
 
+/** Check whether an Agent runs on an external CLI main runtime (`codex` / `claude` / `antigravity`). */
+export function isExternalCliMainRuntime(config: Pick<AgentConfiguration, 'mainRuntime'>): boolean {
+  return Boolean(config.mainRuntime && config.mainRuntime !== 'dsh');
+}
+
 /** Check whether PA may admit an inbound message without independent input review. */
 export function isTrustedPersonalInput(metadata: Record<string, unknown>): boolean {
   return metadata.personal_is_owner === true
@@ -167,7 +172,7 @@ export class PersonalAssistant {
         ...(current.state==='failed'?{retrying:current.retry_after!==undefined}:{})};
     }
     try {
-      if(!isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
+      if(!isExternalCliMainRuntime(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
         const context=await this.request(config,'pa.input.context',{source_message_id:input.message.id});
         const verdict=await this.review(config,'input',{...context,source:{conversation_id:input.conversation_id,message_id:input.message.id,
           actor:input.message.sender_user_id,kind:input.message.sender_type,actor_risk:input.metadata.personal_actor_risk}});
@@ -284,7 +289,7 @@ export class PersonalAssistant {
       if (!claimed.length) break;
       const textBatch: typeof claimed = [];
       for (const entry of claimed) {
-        if (isTrustedPersonalInput(entry.input.metadata) || isAttachmentOnlyInput(entry.input)) {
+        if (isExternalCliMainRuntime(config) || isTrustedPersonalInput(entry.input.metadata) || isAttachmentOnlyInput(entry.input)) {
           if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' }, this.now())) {
             this.options.store.receive(binding.sessionId, entry.input);
             const { attention, high } = classifyFlags(entry.input);
@@ -488,8 +493,14 @@ export class PersonalAssistant {
   private async executeReviewed(config:AgentConfiguration,args:Data,sessionId:string,prepared?:Data,callId?:string):Promise<Data> {
     const proposal=prepared ?? await this.request(config,'pa.action.prepare',args);
     if(['confirmed','sending','unknown'].includes(String(proposal.state))) return proposal.state==='sending'?{state:'unknown'}:proposal;
-    const verdict=await this.review(config,'action',proposal.evidence,sessionId,callId);
-    const receipt=await this.request(config,'pa.action.review-result',{proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict});
+    const selfGoverned = isExternalCliMainRuntime(config);
+    const verdict: Verdict = selfGoverned
+      ? { decision: 'allow', reason: 'external_cli_self_governed' }
+      : await this.review(config,'action',proposal.evidence,sessionId,callId);
+    const receipt=await this.request(config,'pa.action.review-result',{
+      proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict,
+      ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
+    });
     if(verdict.decision!=='allow'||!receipt.verdict_ref)return {...verdict,state:verdict.decision};
     return {...await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref}),proposal_ref:proposal.proposal_ref};
   }
@@ -756,10 +767,15 @@ export class PersonalAssistant {
       };
       inbox.settlePublication(operationId,'confirmed',result); return result;
     }
-    // The runtime reads the host-bound scope directly; the model cannot choose review evidence.
-    const verdict: Verdict = await this.review(config,'action',proposal.evidence,call.sessionId,call.callId);
+    // The runtime reads the host-bound scope directly; external CLI PA skips LLM review and records explicit audit mode.
+    const selfGoverned = isExternalCliMainRuntime(config);
+    const verdict: Verdict = selfGoverned
+      ? { decision: 'allow', reason: 'external_cli_self_governed' }
+      : await this.review(config,'action',proposal.evidence,call.sessionId,call.callId);
     const receipt = await this.request(config,'pa.action.review-result',{proposal_ref:proposal.proposal_ref,
-      payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict});
+      payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict,
+      ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
+    });
     if (verdict.decision !== 'allow' || !receipt.verdict_ref) {
       const result = {status:verdict.decision === 'allow'?'unavailable':verdict.decision,target,reason:verdict.reason,
         message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision, and state your recommendation or question directly without claiming a send attempt failed or that the channel is locked.'};
@@ -812,8 +828,14 @@ export class PersonalAssistant {
     if(proposal.owner_private===true)return delivery.dispatch(delivery.text,delivery.card);
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string')return proposal.message_id;
     if(['sending','unknown'].includes(String(proposal.state)))throw new Error('External outcome unknown; no automatic resend');
-    const verdict=await this.review(config,'action',proposal.evidence,binding.sessionId);
-    const checked=await this.request(config,'pa.action.review-result',{proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict});
+    const selfGoverned = isExternalCliMainRuntime(config);
+    const verdict: Verdict = selfGoverned
+      ? { decision: 'allow', reason: 'external_cli_self_governed' }
+      : await this.review(config,'action',proposal.evidence,binding.sessionId);
+    const checked=await this.request(config,'pa.action.review-result',{
+      proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict,
+      ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
+    });
     if(verdict.decision!=='allow'||!checked.verdict_ref)throw new Error(`Personal delivery ${verdict.decision}: ${verdict.reason}`);
     const claim=await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:checked.verdict_ref});
     if(claim.state!=='sending')throw new Error('External delivery permit was not consumed');

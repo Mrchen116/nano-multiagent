@@ -42,6 +42,7 @@ export interface ConversationSidebarProps {
   conversations: Conversation[];
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
+  joinRequestsEntry?: ReactNode;
   emptyLabel?: string;
   savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
@@ -54,6 +55,9 @@ export interface ConversationSidebarProps {
   onDiscover?(): void;
   onNewGroup(): void;
   onNewChat?(): void;
+  soloMode?: boolean;
+  onInviteOrPair?(): void;
+  onJoinTeam?(): void;
   contacts?: Contact[];
   onStartDirectChat?(contact: Contact): void | Promise<void>;
   onOpenPeopleDirectory?(): void;
@@ -133,6 +137,7 @@ export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
   personalAgentEntry,
+  joinRequestsEntry,
   emptyLabel,
   savedChats = [],
   selfUserId = null,
@@ -145,6 +150,9 @@ export function ConversationSidebar({
   onDiscover,
   onNewGroup,
   onNewChat,
+  soloMode = false,
+  onInviteOrPair,
+  onJoinTeam,
   contacts,
   onStartDirectChat,
   onOpenPeopleDirectory,
@@ -160,7 +168,13 @@ export function ConversationSidebar({
   onStartDistill
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
-  const [filter, setFilter] = useState<FilterKey>(initialSearch?.filter ?? "all");
+  const visibleFilters = useMemo(
+    () => (soloMode ? FILTER_ORDER.filter((key) => key !== "direct-user") : FILTER_ORDER),
+    [soloMode],
+  );
+  const [filter, setFilter] = useState<FilterKey>(() =>
+    soloMode && initialSearch?.filter === "direct-user" ? "all" : (initialSearch?.filter ?? "all"),
+  );
   const [search, setSearch] = useState(initialSearch?.query ?? "");
   const [searchActive, setSearchActive] = useState(Boolean(initialSearch?.query));
   const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
@@ -366,7 +380,8 @@ export function ConversationSidebar({
       <header className="chat-sidebar-header">
         <div className="chat-sidebar-header-row" inert={searchActive}>
           <span className="chat-sidebar-title">{t("chat.list.header")}</span>
-          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} />
+          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onInviteOrPair={onInviteOrPair} onJoinTeam={onJoinTeam}
+            onGenerateSkill={distillMode ? undefined : onEnterDistillMode} />
         </div>
         {distillMode && (
           <div className="chat-sidebar-distill-actions">
@@ -437,9 +452,10 @@ export function ConversationSidebar({
           </button>
         </div>
       ) : null}
+      {joinRequestsEntry}
       {!searchActive && personalAgentEntry}
       <div className="chat-sidebar-filters" role="tablist">
-        {FILTER_ORDER.map((key) => (
+        {visibleFilters.map((key) => (
           <button
             key={key}
             type="button"
@@ -513,6 +529,7 @@ export function ConversationSidebar({
                     className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}`}
                     onClick={() => onSelect(c.id)}
                     onContextMenu={(event) => {
+                      if (!onEnterDistillMode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });
@@ -576,13 +593,6 @@ export function ConversationSidebar({
           {!searchLoading && !searchError && searchResult?.next_cursor ? <li><button type="button" className="chat-search-more" onClick={loadMore}>{t('chat.list.loadMore')}</button></li> : null}
         </> : null}
       </ul>
-      {!distillMode && !searchActive && (
-        <footer className="chat-sidebar-secondary">
-          <button type="button" onClick={() => onEnterDistillMode?.()}>
-            {t("chat.list.generateSkill")}
-          </button>
-        </footer>
-      )}
     </aside>
   );
 }

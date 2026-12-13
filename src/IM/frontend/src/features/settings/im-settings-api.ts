@@ -38,6 +38,7 @@ export interface AccountProfile {
   id: string;
   user_id: string;
   username: string;
+  signature?: string;
   display_name: string;
   avatar_version?: string | null;
   owner_id: string;
@@ -48,6 +49,7 @@ export interface AccountProfile {
 }
 
 export interface UpdateAccountInput {
+  signature?: string;
   display_name: string;
   default_entry_node_id: string | null;
   locale?: string;

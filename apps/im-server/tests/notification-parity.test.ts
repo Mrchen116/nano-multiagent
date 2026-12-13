@@ -83,7 +83,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
 
       db.prepare(
         `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at)
-         VALUES('pa_main','owner','node-1','PA · 小助','/ws','global','team','personal:owner',?,?)`,
+         VALUES('pa_main','owner','node-1','PA · 小助','/ws','global','team','company:default',?,?)`,
       ).run(now, now);
       db.prepare(
         `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at)
@@ -93,7 +93,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       app.im.messaging.agentUser('team_bot');
 
       db.prepare(
-        "INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('owner-chat','PA','direct','owner','personal:owner','pa_main',?)",
+        "INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('owner-chat','PA','direct','owner','company:default','pa_main',?)",
       ).run(now);
       db.prepare(
         "INSERT INTO conversation_participants(conversation_id,user_id) VALUES('owner-chat','owner'),('owner-chat',?)",
@@ -110,7 +110,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       ).run(now, now);
       db.prepare(
         `INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,external_source,external_chat_id,created_at)
-         VALUES('ext-fs-group','客户沟通群 · feishu','group','owner','personal:owner','pa_main','feishu','feishu:cli_1:group:oc_1',?)`,
+         VALUES('ext-fs-group','客户沟通群 · feishu','group','owner','company:default','pa_main','feishu','feishu:cli_1:group:oc_1',?)`,
       ).run(now);
       db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('ext-fs-group','owner')").run();
 

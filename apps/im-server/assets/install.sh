@@ -40,6 +40,31 @@ else
   NANO_NODE="$NANO_NODE_DIR/bin/node"
 fi
 export PATH="$(dirname "$NANO_NODE"):$PATH"
+PAIRING_CODE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --pairing-code)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo 'Missing value for --pairing-code' >&2
+        exit 1
+      fi
+      PAIRING_CODE="$2"
+      shift 2
+      ;;
+    --pairing-code=*)
+      PAIRING_CODE="${1#--pairing-code=}"
+      if [ -z "$PAIRING_CODE" ]; then
+        echo 'Missing value for --pairing-code' >&2
+        exit 1
+      fi
+      shift
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
 if [ ! -f "$NANO_ROOT/tooling/node_modules/pnpm/bin/pnpm.cjs" ]; then
   npm install --prefix "$NANO_ROOT/tooling" --no-audit --no-fund pnpm@11.7.0
 fi
@@ -103,9 +128,15 @@ if [ "$(uname -s)" = Darwin ] &&
   CUA_DRIVER_RS_VERSION=0.38.0 CUA_DRIVER_RS_TELEMETRY_ENABLED=0 \
     /bin/bash "$NANO_TEMP/install-cua-driver.sh" --no-modify-path --bin-dir "$NANO_ROOT/tooling/bin"
 fi
-echo '4/4 Confirm this computer in your browser…'
+if [ -n "$PAIRING_CODE" ]; then
+  echo '4/4 Pairing and starting this node…'
+"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"
+  echo 'Your node is paired and running. Return to Crewden to manage your assistants.'
+else
+  echo '4/4 Confirm this computer in your browser…'
 "$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" setup --im-service-url "$NANO_ORIGIN"
-echo 'Your computer is connected. Return to Nano to choose a model and create your assistant.'
+  echo 'Your computer is connected. Return to Nano to choose a model and create your assistant.'
+fi
 if [ "$(uname -s)" = Darwin ] && [ -f "$NANO_RELEASE/apps/node/lib/browser-pairing.js" ]; then
   echo 'To use your daily Chrome, install the official Playwright Extension and pair it on this computer.'
   printf '  "%s" "%s" browser pair\n' "$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js"

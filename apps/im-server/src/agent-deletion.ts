@@ -91,6 +91,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   db.prepare(`DELETE FROM agent_event_source_status WHERE source_id IN (
     SELECT source_id FROM agent_event_sources WHERE agent_id=? UNION SELECT source_id FROM agent_event_source_removals WHERE agent_id=?)`).run(id,id);
   db.prepare('DELETE FROM agent_event_deliveries WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_signatures WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM agent_event_recent WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM oauth_pending_states WHERE agent_id=?').run(id);
   db.prepare("UPDATE event_source_proposals SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
@@ -125,6 +126,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
       {conversation_id:id,execution_cleanup_revision:executionCleanupRevision(ctx,id)},'completed',false));
   });
   publishContacts?.();
+  if (input.state === 'deleted') ctx.usageFacts?.snapshot(operation.agent_id);
   for (const frame of frames) {
     ctx.messaging.publishCommitted(frame);
   }

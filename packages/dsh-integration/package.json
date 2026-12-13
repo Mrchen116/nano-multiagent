@@ -98,6 +98,7 @@
     "@deepseek-ai/dsh-workspace": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "~3.19.0",
     "@modelcontextprotocol/client": "2.2.0",
+    "@nano/cli-runtime": "workspace:*",
     "@nano/product-contracts": "workspace:*",
     "@playwright/mcp": "0.0.86",
     "cheerio": "1.2.0",

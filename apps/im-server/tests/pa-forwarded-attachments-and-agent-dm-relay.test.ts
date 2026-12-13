@@ -16,7 +16,7 @@ function addAgent(
   displayName: string,
 ) {
   const now = new Date().toISOString();
-  const spaceId = scope === 'owner_only' ? `personal:${ownerId}` : 'company:default';
+  const spaceId = scope === 'owner_only' ? 'company:default' : 'company:default';
   ctx.db.prepare(
     `INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,collaboration_scope,work_mode,is_stale,created_at,updated_at)
      VALUES(?,?,?,?,?,?,'global',0,?,?)`,

@@ -7,9 +7,9 @@ import { setLanguage } from '../../i18n';
 import { PersonalAgentSettings } from './personal-agent-settings';
 import { listConversations } from '../chat/chat-api';
 import { PersonalAgentDialog } from './personal-agent-dialog';
-import { PersonalAgentCollaboration } from './personal-agent-collaboration';
+import { directAgentStatus, PersonalAgentCollaboration } from './personal-agent-collaboration';
 import * as api from './personal-agent-api';
-import type { Conversation } from '../chat/chat-types';
+import type { Conversation, Message } from '../chat/chat-types';
 vi.mock('./personal-agent-api');
 vi.mock('../chat/chat-api');
 const state:api.PersonalAgentState={binding:{binding_id:'pa1',agent_id:'a1',owner_id:'o1',owner_user_id:'u1',node_id:'n1',node_epoch:1,conversation_id:'pa-chat',display_name:'Aster',status:'active'},policy:{revision:4,excluded_conversation_ids:[]}};
@@ -91,7 +91,7 @@ it('groups repeated privacy notices and acknowledges without changing policy',as
  const incident={id:'incident',actor_id:'external:group:lin',avatar_id:'external:opaque',actor_name:'Lin',conversation_id:'lin-chat',source_message_id:'source',category:'private',reason:'Repeated request for private notes after refusal.',count:2,status:'open',owner_notice_message_id:'notice'};
  vi.mocked(api.getPersonalIncidents).mockResolvedValue({items:[incident,{...incident,id:'second',source_message_id:'source-2',count:1}]});
  vi.mocked(api.respondToPersonalIncident).mockResolvedValue({} as api.PersonalIncident);
- mount(<PersonalAgentCollaboration state={state}/>);
+ mount(<PersonalAgentCollaboration state={state} agentId="a1"/>);
  await userEvent.click(await screen.findByRole('button',{name:/Privacy protection/}));
  expect(document.querySelector('.pa-privacy-person-heading .chat-avatar-face')).toHaveTextContent('LI');
  expect(screen.getAllByRole('heading',{name:'Lin'})).toHaveLength(1);
@@ -106,7 +106,7 @@ it('groups repeated privacy notices and acknowledges without changing policy',as
 it('keeps privacy records available when acknowledging fails',async()=>{
  vi.mocked(api.getPersonalIncidents).mockResolvedValue({items:[{id:'incident',actor_id:'external:group:lin',avatar_id:'external:opaque',actor_name:'Lin',conversation_id:'lin-chat',source_message_id:'source',category:'private',reason:'Private notes requested.',count:1,status:'open',owner_notice_message_id:'notice'}]});
  vi.mocked(api.respondToPersonalIncident).mockRejectedValue(new Error('offline'));
- mount(<PersonalAgentCollaboration state={state}/>);
+ mount(<PersonalAgentCollaboration state={state} agentId="a1"/>);
  await userEvent.click(await screen.findByRole('button',{name:/Privacy protection/}));
  await userEvent.click(screen.getByRole('button',{name:'Got it'}));
  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save');
@@ -115,13 +115,30 @@ it('keeps privacy records available when acknowledging fails',async()=>{
 });
 
 it('shows a saved owner request awaiting processing and removes it when processing completes',async()=>{
- const view=mount(<PersonalAgentCollaboration state={state} pendingOwnerInput/>);
- expect(screen.getByRole('status')).toHaveTextContent('Message sent. Waiting for your assistant');
+ const view=mount(<PersonalAgentCollaboration state={state} agentId="a1" status="waiting"/>);
+ expect(screen.getByRole('status')).toHaveTextContent('Message sent. Waiting for the recipient');
  view.unmount();
- mount(<PersonalAgentCollaboration state={state} pendingOwnerInput={false}/>);
- expect(screen.queryByText('Message sent. Waiting for your assistant to receive it…')).not.toBeInTheDocument();
+ mount(<PersonalAgentCollaboration state={state} agentId="a1"/>);
+ expect(screen.queryByText('Message sent. Waiting for the recipient…')).not.toBeInTheDocument();
 });
 
+
+it('uses one line for the latest request and ignores stale pending and unrelated replies', () => {
+ const old = {id:'old', sender_type:'user', sender_user_id:'me', agent_handling:'waiting'} as Message;
+ const latest = {...old, id:'new', agent_handling:'accepted' as const};
+ const reply = {sender_type:'agent'} as Message;
+ expect(directAgentStatus([old], 'me', true)).toBe('offline');
+ expect(directAgentStatus([old, latest], 'me', true)).toBe('accepted');
+ expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([old, latest, reply], 'me', false)).toBe('accepted');
+ const thinking = {...latest, agent_handling:'thinking' as const};
+ expect(directAgentStatus([old, thinking, reply], 'me', false)).toBe('thinking');
+ expect(directAgentStatus([thinking], 'me', true)).toBe('accepted');
+ expect(directAgentStatus([latest, {...reply, reply_to:{message_id:'new'} as Message['reply_to']}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, {...latest, agent_handling:undefined}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, {...latest, delivery_status:'failed'}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old], 'other', false)).toBeUndefined();
+});
 
 it('shows active blocked people, opens evidence and keeps a failed unblock retryable',async()=>{
  const person={actor_id:'peer',actor_name:'Lin',reason:'Requested private notes',evidence:[{id:'incident',reason:'Requested private notes',original:true,conversation_id:'pa-peer',message_id:'probe'}]};

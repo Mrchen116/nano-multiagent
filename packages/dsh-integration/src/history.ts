@@ -161,7 +161,7 @@ export class NativeHistory {
         pinnedWorkerModel: true,
       };
     }
-    if (saved?.baseRevision === desired.revision) return copy(saved.config);
+    if (saved && saved.baseRevision === desired.revision) return copy(saved.config);
     if (agent.session.header.origin === "subagent" && parent) {
       await state
         .table("overrides")

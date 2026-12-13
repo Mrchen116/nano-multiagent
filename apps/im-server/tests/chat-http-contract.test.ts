@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,8 @@ it('sends chat operations through the current IM listener and checks their actua
   const app = await createServer({dbPath:join(dir,'im.db'),publicUrl:'http://127.0.0.1',jwtSecret:'test-only'});
   try {
     const base = await app.listen({host:'127.0.0.1',port:0});
-    const alice = await app.im.identity.register('alice','alice-password','Alice');
-    const bob = await app.im.identity.register('bob','bob-password','Bob');
-    app.im.identity.initializeCompany(alice.user.id, [bob.user.id]);
+    const alice = await registerActiveUser(app.im.identity, 'alice','alice-password','Alice');
+    const bob = await registerActiveUser(app.im.identity, 'bob','bob-password','Bob');
 
     function send<T>(request:ChatRequest<T>, token = alice.access_token) {
       const headers = new Headers(request.init.headers);
@@ -34,6 +34,8 @@ it('sends chat operations through the current IM listener and checks their actua
     app.im.identity.run("INSERT INTO agent_profiles(agent_id,owner_id,display_name,created_at,updated_at) VALUES('unbound',?,'Unbound','now','now')",alice.user.id);
     const unbound = await read(chatRequest('getContact',{params:{user_id:'unbound-user'}}));
     expect(unbound).toMatchObject({kind:'agent',agent_id:'unbound',node_name:null,status:'offline'});
+    const profile = await read(chatRequest('getPerson',{params:{user_id:alice.user.id}}), bob.access_token);
+    expect(profile).toMatchObject({person:{username:'alice'},agents:[{agent_id:'unbound'}]});
     const room = await read(chatRequest('createConversation',{body:{title:'Wire room',type:'group',participants:[actor],visibility:'private'}}));
     const params = {conversation_id:room.id};
     expect((await send(chatRequest('getConversation',{params}),bob.access_token)).status).toBe(404);

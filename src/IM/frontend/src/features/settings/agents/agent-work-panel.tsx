@@ -1,3 +1,4 @@
+import { History, ListChecks, Network, Route } from "lucide-react";
 import { chatRequest } from '@nano/product-contracts/im-chat-http';
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
@@ -222,7 +223,7 @@ function SessionControls({agentId, sessionId, title, cronOnly = false}: {agentId
 
 /** Durable main/child timeline. Visual state survives a real Chat navigation. */
 export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentName?: string }) {
-  useTranslation();
+  const zh = useTranslation().i18n.language.startsWith("zh");
   const location = useLocation();
   const navigate = useNavigate();
   const search = new URLSearchParams(location.search);
@@ -324,6 +325,16 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const sessions = separate ? [] : view?.other_executions ?? [];
   const selected = separate ? metadata.data : sessions.find(s => s.session_id === metadataId);
   const externalWorker = selected?.scope === "worker" && isExternalCliWorker(selected.runtime);
+  const selectedRuntime =
+    metadataId && metadataId !== view?.main_session_id
+      ? selected?.runtime
+      : (view?.main_runtime ?? "dsh");
+  const selectedRuntimeLabel =
+    metadataId && metadataId !== view?.main_session_id
+      ? selected?.runtime_display_name ?? null
+      : (view?.main_runtime_display_name ?? null);
+  const unsupportedMainRuntime =
+    !externalWorker && selectedRuntime && selectedRuntime !== "dsh" ? selectedRuntime : null;
   const nativeAvailable = !externalWorker && (!separate || !metadataId || metadataId === view?.main_session_id || metadata.isSuccess);
   useEffect(() => {
     if (!nativeMode || !externalWorker || !metadataId) return;
@@ -484,16 +495,32 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
       {viewQuery.isLoading ? <p role="status" className="im-work-state">{tr("正在加载工作记录…")}</p> : viewQuery.isError && !view && !viewQuery.isFetchNextPageError ? <div role="alert" className="im-work-state">{viewQuery.error.message}{!(viewQuery.error instanceof AgentExecutionDeletedError) && <button type="button" onClick={() => void viewQuery.refetch()}>{tr("重试")}</button>}</div> : view && <>
         {viewQuery.isRefetchError && <p className="im-work-callout" role="status">{viewQuery.error.message} <button type="button" onClick={() => void viewQuery.refetch()}>{tr("重试")}</button></p>}
         <div className="im-work-toolbar">
-          <div className="im-work-view-switch" role="tablist" aria-label="工作查看方式"><button role="tab" aria-selected={!nativeMode && !graphMode} onClick={showRecords}>{tr('工作记录')}</button>{continuous && <button role="tab" aria-selected={graphMode} onClick={showGraph}>{tr('派工关系')}</button>}{nativeAvailable && <button role="tab" aria-selected={nativeMode} onClick={() => { if (!nativeMode) showNative(saved.selected || focus?.session_id || view.main_session_id); }}>{tr('原生轨迹')}</button>}</div>
+          <div className="work-views" role="group" aria-label={zh ? "工作查看方式" : "Work view"}>
+            <button type="button" aria-pressed={!nativeMode && !graphMode}
+              onClick={() => { if (nativeMode || graphMode) showRecords(); }}>
+              <ListChecks size={16} aria-hidden />{zh ? "工作记录" : "Records"}
+            </button>
+            {continuous && (
+              <button type="button" aria-pressed={graphMode} onClick={() => { if (!graphMode) showGraph(); }}>
+                <Network size={16} aria-hidden />{tr("派工关系")}
+              </button>
+            )}
+            {nativeAvailable && (
+              <button type="button" aria-pressed={nativeMode}
+                onClick={() => { if (!nativeMode) showNative(saved.selected || focus?.session_id || view.main_session_id); }}>
+                <Route size={16} aria-hidden />{zh ? "原生轨迹" : "Native trace"}
+              </button>
+            )}
+          </div>
           {nativeMode && nativeSession && <span className="im-native-current">{currentNativeTitle}</span>}
           <div className="im-work-toolbar-status" role="status">
-            {online && !nativeMode && (graphMode || !continuous || !saved.selected) && <span>{tr("主 Agent")} · {statusLabel(view.main_execution)}</span>}
+            {online && !nativeMode && (graphMode || !continuous || !saved.selected) && <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span>}
             {!online && <span className="im-work-offline">
               {tr(!nativeMode && !graphMode ? "节点离线 · 已保存记录" : "节点离线")}
             </span>}
           </div>
         </div>
-        {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}
+        {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} unsupportedRuntime={unsupportedMainRuntime} unsupportedRuntimeLabel={selectedRuntimeLabel} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}
         {continuous && <WorkDelegation agentId={agentId} agentName={agentName} visible={graphMode} openSession={openGraphSession} />}
         <div hidden={nativeMode || graphMode}>
         {graphReturn.current && !saved.selected && <button type="button" className="im-work-child-link" onClick={backToGraph}>{tr("← 返回派工关系")}</button>}
@@ -507,7 +534,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
           if (scroller) scroller.scrollTop = 0;
         }}>{tr("查看最新轮次")}</button>}
         {online && view.record_sync_state !== "current" && <p className="im-work-callout" role="status">{tr(view.record_sync_state === "catching_up" ? "工作记录正在补齐，当前显示已保存内容。" : "当前显示已保存记录，最新进度尚未确认。")}</p>}
-        {(!continuous || !saved.selected) && <div className="im-work-latest im-work-card">
+        {(!continuous || !saved.selected) && view.latest_main_usage && <div className="im-work-latest im-work-card">
           <Usage value={view.latest_main_usage} label={continuous ? "主上下文（最近报告）" : "最近已报告的主上下文"}
             compact={continuous} showCompactTotal={false} />
           {view.main_execution === "running" && <small>{tr("新统计尚未报告时沿用最近轮次")}</small>}
@@ -517,7 +544,11 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
             {!continuous && <header className="im-work-section-head"><h3>{tr("主 Agent")}</h3><small>{tr("最新轮次在前 · 轮次内部按实际顺序")}</small></header>}
             {mainTurns.length || mainAnchors.length ? <WorkTurnList turns={mainTurns} anchors={mainAnchors} history={separate ? mainHistory : undefined} continuous={continuous} renderTurn={renderTurn} nextTurnId={viewQuery.data?.pages.at(-1)?.next_turn_id}
               earlier={viewQuery.hasNextPage ? {cursor: viewQuery.data?.pages.at(-1)?.next_cursor ?? "", loading: viewQuery.isFetchingNextPage, error: viewQuery.isFetchNextPageError ? viewQuery.error : null, load: () => void viewQuery.fetchNextPage()} : undefined} />
-              : <p className="im-work-state">{tr("暂无工作记录。符合配置的新消息会进入收件箱。")}</p>}
+              : <div className="work-first-run">
+                  <History size={24} aria-hidden />
+                  <strong>{zh ? "暂无工作记录" : "No work history yet"}</strong>
+                  <p>{zh ? "在聊天里交给助手一件事，就能在这里查看进展和结果。" : "Give your assistant a task in chat to see progress and results here."}</p>
+                </div>}
           </section>}
           {saved.selected && <aside className="im-work-child">
             <button type="button" className="im-work-back" onClick={() => selectChild(null)}>{tr(!continuous ? "← 返回主轨迹"

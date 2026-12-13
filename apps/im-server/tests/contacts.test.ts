@@ -1,4 +1,6 @@
-import {captureContactChanges, contactsRevision} from '../src/contact-changes.js';
+import {broadcastContactDirectoryChange, captureContactChanges, contactsRevision} from '../src/contact-changes.js';
+import {registerIdentityRoutes} from '../src/identity-routes.js';
+import {peoplePage} from '../src/contacts.js';
 import {Gateway} from '../src/gateway.js';
 import {userEventFrame, userResume, userControl} from '@nano/product-contracts/im-chat-http';
 import Fastify from 'fastify';
@@ -66,7 +68,7 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
   for (let i = 0; i < 180; i++) {
     const id = `p${String(i).padStart(3,'0')}`;
     const visibleToTeam = i % 3 === 0;
-    agent(id, i % 2 === 0 ? 'company:default' : 'personal:o2', 'o2', visibleToTeam ? 'team' : 'owner_only');
+    agent(id, i % 2 === 0 ? 'company:default' : 'company:default', 'o2', visibleToTeam ? 'team' : 'owner_only');
     if (visibleToTeam) expected.push(id);
   }
   const first = (await get('/im/v1/contacts?kind=agent&q=%C3%A4LPHA')).json();
@@ -94,7 +96,7 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
 
 it('shares live owner and personal-agent eligibility between list and detail', async () => {
   const {db,get,agent} = setup();
-  agent('pa','personal:o2'); agent('stale'); agent('own','personal:o1','o1');
+  agent('pa','company:default'); agent('stale'); agent('own','company:default','o1');
   db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='stale'").run();
   db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o2','u2','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
   db.prepare("UPDATE agent_lifecycle SET desired='disabled',observed='disabled',applied_revision=revision WHERE agent_id='pa'").run();
@@ -104,14 +106,14 @@ it('shares live owner and personal-agent eligibility between list and detail', a
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u2'").run();
   expect((await get('/im/v1/contacts/pa')).statusCode).toBe(404);
   expect((await get('/im/v1/contacts?kind=agent')).json().items.map((r:any)=>r.user_id)).toEqual(['a1','own']);
-  db.prepare("UPDATE users SET membership_status='none' WHERE id='u1'").run();
-  expect((await get('/im/v1/contacts?kind=agent')).json().items.map((r:any)=>r.user_id)).toEqual(['own']);
-  expect((await get('/im/v1/contacts/own')).statusCode).toBe(200);
+  db.prepare("UPDATE users SET membership_status='pending' WHERE id='u1'").run();
+  expect((await get('/im/v1/contacts?kind=agent')).json().items).toEqual([]);
+  expect((await get('/im/v1/contacts/own')).statusCode).toBe(404);
 });
 
 it('preserves personal-agent work mode in list and detail for chat work entry points', async () => {
   const {db,get,agent} = setup();
-  agent('pa','personal:o1','o1');
+  agent('pa','company:default','o1');
   db.prepare("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='pa'").run();
   db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o1','u1','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
   const detail = (await get('/im/v1/contacts/pa')).json();
@@ -146,11 +148,11 @@ it('pages by human, searches unseen owners by username or visible assistant, and
   const first = (await get('/im/v1/people')).json();
   expect(first.items.map((row:any) => row.person.user_id)).toEqual(ids.slice(0,50));
   const next = (await get('/im/v1/people?cursor=' + first.next_cursor)).json();
-  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u2','u1']);
+  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u1','u2']);
   expect(next.next_cursor).toBeNull();
   const matched = (await get('/im/v1/people?q=' + encodeURIComponent('älpha linked'))).json().items;
   expect(matched).toEqual([{person:{kind:'human',user_id:'p54',display_name:'A teammate',username:'p54',avatar_version:'photo-v1'},
-    agents:[(await get('/im/v1/contacts/linked')).json()]}]);
+    agents:[{kind:'agent',user_id:'linked',agent_id:'linked',display_name:'Älpha linked',avatar_variant:null}]}]);
   expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual(matched);
   expect((await get('/im/v1/people?q=secret')).json().items).toEqual([]);
   db.prepare("UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='linked'").run();
@@ -246,4 +248,179 @@ it('keeps ownership and shared-project visibility separate without querying once
   expect(received('u2')).toEqual({removed_user_ids:['design'],upserts:[]});
   expect(received('unrelated-1')).toBeUndefined();
   expect(received('u1')).toBeUndefined();
+});
+
+it('excludes suspended accounts with a legacy personal flag from team invalidations', () => {
+  const {ctx, db} = setup();
+  db.exec("UPDATE users SET membership_status='suspended', personal_space_enabled=1 WHERE id='u2'");
+  ctx.gateway = new Gateway(ctx);
+  for (const userId of ['u1', 'u2']) ctx.gateway.browsers.add({userId, ready:true} as never);
+  const broadcast = vi.spyOn(ctx.gateway, 'broadcast').mockImplementation(() => {});
+  broadcastContactDirectoryChange(ctx);
+  expect(broadcast.mock.calls).toEqual([[['u1'], {op:'event', event_type:'contacts.changed', data:{}}]]);
+});
+
+function readsDuring(run: () => void) {
+  const gets = vi.spyOn(StatementSync.prototype, 'get');
+  const lists = vi.spyOn(StatementSync.prototype, 'all');
+  try {
+    run();
+    return [...gets.mock.contexts, ...lists.mock.contexts].map(stmt => stmt.sourceSQL);
+  } finally {
+    gets.mockRestore();
+    lists.mockRestore();
+  }
+}
+
+it('reads a page of identities without touching node or health data', () => {
+  const {db,agent,ctx} = setup();
+  for (let i = 0; i < 100; i++) agent('helper-'+i);
+  const viewer = ctx.identity.user('u1')!;
+  const reads = readsDuring(() => {
+    const page = peoplePage(db, viewer, {});
+    expect(page.items.find((item:any) => item.person.user_id === 'u2').agents).toHaveLength(100);
+  });
+  expect(reads.join(' ')).not.toMatch(/\b(nodes|agent_health|agent_lifecycle)\b/i);
+  expect(reads.length).toBeLessThanOrEqual(10);
+});
+
+it('bounds replay and live status queries as both the team and its assistants grow', () => {
+  const {db,agent,ctx} = setup();
+  const gateway = new Gateway(ctx);
+  const sent: string[] = [];
+  const insert=db.prepare("INSERT INTO users(id,username,display_name,owner_id,membership_status,created_at) VALUES(?,?,?,?,'active','now')");
+  for (let i=0; i<60; i++) {
+    const id='reader-'+i;
+    insert.run(id,id,id,id);
+    agent('helper-'+i);
+    gateway.browsers.add({userId:id,sessionId:id,ready:true,cursor:0,
+      socket:{readyState:1,send:(s:string)=>sent.push(s)}} as never);
+  }
+  gateway.validBrowserSessionIds = ids => new Set(ids);
+  const single = [...gateway.browsers][0]!;
+  const replay = readsDuring(() => gateway.replay(single,0));
+  const live = readsDuring(() => gateway.publishAgentHealth('helper-0','n',{state:'degraded',detail:'private'}));
+  expect(sent).toHaveLength(60);
+  expect(sent.join('')).not.toContain('private');
+  expect(live.length).toBeLessThanOrEqual(10);
+  expect(replay.length).toBeLessThanOrEqual(10);
+});
+
+it('keeps People, live delivery and replay scoped after project, PA and owner changes', async () => {
+  const {db, ctx, agent, get, app} = setup();
+  const gateway = new Gateway(ctx);
+  const peer = ctx.identity.user('u2')!;
+  const alerts = new Map<string, any[]>();
+  function connect(userId: string, sessionId: string) {
+    const events: any[] = [];
+    alerts.set(sessionId, events);
+    const socket = {readyState:1, send:(s:string) => events.push(JSON.parse(s)), close:vi.fn()};
+    const browser = {userId, sessionId, cursor:0, ready:true, socket:socket as never};
+    gateway.browsers.add(browser);
+    return browser;
+  }
+  connect('u1','owner');
+  const reader = connect('u2','peer');
+  connect('u2','revoked');
+  gateway.validBrowserSessionIds = () => new Set(['owner', 'peer']);
+  agent('private','company:default','o1','owner_only');
+  agent('project','company:default','o1');
+  agent('pa','company:default','o1');
+  agent('stale','company:default','o1');
+  db.exec(`UPDATE agent_profiles SET collaboration_scope='project' WHERE agent_id='project';
+    UPDATE agent_profiles SET is_stale=1 WHERE agent_id='stale';
+    INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2'),('chat','project');
+    INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at)
+      VALUES('binding','o1','u1','pa','n',1,'pa-chat','PA','key','active','now');
+    INSERT INTO agent_health(agent_id,state,detail,updated_at) SELECT agent_id,'degraded','owner diagnostic','now' FROM agent_profiles;`);
+  const names = () => peoplePage(db, peer, {}).items.flatMap((p:any) => p.agents.map((a:any) => a.agent_id)).sort();
+  const statuses = (sessionId:string) => alerts.get(sessionId)!.filter(e => e.event_type === 'agent.status_changed');
+  const ids = (sessionId:string) => statuses(sessionId).map(e => e.data.agent_id).sort();
+  const publish = () => {
+    for (const id of ['a','private','project','pa','stale']) gateway.publishAgentHealth(id,'n',{state:'degraded',detail:'owner diagnostic'});
+  };
+  expect(names()).toEqual(['a','pa','project']);
+  const mine = (await get('/im/v1/people')).json().items.find((p:any) => p.person.user_id === 'u1');
+  db.exec(`UPDATE users SET signature='Human' WHERE id='u1';
+    INSERT INTO agent_signatures(agent_id,owner_id,mode,signature,status,generation)
+      SELECT agent_id,owner_id,'manual','Public '||agent_id,'ready','gen' FROM agent_profiles`);
+  const profile = () => app.inject({url:'/im/v1/people/u1',headers:{'x-user':'u2'}});
+  const peerView = (await profile()).json();
+  expect(peerView.person).toMatchObject({signature:'Human',user_id:'u1'});
+  expect(peerView.agents.map((a:any)=>a.agent_id)).toEqual(['a','pa','project']);
+  expect(peerView.agents[0]).toMatchObject({owner_user_id:'u1',signature:'Public a'});
+  expect(peerView.agents[1]).not.toHaveProperty('signature');
+  expect(JSON.stringify(peerView)).not.toContain('owner diagnostic');
+  expect((await get('/im/v1/people/u1')).json().agents.map((a:any)=>a.agent_id)).toEqual(['a','pa']);
+  expect((await get('/im/v1/people/a1')).statusCode).toBe(404);
+  expect((await get('/im/v1/people/o1')).statusCode).toBe(404);
+  expect((await get('/im/v1/people')).body).not.toContain('signature');
+  expect(mine.agents.map((a:any)=>a.agent_id)).toEqual(['a','pa']);
+  expect(mine.agents.find((a:any) => a.agent_id === 'pa')).toMatchObject({role:'personal'});
+  publish();
+  expect(ids('owner')).toEqual(['a','pa','private','project']);
+  expect(ids('peer')).toEqual(names());
+  expect(ids('revoked')).toEqual([]);
+  expect(statuses('owner')[0].data.health.detail).toBe('owner diagnostic');
+  expect(JSON.stringify(statuses('peer'))).not.toContain('owner diagnostic');
+  alerts.get('peer')!.length = 0;
+  gateway.replay(reader, 0);
+  expect(ids('peer')).toEqual(names());
+  expect(JSON.stringify(statuses('peer'))).not.toContain('owner diagnostic');
+
+  db.exec("UPDATE conversations SET dissolved_at='now' WHERE id='chat'; UPDATE personal_agent_bindings SET status='pending'");
+  expect(names()).toEqual(['a']);
+  expect((await profile()).json().agents.map((a:any)=>a.agent_id)).toEqual(['a']);
+  alerts.get('peer')!.length = 0;
+  publish();
+  expect(ids('peer')).toEqual(['a']);
+  db.exec("UPDATE users SET membership_status='suspended' WHERE id='u1'");
+  expect(names()).toEqual([]);
+  expect((await profile()).statusCode).toBe(404);
+  alerts.get('peer')!.length = 0;
+  gateway.replay(reader, 0);
+  publish();
+  expect(ids('peer')).toEqual([]);
+});
+
+it('publishes a whole node going offline with one batch of visibility checks', () => {
+  const {ctx, agent} = setup();
+  const gateway = new Gateway(ctx);
+  const connection = {node_id:'n', owner_id:'o1'} as never;
+  gateway.nodes.set('n', connection);
+  for (let i=0; i<50; i++) agent('node-helper-'+i, 'company:default', 'o1');
+  const frames: any[] = [];
+  gateway.browsers.add({userId:'u2',sessionId:'reader',ready:true,cursor:0,
+    socket:{readyState:1,send:(s:string)=>frames.push(JSON.parse(s))} as never});
+  gateway.validBrowserSessionIds = ids => new Set(ids);
+  const reads = readsDuring(() => gateway.disconnect(connection));
+  expect(frames).toHaveLength(51);
+  expect(frames.every(f => f.event_type === 'agent.status_changed' && f.data.status === 'offline')).toBe(true);
+  expect(reads.length).toBeLessThanOrEqual(10);
+});
+
+it('edits a single-line signature without changing account defaults or disclosing it in profile events', async () => {
+  const {app,ctx,db,get} = setup();
+  registerIdentityRoutes(app,ctx);
+  db.exec("UPDATE users SET default_entry_node_id='n',avatar_version='v1' WHERE id='u1'");
+  ctx.gateway.browsers.add({userId:'u2',ready:true} as never);
+  const broadcast = vi.fn();
+  ctx.gateway.broadcast = broadcast;
+  const patch = (signature?:unknown) => app.inject({method:'PATCH',url:'/im/v1/me',payload:{display_name:'Alice',signature}});
+  const signature = '🌲'.repeat(80);
+  expect((await patch('  '+signature+'  ')).json()).toMatchObject({signature,avatar_version:'v1'});
+  expect(db.prepare("SELECT default_entry_node_id FROM users WHERE id='u1'").get()).toMatchObject({default_entry_node_id:'n'});
+  const frames = broadcast.mock.calls.map(([,event]) => event);
+  expect(frames.find(event=>event.event_type==='contacts.changed').contact_delta.upserts).toContainEqual(expect.objectContaining({user_id:'u1',signature}));
+  expect(frames.find(event=>event.event_type==='user.profile_updated').data).not.toHaveProperty('signature');
+  for (const invalid of [signature+'a','a\nb','a\rb','a\u2028b','a\u2029b',null,42]) {
+    expect((await patch(invalid)).statusCode).toBe(422);
+  }
+  expect((await patch()).json().signature).toBe(signature);
+  expect((await get('/im/v1/me')).json().signature).toBe(signature);
+  expect((await get('/im/v1/contacts/u1')).json().signature).toBe(signature);
+  broadcast.mockClear();
+  expect((await patch('  ')).json()).not.toHaveProperty('signature');
+  expect(broadcast.mock.calls[0]![1].contact_delta.upserts[0]).not.toHaveProperty('signature');
+  expect((await get('/im/v1/people/u1')).json().person).not.toHaveProperty('signature');
 });

@@ -19,7 +19,7 @@ it('supports same-owner mixed-space internal groups and agent-agent 1:1, enforce
   db.prepare(
     `INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,collaboration_scope,work_mode,tool_allowlist_json,features_json,is_stale,created_at,updated_at)
      VALUES('agent-y',?,?,'node-alice','Agent Y','team','global','["task_graph"]','{"intelligent_ui":false,"task_graph":false}',0,?,?)`,
-  ).run(alice.user.owner_id, `personal:${alice.user.owner_id}`, now, now);
+  ).run(alice.user.owner_id, 'company:default', now, now);
   db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('u-agent-y','agent:agent-y','Agent Y',?,?)").run(alice.user.owner_id, now);
 
   // 1) Group mutual exclusion: cannot create a group mixing Alice's private agent-x and external colleague Bob, nor explicit public visibility.
@@ -50,7 +50,7 @@ it('supports same-owner mixed-space internal groups and agent-agent 1:1, enforce
   const internalGroup = internalGroupRes.json();
   expect(internalGroup).toMatchObject({
     visibility: 'private',
-    space_id: `personal:${alice.user.owner_id}`,
+    space_id: 'company:default',
     can_change_visibility: false,
   });
 

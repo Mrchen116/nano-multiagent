@@ -93,10 +93,15 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var node_id: String?
     var display_name: String
     var description: String
+    var signature: String? = nil
+    var signature_source: String? = nil
+    var signature_status: String? = nil
+
     var skills: [String]?
     var skills_selection_mode: String?
     var tool_allowlist: [String]
     var collaboration_scope: String
+    var main_runtime: String? = nil
     var default_model: String?
     var model_fallbacks: [String]
     var reasoning_effort: String?
@@ -109,15 +114,24 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var features: [String: Bool]
     var heartbeat_json: String?
 
+    func matchesSignature(of draft: AgentDraft) -> Bool {
+        switch draft.signatureIntent {
+        case .manual(let text):
+            return signature_source == "manual" && signature == text.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .auto: return signature_source == "auto"
+        case nil: return true
+        }
+    }
+
     var draft: AgentDraft {
         var value = AgentDraft()
         value.agent_id = agent_id; value.display_name = display_name; value.description = description
         value.skills = skills ?? []
         value.skills_selection_mode = "explicit_denylist"
         value.tool_allowlist = tool_allowlist; value.collaboration_scope = collaboration_scope
+        value.main_runtime = main_runtime ?? "dsh"
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
-        value.approval_mode = approval_mode ?? ""
         value.worker_policy = work_mode == "single_thread" ? nil : worker_policy
         value.workspace_root = workspace_root ?? ""; value.features = features
         if let data = heartbeat_json?.data(using: .utf8), let heartbeat = try? JSONDecoder().decode(AgentHeartbeat.self, from: data) {
@@ -141,10 +155,21 @@ struct AgentDraft: Equatable, Sendable {
     var agent_id = ""
     var display_name = ""
     var description = ""
+    // A legacy description is private until the owner explicitly publishes a signature.
+    enum SignatureIntent: Equatable, Sendable { case manual(String), auto }
+    var signatureIntent: SignatureIntent?
+    var supportsAutomaticSignature: Bool {
+        work_mode == "global" && ["dsh", "claude"].contains(main_runtime)
+    }
+    var signatureIsValid: Bool {
+        guard case .manual(let text) = signatureIntent else { return true }
+        return text.unicodeScalars.count <= 80 && text.rangeOfCharacter(from: CharacterSet(charactersIn: "\r\n\u{2028}\u{2029}")) == nil
+    }
+
+    var main_runtime = "dsh"
     var default_model = ""
     var model_fallbacks: [String] = []
     var reasoning_effort = ""
-    var approval_mode = ""
     var work_mode = "global"
     var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root = ""
@@ -157,6 +182,37 @@ struct AgentDraft: Equatable, Sendable {
     var initialRoleIsValid: Bool { initial_role.utf16.count <= 2000 }
     var collaboration_scope = "team"
     var heartbeat = AgentHeartbeat()
+
+    // Toggling back can reorder sets and materialize implicit feature defaults.
+    func editableValues(capabilities: AgentCapabilities?, personal: Bool) -> AgentDraft {
+        var value = self
+        value.features = effectiveFeatures(capabilities: capabilities, personal: personal)
+        value.skills.sort()
+        value.fixed_tools = []
+        value.tool_allowlist = sanitizeStaticTools(personal: personal, capabilities: capabilities).sorted()
+        return value
+    }
+
+    // The API accepts a complete configuration. Preserve server edits outside the local draft.
+    mutating func rebaseUneditedFields(from previous: AgentDraft, onto latest: AgentDraft) {
+        if display_name == previous.display_name { display_name = latest.display_name }
+        description = latest.description
+        if collaboration_scope == previous.collaboration_scope { collaboration_scope = latest.collaboration_scope }
+        if heartbeat == previous.heartbeat { heartbeat = latest.heartbeat }
+        if main_runtime == previous.main_runtime {
+            main_runtime = latest.main_runtime
+            if default_model == previous.default_model { default_model = latest.default_model }
+            if reasoning_effort == previous.reasoning_effort { reasoning_effort = latest.reasoning_effort }
+            if model_fallbacks == previous.model_fallbacks { model_fallbacks = latest.model_fallbacks }
+            if worker_policy == previous.worker_policy { worker_policy = latest.worker_policy }
+        }
+        if skills == previous.skills { skills = latest.skills }
+        if tool_allowlist == previous.tool_allowlist { tool_allowlist = latest.tool_allowlist }
+        for key in Set(previous.features.keys).union(latest.features.keys) where features[key] == previous.features[key] {
+            features[key] = latest.features[key]
+        }
+        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
+    }
 
     func enabledSkills(candidates: [String]) -> [String] {
         candidates.filter { !skills.contains($0) }
@@ -174,23 +230,86 @@ struct AgentDraft: Equatable, Sendable {
     func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
         Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
     }
+    static let externalCliSupportedTools: Set<String> = [
+        "inbox", "conversations", "read_messages", "search_messages", "threads",
+        "download_attachment", "send_message", "events", "propose_event_source",
+        "task_graph", "schedule_create", "schedule_list", "schedule_view", "schedule_edit",
+        "delegate_worker", "read_worker", "external_credential", "dynamic_mcp",
+        "memory_maintenance", "computer_use", "read", "skill",
+        "agent_creation", "agent_management"
+    ]
+
+    mutating func switchMainRuntime(to next: String) {
+        guard next != main_runtime else { return }
+        main_runtime = next
+        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
+        default_model = ""
+        reasoning_effort = ""
+        if next != "dsh" {
+            model_fallbacks = []
+            features.removeValue(forKey: "plugin_management")
+            tool_allowlist.removeAll { !Self.externalCliSupportedTools.contains($0) }
+            if let policy = worker_policy {
+                let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
+                if allowed.isEmpty {
+                    worker_policy = nil
+                } else {
+                    let nextDefault = policy.default_runtime == "dsh"
+                        ? (allowed.contains(next) ? next : allowed[0])
+                        : policy.default_runtime
+                    let nextModels = policy.runtime_models?.filter { $0.key != "dsh" }
+                    worker_policy = AgentWorkerPolicy(
+                        allowed_runtimes: allowed,
+                        default_runtime: nextDefault,
+                        runtime_models: (nextModels?.isEmpty == false) ? nextModels : nil
+                    )
+                }
+            }
+        }
+    }
+
     func payload(version: Int? = nil, creating: Bool = false, customWorkspace: Bool = false, confirmed: Bool = false, confirmScopeWiden: Bool = false, personal: Bool = false, capabilities: AgentCapabilities? = nil) -> [String: JSONValue] {
+        let isExternalCli = main_runtime != "dsh"
+        var cleanFeatures = features
+        if isExternalCli { cleanFeatures.removeValue(forKey: "plugin_management") }
+        let rawTools = sanitizeStaticTools(personal: personal, capabilities: capabilities)
+        let cleanTools = isExternalCli ? rawTools.filter { Self.externalCliSupportedTools.contains($0) && (personal || ($0 != "agent_creation" && $0 != "agent_management")) } : rawTools
         var body: [String: JSONValue] = [
             "display_name": .string(display_name.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "description": .string(description), "default_model": default_model.isEmpty ? .null : .string(default_model),
-            "model_fallbacks": .array(model_fallbacks.map(JSONValue.string)),
+            "description": .string(description),
+            "main_runtime": .string(main_runtime),
+            "default_model": default_model.isEmpty ? .null : .string(default_model),
+            "model_fallbacks": .array((isExternalCli ? [] : model_fallbacks).map(JSONValue.string)),
             "reasoning_effort": reasoning_effort.isEmpty ? .null : .string(reasoning_effort),
-            "approval_mode": approval_mode.isEmpty ? .null : .string(approval_mode),
             "skills": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode),
-            "tool_allowlist": .array(sanitizeStaticTools(personal: personal, capabilities: capabilities).map(JSONValue.string)),
-            "features": .object(features.mapValues(JSONValue.bool)),
+            "tool_allowlist": .array(cleanTools.map(JSONValue.string)),
+            "features": .object(cleanFeatures.mapValues(JSONValue.bool)),
             "collaboration_scope": .string(collaboration_scope)
         ]
         if work_mode != "single_thread" || personal {
-            if let worker_policy, let data = try? JSONEncoder().encode(worker_policy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+            let effectivePolicy: AgentWorkerPolicy? = {
+                guard let policy = worker_policy else { return nil }
+                guard isExternalCli else { return policy }
+                let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
+                guard !allowed.isEmpty else { return nil }
+                let nextDefault = policy.default_runtime == "dsh" ? (allowed.contains(main_runtime) ? main_runtime : allowed[0]) : policy.default_runtime
+                let nextModels = policy.runtime_models?.filter { $0.key != "dsh" }
+                return AgentWorkerPolicy(allowed_runtimes: allowed, default_runtime: nextDefault, runtime_models: (nextModels?.isEmpty == false) ? nextModels : nil)
+            }()
+            if let effectivePolicy, let data = try? JSONEncoder().encode(effectivePolicy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
                 body["worker_policy"] = encoded
             } else {
                 body["worker_policy"] = .null
+            }
+        }
+        if !personal {
+            switch signatureIntent {
+            case .manual(let text):
+                body["signature_mode"] = .string("manual")
+                body["description"] = .string(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .auto where supportsAutomaticSignature:
+                body["signature_mode"] = .string("auto")
+            default: break
             }
         }
         if confirmScopeWiden { body["confirm_scope_widen"] = .bool(true) }
@@ -210,7 +329,11 @@ struct AgentDraft: Equatable, Sendable {
         guard let policy = worker_policy else { return [] }
         let catalog = capabilities?.worker_runtimes ?? []
         if !catalog.isEmpty {
-            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            if main_runtime != "dsh" {
+                enabled.remove("dsh")
+                enabled.insert(main_runtime)
+            }
             return policy.allowed_runtimes.filter { !enabled.contains($0) }
         }
         if !serverRevoked.isEmpty {
@@ -269,6 +392,7 @@ struct AgentDraft: Equatable, Sendable {
     func previewPayload(capabilities: AgentCapabilities?, creating: Bool, customWorkspace: Bool, personal: Bool = false) -> [String: JSONValue] {
         let resolvedFeatures = effectiveFeatures(capabilities: capabilities, personal: personal)
         var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string("explicit_denylist"), "work_mode": .string(work_mode)]
+        if main_runtime != "dsh" { body["main_runtime"] = .string(main_runtime) }
         body["heartbeat_enabled"] = .bool(resolvedFeatures["heartbeat"] ?? false)
         body["cron_enabled"] = .bool(resolvedFeatures["cron_scheduling"] ?? false)
         if creating {
@@ -333,10 +457,12 @@ struct AgentCapabilities: Codable, Sendable {
     var node_id: String; var models: [AgentModelOption]; var skills: [AgentOption]; var tools: [AgentOption]
     var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
-    func featuresForMode(mode: String, personal: Bool = false) -> [AgentFeature] {
+    var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    func featuresForMode(mode: String, personal: Bool = false, mainRuntime: String = "dsh") -> [AgentFeature] {
         let role = personal ? "personal" : "root"
         let effectiveMode = personal ? "global" : (mode == "single_thread" ? "single_thread" : "global")
         return features.filter { feature in
+            if mainRuntime != "dsh" && feature.key == "plugin_management" { return false }
             let roleMatch = feature.roles.map { $0.contains(role) } ?? true
             let modeMatch = feature.modes.map { $0.contains(effectiveMode) } ?? (personal || effectiveMode == "global" || feature.key != "proactive_planning")
             return roleMatch && modeMatch

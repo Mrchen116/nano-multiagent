@@ -110,6 +110,9 @@ export class ComputerHost {
     private ctx: Context,
     private bindings: Map<string, SessionBinding>,
     private config: (a: Agent) => AgentConfiguration | undefined,
+    private remoteLock?: {
+      acquire(surface: Surface, signal: AbortSignal): Promise<() => void>;
+    },
   ) {
     ctx.provide('nanoComputer', this);
     ctx.on('session/event', (session, event) => {
@@ -167,6 +170,9 @@ export class ComputerHost {
   }
 
   private acquireSurfaceLock(surface: Surface, signal: AbortSignal): Promise<() => void> {
+    if (this.remoteLock) {
+      return this.remoteLock.acquire(surface, signal);
+    }
     if (signal.aborted) {
       return Promise.reject(signal.reason ?? new Error('Computer operation aborted'));
     }

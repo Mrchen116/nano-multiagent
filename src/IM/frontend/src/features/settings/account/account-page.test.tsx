@@ -22,7 +22,7 @@ const SAMPLE_USER = {
   locale: "en",
   default_entry_node_id: "node-app-01",
   membership_status: "active" as const,
-  is_company_admin: true,
+  team_role: "admin" as const, is_company_admin: true,
   owned_node_ids: ["node-app-01", "node-app-02"],
   created_at: "2026-03-13T10:00:00Z",
 };
@@ -118,6 +118,35 @@ afterEach(() => {
 });
 
 describe("account settings", () => {
+  it("uses 昵称 consistently for the Chinese label and validation", async () => {
+    setLanguage("zh");
+    mockAccountApi();
+    render(withMemoryRouter(createTestQueryClient(), <AccountPage />));
+    const input = await screen.findByLabelText("昵称");
+    expect(input).toHaveValue("Alex Chen");
+    await userEvent.clear(input);
+    expect(input).toHaveAccessibleDescription(/请输入昵称/);
+  });
+
+  it("trims, limits by code point and clears the optional signature", async () => {
+    const user = userEvent.setup();
+    mockAccountApi();
+    render(withMemoryRouter(createTestQueryClient(), <AccountPage />));
+    const field = await screen.findByLabelText("Signature");
+    const value = "🌱".repeat(80);
+    fireEvent.change(field, { target: { value: value + "!" } });
+    const save = () => screen.getByRole("button", { name: /save/i });
+    expect(save()).toBeDisabled();
+    fireEvent.change(field, { target: { value: " " + value + " " } });
+    await user.click(save());
+    await waitFor(() => expect(field).toHaveValue(value));
+    await user.clear(field);
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByTestId("account-save-footer")).toBeNull());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")
+      .map(([, init]) => JSON.parse(init.body).signature)).toEqual([value, ""]);
+  });
+
   it("summarizes computers without duplicating their management and saves the profile", async () => {
     const user = userEvent.setup();
     mockAccountApi();
@@ -126,6 +155,7 @@ describe("account settings", () => {
 
     const displayName = await screen.findByLabelText(/display name/i);
     expect(displayName).toHaveValue("Alex Chen");
+    expect(screen.queryByTestId("account-save-footer")).toBeNull();
     expect(screen.queryByLabelText(/default entry node/i)).toBeNull();
     expect(
       screen.getByRole("link", { name: /manage computers/i }),
@@ -155,7 +185,7 @@ describe("account settings", () => {
     expect(useAuthStore.getState().user?.display_name).toBe("Alex Ops");
   });
 
-  it("discards pending edits and disables saving again", async () => {
+  it("only shows profile actions during edits and hides them on discard", async () => {
     const user = userEvent.setup();
     mockAccountApi();
 
@@ -169,7 +199,7 @@ describe("account settings", () => {
     await user.click(screen.getByRole("button", { name: /discard/i }));
 
     expect(await screen.findByDisplayValue("Alex Chen")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /save/i })).toBeDisabled();
+    expect(screen.queryByTestId("account-save-footer")).toBeNull();
   });
   it("keeps a failed edit and rejects a whitespace-only display name", async () => {
     const user = userEvent.setup();
@@ -251,6 +281,45 @@ describe("account settings", () => {
       "Alex Chen",
     );
   });
+  it.each(["PATCH", "DELETE"])("ignores a late %s after switching accounts without reloading the profile", async method => {
+    mockAccountApi();
+    const api = fetchMock.getMockImplementation()!;
+    let finish!: (response: Response) => void;
+    const next = { ...SAMPLE_USER, id: "user-2", username: "li", display_name: "Li" };
+    let reads = 0;
+    fetchMock.mockImplementation((input, init) => {
+      if (init?.method === method) return new Promise<Response>(resolve => { finish = resolve; });
+      if (input === "/im/v1/me") {
+        reads++;
+        return jsonResponse(reads === 1 ? meBody({ avatar_version: "a1b2c3d4e5f6" }) :
+          { ...meBody(), ...next, user_id: next.id, signature: "New account" });
+      }
+      return api(input, init);
+    });
+    const client = createTestQueryClient();
+    const first = render(withMemoryRouter(client, <AccountPage />));
+    if (method === "PATCH") {
+      fireEvent.change(await screen.findByLabelText("Signature"), {target:{value:"Old account"}});
+      await userEvent.click(screen.getByRole("button", {name:/save account/i}));
+    } else {
+      await userEvent.click(await screen.findByTestId("account-avatar-remove-btn"));
+    }
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    first.unmount();
+    client.clear();
+    useAuthStore.getState().setSession({ access_token:"next", user:next });
+    render(withMemoryRouter(client, <AccountPage />));
+    const signature = await screen.findByLabelText("Signature");
+    expect(signature).toHaveValue("New account");
+    await act(async () => {
+      finish(jsonResponse({ ...meBody(), signature: "Old account" }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(useAuthStore.getState().user?.display_name).toBe("Li");
+    expect(signature).toHaveValue("New account");
+    expect(reads).toBe(2);
+  });
+
   it("keeps the accepted save when an earlier background read completes last", async () => {
     mockAccountApi();
     const original = meBody();
@@ -342,6 +411,9 @@ describe("account settings", () => {
       await user.clear(field);
       await user.type(field, "Draft Name Kept");
 
+      const trigger = screen.getByTestId("account-avatar-trigger");
+      expect(trigger).toHaveAccessibleName("Upload photo");
+      expect(screen.queryByTestId("account-avatar-upload-btn")).toBeNull();
       const fileInput = screen.getByTestId("account-avatar-file-input") as HTMLInputElement;
 
       // 1. Animated/unsupported GIF rejected inline without opening dialog or touching draft.
@@ -368,7 +440,7 @@ describe("account settings", () => {
       // Escape closes crop dialog and returns focus to upload button.
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByTestId("avatar-crop-dialog")).toBeNull());
-      expect(screen.getByTestId("account-avatar-upload-btn")).toHaveFocus();
+      expect(trigger).toHaveFocus();
 
       // Re-open and confirm crop -> PUT /im/v1/me/avatar, updates authStore avatar_version, preserves Draft Name Kept.
       fireEvent.change(fileInput, { target: { files: [validFile] } });
@@ -381,6 +453,8 @@ describe("account settings", () => {
       expect(field).toHaveValue("Draft Name Kept");
       expect(screen.getByRole("button", { name: /save account/i })).toBeEnabled();
       expect(screen.getByTestId("account-avatar-remove-btn")).toBeInTheDocument();
+
+      expect(trigger).toHaveAccessibleName("Change photo");
 
       // Remove avatar -> DELETE /im/v1/me/avatar, clears avatar_version, still preserves Draft Name Kept.
       await user.click(screen.getByTestId("account-avatar-remove-btn"));

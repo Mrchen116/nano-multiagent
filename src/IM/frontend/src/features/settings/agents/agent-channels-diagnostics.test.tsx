@@ -129,8 +129,8 @@ describe("AgentChannelsPanel diagnostics", () => {
 
     renderAgentChannels();
 
-    expect(await screen.findByRole("heading", { name: "无法加载通道配置" })).toBeInTheDocument();
-    expect(screen.queryByText("还没有外部通道")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "无法加载连接配置" })).toBeInTheDocument();
+    expect(screen.queryByText("还没有外部连接")).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(apiMocks.listAgentChannels).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("连接受限")).toBeInTheDocument();

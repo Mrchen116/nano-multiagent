@@ -123,7 +123,7 @@ struct AgentWorkParityTests {
         #expect(AgentActivityPresentation.headline(for: unconfirmed) == "The assistant is idle")
 
         let offline: AgentActivityPage = try decode(#"{"revision":5,"node_connection_state":"offline","record_sync_state":"unknown","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
-        #expect(AgentActivityPresentation.headline(for: offline) == "Computer offline. Activity is unavailable.")
+        #expect(AgentActivityPresentation.headline(for: offline) == "Node offline. Activity is unavailable.")
     }
 
     @Test func activitySheetSizingFitsSingleItemAndOverflowsToLargeWhenNeeded() {

@@ -3,15 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { PillSelector } from "./pill-selector";
 
-it("collapses by default when collapsible, keeps sibling labelAction separate, and renders active workspace tools when expanded", async () => {
+it("collapses tools by default, keeps sibling labelAction separate, and renders active workspace tools when expanded", async () => {
   const onChange = vi.fn();
   const onToggleOption = vi.fn();
   const onManagePlugins = vi.fn();
   render(
     <PillSelector
       testId="tools"
-      collapsible
-      defaultExpanded={false}
       label="Tools"
       labelAction={<button type="button" onClick={onManagePlugins}>Manage plugins →</button>}
       selected={["plugin_manager"]}
@@ -27,18 +25,16 @@ it("collapses by default when collapsible, keeps sibling labelAction separate, a
     />,
   );
   const toggle = screen.getByTestId("tools-toggle");
-  const action = screen.getByRole("button", { name: "Manage plugins →" });
   expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(toggle).toHaveTextContent("3 / 4");
-  expect(toggle.contains(action)).toBe(false);
+  expect(screen.getByTestId("tools-count")).toHaveTextContent("3 / 4");
+  expect(screen.queryByRole("button", { name: "Manage plugins →" })).toBeNull();
   expect(screen.queryByTestId("tools")).not.toBeInTheDocument();
-
-  await userEvent.click(action);
-  expect(onManagePlugins).toHaveBeenCalledTimes(1);
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
-
   await userEvent.click(toggle);
+  await userEvent.click(screen.getByRole("button", { name: "Manage plugins →" }));
+  expect(onManagePlugins).toHaveBeenCalledTimes(1);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await userEvent.type(screen.getByRole("searchbox"), "expense");
+  expect(screen.queryByRole("button", { name: "read" })).toBeNull();
   expect(screen.getByRole("button", { name: "expense_summary" })).toHaveAttribute("aria-pressed", "true");
   await userEvent.click(screen.getByRole("button", { name: "expense_summary" }));
   expect(onToggleOption).toHaveBeenCalledWith(expect.objectContaining({ name: "expense_summary", source_group: "workspace" }), false);

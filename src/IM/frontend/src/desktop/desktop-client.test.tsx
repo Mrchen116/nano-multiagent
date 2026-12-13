@@ -9,7 +9,9 @@ import { listSendAttempts, prepareSendAttempt } from "../features/chat/component
 import { isNotificationSupported, showAgentNotification } from "../features/notifications/notification-api";
 import { bindingTargetKey } from "../features/onboarding/binding-target";
 import { setLanguage } from "../i18n";
-import { renderRouter } from "../test/render-router";
+import { renderRouter, TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../test/render-router";
+import { createTestQueryClient, withMemoryRouter } from "../test/query-providers";
+import { useAuthStore } from "../features/auth/auth-store";
 import { classifyDesktopImOrigin, setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopNodeOnboardingBanner } from "./desktop-node-onboarding-banner";
 import { DesktopDualInstallPicker } from "./desktop-install-picker";
@@ -149,10 +151,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const inspect = new Promise<Response>(resolve => { finish = resolve; });
     globalThis.fetch = vi.fn(() => inspect) as typeof fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    expect(screen.getByRole("status")).toHaveTextContent("正在检查这台电脑");
+    expect(screen.getByRole("status")).toHaveTextContent("正在检查本机节点");
     finish(Response.json({ ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false }));
-    expect(await screen.findByText("这台电脑已绑定，当前已停止。")).toBeInTheDocument();
-    expect(screen.getByRole("link", {name: "管理这台电脑"})).toHaveAttribute("href", "/settings/nodes");
+    expect(await screen.findByText("本机节点已绑定，当前已停止。")).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "管理本机节点"})).toHaveAttribute("href", "/settings/nodes");
   });
 
   it("shows startup logs and retry when a newly bound Gateway exits before it is ready", async () => {
@@ -169,7 +171,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         : {ownership: "unbound", node_name: "Windows"});
     }) as typeof fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("启动");
     expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
@@ -193,10 +195,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     });
     globalThis.fetch = fetch as typeof globalThis.fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
     await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).includes("/inspect"))).toHaveLength(2));
-    expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已绑定");
-    expect(screen.queryByRole("button", {name: "绑定并启动这台电脑"})).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("本机节点已绑定");
+    expect(screen.queryByRole("button", {name: "连接这台电脑"})).toBeNull();
     await user.click(screen.getByRole("button", {name: "重新检查"}));
     expect(await screen.findByText("正在连接 IM…")).toBeInTheDocument();
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/connect"))).toHaveLength(1);
@@ -212,7 +214,51 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 500");
     expect(screen.queryByText(/SYNTHETIC_INSPECT_SECRET/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByRole("button", { name: "绑定并启动这台电脑" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "连接这台电脑" })).toBeInTheDocument();
+  });
+
+  it.each([false, true])("offers chat without binding and only starts this computer on request (connect=%s)", async (connect) => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
+    const connections: unknown[] = [];
+    const choices: unknown[] = [];
+    const receiver = 'https://stats.example/im/v1/usage/ingest';
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/usage/preference')) {
+        if (init?.method === 'POST') choices.push(JSON.parse(String(init.body)));
+        return Response.json({available:true,receiver,decision:choices.length?(connect?'accepted':'declined'):'undecided',suspended:false});
+      }
+      if (String(input).endsWith("/connect")) {
+        connections.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true, autostart: true, ownership: "managed_online", node_id: "air", node_name: "Air", ready: true });
+      }
+      return Response.json(connections.length
+        ? { ownership: "managed_online", node_id: "air", node_name: "Air", ready: true, connected: true, running: true }
+        : { ownership: "unbound", node_name: "Air" });
+    }) as typeof fetch;
+    renderRouter({ routes: [{ path: "/chat", element: <DesktopNodeOnboardingBanner /> }], initialEntries: ["/chat"] });
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("不会迁移");
+    expect(connections).toHaveLength(0);
+    const draft = await within(dialog).findByRole('checkbox', {name:'帮助改进 Crewden'});
+    expect(draft).toBeChecked();
+    if (!connect) await userEvent.click(draft);
+    expect(choices).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: connect ? "聊天并运行自己的助手" : "直接聊天" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(choices).toEqual([{enabled:connect,receiver,context_epoch:1}]);
+    expect(connections).toEqual(connect ? [{ confirm_transfer: false }] : []);
+  });
+
+  it.each(["managed_online", "managed_stopped"])("skips the welcome on a fresh sign-in with a %s binding", ownership => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
+    useAuthStore.getState().setSession({ access_token: TEST_ACCESS_TOKEN, user: TEST_AUTH_USER });
+    const client = createTestQueryClient();
+    client.setQueryData(["desktop", "local-node", TEST_AUTH_USER.id], {
+      ownership, node_id: "air", node_name: "Air", running: ownership === "managed_online",
+      connected: false, ready: false,
+    });
+    render(withMemoryRouter(client, <DesktopNodeOnboardingBanner />, { initialEntries: ["/chat"] }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {
@@ -245,7 +291,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     const foreignCard = await screen.findByTestId("desktop-bind-foreign");
-    expect(within(foreignCard).getByText(/这台电脑已绑定其他账号/)).toBeInTheDocument();
+    expect(within(foreignCard).getByText(/本机节点已绑定其他账号/)).toBeInTheDocument();
     expect(connectBodies).toHaveLength(0);
 
     // Step 1 opens explicit second-step confirmation without calling connect yet
@@ -316,6 +362,12 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
               is_cleartext_http: true,
             },
             deep_link_error: null,
+            workspace_mode: "remote",
+            storage_key: "https://im.crewden.work",
+            solo_available: true,
+            solo_startup_state: "ready",
+            solo_startup_error: null,
+            last_remote_im_origin: "https://im.crewden.work",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -361,6 +413,12 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
             host_log_path: "/fixture/desktop.log",
             pending_server_switch: null,
             deep_link_error: "官方与公网 IM 服务必须使用 https:// 加密连接",
+            workspace_mode: "remote",
+            storage_key: "https://im.crewden.work",
+            solo_available: true,
+            solo_startup_state: "ready",
+            solo_startup_error: null,
+            last_remote_im_origin: "https://im.crewden.work",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -483,15 +541,15 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     const strip = await screen.findByTestId("desktop-browser-strip");
-    expect(within(strip).getByText("日常 Chrome 浏览器")).toBeInTheDocument();
-    expect(within(strip).getByText("未配对")).toBeInTheDocument();
+    expect(within(strip).getByText("你的 Chrome")).toBeInTheDocument();
+    expect(within(strip).getByText("可选")).toBeInTheDocument();
 
-    // Open inline guided setup
-    await user.click(within(strip).getByRole("button", { name: "连接 Chrome…" }));
+    // Open guided setup
+    await user.click(within(strip).getByRole("button", { name: "连接 Chrome" }));
     const setup = screen.getByTestId("desktop-browser-setup");
 
     // Step 1: click install -> opens store -> poll detects install -> auto-opens token page!
-    await user.click(within(setup).getByRole("button", { name: "1. 去 Chrome 安装扩展" }));
+    await user.click(within(setup).getByRole("button", { name: "安装扩展" }));
     await waitFor(
       () =>
         expect(browserActions).toContainEqual({
@@ -501,18 +559,21 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         }),
       { timeout: 4000 },
     );
-    expect(within(setup).getByText("✓ 已安装 Playwright 扩展")).toBeInTheDocument();
+    expect(within(setup).getByText("已安装 Playwright 扩展")).toBeInTheDocument();
 
     // Step 2: user pastes full PLAYWRIGHT_MCP_EXTENSION_TOKEN=... line and saves
-    const tokenInput = within(setup).getByLabelText("Playwright 扩展 Token");
+    const tokenInput = within(setup).getByLabelText("连接密钥");
     await user.type(tokenInput, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_token_1234567890abcdefghij");
-    await user.click(within(setup).getByRole("button", { name: "保存配对" }));
+    await user.click(within(setup).getByRole("button", { name: "连接" }));
 
-    await waitFor(() => expect(within(strip).getByText("已配对 · Default")).toBeInTheDocument());
+    await waitFor(() => expect(within(strip).getByText("待验证")).toBeInTheDocument());
     expect(screen.queryByTestId("desktop-browser-setup")).not.toBeInTheDocument();
 
     // Disconnect returns to unpaired
-    await user.click(within(strip).getByRole("button", { name: "断开" }));
-    await waitFor(() => expect(within(strip).getByText("未配对")).toBeInTheDocument());
+    await user.click(within(strip).getByRole("button", { name: "管理" }));
+    await user.click(screen.getByRole("button", { name: "断开连接" }));
+    expect(browserActions).not.toContainEqual({action:"disconnect"});
+    await user.click(screen.getByRole("button", { name: "确认断开" }));
+    await waitFor(() => expect(within(strip).getByText("可选")).toBeInTheDocument());
   });
 });

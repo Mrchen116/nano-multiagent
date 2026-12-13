@@ -125,7 +125,9 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
 
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
-        "GET /im/v1/company/members": .init(required: [], optional: ["cursor"]),
+        "GET /im/v1/usage/summary": .init(required: [], optional: ["days", "channel", "version", "platform"]),
+        "GET /im/v1/auth/invite-preview": .init(required: ["code"], optional: []),
+        "GET /im/v1/company/members": .init(required: [], optional: ["cursor", "status"]),
         "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
         "GET /im/v1/contacts": .init(required: [], optional: ["q", "kind", "cursor"]),
         "GET /im/v1/messages/search": .init(required: ["q"], optional: ["kind", "limit", "cursor"]),
@@ -192,21 +194,32 @@ extension IMHTTPRoute {
         .init("/im/v1/sync", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/uploads", ["POST": .binary]),
+        .init("/im/v1/usage/consent", ["GET": .none, "HEAD": .none, "PATCH": .json]),
+        .init("/im/v1/usage/activity", ["POST": .json]),
+        .init("/im/v1/usage/ingest", ["POST": .json]),
+        .init("/im/v1/usage/summary", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/audio/transcriptions", ["POST": .binary]),
         .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/invite-preview", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/team/settings", ["GET": .none, "HEAD": .none, "PUT": .json]),
+        .init("/im/v1/team/redeem-invite", ["POST": .json]),
         .init("/im/v1/auth/login", ["POST": .json]),
         .init("/im/v1/auth/logout", ["POST": .json]),
         .init("/im/v1/auth/me", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/pair-redeem", ["POST": .json]),
         .init("/im/v1/auth/refresh", ["POST": .json]),
         .init("/im/v1/auth/register", ["POST": .json]),
         .init("/im/v1/auth/setup", ["POST": .json]),
+        .init("/im/v1/auth/solo-access-policy", ["PUT": .json]),
+        .init("/im/v1/auth/solo-bootstrap", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .json]),
         .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/company/join", ["POST": .json]),
         .init("/im/v1/company/members", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/distill-prompt", ["POST": .json]),
         .init("/im/v1/device-binding/accept", ["POST": .json]),
+        .init("/im/v1/device-binding/accept-pairing", ["POST": .json]),
         .init("/im/v1/device-binding/cancel", ["POST": .json]),
         .init("/im/v1/device-binding/commit", ["POST": .json]),
         .init("/im/v1/device-binding/decline", ["POST": .json]),
@@ -229,6 +242,9 @@ extension IMHTTPRoute {
         .init("/im/v1/personal-agent/policy", ["PATCH": .json]),
         .init("/im/v1/personal-agent/sources", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/public/install", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/solo/devices", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/solo/pairings", ["POST": .json]),
+        .init("/im/v1/solo/team-hosting", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/task-graphs/focus", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs/nodes", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/email-code/send", ["POST": .json]),
@@ -253,7 +269,9 @@ extension IMHTTPRoute {
         .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
+        .init("/im/v1/solo/devices/:device_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
+        .init("/im/v1/people/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id", ["GET": .none, "HEAD": .none, "PATCH": .json, "DELETE": .none]),
         .init("/im/v1/task-graphs/:graph_id", ["GET": .none, "HEAD": .none, "DELETE": .json]),
@@ -364,8 +382,8 @@ struct IMQuery: Sendable {
     static func controlSettings(view: String? = nil) -> Self {
         Self([("view", view)])
     }
-    static func controlNodeApproval(workspace_root: String) -> Self {
-        Self([("workspace_root", workspace_root)])
+    static func chatListPeople(q: String? = nil, cursor: String? = nil) -> Self {
+        Self([("q", q), ("cursor", cursor)])
     }
     static func chatListContacts(q: String? = nil, kind: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("kind", kind), ("cursor", cursor)])
@@ -388,8 +406,11 @@ struct IMQuery: Sendable {
     static func chatRelayThread(agent_id: String? = nil, limit: String? = nil, before: String? = nil, from_cursor: String? = nil) -> Self {
         Self([("agent_id", agent_id), ("limit", limit), ("before", before), ("from_cursor", from_cursor)])
     }
-    static func identityMembers(cursor: String? = nil) -> Self {
-        Self([("cursor", cursor)])
+    static func identityInvitePreview(code: String) -> Self {
+        Self([("code", code)])
+    }
+    static func identityMembers(cursor: String? = nil, status: String? = nil) -> Self {
+        Self([("cursor", cursor), ("status", status)])
     }
     static func mediaUpload(file_name: String, conversation_id: String, agent_id: String? = nil, lifecycle_revision: String? = nil, external_incoming: String? = nil, screenshot: String? = nil, file: String? = nil) -> Self {
         Self([("file_name", file_name), ("conversation_id", conversation_id), ("agent_id", agent_id), ("lifecycle_revision", lifecycle_revision), ("external_incoming", external_incoming), ("screenshot", screenshot), ("file", file)])
@@ -442,6 +463,9 @@ struct IMQuery: Sendable {
 }
 
 extension IMNativeOperation {
+    static let usageConsent = Self("usage.consent", "GET", "/im/v1/usage/consent")
+    static let usageSetConsent = Self("usage.setConsent", "PATCH", "/im/v1/usage/consent")
+    static let usageActivity = Self("usage.activity", "POST", "/im/v1/usage/activity")
     static let eventsList = Self("events.list", "GET", "/im/v1/agents/:agent_id/event-sources")
     static let eventsUpdate = Self("events.update", "PUT", "/im/v1/agents/:agent_id/event-sources/:source_id")
     static let eventsRemove = Self("events.remove", "DELETE", "/im/v1/agents/:agent_id/event-sources/:source_id")
@@ -474,6 +498,8 @@ extension IMNativeOperation {
     static let sectionsPlugins = Self("sections.plugins", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "plugins")
     static let sectionsCron = Self("sections.cron", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "cron")
     static let sectionsUsage = Self("sections.usage", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "usage")
+    static let chatListPeople = Self("chat.listPeople", "GET", "/im/v1/people")
+    static let chatGetPerson = Self("chat.getPerson", "GET", "/im/v1/people/:user_id")
     static let chatListContacts = Self("chat.listContacts", "GET", "/im/v1/contacts")
     static let chatGetContact = Self("chat.getContact", "GET", "/im/v1/contacts/:user_id")
     static let chatListConversations = Self("chat.listConversations", "GET", "/im/v1/conversations")
@@ -510,8 +536,14 @@ extension IMNativeOperation {
     static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
     static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
     static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
+    static let identityTeamSettings = Self("identity.teamSettings", "GET", "/im/v1/team/settings")
+    static let identityUpdateTeamSettings = Self("identity.updateTeamSettings", "PUT", "/im/v1/team/settings")
+    static let identityInvitePreview = Self("identity.invitePreview", "GET", "/im/v1/auth/invite-preview")
+    static let identityRedeemInvite = Self("identity.redeemInvite", "POST", "/im/v1/team/redeem-invite")
     static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
     static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
+    static let identitySetup = Self("identity.setup", "POST", "/im/v1/auth/setup")
+    static let identityPairRedeem = Self("identity.pairRedeem", "POST", "/im/v1/auth/pair-redeem")
     static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
     static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
     static let identityConfirmPasswordReset = Self("identity.confirmPasswordReset", "POST", "/im/v1/auth/password-reset/confirm")
@@ -525,7 +557,6 @@ extension IMNativeOperation {
     static let identityConfirmBindEmail = Self("identity.confirmBindEmail", "POST", "/im/v1/me/email/confirm")
     static let identityStartOAuthLink = Self("identity.startOAuthLink", "POST", "/im/v1/me/oauth/:provider/start")
     static let identityUnlinkOAuth = Self("identity.unlinkOAuth", "DELETE", "/im/v1/me/oauth/:provider")
-    static let identityJoin = Self("identity.join", "POST", "/im/v1/company/join")
     static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
     static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
     static let identityCreateMemberResetLink = Self("identity.createMemberResetLink", "POST", "/im/v1/company/members/:user_id/password-reset-link")

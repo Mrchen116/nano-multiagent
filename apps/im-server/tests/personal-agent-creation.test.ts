@@ -1,3 +1,4 @@
+import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
 import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import {expect, it} from 'vitest';
 import {personalFixture} from './personal-fixture.js';
@@ -42,6 +43,8 @@ it('queries real owner-scoped options and creates one durable independently usab
   const options=await f.call({action:'options'});
   expect(options).toMatchObject({node_id:'n',recommended_node_id:'n',capabilities:{platform_default_model:'model'}});
   expect(options.configuration_fields).toHaveProperty('initial_role');
+  expect(options.configuration_fields).not.toHaveProperty('approval_mode');
+  expect(options.defaults).not.toHaveProperty('approval_mode');
   // The PA-facing recommendation must match the creation default users get.
   expect(options.defaults).toMatchObject({work_mode:'global', skills_selection_mode:'explicit_denylist', skills:[]});
   expect(options.configuration_fields.skills).toMatch(/denylist/i);
@@ -56,6 +59,7 @@ it('queries real owner-scoped options and creates one durable independently usab
   const repeated=await f.call(f.create);
   expect(repeated.agent.agent_id).toBe(created.agent.agent_id);
   expect(f.receipts.size).toBe(1);
+  expect(f.intents[0].agent.approval_mode).toBe("codex");
   expect(f.intents[0].initial_role).toBe(configuration.initial_role);
   expect(f.intents[0].agent).not.toHaveProperty('initial_role');
   expect(created.agent).not.toHaveProperty('initial_role');
@@ -142,4 +146,18 @@ it.each(['disabled','binding','source'])('rechecks PA %s authority after a creat
   await expect(creating).rejects.toMatchObject({statusCode:kind==='disabled'?409:403});
   expect(f.receipts.size).toBe(0);
   expect(f.db.prepare("SELECT 1 FROM agent_config_operations WHERE agent_id='english-coach'").get()).toBeUndefined();
+});
+
+it('refuses a new single-thread request before reserving its key but recovers a frozen one',async()=>{
+  const f=setup();
+  const legacy={...configuration,work_mode:'single_thread'};
+  await expect(f.call({...f.create,configuration:legacy})).rejects.toMatchObject({statusCode:422,detail:{code:'single_thread_creation_disabled'}});
+  expect(f.db.prepare('SELECT * FROM pa_agent_creations').get()).toBeUndefined();
+  expect(f.intents).toHaveLength(0);
+  f.db.prepare(`INSERT INTO pa_agent_creations(binding_id,request_key,node_id,agent_id,operation_id,source_message_id,configuration_json,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`).run(f.args.binding_id,f.create.request_key,'n',legacy.agent_id,'old-key',f.create.source_message_id,sortedJsonUtf8(legacy),new Date().toISOString());
+  const result=await f.call({action:'status',request_key:f.create.request_key});
+  expect(result.status).toBe('not_started');
+  const retry=await f.call({...f.create,configuration:legacy});
+  expect(retry.agent.work_mode).toBe('single_thread');
 });

@@ -139,10 +139,18 @@ def test_desktop_smoke_scripts_wait_for_seed_ready_flag_in_host_state() -> None:
     win_smoke = (ROOT / "packaging/desktop/windows/smoke.ps1").read_text(
         encoding="utf-8"
     )
+    mac_smoke = (ROOT / "packaging/desktop/macos/smoke.sh").read_text(encoding="utf-8")
     assert 'data.get("ready") is True' in mac_wf
     assert 'if [ -f "$ISO_ROOT/desktop/host-state.json" ]; then break; fi' not in mac_wf
+    assert 'runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"' in mac_wf
+    assert 'runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"' in mac_smoke
     assert "if ($status.seed_error) { throw" in win_smoke
-    assert "if ($status.seed_ready) { break }" in win_smoke
+    assert "if ($status.solo_startup_error) { throw" in win_smoke
+    assert "if ($status.ready) { break }" in win_smoke
+    assert (
+        r'& $bundledNode "$versionRoot\runtime\layout.mjs" verify $versionRoot'
+        in win_smoke
+    )
 
 
 def test_private_versioned_asset_base_preserves_flat_and_official_layouts() -> None:
@@ -159,3 +167,47 @@ def test_private_versioned_asset_base_preserves_flat_and_official_layouts() -> N
     )
     with pytest.raises(ValueError, match="base-url"):
         builder.desktop_asset_base(None, tag, True)
+
+
+def test_desktop_shell_protocol_versions() -> None:
+    builder = _load_module(
+        "build_desktop_archives", "scripts/build-desktop-archives.py"
+    )
+    graph = _load_module("desktop_archive_graph", "scripts/desktop_archive_graph.py")
+    assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == 5
+    assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 6
+    tracked = graph.tracked_release_assets(ROOT)
+    assert "apps/im-server/assets/install.sh" in tracked
+
+
+def test_usage_distribution_defaults_require_explicit_safe_receiver() -> None:
+    bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    assert bda.usage_distribution_defaults("", "official", False) == {}
+    assert bda.usage_distribution_defaults(
+        "https://stats.example.test/im/v1/usage/ingest", "internal-beta", False
+    ) == {
+        "usage_receiver_url": "https://stats.example.test/im/v1/usage/ingest",
+        "usage_channel": "internal-beta",
+        "usage_allow_private_http": False,
+    }
+    for address in (
+        "http://example.test/im/v1/usage/ingest",
+        "https://user:secret@example.test/ingest",
+        "https://example.test/ingest?token=x",
+    ):
+        with pytest.raises(ValueError):
+            bda.usage_distribution_defaults(address, "official", True)
+    with pytest.raises(ValueError):
+        bda.usage_distribution_defaults(
+            "http://10.0.0.2:8011/im/v1/usage/ingest", "internal", False
+        )
+    assert (
+        bda.usage_distribution_defaults(
+            "http://10.0.0.2:8011/im/v1/usage/ingest", "internal", True
+        )["usage_allow_private_http"]
+        is True
+    )
+    with pytest.raises(ValueError):
+        bda.usage_distribution_defaults(
+            "https://example.test/ingest", "private team name", False
+        )

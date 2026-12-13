@@ -4,8 +4,18 @@ import { dirname } from "node:path";
 import { interactiveTextProjection } from "./interactive-source.js";
 import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
-/** Open the center's existing business database without replacing its data. */
-export function openDatabase(path: string): DatabaseSync {
+import { parseRegistrationMode } from "./auth-config.js";
+import type { RegistrationMode } from '@nano/product-contracts/im-identity-http';
+/** Open and migrate the center's business database without replacing its data.
+ *
+ * Args:
+ *   path: SQLite file path, or `:memory:` for an isolated in-memory database.
+ *   options: Hosting mode used to preserve the legacy registration policy.
+ *
+ * Returns:
+ *   An open database whose versioned migrations have committed successfully.
+ */
+export function openDatabase(path: string, options: { soloMode?: boolean; registrationMode?: RegistrationMode } = {}): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
@@ -154,6 +164,7 @@ export function openDatabase(path: string): DatabaseSync {
         LEFT JOIN agent_profiles a ON a.agent_id = b.agent_id
         WHERE COALESCE(a.collaboration_scope, 'team') IN ('team', 'owner_only')`);
     });
+    migrate("user-signature-v1", () => addColumn("users", "signature", "TEXT"));
     migrate("user-avatar-v1", () => {
       for (const column of ["avatar_storage_name", "avatar_version", "avatar_content_type"]) {
         addColumn("users", column, "TEXT");
@@ -231,6 +242,9 @@ export function openDatabase(path: string): DatabaseSync {
     migrate("agent-worker-policy-v1", () => {
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
+    migrate("agent-main-runtime-v1", () => {
+      addColumn("agent_profiles", "main_runtime", "TEXT NOT NULL DEFAULT 'dsh'");
+    });
     migrate("messaging-pipeline-views-triggers-v1", () => {
       db.exec(`
         DROP VIEW IF EXISTS owner_direct_agent_messages;
@@ -239,6 +253,62 @@ export function openDatabase(path: string): DatabaseSync {
       `);
       // Re-apply authoritative view and trigger definitions from schema.sql after older migrations.
       db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+    });
+    migrate("solo-multidevice-v1", () => {
+      addColumn("auth_sessions", "device_label", "TEXT");
+      addColumn("auth_sessions", "paired_via_code_id", "TEXT");
+      addColumn("auth_sessions", "created_at", "INTEGER");
+      addColumn("auth_sessions", "last_seen_at", "INTEGER");
+      addColumn("nodes", "created_at", "TEXT");
+      addColumn("nodes", "revoked_at", "INTEGER");
+    });
+    migrate("single-team-v1", () => {
+      db.exec(`CREATE TABLE team_settings (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        name TEXT,
+        public_application_enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )`);
+      // Use the pre-migration human-account definition, including passwordless
+      // OAuth accounts, without granting ownership to runtime/shadow identities.
+      const firstHuman = db.prepare(`SELECT u.id FROM users u
+        WHERE u.username NOT LIKE 'agent:%' AND u.username NOT LIKE 'shadow:%' AND u.username!='system'
+        AND ((u.password_hash IS NOT NULL AND u.password_hash!='')
+          OR EXISTS (SELECT 1 FROM user_oauth_accounts oa WHERE oa.user_id=u.id))
+        ORDER BY u.created_at,u.rowid LIMIT 1`).get() as { id: string } | undefined;
+      const initialized = db.prepare('SELECT admin_id FROM company_initialization WHERE singleton=1').get() as { admin_id: string } | undefined;
+      const ownerId = initialized?.admin_id ?? firstHuman?.id;
+      if (ownerId) {
+        if (!initialized) {
+          db.prepare('INSERT INTO company_initialization(singleton,admin_id,active_ids) VALUES(1,?,?)')
+            .run(ownerId, JSON.stringify([ownerId]));
+        }
+        db.prepare("UPDATE users SET membership_status='active',is_company_admin=1 WHERE id=?").run(ownerId);
+      }
+      db.exec("UPDATE users SET membership_status='pending' WHERE membership_status='none'");
+
+      // Clear the keys before reassigning them: two old spaces may contain the
+      // same pair, and the UNIQUE index must hold throughout the transaction.
+      const directs = db.prepare(`SELECT id,direct_key FROM conversations WHERE direct_key IS NOT NULL
+        ORDER BY last_message_at DESC,created_at DESC,rowid DESC`).all() as { id: string; direct_key: string }[];
+      db.exec('UPDATE conversations SET direct_key=NULL WHERE direct_key IS NOT NULL');
+      const assigned = new Set<string>();
+      const saveKey = db.prepare('UPDATE conversations SET direct_key=? WHERE id=?');
+      for (const direct of directs) {
+        const pairKey = direct.direct_key.replace(/^(?:personal:[^|]+|company:default)\|/, '');
+        const key = `company:default|${pairKey}`;
+        if (!assigned.has(key)) {
+          saveKey.run(key, direct.id);
+          assigned.add(key);
+        }
+      }
+      for (const table of ['conversations', 'agent_profiles', 'task_graphs', 'task_graph_mutation_receipts']) {
+        db.exec(`UPDATE ${table} SET space_id='company:default' WHERE space_id LIKE 'personal:%'`);
+      }
+      const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === '1');
+      const wasOpen = Boolean(firstHuman) && !soloMode && (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
+      db.prepare('INSERT INTO team_settings(singleton,name,public_application_enabled,updated_at) VALUES(1,NULL,?,?)')
+        .run(wasOpen ? 1 : 0, new Date().toISOString());
     });
     db.exec("COMMIT");
   } catch (error) {
@@ -259,7 +329,7 @@ export function openDatabase(path: string): DatabaseSync {
           "skills_json", "skills_selection_mode", "tool_allowlist_json", "collaboration_scope", "default_model",
           "model_fallbacks_json", "reasoning_effort", "approval_mode", "work_mode", "workspace_root",
           "workspace_is_default", "registration_seed", "pending_create_operation_id", "profile_version",
-          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json",
+          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "main_runtime",
         ];
         const existingCols = new Set((db.prepare("PRAGMA table_info(agent_profiles)").all() as { name: string }[]).map((c) => c.name));
         const copyCols = targetCols.filter((c) => existingCols.has(c)).join(",");
@@ -295,7 +365,8 @@ export function openDatabase(path: string): DatabaseSync {
             staled_at TEXT,
             features_json TEXT NOT NULL DEFAULT '{}',
             heartbeat_json TEXT,
-            worker_policy_json TEXT
+            worker_policy_json TEXT,
+            main_runtime TEXT NOT NULL DEFAULT 'dsh'
           );
           INSERT INTO agent_profiles_v2(${copyCols}) SELECT ${copyCols} FROM agent_profiles;
           DROP TABLE agent_profiles;

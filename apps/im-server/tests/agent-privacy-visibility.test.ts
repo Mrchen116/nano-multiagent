@@ -86,7 +86,7 @@ it('exposes personal-space active colleague team Agents end-to-end while hiding 
     db.prepare(
       `INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,collaboration_scope,work_mode,workspace_root,skills_json,features_json,is_stale,created_at,updated_at)
        VALUES(?,?,?,?,?,?,'global',?,'["deploy"]','{"intelligent_ui":false,"task_graph":false}',0,?,?)`,
-    ).run(id, alice.user.owner_id, `personal:${alice.user.owner_id}`, 'node-alice', name, scope, `/ws/${id}`, now, now);
+    ).run(id, alice.user.owner_id, 'company:default', 'node-alice', name, scope, `/ws/${id}`, now, now);
     db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)")
       .run(`u-${id}`, `agent:${id}`, name, alice.user.owner_id, now);
     db.prepare(
@@ -215,7 +215,7 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
     features: taskFeatures,
   });
   expect(createCrossRes.statusCode, createCrossRes.body).toBe(201);
-  expect(createCrossRes.json().space_id).toBe(`personal:${alice.user.owner_id}`);
+  expect(createCrossRes.json().space_id).toBe('company:default');
 
   const now = new Date().toISOString();
   db.prepare(

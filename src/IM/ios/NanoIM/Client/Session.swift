@@ -157,6 +157,15 @@ actor Session {
         return try JSONDecoder().decode(IMAuthConfig.self, from: data)
     }
 
+    func previewInvite(code: String) async throws -> IMInvitePreview {
+        let operation = IMNativeOperation.identityInvitePreview
+        let request = try makeRequest(path: operation.template, method: "GET", body: .none,
+                                      query: IMQuery.identityInvitePreview(code: code).items, operations: IMInvitePreview.imReplies)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: operation.template, method: "GET", operations: IMInvitePreview.imReplies)
+        return try JSONDecoder().decode(IMInvitePreview.self, from: data)
+    }
+
     func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
         let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = IMSendEmailCodeBody(
@@ -232,6 +241,22 @@ actor Session {
         return pair.user
     }
 
+    func setupTeam(username: String, password: String, displayName: String?, teamName: String, locale: String) async throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let name = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = IMSetupBody(username: cleanUsername, password: password, display_name: displayName,
+                               locale: locale, team_name: name.isEmpty ? (locale.hasPrefix("zh") ? "\(cleanUsername)的团队" : "\(cleanUsername)'s Crew") : name)
+        let request = try authRequest(.identitySetup, body: body)
+        let (data, _) = try await tracked(request, expected: expected)
+        let pair = try TokenPair.decode(data, for: .identitySetup)
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
     func exchangeOAuth(code: String) async throws -> IMOAuthExchangeReply {
         invalidateRequests()
         let expected = generation
@@ -243,6 +268,29 @@ actor Session {
         let reply = try JSONDecoder().decode(IMOAuthExchangeReply.self, from: data)
         try install(reply.tokenPair, expected: expected)
         return reply
+    }
+
+    /// Redeems a one-time pairing code against `baseURL` via `HTTPTransport` without mutating
+    /// local credentials until the caller confirms origin switching.
+    func verifyPairCode(code: String, deviceName: String? = nil) async throws -> TokenPair {
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDevice: String? = {
+            guard let trimmed = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return String(trimmed.prefix(128))
+        }()
+        let request = try authRequest(.identityPairRedeem, body: IMPairRedeemBody(code: trimmedCode, device_name: cleanDevice))
+        let (data, _) = try await Self.perform(request, transport: transport)
+        return try TokenPair.decode(data, for: .identityPairRedeem)
+    }
+
+    /// Adopts an already-verified `TokenPair` into this `Session` and persists it to `credentials`.
+    func adopt(_ pair: TokenPair) throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        try install(pair, expected: expected)
+        return pair.user
     }
 
     /// Rotates credentials in place after password change so this device stays signed in without purging local chat storage.
@@ -349,6 +397,17 @@ actor Session {
             path: path, method: method, body: body, query: query,
             idempotencyKey: idempotencyKey, operations: operations, timeout: timeout
         )
+    }
+
+    /// Optional telemetry cannot refresh credentials, sign a user out, or wait for login.
+    func usageRequest(operation: IMNativeOperation, body: IMHTTPPayload = .none, expectedUserID: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard operation == .usageConsent || operation == .usageActivity || operation == .usageSetConsent, let access, stored?.user.accountEnabled == true, expectedUserID == nil || stored?.user.id == expectedUserID else { throw CancellationError() }
+        let expected = generation
+        var request = try makeRequest(path: operation.template, method: operation.method, body: body,
+                                      operations: [operation], timeout: 3)
+        request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        let frozenRequest = request
+        return try await withRequestTimeout(3) { try await self.tracked(frozenRequest, expected: expected) }
     }
 
     private func performAuthenticatedRequest(path: String, method: String, body: IMHTTPPayload,

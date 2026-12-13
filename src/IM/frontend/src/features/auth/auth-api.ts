@@ -3,13 +3,20 @@ import {
   identityRequests,
   type AccountSecurity,
   type AuthConfig,
+  type AuthUser,
   type BrowserSession,
+  type CreateSoloPairingInput,
   type IdentityRequest,
   type InviteCodeItem,
   type LoginInput,
   type OAuthProviderName,
+  type PairRedeemInput,
   type RegisterInput,
   type SetupInput,
+  type SoloDeviceItem,
+  type SoloPairingResponse,
+  type SoloTeamHostingState,
+  type UpdateSoloTeamHostingInput,
 } from '@nano/product-contracts/im-identity-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { authFetch } from './auth-fetch';
@@ -98,6 +105,28 @@ export function getAuthConfig(): Promise<AuthConfig> {
   return sendSession(identityRequests.config());
 }
 
+/** Preview an invitation before presenting a registration form.
+ *
+ * Args:
+ *   code: Invitation supplied by the team link.
+ * Returns:
+ *   Whether it is valid and the public team name.
+ */
+export function previewInvite(code: string) {
+  return sendSession(identityRequests.invitePreview(code));
+}
+
+/** Redeem an invitation for the signed-in pending or rejected account.
+ *
+ * Args:
+ *   code: Invitation for the current team.
+ * Returns:
+ *   The updated account and team projection.
+ */
+export function redeemInvite(code: string) {
+  return sendAuthed(identityRequests.redeemInvite(code));
+}
+
 export function sendEmailCode(input: {
   purpose: "register" | "password_reset";
   email: string;
@@ -152,6 +181,10 @@ export function refreshTokens() {
 
 export function logoutApi() {
   return sendSession(identityRequests.logout());
+}
+
+export function getMe(): Promise<AuthUser> {
+  return sendAuthed(identityRequests.me());
 }
 
 export function getAccountSecurity(): Promise<AccountSecurity> {
@@ -227,4 +260,37 @@ export function createInvite(input: {
 
 export function revokeInvite(inviteId: string): Promise<InviteCodeItem> {
   return sendAuthed(identityRequests.revokeInvite(inviteId));
+}
+
+export type {
+  CreateSoloPairingInput,
+  PairRedeemInput,
+  SoloDeviceItem,
+  SoloPairingResponse,
+  SoloTeamHostingState,
+  UpdateSoloTeamHostingInput,
+};
+
+export function redeemPairingCode(input: PairRedeemInput) {
+  return sendSession(identityRequests.pairRedeem(input));
+}
+
+export function createSoloPairing(input: CreateSoloPairingInput): Promise<SoloPairingResponse> {
+  return sendAuthed(identityRequests.createSoloPairing(input));
+}
+
+export function listSoloDevices(): Promise<{ items: SoloDeviceItem[] }> {
+  return sendAuthed(identityRequests.soloDevices());
+}
+
+export function revokeSoloDevice(deviceId: string): Promise<{ revoked: true; device_id: string }> {
+  return sendAuthed(identityRequests.revokeSoloDevice(deviceId));
+}
+
+export function getSoloTeamHosting(): Promise<SoloTeamHostingState> {
+  return sendAuthed(identityRequests.soloTeamHosting());
+}
+
+export function updateSoloTeamHosting(input: UpdateSoloTeamHostingInput): Promise<SoloTeamHostingState> {
+  return sendAuthed(identityRequests.updateSoloTeamHosting(input));
 }

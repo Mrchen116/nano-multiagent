@@ -1,4 +1,23 @@
-import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply } from '@nano/product-contracts/desktop-http';
+import {
+  desktopQueryPath,
+  desktopRequest,
+  type DesktopCloneSoloAgentInput,
+  type DesktopCloneSoloAgentResponse,
+  type DesktopHistoryWrite,
+  type DesktopImportSoloModelsInput,
+  type DesktopImportSoloModelsResponse,
+  type DesktopManageWorkspaceInput,
+  type DesktopReply,
+  type DesktopSoloBridgeAgentSummary,
+  type DesktopSoloBridgeAssets,
+  type DesktopSoloBridgeModelService,
+  type DesktopSoloDockerExportInput,
+  type DesktopSoloDockerExportResponse,
+  type DesktopSoloNetworkStatus,
+  type DesktopSoloNetworkUpdateInput,
+  type DesktopWorkspaceItem,
+  type DesktopWorkspacesSnapshot,
+} from "@nano/product-contracts/desktop-http";
 import type {
   DesktopBrowserActionInput,
   DesktopLocalConfigInput,
@@ -12,6 +31,22 @@ import { readHttpError } from "../features/auth/http-error";
 export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
+export type {
+  DesktopCloneSoloAgentInput,
+  DesktopCloneSoloAgentResponse,
+  DesktopImportSoloModelsInput,
+  DesktopImportSoloModelsResponse,
+  DesktopManageWorkspaceInput,
+  DesktopSoloBridgeAgentSummary,
+  DesktopSoloBridgeAssets,
+  DesktopSoloBridgeModelService,
+  DesktopSoloDockerExportInput,
+  DesktopSoloDockerExportResponse,
+  DesktopSoloNetworkStatus,
+  DesktopSoloNetworkUpdateInput,
+  DesktopWorkspaceItem,
+  DesktopWorkspacesSnapshot,
+};
 
 export class DesktopTransferRequiredError extends Error {
   readonly nodeName?: string;
@@ -65,14 +100,115 @@ async function authedDesktopJson<Result>({path, init, response}: HostRequest<Res
   return response.parse(await res.json());
 }
 
-/** Read current loopback host context (`im_origin`, `context_epoch`, `platform`). */
+import { updateDesktopBootContext } from "./desktop-context";
+
+/** Read current loopback host context (`im_origin`, `context_epoch`, `workspace_mode`, `storage_key`, `platform`). */
 export function getDesktopContext(): Promise<DesktopHostContextResponse> {
   return hostFetchJson(desktopRequest('context'));
 }
 
-/** Switch active IM server origin on the Desktop host and increment `context_epoch`. */
-export function switchDesktopServer(imOrigin: string): Promise<DesktopHostContextResponse> {
-  return hostFetchJson(desktopRequest('switchServer', { im_origin: imOrigin.trim() }));
+export type SwitchDesktopWorkspaceInput =
+  | string
+  | { mode: "solo" }
+  | { mode?: "remote"; im_origin: string };
+
+/** Switch active workspace mode or IM server origin on the Desktop host and increment `context_epoch`. */
+export function switchDesktopServer(target: SwitchDesktopWorkspaceInput): Promise<DesktopHostContextResponse> {
+  const payload =
+    typeof target === "string"
+      ? { mode: "remote" as const, im_origin: target.trim() }
+      : target.mode === "solo"
+        ? { mode: "solo" as const }
+        : { mode: "remote" as const, im_origin: target.im_origin.trim() };
+  return hostFetchJson(desktopRequest('switchServer', payload));
+}
+
+/** Switch Crewden Desktop back to the local zero-login Solo workspace (`storage_key = "solo://local"`). */
+export function switchDesktopToSolo(): Promise<DesktopHostContextResponse> {
+  return switchDesktopServer({ mode: "solo" });
+}
+
+/** Retry local Solo IM + Node startup after a diagnostic failure without leaving Solo mode. */
+export function retryDesktopSoloStartup(): Promise<DesktopHostContextResponse> {
+  return hostFetchJson(desktopRequest('soloRetry'));
+}
+
+/** Read local Solo workspace LAN & Tailscale HTTPS exposure status from the Desktop host. */
+export function getDesktopSoloNetwork(): Promise<DesktopSoloNetworkStatus> {
+  return hostFetchJson(desktopRequest('soloNetwork'));
+}
+
+/** Toggle local Solo workspace LAN listening or `tailscale serve` HTTPS exposure on the Desktop host. */
+export function updateDesktopSoloNetwork(input: DesktopSoloNetworkUpdateInput): Promise<DesktopSoloNetworkStatus> {
+  return hostFetchJson(desktopRequest('updateSoloNetwork', input));
+}
+
+/** List all saved workspaces (`本机团队` + saved Crews) with live session and local node status. */
+export function getDesktopWorkspaces(): Promise<DesktopWorkspacesSnapshot> {
+  return hostFetchJson(desktopRequest("workspaces"), { cache: "no-store" });
+}
+
+/** Toggle background node keep-alive, or remove a non-active remote workspace from this machine. */
+export function manageDesktopWorkspaces(
+  input: DesktopManageWorkspaceInput,
+): Promise<DesktopWorkspacesSnapshot> {
+  return hostFetchJson(desktopRequest("manageWorkspaces", input));
+}
+
+/** Export a ready-to-run 7x24 Docker migration archive (`.tar.gz`) from the local Solo workspace database and uploads. */
+export function exportDesktopSoloDockerArchive(
+  input: DesktopSoloDockerExportInput,
+): Promise<DesktopSoloDockerExportResponse> {
+  return hostFetchJson(desktopRequest("soloDockerExport", input));
+}
+
+/** Reveal an exported Solo Docker migration `.tar.gz` archive inside Finder / Explorer. */
+export function revealDesktopSoloDockerArchive(
+  fileName: string,
+): Promise<{ ok: true }> {
+  return hostFetchJson(
+    desktopRequest("soloDockerExportReveal", { file_name: fileName }),
+  );
+}
+
+/** Inspect desensitized Solo model services and ordinary digital employees available to import into the active Crew. */
+export function getDesktopSoloBridgeAssets(): Promise<DesktopSoloBridgeAssets> {
+  return authedDesktopJson(desktopRequest("localSoloAssets"));
+}
+
+/** Import selected (or all credential-ready) Solo model services into the active Crew's local node without exposing raw keys. */
+export function importDesktopSoloModels(
+  input?: DesktopImportSoloModelsInput,
+): Promise<DesktopImportSoloModelsResponse> {
+  return authedDesktopJson(
+    input ? desktopRequest("localImportSoloModels", input) : desktopRequest("localImportSoloModels"),
+  );
+}
+
+/** Clone an ordinary digital employee from Solo into the active Crew's local node. */
+export function cloneDesktopSoloAgent(
+  input: DesktopCloneSoloAgentInput,
+): Promise<DesktopCloneSoloAgentResponse> {
+  return authedDesktopJson(desktopRequest("localCloneSoloAgent", input));
+}
+
+/** Synchronize in-memory auth state and `window.__CREWDEN_DESKTOP__` after a workspace switch without revoking preserved sessions. */
+export function applyDesktopWorkspaceSwitchContext(updated: DesktopHostContextResponse): void {
+  useAuthStore.getState().clear({ preservePersistence: true });
+  updateDesktopBootContext({
+    imOrigin: updated.im_origin,
+    contextEpoch: updated.context_epoch,
+    pendingServerSwitch: updated.pending_server_switch ?? null,
+    deepLinkError: updated.deep_link_error ?? null,
+    hasStoredSession: undefined,
+    cachedUser: null,
+    workspaceMode: updated.workspace_mode,
+    storageKey: updated.storage_key,
+    soloAvailable: updated.solo_available,
+    soloStartupState: updated.solo_startup_state,
+    soloStartupError: updated.solo_startup_error ?? null,
+    lastRemoteImOrigin: updated.last_remote_im_origin ?? null,
+  });
 }
 
 /** Dismiss a pending deep-link server switch or blocked deep-link error notice without switching servers. */
@@ -221,3 +357,23 @@ export const desktopHistoryApi = {
     hostFetchJson(desktopRequest('readHistoryRead', {generation, conversation_id, root_id}), {cache:'no-store'}),
   write: (input: DesktopHistoryWrite) => hostFetchJson(desktopRequest('readHistoryWrite', input), {cache:'no-store'}),
 };
+
+/** Read the installation preference independently of the current IM. */
+export function getDesktopUsagePreference() {
+  return hostFetchJson(desktopRequest('usagePreference'), {cache:'no-store'});
+}
+
+/** Persist both acceptance and refusal in the host. */
+export function setDesktopUsagePreference(input: Parameters<typeof desktopRequest<'setUsagePreference'>>[1]) {
+  return hostFetchJson(desktopRequest('setUsagePreference', input));
+}
+
+/** Send a fixed activity to the host without refreshing or invalidating the business session. */
+export async function desktopUsageEvent(input: Parameters<typeof desktopRequest<'usageEvent'>>[1]) {
+  const token = useAuthStore.getState().accessToken;
+  if (!token) return;
+  const request = desktopRequest('usageEvent', input);
+  const headers = new Headers(request.init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  await hostFetchJson({...request, init:{...request.init, headers, signal:AbortSignal.timeout(3000)}});
+}

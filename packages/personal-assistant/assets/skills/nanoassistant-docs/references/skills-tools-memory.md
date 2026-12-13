@@ -18,7 +18,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 | Feature | 默认状态 | 适用模式 | 强制依赖 |
 |---|---|---|---|
 | `intelligent_ui` | 默认开启 | 全部 | 工具 `send_message`、`skill`；Skill `nano-interactive-ui` |
-| `plugin_management` | 默认开启 | 全部 | 工具 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`；Skill `nano-plugin-development` |
+| `plugin_management` | 默认开启（仅 `dsh` 主引擎） | 全部（外部 CLI 主引擎不适用） | 工具 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`；Skill `nano-plugin-development` |
 | `computer_use` | 普通助手默认关闭；新建 PA 在节点支持时默认开启 | 全部 | 工具 `computer_use`；Skill `nano-computer-use` |
 | `task_graph` | 默认开启 | 全部 | Feature `cron_scheduling`；工具 `task_graph` |
 | `proactive_planning` | 默认开启 | 仅 `global`（含 PA） | Feature `task_graph`；工具 `task_graph` |
@@ -35,7 +35,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 
 - **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`delegate_worker`、`read_worker`、`send_message`、`external_credential`、`dynamic_mcp`（PA 另固定 `personal_sources`、`send_user_message`）；`single_thread` 根主 Agent 亦固定具备 `external_credential` 与 `dynamic_mcp`。宿主不向普通子 Agent 或后台 Worker（无论是 DSH、Codex / Claude / Antigravity 还是节点配置的本地自定义 ACP v1 外部 CLI）开放主 Agent 专属工具（IM 聊天与公开消息、正式记忆与角色、`agent_creation`、`agent_management`、`events`、`propose_event_source`、`plugin_manager`、`workflow`、`task_graph`、`schedule_*`、`external_credential`、`dynamic_mcp` 及动态挂载的 `mcp__*` 工具）；当主 Agent 显式通过 `delegate_worker(action="start", thread_target=...)` 将单个 Nano IM 话题（Global 支持私聊与群聊 Thread，PA 仅支持主人 1:1 私聊 Thread）直交某个 Worker 时，宿主仅在移交活跃期内向该 Worker 挂载 4 个锁定目标话题的受限工具（`thread_read`、`thread_reply`、`parent_report`、`thread_handback`），使其以同一 Agent 身份直接与话题内用户多轮沟通、收发 OpenUI 卡片与附件，但不注入 `ROLE.md` / `MEMORY.md`、不可写正式记忆；活跃期内若人类消息 2 分钟未获回复则触发主助手 1 次兜底回复额度，主助手亦可通过 `delegate_worker(action="undelegate"|"stop", worker_id=...)` 主动收回，交还或中止后工具立刻收回。DSH Worker 与全部外部 CLI Worker（含本地自定义 ACP v1 引擎）在工作区操作、标准与共享内置 Skills、已启用插件工具（经受控桥接与审批）及开启后由宿主自动授权并兜底安全与并发保护的 `computer_use` 上保持能力对等（`delegate_worker` 不保留能力开关参数）。默认无摘要换窗包 `dsh-agent-context` 启用时，会话内上下文工具（`notes`、`history`、`new_context`、`get_context_remaining`）在显式空业务白名单下仍保持可用。
 - **可配置工具**：如 `read`、`write`、`edit`、`apply_patch`、`glob`、`grep`、`bash`、`skill`、`web_fetch`、`web_search`、`task_graph`、`memory_maintenance`、`schedule_*`、`plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、`workflow`、`computer_use`、`agent_creation`（主 PA）、`agent_management`（主 PA）等，以目标节点当前 capabilities 和 Agent 保存的选择为准。旧版 `memory` 工具在默认文档记忆模式下已下线并从标准工具目录过滤。
-- **白名单与审批边界**：显式空业务白名单表示不提供额外业务工具，调用名单外工具会被执行层拒绝且无副作用。权限批准解决“这次允许不允许执行”，不能临时赋予未在白名单中的工具。
+- **外部 CLI 主引擎边界**：当主 Agent 使用本机外部 CLI（`codex` / `claude` / `antigravity`）运行时，全部 Nano 固定工具面（`inbox`、`send_message`、`delegate_worker`、`task_graph`、`schedule_*`、`external_credential`、`dynamic_mcp`、`computer_use`、`agent_creation`、`agent_management` 等）通过宿主 MCP 网关提供并受宿主机安全门禁保护；外部 CLI 主 Agent 严禁调用自身原生 Subagent，长任务统一通过 `delegate_worker` 派工；DSH 专属的 `notes`/`history`/`new_context`/`get_context_remaining`、`/compact`、`plugin_manager`、`workflow` 与 DSH 工作区插件不适用（由沙箱版 Dreaming、`<agentHome>/proactive/` 交接文件与宿主 `HostScheduler` 承接自动整理与定时能力；切回 `dsh` 时磁盘既有插件源码无损恢复）。
 
 ### Web 搜索
 

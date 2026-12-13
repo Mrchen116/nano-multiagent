@@ -169,11 +169,11 @@ pnpm pa stop --config ~/.nanoassistant/config.yaml
 
 ## 认证配置与本机密码重置
 
-IM 默认以零配置自部署模式启动（`IM_REGISTRATION_MODE=open`、`IM_MAILER_PROVIDER=none`，不启用第三方登录）。按需通过以下环境变量开启注册策略、邮件发信与 Google / GitHub 登录（部分配置缺失时服务启动会立即报错）：
+IM 默认以零配置自部署模式启动（`IM_MAILER_PROVIDER=none`，不启用第三方登录）。一个 IM 服务即一个团队：空白实例通过 `/setup` 创建所有者并命名团队，默认仅限邀请；所有者或管理员在团队设置中管理公开申请。持有效邀请注册直接入队，无邀请公开注册进入待审批。以下环境变量用于邮件发信与 Google / GitHub 登录（部分配置缺失时服务启动会立即报错）：
 
 | 环境变量 | 说明 |
 |---|---|
-| `IM_REGISTRATION_MODE` | `open`（默认，开放注册）\| `invite`（仅限有效邀请码）\| `closed`（关闭公开注册） |
+| `IM_REGISTRATION_MODE` | 已退役；仅升级已有库的 `single-team-v1` 迁移时读取一次，保持原申请开放程度。新建团队默认关闭公开申请，之后只由团队设置决定。 |
 | `IM_MAILER_PROVIDER` | `none`（默认）\| `resend` \| `smtp`；非 `none` 时必须同时设置 `IM_MAIL_FROM` |
 | `IM_MAIL_FROM` | 发件人，例如 `Crewden <noreply@mail.example.com>` |
 | `RESEND_API_KEY` | `IM_MAILER_PROVIDER=resend` 时必填，仅放部署环境，不入库 |
@@ -181,7 +181,7 @@ IM 默认以零配置自部署模式启动（`IM_REGISTRATION_MODE=open`、`IM_M
 | `IM_OAUTH_GOOGLE_CLIENT_ID` / `IM_OAUTH_GOOGLE_CLIENT_SECRET` | 成对配置后启用 Google 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/google/callback` |
 | `IM_OAUTH_GITHUB_CLIENT_ID` / `IM_OAUTH_GITHUB_CLIENT_SECRET` | 成对配置后启用 GitHub 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/github/callback` |
 
-未配置发信服务的自部署实例中，公司管理员可在成员管理页为本公司成员生成 15 分钟一次性重置链接；若运维或单人自部署需要从服务器本机直接生成重置链接，执行：
+未配置发信服务的自部署实例中，团队所有者或管理员可在成员管理页为有效或待审批成员生成 15 分钟一次性重置链接；若运维或单人自部署需要从服务器本机直接生成重置链接，执行：
 
 ```bash
 IM_PUBLIC_URL=https://your-im.example.com pnpm im create-reset-link --username <username>

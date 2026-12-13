@@ -15,6 +15,7 @@ private struct PersonalSettings: Decodable, Sendable, IMHTTPReply {
     struct Binding: Decodable, Sendable, PersonalAvatarBinding {
         let binding_id, agent_id, conversation_id, display_name, status: String
         let avatar_variant: Int?
+        let main_runtime: String?
     }
     let binding: Binding?
     let policy: PersonalAgentPolicy?
@@ -39,7 +40,7 @@ private struct PersonalSavedRuntimeSettings: Decodable, Sendable, IMHTTPReply {
 
     var statusText: String {
         if pending_operation != nil {
-            return L("待电脑确认", "Pending confirmation")
+            return L("待节点确认", "Pending confirmation")
         }
         let base = proactiveEnabled ? L("已开启", "On") : L("已关闭", "Off")
         if node?.state == "offline" {
@@ -109,7 +110,7 @@ struct PersonalAgentManagementView: View {
             }
             if ready && !current && error == nil {
                 CrewdenFeedbackBanner(
-                    notice: L("工作电脑当前离线或助手暂不可用，以下配置仅供查看。", "Work computer is offline or assistant is unavailable. Settings are read-only.")
+                    notice: L("运行节点当前离线或助手暂不可用，以下配置仅供查看。", "Node is offline or assistant is unavailable. Settings are read-only.")
                 )
             }
             if !ready && error == nil {
@@ -204,9 +205,13 @@ struct PersonalAgentManagementView: View {
             NavigationLink {
                 AgentConfigView(client: client, agentID: agentID, personal: true)
             } label: {
+                let engineLabel = (savedRuntime?.config.main_runtime ?? state?.binding?.main_runtime).flatMap { rt in
+                    rt == "dsh" ? nil : WorkerRuntimeOrder.displayName(rt)
+                }
                 CrewdenNavRow(
                     title: L("模型、技能与运行设置", "Model, skills & runtime"),
-                    subtitle: L("包含主动筹划开关与任务图依赖", "Includes proactive planning & task graph"),
+                    subtitle: engineLabel.map { L("主运行引擎：\($0) · 含主动筹划", "Main runtime: \($0) · Proactive planning") }
+                        ?? L("包含主动筹划开关与任务图依赖", "Includes proactive planning & task graph"),
                     detail: savedRuntime.map { L("主动筹划 · ", "Proactive · ") + $0.statusText } ?? L("查看", "Inspect"),
                     detailColor: savedRuntime?.proactiveEnabled == true ? NanoTheme.accent : NanoTheme.muted,
                     symbol: "slider.horizontal.3",

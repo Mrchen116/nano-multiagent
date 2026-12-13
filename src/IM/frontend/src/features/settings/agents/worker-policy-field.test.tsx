@@ -106,6 +106,16 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
   it("renders nothing for single_thread agents", () => {
     render(<Harness workMode="single_thread" />);
     expect(screen.queryByTestId("worker-policy-field")).toBeNull();
+    expect(screen.queryByText(/写代码.*跑测试.*Token.*套餐.*默认引擎和模型/)).toBeNull();
+  });
+
+  it("explains background delegation once, both before and after customization", async () => {
+    render(<WorkerPolicyField compact workMode="global" value={null} nodeCatalog={SAMPLE_CATALOG}
+      dshModelOptions={[]} platformDefaultModel={null} onChange={vi.fn()} />);
+    const customize = screen.getByRole("button", {name: /后台任务/});
+    expect(customize).toHaveAccessibleDescription(/写代码.*跑测试.*Token.*套餐.*默认引擎和模型/);
+    await userEvent.click(customize);
+    expect(screen.getByText(/写代码.*跑测试.*Token.*套餐.*默认引擎和模型/)).toBeVisible();
   });
 
   it("collapses by default showing inherited summary, expands Level 1 subset/default controls, and resets to node default", async () => {
@@ -113,6 +123,7 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     const onRefresh = vi.fn(async () => {});
     render(<Harness onRefreshWorkers={onRefresh} />);
 
+    expect(screen.queryByText(/默认跟随节点开放/)).toBeNull();
     // Collapsed by default
     expect(screen.getByText("跟随节点默认")).toBeInTheDocument();
     expect(screen.queryByTestId("worker-policy-editor")).toBeNull();

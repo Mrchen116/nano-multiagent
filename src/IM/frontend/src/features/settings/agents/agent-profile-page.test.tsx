@@ -1,5 +1,5 @@
 import { httpFixture } from "../../../test/http-fixture";
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
@@ -12,7 +12,7 @@ import { setLanguage } from "../../../i18n";
 
 vi.mock("../../../realtime/user-stream", () => ({ subscribeUserStream: () => () => {} }));
 
-const visitor = {id:"visitor",membership_status:"active" as const,is_company_admin:true,username:"visitor",display_name:"Visitor",owner_id:"visitor",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:""};
+const visitor = {id:"visitor",membership_status:"active" as const,team_role: "admin" as const, is_company_admin: true,username:"visitor",display_name:"Visitor",owner_id:"visitor",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:""};
 const contact = {user_id:"agent-user",kind:"agent",agent_id:"colleague-agent",owner_id:"colleague",owner_display_name:"Colleague",display_name:"Muse",node_name:"Workstation",status:"online",work_mode:"global"};
 function directConversation(id:string) {
   return {id,title:'Private conversation',type:'direct',direct_kind:'user-agent',participants:[],participant_ids:[],
@@ -22,7 +22,7 @@ function directConversation(id:string) {
 function response(data: unknown) { return new Response(JSON.stringify(data), {headers:{"Content-Type":"application/json"}}); }
 function view(element: React.ReactNode, path = "/settings/agents/colleague-agent") {
   const client = createTestQueryClient();
-  const rendered = render(withMemoryRouter(
+  const rendered = render(withMemoryDataRouter(
     client,
     <Routes><Route path="/settings/agents" element={<h1>Agent list</h1>} /><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes>,
     { initialEntries: [path] },
@@ -49,7 +49,7 @@ it("opens another person's global Agent Work without requesting management confi
   expect(screen.queryByRole("button",{name:"Config"})).toBeNull();
   await userEvent.click(screen.getByRole("button",{name:"Work"}));
   await waitFor(() => expect(calls.some(url=>url.includes("/agents/colleague-agent/work?view=summary"))).toBe(true));
-  expect(calls.some(url => /\/config|\/capabilities|\/nodes/.test(url))).toBe(false);
+  expect(calls.some(url => !url.endsWith("/auth/config") && /\/config|\/capabilities|\/nodes/.test(url))).toBe(false);
 });
 
 it("allows an account with no Gateway to message someone else's Agent using its public identity", async () => {
@@ -161,7 +161,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     ...contact,
     owner_id: "legacy-owner-o2",
     owner_user_id: "u-colleague",
-    owner_display_name: "Lin Xia"
+    owner_display_name: "Lin Xia", signature: "Your writing partner"
   };
   const colleagueHuman = { user_id: "u-colleague", kind: "human", display_name: "Lin Xia", username: "linxia" };
   vi.stubGlobal("fetch", httpFixture(async (url, init) => {
@@ -174,8 +174,11 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     return response({ items: [] });
   }));
   const first = view(<AgentProfilePage />);
+  expect(await screen.findByRole("link",{name:/Lin Xia/})).toHaveAttribute("href","/people/u-colleague");
   const ownerBtn = await screen.findByRole("button", { name: "Message Lin Xia" });
   expect(screen.getByText(/Lin Xia \(@linxia\)/)).toBeVisible();
+  expect(document.querySelector(".agent-cover")).toBeNull();
+  expect(document.querySelector(".im-agent-panel-header .agent-overview-signature")).toHaveTextContent("Your writing partner");
   await userEvent.click(ownerBtn);
   expect(await screen.findByText("New private chat")).toBeVisible();
   expect(bodies).toEqual([{ title: "Lin Xia", type: "direct", participants: [{ type: "user", id: "visitor" }, { type: "user", id: "u-colleague" }] }]);
@@ -189,7 +192,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     owner_id: "legacy-owner-o2",
     owner_user_id: "u-colleague",
     owner_display_name: "Lin Xia",
-    display_name: "Lin PA",
+    display_name: "Lin PA", signature: "Hidden",
     status: "online",
     work_mode: "global"
   };
@@ -201,6 +204,8 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   view(<AgentProfilePage />, "/settings/agents/colleague-pa");
   expect(await screen.findByRole("heading", { name: "Lin PA" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Work" })).toBeNull();
+  expect(screen.queryByText("Hidden")).toBeNull();
+  expect(document.querySelector(".agent-cover, .agent-overview-signature")).toBeNull();
   expect(screen.queryByText("Device")).toBeNull();
 });
 

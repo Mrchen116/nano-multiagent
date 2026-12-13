@@ -2,7 +2,7 @@ import { isCollaborationScope } from './collaboration.js';
 import { sortedJsonAscii } from './serialization.js';
 import { createHash } from 'node:crypto';
 import type { PersonalAgentIdentity } from './index.js';
-import { normalizeAgentWorkerPolicy } from './worker-runtimes.js';
+import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type MainAgentRuntime } from './worker-runtimes.js';
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
@@ -45,6 +45,12 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     heartbeatJson = sortedJsonAscii(decoded);
   }
   const workMode = text(payload.work_mode) ?? 'single_thread';
+  const rawMainRuntime = payload.main_runtime;
+  let mainRuntime: MainAgentRuntime = 'dsh';
+  if (rawMainRuntime !== undefined && rawMainRuntime !== null) {
+    if (!isMainAgentRuntime(rawMainRuntime)) throw new Error('Invalid main_runtime');
+    mainRuntime = rawMainRuntime;
+  }
   const workerPolicy = normalizeAgentWorkerPolicy(payload.worker_policy);
   if (workMode === 'single_thread' && workerPolicy !== null) {
     throw new Error('Invalid worker_policy: single_thread agents do not support worker_policy');
@@ -54,7 +60,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     // A record without a mode is a pre-existing one: keep normalizing it to
     // single_thread so stored fingerprints and legacy receipts stay stable.
     // New Agent creation resolves its own default to global before this point.
-    agent_id: agentId, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
+    agent_id: agentId, main_runtime: mainRuntime, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
     worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
     tool_allowlist: strings(payload.tool_allowlist), collaboration_scope: scope,
@@ -69,8 +75,9 @@ export type CanonicalAgentConfiguration = ReturnType<typeof canonicalAgentConfig
 export function agentConfigurationFingerprint(payload: Record<string, unknown>): string {
   const canonical = canonicalAgentConfiguration(payload);
   if (canonical.heartbeat_json === '{}') canonical.heartbeat_json = null;
-  // Inherited mode and inherited worker_policy preserve fingerprints stored in legacy operation receipts.
+  // Inherited mode, inherited worker_policy, and default dsh main_runtime preserve legacy receipt fingerprints.
   const hashObject: Record<string, unknown> = { ...canonical };
+  if (canonical.main_runtime === 'dsh') delete hashObject.main_runtime;
   if (canonical.approval_mode === null) delete hashObject.approval_mode;
   if (canonical.worker_policy === null) delete hashObject.worker_policy;
   return createHash('sha256').update(sortedJsonAscii(hashObject)).digest('hex');

@@ -21,6 +21,9 @@ struct ConversationView: View {
     @State private var confirmFork: ChatMessage?
     @State private var confirmReeditKey: String?
     @State private var operationError: String?
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
+    @State private var card: ChatCardTarget?
+    @State private var peer: Contact?
     @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
     @State private var history: MessageContextPage?
@@ -33,6 +36,36 @@ struct ConversationView: View {
     private var directContact: Contact? {
         guard let agentID = conversation?.directActivityAgentID else { return nil }
         return workContacts[agentID]
+    }
+    private var headerContact: Contact? {
+        if let peer { return peer }
+        guard let id = conversation?.directActivityAgentID,
+              conversation?.write_blocked_reason == nil else { return nil }
+        return directContact ?? store.agentContacts[id]
+    }
+
+    private var headerAction: (() -> Void)? {
+        if let directContact { return { work.activity = directContact } }
+        guard let headerContact else { return nil }
+        return { card = ChatCardTarget(actor: headerContact.actor) }
+    }
+
+    private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
+        guard let conversation, conversation.external_source == nil,
+              message.sender.is_deleted != true, message.sender.is_stale != true,
+              message.sender.type == "agent" || (message.sender.type == "user" && teamDiscoveryEnabled),
+              let actor = conversation.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
+        else { return nil }
+        return { card = ChatCardTarget(actor: actor) }
+    }
+
+    private func appendMention(_ actor: ActorRef) {
+        let current = draft.wrappedValue
+        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
+        let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
+        draft.wrappedValue = text
+        selection = NSRange(location: text.utf16.count, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
     }
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var editing = false
@@ -143,6 +176,25 @@ struct ConversationView: View {
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
+    private func handlingLabel(_ items: [TimelineItem], agentID: String) -> String? {
+        guard history == nil, store.connection == .online,
+              let index = items.lastIndex(where: { $0.message?.sender_type == "user" }),
+              let message = items[index].message, message.sender_user_id == store.user.id,
+              message.delivery_status != "failed", let status = message.agent_handling else { return nil }
+        for item in items[(index + 1)...] {
+            if let reply = item.message, reply.sender_type == "agent",
+               reply.reply_to?.message_id == message.id { return nil }
+        }
+        switch status {
+        case "waiting" where store.agentContacts[agentID]?.status == "offline":
+            return L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect.")
+        case "waiting": return L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…")
+        case "thinking" where store.agentContacts[agentID]?.status != "offline": return L("正在思考…", "Thinking…")
+        case "accepted", "thinking": return L("消息已接收，等待处理…", "Message received. Waiting for processing…")
+        default: return nil
+        }
+    }
+
     private func cardIdentities(in items: [TimelineItem]) -> Set<InteractiveCardIdentity> {
         Set(items.compactMap(\.message).filter { $0.interactive?.catalog_version == "nano-iui-1" }
             .map(InteractiveCardIdentity.init))
@@ -221,6 +273,13 @@ struct ConversationView: View {
                         }
                         ForEach(optimisticTail) { opt in
                             optimisticRow(opt)
+                        }
+                        if let agent = conversation?.peerAgent, conversation?.is_observer != true,
+                           let label = handlingLabel(items, agentID: agent.id) {
+                            HStack(spacing: 8) {
+                                AvatarView(id: .actor(agent), size: 24)
+                                Text(label).font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if history?.next_cursor != nil {
                             Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
@@ -410,7 +469,10 @@ struct ConversationView: View {
         }
         .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { copied = false } } }
         .chatContinuityTitle(conversation?.title ?? L("聊天", "Conversation"), store: store,
-                             surface: .conversation(conversationID), titleAction: directContact.map { contact in { work.activity = contact } }, loadEarlier: loadEarlier)
+                             surface: .conversation(conversationID), signature: headerContact?.visibleSignature,
+                             titleAction: headerAction, loadEarlier: loadEarlier)
+        .modifier(ConversationContacts(store: store, conversation: conversation, openChat: openChat,
+                                       mention: appendMention, card: $card, peer: $peer))
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -922,7 +984,7 @@ struct ConversationView: View {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
                     .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]), composerEditing: editing, onCardFocus: { editing = false }, refreshed: { Task { await refreshMessage(message.id) } })
+            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]), openCard: cardAction(message), composerEditing: editing, onCardFocus: { editing = false }, refreshed: { Task { await refreshMessage(message.id) } })
             if let thread = message.thread {
                 TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id, participants: conversation?.participants ?? []) { threadRoot = message }
             }

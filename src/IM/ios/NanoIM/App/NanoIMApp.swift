@@ -1,5 +1,78 @@
 import SwiftUI
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+struct PairDeepLink: Equatable, Sendable {
+    let serverInput: String
+    let code: String
+
+    static func isPairURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "crewden" else { return false }
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        return host == "pair" || (host.isEmpty && path == "pair")
+    }
+
+    static func parse(_ url: URL) throws -> PairDeepLink? {
+        guard isPairURL(url) else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw APIError(status: 0, detail: L("配对链接格式无效。", "Invalid pairing link."))
+        }
+        let items = components.queryItems ?? []
+        let imRaw = items.first(where: { $0.name == "im" })?.value
+            ?? items.first(where: { $0.name == "origin" })?.value
+        let codeRaw = items.first(where: { $0.name == "code" })?.value
+        guard let serverInput = imRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !serverInput.isEmpty else {
+            throw APIError(status: 0, detail: L("配对链接缺少目标主机地址（im）。", "Pairing link is missing the server address (im)."))
+        }
+        guard let code = codeRaw?.trimmingCharacters(in: .whitespacesAndNewlines), (4...128).contains(code.count) else {
+            throw APIError(status: 0, detail: L("配对链接缺少有效的配对码（code）。", "Pairing link is missing a valid pairing code (code)."))
+        }
+        return PairDeepLink(serverInput: serverInput, code: code)
+    }
+
+    /// Extracts `(serverOrigin?, code)` from a `crewden://pair?...` deep link, an `http(s)://<host>/pair#code=...` URL, or a bare code.
+    static func extractFromUserInput(_ raw: String) -> (server: String?, code: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), isPairURL(url), let parsed = try? parse(url) {
+            return (parsed.serverInput, parsed.code)
+        }
+        if let components = URLComponents(string: trimmed),
+           let scheme = components.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let host = components.host, !host.isEmpty {
+            var extractedCode: String?
+            if let frag = components.fragment {
+                for pair in frag.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 && kv[0] == "code" {
+                        extractedCode = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                        break
+                    }
+                }
+            }
+            if extractedCode == nil {
+                extractedCode = components.queryItems?.first(where: { $0.name == "code" })?.value
+            }
+            if let code = extractedCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+                var originComp = URLComponents()
+                originComp.scheme = scheme
+                originComp.host = host
+                originComp.port = components.port
+                return (originComp.url?.absoluteString, code)
+            }
+        }
+        return (nil, trimmed)
+    }
+}
+
+struct PendingServerSwitch: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let origin: URL
+    let code: String
+}
 
 @main
 struct NanoIMApp: App {
@@ -14,19 +87,72 @@ struct NanoIMApp: App {
                 if !model.ready { ProgressView() }
                 else if let user = model.user {
                     if user.accountEnabled, let chat = model.chat, let avatarImages = model.avatarImages {
-                        RootTabs(client: model.client, user: user, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
+                        RootTabs(client: model.client, user: user, soloMode: model.authConfig?.solo_mode == true, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, joinTeam: { model.openTeamInvite($0) }, signOut: { Task { await model.signOut() } })
                             .id("\(model.client.baseURL)-\(user.id)")
                     } else {
                         MembershipView(model: model, user: user)
                             .environment(\.avatarDirectory, AvatarDirectory(user: user))
                             .environment(\.avatarImageStore, model.avatarImages)
                     }
-                } else { AuthView(model: model) }
+                } else { AuthView(model: model).id(model.inviteRegistration?.id) }
             }
             .scrollContentBackground(.hidden).background(NanoTheme.canvas)
             .tint(NanoTheme.accent)
             .environment(\.locale, Locale(identifier: locale.hasPrefix("zh") ? "zh-Hans" : "en"))
+            .onOpenURL { url in
+                model.handleIncomingURL(url)
+            }
+            .alert(
+                L("切换服务器并配对接入？", "Switch server and pair?"),
+                isPresented: Binding(
+                    get: { model.pendingPairSwitch != nil },
+                    set: { if !$0 { model.cancelPendingPairSwitch() } }
+                ),
+                presenting: model.pendingPairSwitch
+            ) { _ in
+                Button(L("取消", "Cancel"), role: .cancel) {
+                    model.cancelPendingPairSwitch()
+                }
+                Button(L("确认接入", "Switch & Pair")) {
+                    Task { await model.confirmPendingPairSwitch() }
+                }
+            } message: { pending in
+                Text(L(
+                    "当前已登录 \(model.client.baseURL.absoluteString)。确认后将先验证配对码，验证通过后退出当前服务器并接入 \(pending.origin.absoluteString)。",
+                    "You are signed in to \(model.client.baseURL.absoluteString). Confirming will verify the pairing code first, then sign out and connect to \(pending.origin.absoluteString)."
+                ))
+            }
+            .alert(
+                L("配对接入未成功", "Pairing failed"),
+                isPresented: Binding(
+                    get: { model.user != nil && model.pairAlertError != nil },
+                    set: { if !$0 { model.pairAlertError = nil } }
+                ),
+                presenting: model.pairAlertError
+            ) { _ in
+                Button(L("好", "OK"), role: .cancel) {
+                    model.pairAlertError = nil
+                }
+            } message: { message in
+                Text(message)
+            }
+            .alert(L("切换团队并加入？", "Switch teams to join?"), isPresented: Binding(
+                get: { model.pendingInviteSwitch != nil }, set: { if !$0 { model.pendingInviteSwitch = nil } }
+            ), presenting: model.pendingInviteSwitch) { invite in
+                Button(L("取消", "Cancel"), role: .cancel) { model.pendingInviteSwitch = nil }
+                Button(L("前往团队", "Continue to team")) { Task { await model.confirmInviteSwitch(invite) } }
+            } message: { invite in
+                Text(L("将前往 \(invite.origin.host ?? invite.origin.absoluteString) 加入团队，不会携带当前团队的登录状态。", "Continue to \(invite.origin.host ?? invite.origin.absoluteString). Your current team's credentials will not be shared."))
+            }
+            .alert(L("加入团队未成功", "Unable to join team"), isPresented: Binding(
+                get: { model.inviteAlertError != nil }, set: { if !$0 { model.inviteAlertError = nil } }
+            )) {
+                Button(L("好", "OK"), role: .cancel) { model.inviteAlertError = nil }
+            } message: { Text(model.inviteAlertError ?? "") }
             .task { await model.start() }
+            .task(id: "\(model.client.baseURL)-\(model.user?.id ?? "")") {
+                if model.user != nil { await model.loadAuthConfig(server: model.client.baseURL.absoluteString) }
+            }
         }
     }
 }
@@ -37,6 +163,12 @@ final class AppModel {
     var user: AuthUser?
     var ready = false
     var error: String?
+    var authFailureCode: String?
+    var pairAlertError: String?
+    var pendingPairSwitch: PendingServerSwitch?
+    var pendingInviteSwitch: PendingServerSwitch?
+    var inviteRegistration: PendingServerSwitch?
+    var inviteAlertError: String?
     var busy = false
     var authConfig: IMAuthConfig?
     var authConfigLoading = false
@@ -53,7 +185,18 @@ final class AppModel {
     @ObservationIgnored private var avatarPartition: ChatPartition?
     @ObservationIgnored private var observation: Task<Void, Never>?
     @ObservationIgnored private var clientGeneration = 0
-    init(client: IMClient? = nil, storage: ChatStorageController? = nil) {
+    @ObservationIgnored private var deferredIncomingURL: URL?
+    @ObservationIgnored private var authConfigLoadID = UUID()
+    @ObservationIgnored private let transportOverride: (any HTTPTransport)?
+    @ObservationIgnored private let credentialsFactory: (@Sendable (URL) -> any CredentialStore)?
+    init(
+        client: IMClient? = nil,
+        storage: ChatStorageController? = nil,
+        transportOverride: (any HTTPTransport)? = nil,
+        credentialsFactory: (@Sendable (URL) -> any CredentialStore)? = nil
+    ) {
+        self.transportOverride = transportOverride
+        self.credentialsFactory = credentialsFactory
         if let client {
             self.client = client
             self.storage = storage ?? ChatStorageController(client: client)
@@ -115,6 +258,7 @@ final class AppModel {
             _ = ensureAvatarImages(for: user)
         }
         self.user = user
+        inviteRegistration = nil
         UserDefaults.standard.set(user.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale")
     }
 
@@ -153,6 +297,10 @@ final class AppModel {
     func start() async {
         guard !ready else { return }
         await bootstrapLocal()
+        if let pendingURL = deferredIncomingURL {
+            deferredIncomingURL = nil
+            handleIncomingURL(pendingURL)
+        }
         await correctSession()
     }
 
@@ -207,8 +355,20 @@ final class AppModel {
         #endif
     }
 
+    private func makeClient(baseURL: URL) -> IMClient {
+        if transportOverride != nil || credentialsFactory != nil {
+            let session = Session(
+                baseURL: baseURL,
+                transport: transportOverride ?? LiveTransport(),
+                credentials: credentialsFactory?(baseURL)
+            )
+            return IMClient(baseURL: baseURL, session: session)
+        }
+        return IMClient(baseURL: baseURL)
+    }
+
     private func switchOriginIfNeeded(_ origin: URL) async throws {
-        guard origin != client.baseURL else { return }
+        guard !ServerOrigin.same(origin, client.baseURL) else { return }
         observation?.cancel()
         clearChat()
         self.user = nil
@@ -220,7 +380,7 @@ final class AppModel {
             throw ChatRepositoryError.databaseUnavailable(L("本机聊天内容尚未清理，请重试后切换服务。", "Local chat cleanup is incomplete. Retry before switching servers."))
         }
         clientGeneration += 1
-        let next = IMClient(baseURL: origin)
+        let next = makeClient(baseURL: origin)
         client = next
         storage = ChatStorageController(client: next)
         observe()
@@ -228,27 +388,196 @@ final class AppModel {
 
     private func clientForServer(_ server: String) throws -> IMClient {
         let origin = try parseOrigin(server)
-        return origin == client.baseURL ? client : IMClient(baseURL: origin)
+        return ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
+    }
+
+    private static var pairingDeviceName: String {
+        #if canImport(UIKit)
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Crewden iOS" : name
+        #else
+        return "Crewden iOS"
+        #endif
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard PairDeepLink.isPairURL(url) || url.path == "/register" else { return }
+        if !ready {
+            deferredIncomingURL = url
+            return
+        }
+        if url.path == "/register" {
+            openTeamInvite(url.absoluteString)
+            return
+        }
+        do {
+            guard let pairLink = try PairDeepLink.parse(url) else { return }
+            let targetOrigin = try parseOrigin(pairLink.serverInput)
+            if user != nil && !ServerOrigin.same(targetOrigin, client.baseURL) {
+                pendingPairSwitch = PendingServerSwitch(origin: targetOrigin, code: pairLink.code)
+                return
+            }
+            Task {
+                await redeemPairing(
+                    server: targetOrigin.absoluteString,
+                    code: pairLink.code,
+                    surfaceAlertOnFailure: user != nil
+                )
+            }
+        } catch {
+            if user != nil {
+                pairAlertError = error.localizedDescription
+            } else {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func parseTeamInvite(_ input: String, server: String? = nil) throws -> TeamInvite {
+        let origin = try server.map(parseOrigin) ?? client.baseURL
+        #if DEBUG
+        return try TeamInvite.parse(input, currentOrigin: origin, allowLoopback: true)
+        #else
+        return try TeamInvite.parse(input, currentOrigin: origin)
+        #endif
+    }
+
+    func openTeamInvite(_ input: String) {
+        do {
+            let invite = try parseTeamInvite(input)
+            if user != nil && !ServerOrigin.same(invite.origin, client.baseURL) {
+                pendingInviteSwitch = .init(origin: invite.origin, code: invite.code)
+            } else if let user {
+                if ["pending", "rejected"].contains(user.membership_status) {
+                    Task { await redeemTeamInvite(input) }
+                } else {
+                    inviteAlertError = user.accountEnabled ? L("你已在这个团队中。", "You are already a member of this team.") : L("账号已被停用。", "Your account is suspended.")
+                }
+            } else {
+                inviteRegistration = .init(origin: invite.origin, code: invite.code)
+            }
+        } catch { inviteAlertError = error.localizedDescription }
+    }
+
+    func confirmInviteSwitch(_ invite: PendingServerSwitch) async {
+        // SwiftUI clears the presentation binding before the asynchronous task can resume.
+        guard !busy else { return }
+        pendingInviteSwitch = nil
+        busy = true; defer { busy = false }
+        do {
+            let target = try clientForServer(invite.origin.absoluteString)
+            let preview = try await target.session.previewInvite(code: invite.code)
+            guard preview.valid else { throw APIError(status: 403, detail: L("邀请链接已失效，请索取新链接。", "This invitation is no longer valid. Ask for a new link.")) }
+            try await switchOriginIfNeeded(invite.origin)
+            authConfig = nil
+            inviteRegistration = invite
+        } catch { inviteAlertError = error.localizedDescription }
+    }
+
+    func previewTeamInvite(server: String, code: String) async throws -> IMInvitePreview {
+        try await clientForServer(server).session.previewInvite(code: code)
+    }
+
+    func redeemTeamInvite(_ input: String) async {
+        guard let user, ["pending", "rejected"].contains(user.membership_status), !busy else { return }
+        busy = true; error = nil; defer { busy = false }
+        do {
+            let invite = try parseTeamInvite(input)
+            guard ServerOrigin.same(invite.origin, client.baseURL) else {
+                throw APIError(status: 0, detail: L("请使用当前团队的邀请链接。", "Use an invitation for your current team."))
+            }
+            let preview = try await client.session.previewInvite(code: invite.code)
+            guard preview.valid else { throw APIError(status: 403, detail: L("邀请链接已失效，请索取新链接。", "This invitation is no longer valid. Ask for a new link.")) }
+            let _: AuthUser = try await client.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+            await refreshUser()
+        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+    }
+
+    func confirmPendingPairSwitch() async {
+        guard let pending = pendingPairSwitch else { return }
+        pendingPairSwitch = nil
+        await redeemPairing(
+            server: pending.origin.absoluteString,
+            code: pending.code,
+            surfaceAlertOnFailure: true
+        )
+    }
+
+    func cancelPendingPairSwitch() {
+        pendingPairSwitch = nil
+    }
+
+    func redeemPairing(server: String, code: String, surfaceAlertOnFailure: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        pairAlertError = nil
+        needsLocalRecovery = false
+        defer { busy = false }
+
+        let extracted = PairDeepLink.extractFromUserInput(code)
+        let effectiveServer = extracted.server ?? server
+        let trimmedCode = extracted.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...128).contains(trimmedCode.count) else {
+            let msg = L("请输入有效的一次性配对码。", "Enter a valid one-time pairing code.")
+            if surfaceAlertOnFailure || user != nil {
+                pairAlertError = msg
+            } else {
+                error = msg
+            }
+            return
+        }
+
+        do {
+            let origin = try parseOrigin(effectiveServer)
+            let probeClient = ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
+            // Redeem FIRST against `origin` via `HTTPTransport` before mutating active origin or purging storage.
+            let verifiedPair = try await probeClient.session.verifyPairCode(
+                code: trimmedCode,
+                deviceName: Self.pairingDeviceName
+            )
+
+            if !ServerOrigin.same(origin, client.baseURL) {
+                try await switchOriginIfNeeded(origin)
+            } else if let existingUser = self.user, existingUser.id != verifiedPair.user.id {
+                observation?.cancel()
+                clearChat()
+                self.user = nil
+                _ = await client.session.signOut()
+                guard await storage.purge(reason: .signedOut) else {
+                    observe()
+                    throw ChatRepositoryError.databaseUnavailable(
+                        L("本机聊天内容尚未清理，请重试后配对接入。", "Local chat cleanup is incomplete. Retry before pairing.")
+                    )
+                }
+                observe()
+            }
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            let adoptedUser = try await client.session.adopt(verifiedPair)
+            await apply(adoptedUser, from: client)
+        } catch {
+            recordAuthError(error)
+            if surfaceAlertOnFailure || user != nil {
+                pairAlertError = self.error
+            }
+        }
     }
 
     func loadAuthConfig(server: String) async {
+        let loadID = UUID()
+        authConfigLoadID = loadID
         authConfigLoading = true
         authConfigError = nil
-        defer { authConfigLoading = false }
+        authConfig = nil
+        defer { if authConfigLoadID == loadID { authConfigLoading = false } }
         do {
             let target = try clientForServer(server)
-            authConfig = try await target.authConfig()
+            let config = try await target.authConfig()
+            guard authConfigLoadID == loadID else { return }
+            authConfig = config
         } catch is CancellationError {
-        } catch let api as APIError where api.status == 404 {
-            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
-            authConfig = IMAuthConfig(
-                registration_mode: "open",
-                email_enabled: false,
-                email_verification_required: false,
-                password_reset_mode: "admin",
-                oauth_providers: []
-            )
         } catch {
+            guard authConfigLoadID == loadID else { return }
             authConfig = nil
             authConfigError = error.localizedDescription
         }
@@ -266,6 +595,7 @@ final class AppModel {
     }
 
     private func recordAuthError(_ error: Error) {
+        authFailureCode = (error as? APIError)?.code
         switch (error as? APIError)?.status {
         case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
         case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
@@ -318,6 +648,24 @@ final class AppModel {
         }
     }
 
+    func setupTeam(server: String, username: String, password: String, displayName: String, teamName: String) async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let user = try await client.session.setupTeam(username: username, password: password,
+                                                         displayName: displayName, teamName: teamName, locale: locale)
+            await apply(user, from: client)
+        } catch {
+            recordAuthError(error)
+            if (error as? APIError)?.status == 409 { await loadAuthConfig(server: server) }
+        }
+    }
+
     func authenticateOAuth(server: String, provider: String, inviteCode: String? = nil, locale: String) async {
         guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
         defer { busy = false }
@@ -343,6 +691,7 @@ final class AppModel {
                 let exchanged = try await client.session.exchangeOAuth(code: code)
                 await apply(exchanged.user, from: client)
             case .failed(let errorCode, _):
+                self.authFailureCode = errorCode
                 self.error = APIError(status: 400, detail: errorCode, code: errorCode).localizedDescription
             case .linked:
                 self.error = OAuthSessionError.invalidCallback.localizedDescription
@@ -356,9 +705,11 @@ final class AppModel {
     func refreshUser() async {
         let current = client
         do { await apply(try await current.session.updateUser(), from: current); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
     func signOut() async {
+        inviteRegistration = nil
+        pendingInviteSwitch = nil
         needsLocalRecovery = false
         error = nil
         let current = client
@@ -375,9 +726,11 @@ final class AppModel {
 private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
+    let soloMode: Bool
     let chat: ChatStore
     let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
+    let joinTeam: (String) -> Void
     let signOut: () -> Void
     @State private var avatarContacts: [String:Contact] = [:]
     @State private var selectedTab = 0
@@ -391,9 +744,9 @@ private struct RootTabs: View {
     @State private var agentLinkTask: Task<Void, Never>?
     @State private var sheetPresentationTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
-    init(client: IMClient, user: AuthUser, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
-        self.client = client; self.user = user; self.chat = chat; self.avatarImages = avatarImages
-        self.accountUpdated = accountUpdated; self.signOut = signOut
+    init(client: IMClient, user: AuthUser, soloMode: Bool, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, joinTeam: @escaping (String) -> Void, signOut: @escaping () -> Void) {
+        self.client = client; self.user = user; self.soloMode = soloMode; self.chat = chat; self.avatarImages = avatarImages
+        self.accountUpdated = accountUpdated; self.joinTeam = joinTeam; self.signOut = signOut
     }
     private var avatarDirectory: AvatarDirectory {
         let conversations = chat.conversations + (chat.inspectedConversation.map { [$0] } ?? [])
@@ -441,19 +794,25 @@ private struct RootTabs: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $chatPath) {
-                ChatListView(store: chat, open: openChat)
+                ChatListView(store: chat, currentUser: user, open: openChat)
                     .navigationDestination(for: ChatRoute.self) { route in
                         ConversationView(store: chat, conversationID: route.conversationID, openChat: openChat, openInbox: { chatPath = [] })
                     }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
+            if !soloMode {
+                NavigationStack { PeopleView(client: client, user: user, onOpenChat: openChat) }
+                    .tabItem { Label(L("同事", "People"), systemImage: "person.2") }.tag(4)
+            }
             NavigationStack { TasksView(client: client, onReference: reference) }.id(taskNavigationID)
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
-                .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
-            NavigationStack { MeView(client: client, user: user, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut) }
+                .tabItem { Label(L("智能体", "Agents"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
+            NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
+        .environment(\.teamDiscoveryEnabled, !soloMode)
+        .environment(\.personAccountUpdated, accountUpdated)
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
         .onChange(of: chat.composeRequest?.id) { _, _ in
             if let request = chat.composeRequest { openChat(request.target) }
@@ -561,6 +920,19 @@ private struct RootTabs: View {
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
+        .task(id: scenePhase) { if scenePhase == .active { _ = await client.refreshUsageConsent() } }
+        .simultaneousGesture(TapGesture().onEnded {
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
         .onChange(of: scenePhase) { _, value in
             guard value != .active else { return }
             // Backgrounding is a draft flush point: the process may not get another turn.
@@ -575,6 +947,7 @@ private struct RootTabs: View {
             chat.stop()
         }
         .onOpenURL { url in
+            if PairDeepLink.isPairURL(url) || url.path == "/register" { return }
             _ = handleInAppURL(url)
         }
     }
@@ -689,7 +1062,7 @@ private struct RootTabs: View {
 
         case .settingsPolicies:
             NavigationStack {
-                SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
             }
 
@@ -702,6 +1075,10 @@ private struct RootTabs: View {
     }
 
     private func handleInAppURL(_ url: URL) -> OpenURLAction.Result {
+        if url.path == "/register", URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "invite" }) == true {
+            joinTeam(url.absoluteString)
+            return .handled
+        }
         guard let route = InAppIMRoute.parse(url, origin: client.baseURL) else {
             let scheme = url.scheme?.lowercased() ?? ""
             if ServerOrigin.same(client.baseURL, url) {

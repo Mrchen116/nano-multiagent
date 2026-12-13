@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
 import { NanoApproval } from '../src/policy/approval.js';
-import { ReviewSession } from '../src/policy/review-session.js';
+import { ReviewSession, resolveReviewOutputReserve } from '../src/policy/review-session.js';
 import { createDirtyCodexSession, DIRTY_CODEX_OWNER_ID, fakeCodexAgent } from './fixtures/dirty-codex-session.js';
 
 function createMemoryStorageDomain() {
@@ -376,6 +376,106 @@ describe('Layer 0: Codex approval Denial Reconsideration, Rollback/Discard & Cir
     } finally {
       await ctx.fiber.dispose();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('6. expands reviewer output budget for custom reasoning models without effort metadata and recovers from turn/end max-tokens', async () => {
+    // Declared low-effort models keep 2048 base output reserve; undeclared effort on >=32k models starts at 8192 (capped by defaultMaxTokens).
+    expect(resolveReviewOutputReserve(128_000, 'low', undefined, 0)).toBe(2048);
+    expect(resolveReviewOutputReserve(128_000, undefined, undefined, 0)).toBe(8192);
+    expect(resolveReviewOutputReserve(128_000, undefined, 4096, 0)).toBe(4096);
+    expect(resolveReviewOutputReserve(128_000, 'low', undefined, 1)).toBe(8192);
+    expect(resolveReviewOutputReserve(128_000, 'low', undefined, 2)).toBe(16_384);
+
+    const observedMaxTokens: number[] = [];
+    const ctx = new Context();
+    let attempt = 0;
+    const tools = ['read', 'read_image', 'glob', 'grep'].map(name => ({
+      name,
+      description: name,
+      parameters: { type: 'object' },
+      execute: async () => '',
+    }));
+    ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), schemas: () => tools });
+    ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
+    ctx.provide('workingDirectory', { get: () => '/tmp' });
+    ctx.provide('llm', {
+      providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 2, maxDelayMs: 50 }),
+      resolveModelInfo: async () => ({
+        context: { contextWindow: 128_000 },
+        // Custom OpenAI-compatible reasoning endpoint with no declared `reasoning` metadata.
+        reasoning: undefined,
+        inputModalities: ['text'],
+      }),
+    });
+    ctx.provide('agents', {
+      create: async ({ sessionId, agentOptions }: any) => {
+        observedMaxTokens.push(agentOptions?.maxTokens);
+        const events: any[] = [];
+        const session = {
+          header: { cwd: '/tmp', origin: 'main' },
+          snapshotEvents: () => events,
+          deriveMessages: () => [],
+          requestHeader: () => ({ config: { provider: 'custom', model: 'reasoning-v1' } }),
+        };
+        const agent: any = {
+          id: sessionId ?? `rev_mt_${attempt}`,
+          session,
+          model: { current: () => ({ provider: 'custom', model: 'reasoning-v1' }), select: () => {} },
+          cancel: () => {},
+          followup: (msg: any) => {
+            events.push({ seq: events.length, type: 'turn/start', data: { turn: 1 } });
+            events.push({ seq: events.length, type: 'user/message', data: msg });
+          },
+          whenIdle: async () => {
+            attempt++;
+            if (attempt === 1) {
+              // Simulate Attempt 1 burning entire initial output budget on reasoning blocks and ending with max-tokens.
+              events.push({ seq: events.length, type: 'step/start', data: { turn: 1, step: 1 } });
+              events.push({
+                seq: events.length,
+                type: 'assistant/message',
+                data: {
+                  turn: 1,
+                  step: 1,
+                  message: { role: 'assistant', source: { provider: 'custom', model: 'reasoning-v1' }, content: [] },
+                  usage: { inputTokens: 400, outputTokens: 8192, totalTokens: 8592 },
+                },
+              });
+              events.push({ seq: events.length, type: 'step/end', data: { turn: 1, step: 1 } });
+              events.push({ seq: events.length, type: 'turn/end', data: { turn: 1, reason: { kind: 'max-tokens' } } });
+              return;
+            }
+            pushVerdict(events, { outcome: 'allow', rationale: 'safe cross-agent notice' });
+          },
+        };
+        return { agent, dispose: async () => {} };
+      },
+    });
+    const session = new ReviewSession(ctx);
+    const parent = fakeCodexAgent(createDirtyCodexSession({ noiseCount: 1, toolBurstCount: 1 }), 'p_max_tokens');
+    try {
+      const result = await session.run({
+        purpose: 'disclosure',
+        parent,
+        config: { agentId: 'pa_1', provider: 'custom', model: 'reasoning-v1' } as any,
+        reviewer: { provider: 'custom', model: 'reasoning-v1' },
+        system: () => 'DISCLOSURE_SYS',
+        evidence: async () => [{ user: 'notify teammate agent', origin: { kind: 'human' } }],
+        retained: () => ({ units: [], incomplete: false }),
+        action: { recipient: 'agent_peer', text: 'hello' },
+        parse: (raw: string) => {
+          const parsed = JSON.parse(raw);
+          return parsed?.outcome ? { decision: parsed.outcome } : undefined;
+        },
+      });
+      expect(result.kind).toBe('decision');
+      if (result.kind === 'decision') {
+        expect(result.value).toEqual({ decision: 'allow' });
+      }
+      expect(observedMaxTokens).toEqual([8192, 16_384]);
+    } finally {
+      await session.dispose();
     }
   });
 });

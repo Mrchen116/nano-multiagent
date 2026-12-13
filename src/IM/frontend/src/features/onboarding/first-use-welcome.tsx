@@ -2,19 +2,20 @@ import { AssistantIllustration } from "../chat/components/avatar";
 import "../chat/components/assistant-starters.css";
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { desktopScopedKey } from '../../desktop/desktop-context';
 import { useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { getOnboarding, setupNode } from './onboarding-api';
 import '../home/product-entry.css';
 import './first-use-welcome.css';
 
-/** Give an empty personal workspace a useful next step without blocking other chats. */
+/** Give an empty local crew a useful next step without blocking other chats. */
 export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
   const { t } = useTranslation();
   const user = useAuthStore(s => s.user)!;
   const progress = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding });
   let preferredNode: string | undefined;
-  try { preferredNode = JSON.parse(localStorage.getItem(`nano-onboarding:${user.id}`) ?? '{}').nodeId; } catch { /* No saved setup yet. */ }
+  try { preferredNode = JSON.parse(localStorage.getItem(desktopScopedKey(`nano-onboarding:${user.id}`)) ?? '{}').nodeId; } catch { /* No saved setup yet. */ }
   const node = progress.data?.nodes.find(n => n.node_id === preferredNode)
     ?? progress.data?.nodes.find(n => n.status === 'online') ?? progress.data?.nodes[0];
   const online = node?.status === 'online';

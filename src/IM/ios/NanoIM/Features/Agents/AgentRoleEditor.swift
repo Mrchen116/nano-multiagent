@@ -52,7 +52,7 @@ struct AgentRoleEditor: View {
         CrewdenSection(
             L("角色约定", "Role agreement"),
             trailing: L("单独保存", "Saved separately"),
-            footer: L("记录长期职责、目标和分工，独立于下方主配置保存。", "Long-term responsibilities, goals, and boundaries. Saved independently from main settings below."),
+            footer: L("告诉助手长期负责什么、目标是什么，以及哪些事需要先问你。", "Describe responsibilities, goals and when to ask you first."),
             contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         ) {
             VStack(alignment: .leading, spacing: 10) {
@@ -79,12 +79,14 @@ struct AgentRoleEditor: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(tooLong ? .red : NanoTheme.muted)
                         Spacer()
-                        Button(saving ? L("保存中…", "Saving…") : L("保存角色约定", "Save role agreement")) {
-                            Task { await save() }
+                        if dirty || saving {
+                            Button(saving ? L("保存中…", "Saving…") : L("保存角色约定", "Save role agreement")) {
+                                Task { await save() }
+                            }
+                            .buttonStyle(.crewdenSecondary)
+                            .disabled(!editable || !dirty || tooLong)
+                            .accessibilityIdentifier("agent-role-save")
                         }
-                        .buttonStyle(.crewdenSecondary)
-                        .disabled(!editable || !dirty || tooLong)
-                        .accessibilityIdentifier("agent-role-save")
                     }
                 }
                 if loading || saving {

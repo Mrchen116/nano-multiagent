@@ -6,14 +6,16 @@ import UniformTypeIdentifiers
 struct MeView: View {
     let client: IMClient
     let user: AuthUser
+    var soloMode = false
     let onAccountUpdated: @MainActor () -> Void
     var openChat: (String) -> Void
     let onSignOut: @MainActor () -> Void
+    var joinTeam: (String) -> Void = { _ in }
+    @State private var joinTeamPresented = false
+    @State private var pendingJoinInput: String?
     @State private var personal: NativePersonalAgentState?
     @State private var computers: [SettingsNode]?
     @State private var confirmSignOut = false
-    @State private var applying = false
-    @State private var membershipError: String?
     @State private var spaceTask: Task<Void, Never>?
 
     private var assistant: NativePersonalAgentState.Binding? {
@@ -26,6 +28,7 @@ struct MeView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if user.accountEnabled {
                     NavigationLink { SettingsAccountView(client: client, onAccountUpdated: onAccountUpdated) } label: { identity }
+                        .accessibilityIdentifier("account-profile-entry")
                         .accessibilityHint(L("编辑个人资料与语言", "Edit profile and language"))
                     if let chatID = assistant?.conversation_id {
                         Button { openChat(chatID) } label: { assistantContact }
@@ -38,7 +41,6 @@ struct MeView: View {
                 } else { identity }
 
                 teamAccess
-                if let membershipError { ErrorNotice(message: membershipError) }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 36)
         }
         .buttonStyle(.plain).background(NanoTheme.surface)
@@ -98,7 +100,7 @@ struct MeView: View {
         let count = computers?.count ?? user.owned_node_ids.count
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(L("我的电脑", "My computers")).font(.headline)
+                Text(L("我的节点", "My nodes")).font(.headline)
                 Spacer()
                 Text(count, format: .number).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -115,7 +117,7 @@ struct MeView: View {
                     }
                 }
             } else if count == 0 {
-                Label(L("连接电脑", "Connect a computer"), systemImage: "desktopcomputer.badge.plus")
+                Label(L("连接节点", "Connect a node"), systemImage: "desktopcomputer.badge.plus")
                     .font(.subheadline).foregroundStyle(NanoTheme.accent)
             }
         }.foregroundStyle(NanoTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -124,17 +126,17 @@ struct MeView: View {
     }
 
     @ViewBuilder private var teamAccess: some View {
-        if user.membership_status == "active" {
+        if user.accountEnabled && user.team?.isSimplified(soloMode: soloMode) != true {
             NavigationLink {
                 CrewdenFormPage {
                     CrewdenSection(L("团队管理", "Team")) {
-                        if user.is_company_admin {
+                        if user.canManageTeam {
                             NavigationLink {
                                 SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated)
                             } label: {
                                 CrewdenNavRow(
                                     title: L("团队成员", "Team members"),
-                                    subtitle: L("审批加入、管理成员与注册邀请码", "Approve members & registration invites"),
+                                    subtitle: L("邀请成员加入、审批与权限管理", "Invite teammates, approve & manage members"),
                                     symbol: "person.2.fill",
                                     tone: .brand,
                                     exactAccessibilityLabel: L("团队成员", "Team members")
@@ -144,7 +146,7 @@ struct MeView: View {
                             CrewdenDivider()
                         }
                         NavigationLink {
-                            SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                            SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
                         } label: {
                             CrewdenNavRow(
                                 title: L("团队设置", "Team settings"),
@@ -161,17 +163,9 @@ struct MeView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
             } label: {
-                CrewdenDestination(title: L("我的团队", "My team"), symbol: "person.2",
-                    detail: user.is_company_admin ? L("管理员", "Admin") : L("成员", "Member"))
+                CrewdenDestination(title: user.team?.name ?? L("我的团队", "My team"), symbol: "person.2",
+                    detail: settingsTeamRole(user.team_role))
             }
-        } else if user.membership_status == "none" {
-            Button { Task { await applyToTeam() } } label: {
-                CrewdenDestination(title: L("加入团队", "Join a team"), symbol: "person.2")
-            }.disabled(applying)
-        } else {
-            Button { onAccountUpdated() } label: {
-                CrewdenDestination(title: L("团队申请", "Team membership"), symbol: "person.2", detail: settingsStatus(user.membership_status))
-            }.accessibilityHint(L("刷新状态", "Refresh status"))
         }
     }
 
@@ -207,7 +201,7 @@ struct MeView: View {
                     } label: {
                         CrewdenNavRow(
                             title: L("模型服务", "Model services"),
-                            subtitle: L("管理各台电脑上可用的模型与密钥", "Manage models & keys per computer"),
+                            subtitle: L("管理各节点上可用的模型与密钥", "Manage models & keys per node"),
                             symbol: "square.stack.3d.up.fill",
                             tone: .warm,
                             exactAccessibilityLabel: L("模型服务", "Model services")
@@ -230,6 +224,8 @@ struct MeView: View {
                 .buttonStyle(.plain)
             }
 
+            Button(L("加入其他团队", "Join another team")) { joinTeamPresented = true }
+                .buttonStyle(.crewdenOutlineFull)
             Button(L("退出登录", "Sign out"), role: .destructive) {
                 confirmSignOut = true
             }
@@ -238,19 +234,22 @@ struct MeView: View {
         .navigationTitle(L("设置", "Settings"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .sheet(isPresented: $joinTeamPresented, onDismiss: {
+            if let input = pendingJoinInput {
+                pendingJoinInput = nil
+                joinTeam(input)
+            }
+        }) {
+            TeamInviteEntrySheet { input in
+                pendingJoinInput = input
+                joinTeamPresented = false
+            }
+        }
         .confirmationDialog(L("退出当前账号？", "Sign out of this account?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button(L("退出登录", "Sign out"), role: .destructive) { onSignOut() }
         } message: {
             Text(L("本机的会话和待发内容将清除。服务端聊天历史会保留。", "Local session and unsent content will be cleared. Server chat history is retained."))
         }
-    }
-    private func applyToTeam() async {
-        guard !applying else { return }
-        applying = true; defer { applying = false }
-        do {
-            _ = try await client.joinCompany()
-            membershipError = nil; onAccountUpdated()
-        } catch { membershipError = settingsError(error) }
     }
 
 }
@@ -262,6 +261,7 @@ struct SettingsAccountView: View {
     @State private var profile: SettingsAccount?
     @State private var nodes: [SettingsNode] = []
     @State private var name = ""
+    @State private var signature = ""
     @State private var defaultNode = ""
     @State private var locale = "zh"
     @State private var error: String?
@@ -276,10 +276,10 @@ struct SettingsAccountView: View {
 
     private var dirty: Bool {
         guard let profile else { return false }
-        return name != profile.display_name || defaultNode != (profile.default_entry_node_id ?? "") || locale != profile.locale
+        return signature != (profile.signature ?? "") || name != profile.display_name || defaultNode != (profile.default_entry_node_id ?? "") || locale != profile.locale
     }
     private var canSave: Bool {
-        !busy && !avatarBusy && dirty && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !busy && !avatarBusy && dirty && SettingsAccountUpdate.validSignature(signature) && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -287,58 +287,31 @@ struct SettingsAccountView: View {
             if let profile {
                 CrewdenFeedbackBanner(error: error, notice: success)
 
-                CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.60)) {
+                CrewdenSection {
                     HStack(spacing: 14) {
-                        AvatarView(id: .account(profile), size: 62)
-                            .environment(\.avatarDirectory, AvatarDirectory())
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(profile.display_name.isEmpty ? profile.username : profile.display_name)
-                                .font(.headline)
-                                .foregroundStyle(NanoTheme.ink)
-                            Text("@" + profile.username)
-                                .font(.subheadline)
-                                .foregroundStyle(NanoTheme.muted)
-                        }
-                        Spacer(minLength: 4)
-                    }
-
-                    HStack(spacing: 8) {
                         PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                            HStack(spacing: 6) {
-                                if loadingPhoto {
-                                    ProgressView().controlSize(.mini).tint(NanoTheme.accent)
-                                } else {
-                                    Image(systemName: "camera.fill")
+                            AvatarView(id: .account(profile), size: 62)
+                                .environment(\.avatarDirectory, AvatarDirectory())
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "camera.fill").font(.caption2)
+                                        .foregroundStyle(.white).padding(5)
+                                        .background(NanoTheme.accent, in: Circle())
                                 }
-                                Text(loadingPhoto ? L("读取照片中…", "Loading photo…") : (profile.avatar_version != nil ? L("更换头像", "Change photo") : L("上传头像", "Upload photo")))
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(NanoTheme.accent)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(minHeight: 38)
-                            .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(NanoTheme.accent.opacity(0.24), lineWidth: 1)
-                            }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(profile.avatar_version == nil ? L("上传头像", "Upload photo") : L("更换头像", "Change photo"))
                         .disabled(busy || avatarBusy || loadingPhoto)
-
-                        if profile.avatar_version != nil {
-                            Button(L("移除头像", "Remove photo"), role: .destructive) {
-                                Task { await removeAvatar() }
-                            }
-                            .buttonStyle(.crewdenDestructive)
-                            .disabled(busy || avatarBusy)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(profile.display_name).font(.headline)
+                            Text("@" + profile.username).font(.subheadline).foregroundStyle(NanoTheme.muted)
                         }
-                        Spacer(minLength: 0)
-                    }
-                }
-
-                CrewdenSection(L("个人资料", "Profile")) {
-                    CrewdenKeyValueRow(label: L("用户名", "Username"), value: profile.username)
+                        Spacer()
+                        if loadingPhoto || avatarBusy { ProgressView() }
+                        else if profile.avatar_version != nil {
+                            Button(L("移除头像", "Remove photo"), role: .destructive) { Task { await removeAvatar() } }
+                                .font(.footnote).disabled(busy)
+                        }
+                    }.padding(14)
                     CrewdenDivider()
                     CrewdenFieldRow(
                         label: L("显示名称", "Display name"),
@@ -346,6 +319,17 @@ struct SettingsAccountView: View {
                         text: $name,
                         accessibilityLabel: L("显示名称", "Display name")
                     )
+                    CrewdenFieldRow(label: L("个性签名", "Signature"),
+                                    prompt: L("写一句自我介绍（选填）", "Introduce yourself (optional)"),
+                                    text: $signature)
+                    HStack {
+                        if !SettingsAccountUpdate.validSignature(signature) {
+                            Text(L("请用一行文字，最多 80 字", "Use one line, up to 80 characters")).foregroundStyle(NanoTheme.dangerText)
+                        }
+                        Spacer()
+                        Text("\(signature.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count)/80")
+                            .monospacedDigit().foregroundStyle(NanoTheme.muted)
+                    }.font(.caption).padding(.horizontal, 14).padding(.bottom, 10)
                     CrewdenDivider()
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) { showAccountMeta.toggle() }
@@ -395,7 +379,7 @@ struct SettingsAccountView: View {
                             }
                         }
                     } label: {
-                        CrewdenRow(L("默认入口设备", "Default entry device"), subtitle: selectedNodeLabel, symbol: "desktopcomputer", tone: .brand) {
+                        CrewdenRow(L("默认入口节点", "Default entry node"), subtitle: selectedNodeLabel, symbol: "desktopcomputer", tone: .brand) {
                             Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                         }
                     }
@@ -419,6 +403,7 @@ struct SettingsAccountView: View {
                     .padding(.vertical, 10)
                 }
 
+                UsageConsentSection(client: client)
                 AccountSecuritySection(client: client, locale: locale, onAccountUpdated: onAccountUpdated)
             } else {
                 if let error {
@@ -441,14 +426,16 @@ struct SettingsAccountView: View {
                 )
             }
         }
+        .disabled(busy)
         .navigationTitle(L("个人资料与语言", "Profile and language"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .nanoUnsavedChanges(dirty)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? L("保存中…", "Saving…") : L("保存", "Save")) { Task { await save() } }
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
+            if dirty {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? L("保存中…", "Saving…") : L("保存", "Save")) { Task { await save() } }
+                        .fontWeight(.semibold).disabled(!canSave)
+                }
             }
         }
         .onChange(of: pickedPhoto) { _, nextItem in
@@ -472,6 +459,7 @@ struct SettingsAccountView: View {
 
     private func reset(_ value: SettingsAccount) {
         name = value.display_name
+        signature = value.signature ?? ""
         defaultNode = value.default_entry_node_id ?? ""
         locale = value.locale
     }
@@ -497,10 +485,11 @@ struct SettingsAccountView: View {
         do {
             let updated = try await client.uploadSettingsAvatar(data, mimeType: mimeType)
             try Task.checkCancellation()
-            // Update only saved profile snapshot without touching unsaved form drafts!
+            // An avatar response must not move the comparison baseline for unrelated fields.
+            guard await client.session.currentUser()?.id == updated.user_id else { return }
             let uid = updated.user_id.isEmpty ? updated.id : updated.user_id
             avatarImages?.evict(userID: uid, keepingVersion: updated.avatar_version)
-            profile = updated
+            profile?.avatar_version = updated.avatar_version
             cropCandidate = nil
             success = L("个人头像已更新", "Profile photo updated")
             onAccountUpdated()
@@ -515,9 +504,10 @@ struct SettingsAccountView: View {
         do {
             let updated = try await client.deleteSettingsAvatar()
             try Task.checkCancellation()
+            guard await client.session.currentUser()?.id == updated.user_id else { return }
             let uid = updated.user_id.isEmpty ? updated.id : updated.user_id
             avatarImages?.evict(userID: uid, keepingVersion: nil)
-            profile = updated
+            profile?.avatar_version = updated.avatar_version
             success = L("已移除自定义头像", "Removed custom photo")
             onAccountUpdated()
         } catch is CancellationError {} catch { self.error = settingsError(error) }
@@ -533,13 +523,16 @@ struct SettingsAccountView: View {
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
     @MainActor private func save() async {
+        guard canSave, let original = profile else { return }
         busy = true; error = nil; success = nil
         defer { busy = false }
         do {
             let updated = try await client.saveSettingsAccount(SettingsAccountUpdate(
                 display_name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                default_entry_node_id: defaultNode.isEmpty ? nil : defaultNode, locale: locale))
+                default_entry_node_id: defaultNode.isEmpty ? nil : defaultNode, locale: locale,
+                signature: signature == (original.signature ?? "") ? nil : signature.trimmingCharacters(in: .whitespacesAndNewlines)))
             try Task.checkCancellation()
+            guard await client.session.currentUser()?.id == original.user_id else { return }
             profile = updated; reset(updated)
             UserDefaults.standard.set(updated.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale")
             success = L("已保存", "Saved")

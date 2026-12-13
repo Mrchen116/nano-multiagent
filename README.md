@@ -91,7 +91,7 @@ Key environment variables:
 | --- | --- | --- |
 | `IM_PUBLIC_URL` | `http://localhost:8011` | Exact browser origin used to access this IM (`https://...` in production, or private LAN IP with `IM_ALLOW_PRIVATE_HTTP=1`). |
 | `IM_ALLOW_PRIVATE_HTTP` | `0` | Set to `1` on trusted private-LAN (`192.168.x.x`, `10.x.x.x`, `.local`) plain HTTP deployments so Desktop clients can connect. Public plain HTTP is always rejected. |
-| `IM_REGISTRATION_MODE` | `open` | `open` (self-registration), `invite` (invite codes created by admins), or `closed`. The one-time `/setup` wizard still works on a blank database regardless of mode. |
+| `IM_REGISTRATION_MODE` | Retired | Read once when upgrading an existing database to preserve its application policy. New teams default to invitation-only; owners and admins enable public applications in team settings. |
 | `IM_JWT_SECRET` | Auto-persisted in `/data/.im_jwt_secret` | Optional explicit signing secret (>= 32 chars). Explicit env always takes precedence. |
 | `IM_OFFICIAL_RELEASE_FALLBACK` | `1` | Automatically resolves official GitHub Release manifests for Desktop/Node downloads when no local `IM_NODE_RELEASE_DIR` is mounted. Set to `0` on air-gapped networks. |
 

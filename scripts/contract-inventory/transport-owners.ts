@@ -18,6 +18,9 @@ const owners = {
     'packages/dsh-integration/src/evaluation.ts', 'packages/dsh-integration/src/evaluation/control.ts',
     'packages/dsh-integration/src/evaluation/dolphinbench.ts', 'packages/dsh-integration/src/evaluation/halo.ts',
     'packages/dsh-integration/src/local-workers/report-bridge.ts',
+    'packages/cli-runtime/src/drivers/report-bridge.ts',
+    'packages/cli-runtime/src/mcp/host-gateway.ts',
+    'packages/cli-runtime/src/mcp/host-mcp-stdio.ts',
   ],
   'native-http': [
     'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server.rs',
@@ -25,6 +28,8 @@ const owners = {
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
   ],
   'host-bridge': [
+    // Private telemetry worker pair; real worker lifecycle/consent/ingest covered by usage-http.test.ts.
+    'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
     'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
@@ -38,7 +43,10 @@ const owners = {
     'src/IM/ios/NanoIM/Features/Chat/InteractiveCardPresentation.swift',
     'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift',
   ],
-  'line-stream': ['packages/dsh-integration/src/rpc.ts'],
+  'line-stream': [
+    'packages/dsh-integration/src/rpc.ts',
+    'packages/cli-runtime/src/mcp/host-mcp-stdio.ts',
+  ],
 } satisfies Record<string,string[]>;
 
 export function unknownTransports(findings: readonly SourceFinding[]) {

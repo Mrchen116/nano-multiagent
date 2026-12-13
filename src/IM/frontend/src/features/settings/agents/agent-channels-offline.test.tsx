@@ -58,7 +58,7 @@ describe("Channel drafts and connectivity", () => {
     view.rerender("online");
     expect(screen.getByRole("button", { name: "保存并连接" })).toBeDisabled();
     await act(async () => refresh.resolve([{ ...channel, channel_revision: 8, config: { app_id: "cli_elsewhere" } }]));
-    expect(await screen.findByText(/通道已在其他地方更新/)).toBeInTheDocument();
+    expect(await screen.findByText(/连接已在其他地方更新/)).toBeInTheDocument();
     expect(screen.getByLabelText("App ID")).toHaveValue("cli_draft");
     expect(screen.getByLabelText("App Secret")).toHaveValue("unsaved-test-secret");
     expect(screen.getByRole("button", { name: "保存并连接" })).toBeDisabled();
@@ -91,7 +91,7 @@ describe("Channel drafts and connectivity", () => {
     expect(screen.getByRole("button", { name: "保存并连接" })).toBeDisabled();
     api.listAgentChannels.mockRejectedValue(new Error("refresh failed"));
     view.rerender("online", false);
-    await waitFor(() => expect(screen.getAllByText(/通道读取失败/).length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText(/连接读取失败/).length).toBeGreaterThan(0));
     expect(screen.getByLabelText("App ID")).toHaveValue("cli_original");
     expect(screen.getByRole("button", { name: "保存并连接" })).toBeDisabled();
     api.listAgentChannels.mockResolvedValue([channel]);
@@ -105,7 +105,7 @@ describe("Channel drafts and connectivity", () => {
     api.listAgentChannels.mockResolvedValue([]);
     api.createAgentChannel.mockRejectedValue(new Error("network response lost"));
     const view = panel();
-    await user.click((await screen.findAllByRole("button", { name: "连接通道" }))[0]);
+    await user.click((await screen.findAllByRole("button", { name: "添加连接" }))[0]);
     await user.click(screen.getByRole("button", { name: /飞书/ }));
     await user.type(screen.getByLabelText("App ID"), "cli_draft");
     await user.type(screen.getByLabelText("App Secret"), "unsaved-test-secret");

@@ -21,8 +21,12 @@ struct AgentWorkerPolicySection: View {
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        if draft.main_runtime == "dsh" { return base }
+        var external = base.filter { $0 != "dsh" }
+        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
+        return external
     }
 
     private var effectiveAllowed: [String] {
@@ -30,7 +34,9 @@ struct AgentWorkerPolicySection: View {
     }
 
     private var effectiveDefault: String {
-        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+        if let explicit = draft.worker_policy?.default_runtime { return explicit }
+        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
+        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
     }
 
     private var revokedRuntimes: [String] {
@@ -88,6 +94,10 @@ struct AgentWorkerPolicySection: View {
         }
         .buttonStyle(.plain)
 
+        Text(L("助手可以把写代码、运行命令等任务交给后台引擎。这些任务通常消耗较多 Token，请按偏好和套餐额度选择。", "Background engines can write code and run commands. These tasks often use more tokens, so consider your preferences and plan limits."))
+            .font(.caption).foregroundStyle(NanoTheme.muted)
+            .padding(.horizontal, 14).padding(.bottom, 10)
+
         if let validationError = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
             Text(validationError)
                 .font(.caption)
@@ -128,19 +138,27 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = catalog.filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = catalog.filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        if draft.main_runtime == "dsh" { return base }
+        var external = base.filter { $0 != "dsh" }
+        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
+        return external
     }
 
     private var visibleRuntimes: [String] {
         let allowed = draft.worker_policy?.allowed_runtimes ?? []
-        return WorkerRuntimeOrder.ordered(nodeEnabledRuntimes + allowed)
+        return WorkerRuntimeOrder.ordered((nodeEnabledRuntimes + allowed).filter { draft.main_runtime == "dsh" || $0 != "dsh" })
     }
 
     private var revokedRuntimes: [String] {
         guard let policy = draft.worker_policy else { return [] }
         if !catalog.isEmpty {
-            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            if draft.main_runtime != "dsh" {
+                enabled.remove("dsh")
+                enabled.insert(draft.main_runtime)
+            }
             return policy.allowed_runtimes.filter { !enabled.contains($0) }
         }
         return draft.revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevokedRuntimes)
@@ -151,7 +169,9 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var effectiveDefault: String {
-        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+        if let explicit = draft.worker_policy?.default_runtime { return explicit }
+        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
+        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
     }
 
     var body: some View {
@@ -160,7 +180,7 @@ struct AgentWorkerPolicyDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(
                         draft.worker_policy == nil
-                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this computer; edit any item below to customize.")
+                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this node; edit any item below to customize.")
                         : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
                     )
                     .font(.caption)
@@ -330,7 +350,7 @@ struct AgentWorkerPolicyDetailView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -343,7 +363,7 @@ struct AgentWorkerPolicyDetailView: View {
         let customDetail = isCustom ? (entry?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
         let available = runtime == "dsh" ? true : (entry?.available ?? false)
         if !available {
-            return customDetail.isEmpty ? L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") : customDetail
+            return customDetail.isEmpty ? L("该节点尚未检测到此引擎 CLI", "CLI not installed on this node") : customDetail
         }
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
         let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
@@ -793,7 +813,7 @@ struct AgentWorkerRuntimeModelsView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break

@@ -184,11 +184,11 @@ it('projects the exact frozen disclosure and complete audience without backend g
  expect(personalReviewAction(frozen).arguments).toEqual({target:'group',text,in_thread_of:'request',interactive:{source:interactive.source,supersedes_message_id:'old-card'},
   attachment_positions:['/file'],attachments:[attachment]});
  expect(frozen.payload.interactive).toEqual(interactive);
- frozen.recipient.additional_readers='eligible_company_members_outside_group';
+ frozen.recipient.additional_readers='eligible_team_members_outside_group';
  const second={url:'/other',sha256:'other-hash'};
  frozen.payload={...frozen.payload,attachments:[{url:'/file'},{url:'/file'},{url:'/other'}],attachment_snapshots:[attachment,second]};
  expect(personalReviewAction(frozen)).toMatchObject({
-  audience:{additional_readers:'eligible_company_members_outside_group'},
+  audience:{additional_readers:'eligible_team_members_outside_group'},
   arguments:{attachments:[attachment,second],attachment_positions:['/file','/file','/other']},
  });
  frozen.payload={content:'Shared task change',task:{action:'apply',arguments:{graph_id:'graph',base_revision:7,operations:[{op:'update_task',patch:{result:'Full shared task result'}}]},source_message_id:'source'}};

@@ -160,8 +160,8 @@ export function HeroDownloadActions({
   const user = useAuthStore(s => s.user);
   const [platform] = useState<VisitorPlatform>(() => detectVisitorPlatform());
   const isMobileViewport = useIsMobileViewport();
-  const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register';
-  const webEntryLabel = user ? dl('openWorkspace') : dl('useInBrowser');
+  const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/join';
+  const webEntryLabel = user ? dl('openWorkspace') : t('teamJoin.siteJoin');
   const trailerPill =
     hasHeroVideo && onOpenTrailer ? (
       <button
@@ -291,8 +291,8 @@ export function PublicDownloadSection({
   const [headlessOpen, setHeadlessOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register';
-  const webEntryLabel = user ? dl('openWorkspace') : dl('useInBrowser');
+  const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/join';
+  const webEntryLabel = user ? dl('openWorkspace') : t('teamJoin.siteJoin');
   const mac = materials?.desktop_darwin_arm64 ?? null;
   const win = materials?.desktop_win32_x64 ?? null;
   const ios = materials?.ios ?? null;

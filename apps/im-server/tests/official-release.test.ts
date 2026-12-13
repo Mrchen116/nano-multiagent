@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -54,6 +55,27 @@ describe('OfficialReleaseRegistry fallback, synthesis, offline degradation, and 
     }) as typeof fetch;
   }
 
+  it('counts official installer redirects once without exposing an arbitrary redirect',async()=>{
+    const dir=temporaryDirectory('usage-public-');
+    const app=await createServer({dbPath:join(dir,'im.db'),publicUrl:'https://crew.example.test',
+      nodeReleaseDir:dir,officialReleaseFallback:true,officialReleaseOptions:{fetchImpl:makeLegacyReleaseFetch()},usage:{acceptToken:'write'}});
+    try {
+      const materials=(await app.inject({url:'/im/v1/public/install'})).json();
+      for(const [key,name] of [['desktop_darwin_arm64','Crewden-Desktop-arm64.dmg'],['desktop_win32_x64','Crewden-Desktop-Setup-x64.exe']]){
+        const link=new URL(materials[key].download_url);
+        expect(link.origin).toBe('https://crew.example.test');
+        const url=link.pathname;
+        await app.inject({url,method:'HEAD'});
+        await app.inject({url,headers:{range:'bytes=500-'}});
+        const res=await app.inject({url});
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe(base+name);
+      }
+      expect((await app.inject({url:'/downloads/github/v2.6.1/other.exe'})).statusCode).toBe(404);
+      await expect.poll(async()=>(await app.im.usage!.summary(30,{})).downloads).toBe(2);
+    }finally{await app.close();}
+  });
+
   it('synthesizes verified manifests from legacy GitHub Releases and populates cold-start /im/v1/public/install and HTML bootstrap', async () => {
     const dir = temporaryDirectory('im-official-fallback-');
     const distDir = join(dir, 'dist');
@@ -74,7 +96,7 @@ describe('OfficialReleaseRegistry fallback, synthesis, offline degradation, and 
 
     try {
       // Mark instance initialized so GET / serves the public homepage HTML bootstrap (not /setup redirect).
-      const admin = await app.im.identity.register('admin', 'strong-password-123', 'Admin');
+      const admin = await registerActiveUser(app.im.identity, 'admin', 'strong-password-123', 'Admin');
       app.im.identity.initializeCompany(admin.user.id);
 
       const htmlRes = await app.inject({ method: 'GET', url: '/' });

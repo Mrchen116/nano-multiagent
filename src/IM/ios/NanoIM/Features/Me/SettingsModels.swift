@@ -11,6 +11,7 @@ struct SettingsAccount: Codable, Sendable, Equatable {
     var default_entry_node_id: String?
     var locale: String
     let created_at: String
+    var signature: String? = nil
 }
 
 struct SettingsAccountUpdate: Encodable, Sendable {
@@ -18,14 +19,22 @@ struct SettingsAccountUpdate: Encodable, Sendable {
     let default_entry_node_id: String?
     let locale: String
 
+    var signature: String? = nil
+
+    static func validSignature(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count <= 80
+            && value.rangeOfCharacter(from: .newlines) == nil
+    }
+
     // Preserve the Web account-update shape when explicitly clearing the default device.
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(display_name, forKey: .display_name)
         try values.encode(default_entry_node_id, forKey: .default_entry_node_id)
         try values.encode(locale, forKey: .locale)
+        try values.encodeIfPresent(signature, forKey: .signature)
     }
-    private enum CodingKeys: String, CodingKey { case display_name, default_entry_node_id, locale }
+    private enum CodingKeys: String, CodingKey { case display_name, default_entry_node_id, locale, signature }
 }
 
 struct SettingsNode: Codable, Sendable, Identifiable, Equatable {
@@ -90,6 +99,7 @@ struct SettingsMember: Codable, Sendable, Identifiable {
     var avatar_version: String? = nil
     var membership_status: String
     let is_company_admin: Bool
+    var team_role: String? = nil
     let node_count: Int
     let agent_count: Int
     var name: String { display_name.isEmpty ? username : display_name }
@@ -164,14 +174,18 @@ extension IMClient {
         try await send("/im/v1/policies", method: "PATCH", body: policy)
     }
     func settingsCapacity() async throws -> SettingsCapacity { try await get("/im/v1/attachments/capacity") }
-    func joinCompany() async throws -> AuthUser {
-        try await send("/im/v1/company/join", body: SettingsActionBody())
+    func teamSettings() async throws -> IMTeamSettings { try await get("/im/v1/team/settings") }
+    func saveTeamSettings(_ settings: IMTeamSettings) async throws -> IMTeamSettings {
+        try await send("/im/v1/team/settings", method: "PUT", body: settings)
     }
-    func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
-        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor))
+    func settingsMembers(cursor: String = "", status: String? = nil) async throws -> SettingsMemberPage {
+        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor, status: status))
     }
     func changeSettingsMember(_ id: String, approve: Bool) async throws -> AuthUser {
         try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "suspend")", body: SettingsActionBody())
+    }
+    func reviewJoinRequest(_ id: String, approve: Bool) async throws -> AuthUser {
+        try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "reject")", body: SettingsActionBody())
     }
     func inspectSettingsBinding(token: String) async throws -> SettingsBinding {
         try await send("/im/v1/device-binding/inspect", body: SettingsBindingRequest(browser_token: token))

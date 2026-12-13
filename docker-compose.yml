@@ -15,9 +15,6 @@ services:
       IM_PUBLIC_URL: ${IM_PUBLIC_URL:-http://localhost:${IM_PORT:-8011}}
       IM_ALLOW_PRIVATE_HTTP: ${IM_ALLOW_PRIVATE_HTTP:-0}
 
-      # Registration policy: open | invite | closed
-      IM_REGISTRATION_MODE: ${IM_REGISTRATION_MODE:-open}
-
       # Optional: leave unset to auto-generate and persist a secret in /data/.im_jwt_secret.
       # IM_JWT_SECRET: replace-with-at-least-32-random-characters
 

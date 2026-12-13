@@ -14,6 +14,47 @@ final class LocalFirstLaunchUITests: XCTestCase {
         app.launchArguments = ["-nano.locale", "en"]
     }
 
+    func testUsageConsentIsOptInAndCanBeRevoked() throws {
+        app.launch()
+        defer { app.terminate() }
+        let username = app.textFields["Enter your username"]
+        if username.waitForExistence(timeout: 5) {
+            username.tap(); username.typeText(try required("NANO_UI_USERNAME"))
+            let password = app.secureTextFields["Enter your password"]
+            password.tap(); password.typeText(try required("NANO_UI_PASSWORD"))
+            app.buttons["Sign in"].tap()
+        }
+        let me = app.tabBars.buttons["Me"]
+        XCTAssertTrue(me.waitForExistence(timeout: 20))
+        me.tap()
+        let profile = app.buttons["account-profile-entry"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        profile.tap()
+        let toggle = app.switches["usage-consent-toggle"]
+        for _ in 0..<6 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.isEnabled, "Fixture must configure an explicit statistics receiver")
+        XCTAssertEqual(toggle.value as? String, "0", "Fresh account must not have consent")
+        app.swipeUp()
+        XCTAssertTrue(toggle.isHittable)
+        capture("usage-consent-default-off")
+        toggle.tap()
+        if ProcessInfo.processInfo.environment["NANO_UI_USAGE_FAIL_ENABLE"] == "1" {
+            let retry = app.buttons["usage-consent-retry"]
+            XCTAssertTrue(retry.waitForExistence(timeout: 8))
+            XCTAssertEqual(toggle.value as? String, "0")
+            capture("usage-consent-enable-failed")
+            retry.tap()
+        }
+        let on = expectation(for:NSPredicate(format:"value == '1' AND enabled == true"), evaluatedWith:toggle)
+        wait(for: [on], timeout: 8)
+        capture("usage-consent-on")
+        toggle.tap()
+        let off = expectation(for:NSPredicate(format:"value == '0' AND enabled == true"), evaluatedWith:toggle)
+        wait(for: [off], timeout: 8)
+        capture("usage-consent-off")
+    }
+
     func testPrimeFromRealServer() throws {
         let title = try required("NANO_UI_CHAT_TITLE")
         let content = try required("NANO_UI_MESSAGE")

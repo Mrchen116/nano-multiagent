@@ -20,9 +20,24 @@ export type CustomAcpWorkerRuntime = `acp:${string}`;
 export type ExternalCliWorkerRuntime = BuiltinCliWorkerRuntime | CustomAcpWorkerRuntime;
 export type WorkerRuntime = 'dsh' | ExternalCliWorkerRuntime;
 
+/** Main Agent runtimes supported per Agent (`dsh` default, or user-installed local external CLI). */
+export const mainAgentRuntimes = workerRuntimes;
+export type MainAgentRuntime = WorkerRuntime;
+export type ExternalCliMainRuntime = Exclude<MainAgentRuntime, 'dsh'>;
+
 /** Probe freshness state for a worker runtime's discovered model catalog. */
 export const workerModelProbeStatuses = ['ready', 'cached', 'unavailable', 'unprobed'] as const;
 export type WorkerModelProbeStatus = (typeof workerModelProbeStatuses)[number];
+
+/** Zero-token authentication readiness state for a local external CLI main runtime. */
+export const cliAuthStatuses = ['authenticated', 'unauthenticated', 'unknown'] as const;
+export type CliAuthStatus = (typeof cliAuthStatuses)[number];
+export const cliAuthStatusSchema = z.enum(cliAuthStatuses);
+
+/** Structured reason why a main runtime is currently not ready for selection on a node. */
+export const cliUnreadyReasons = ['not_installed', 'not_logged_in', 'auth_probe_failed', 'no_llm_api', 'acp_handshake_failed'] as const;
+export type CliUnreadyReason = (typeof cliUnreadyReasons)[number];
+export const cliUnreadyReasonSchema = z.enum(cliUnreadyReasons);
 
 export const workerRuntimeSources = ['builtin', 'custom_acp'] as const;
 export type WorkerRuntimeSource = (typeof workerRuntimeSources)[number];
@@ -71,7 +86,6 @@ export const resolvedAcpWorkerLaunchConfigSchema = z.object({
   env: z.record(z.string(), z.string()),
 });
 export type ResolvedAcpWorkerLaunchConfig = z.output<typeof resolvedAcpWorkerLaunchConfigSchema>;
-
 export const workerModelOptionSchema = z.object({
   id: z.string(),
   display_name: z.string().optional(),
@@ -94,6 +108,10 @@ export const workerRuntimeCatalogItemSchema = z.object({
   default_model: z.string().nullable(),
   models: z.array(workerModelOptionSchema),
   checked_at: z.string().nullable(),
+  auth_status: cliAuthStatusSchema.optional(),
+  ready_for_main: z.boolean().optional(),
+  unready_reason: cliUnreadyReasonSchema.nullish(),
+  auth_checked_at: z.string().nullish(),
 });
 export type WorkerRuntimeCatalogItem = z.output<typeof workerRuntimeCatalogItemSchema>;
 
@@ -154,6 +172,52 @@ export function compareWorkerRuntimes(a: WorkerRuntime, b: WorkerRuntime): numbe
   if (ai !== undefined) return -1;
   if (bi !== undefined) return 1;
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Check whether an unknown wire value is a supported main agent runtime identifier. */
+export function isMainAgentRuntime(value: unknown): value is MainAgentRuntime {
+  return isWorkerRuntime(value);
+}
+
+/** Check whether a runtime identifier denotes an external CLI main runtime (non-DSH). */
+export function isExternalCliMainRuntime(value: unknown): value is ExternalCliMainRuntime {
+  return isMainAgentRuntime(value) && value !== 'dsh';
+}
+
+/**
+ * Normalize an Agent's worker_policy for a target main_runtime during hot switching.
+ *
+ * External CLI main agents have no DSH parent session and unconditionally strip `dsh` from
+ * `allowed_runtimes` (regardless of whether the node has LLM API providers configured). When
+ * `default_runtime` was `dsh`, it re-selects the target `mainRuntime` if allowed or the first
+ * remaining runtime; if no allowed runtimes remain, it collapses to `null` (inherit node defaults).
+ *
+ * Args:
+ *   policy: Existing normalized worker_policy (or null when inheriting node defaults).
+ *   mainRuntime: Target Agent main_runtime.
+ * Returns:
+ *   Compatible AgentWorkerPolicy or null.
+ */
+export function normalizeWorkerPolicyForMainRuntime(
+  policy: AgentWorkerPolicy | null,
+  mainRuntime: MainAgentRuntime,
+): AgentWorkerPolicy | null {
+  if (policy === null || mainRuntime === 'dsh') return policy;
+  const remaining = policy.allowed_runtimes.filter((rt): rt is ExternalCliMainRuntime => rt !== 'dsh');
+  if (remaining.length === 0) return null;
+  const defaultRuntime = policy.default_runtime === 'dsh'
+    ? (remaining.includes(mainRuntime) ? mainRuntime : remaining[0]!)
+    : policy.default_runtime;
+  let runtimeModels: Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>> | undefined;
+  if (policy.runtime_models) {
+    const kept = Object.entries(policy.runtime_models).filter(([key]) => key !== 'dsh' && remaining.includes(key as ExternalCliMainRuntime));
+    if (kept.length > 0) runtimeModels = Object.fromEntries(kept) as Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>>;
+  }
+  return {
+    allowed_runtimes: remaining,
+    default_runtime: defaultRuntime,
+    ...(runtimeModels ? { runtime_models: runtimeModels } : {}),
+  };
 }
 
 /** Return the preferred default runtime from a non-empty list (preferring built-in DSH). */

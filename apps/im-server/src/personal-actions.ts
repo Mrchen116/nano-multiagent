@@ -18,7 +18,7 @@ import type { PersonalAgents } from './personal-agent.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function additionalGroupReaders(chat: Row | undefined) {
   return chat?.type === 'group' && chat.space_id === 'company:default' && chat.visibility === 'public'
-    ? 'eligible_company_members_outside_group' : undefined;
+    ? 'eligible_team_members_outside_group' : undefined;
 }
 
 /** Freeze proposals and enforce the independent host review at the actual IM write. */
@@ -34,7 +34,7 @@ export class PersonalActions {
       const scope=(profile?.collaboration_scope ?? 'team') as 'team'|'project'|'owner_only';
       let downstream_exposure:Row|undefined;
       if(scope==='team') {
-        downstream_exposure={scope:'eligible_company_members_via_team_agent'};
+        downstream_exposure={scope:'eligible_team_members_via_team_agent'};
       } else if(scope==='project' && profile) {
         const externalHumans=all(this.db,`SELECT DISTINCT u.id,u.display_name
           FROM conversation_participants pa

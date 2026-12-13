@@ -18,20 +18,50 @@ final class SessionTests: XCTestCase {
     private func pair(_ user: AuthUser, token: String = "rotated") throws -> Data {
         try TokenPair(access_token: "access-" + token, refresh_token: token, user: user).responseFixture()
     }
-    func testPersonalAccountRemainsUsableIndependentlyOfTeamMembership() throws {
+    func testOnlyActiveMembershipUnlocksProductAndTeamRoles() throws {
         var value = user()
-        for status in ["none", "pending", "suspended"] {
+        value.team_role = "owner"
+        for status in ["pending", "rejected", "suspended"] {
             value.membership_status = status
-            value.personal_space_enabled = true
             let restored = try JSONDecoder().decode(AuthUser.self, from: JSONEncoder().encode(value))
-            XCTAssertTrue(restored.accountEnabled)
-            value.personal_space_enabled = nil
-            let legacy = try JSONDecoder().decode(AuthUser.self, from: JSONEncoder().encode(value))
-            XCTAssertFalse(legacy.accountEnabled)
+            XCTAssertFalse(restored.accountEnabled)
+            XCTAssertFalse(restored.canManageTeam)
         }
         value.membership_status = "active"
         XCTAssertTrue(value.accountEnabled)
+        XCTAssertTrue(value.canManageTeam)
+        value.team_role = "member"
+        XCTAssertFalse(value.canManageTeam)
     }
+
+    func testSoloSimplificationNeverHidesOpenApplicationsOrPendingRequests() {
+        let solo = IMTeamProjection(name: "My Crew", active_member_count: 1, invite_enabled: false,
+                                    public_application_enabled: false, pending_request_count: 0)
+        XCTAssertTrue(solo.isSimplified(soloMode: true))
+        XCTAssertFalse(solo.isSimplified(soloMode: false))
+        for team in [
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: false, public_application_enabled: true, pending_request_count: 0),
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: false, public_application_enabled: false, pending_request_count: 1),
+            IMTeamProjection(name: "Crew", active_member_count: 2, invite_enabled: false, public_application_enabled: false, pending_request_count: 0),
+            IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: true, public_application_enabled: false, pending_request_count: 0),
+        ] { XCTAssertFalse(team.isSimplified(soloMode: true)) }
+    }
+    func testOptionalUsageCannotRefreshOrInvalidateAuthentication() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()), usageStatus: 401)
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("No access token yet") } catch {}
+        let before = await transport.recorded()
+        XCTAssertTrue(before.isEmpty)
+        _ = try await session.restore()
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("401 must be dropped") } catch {}
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.filter { $0.url?.path == "/im/v1/auth/refresh" }.count, 1)
+        XCTAssertEqual(try vault.load()?.user.id, "alice")
+        let current = await session.currentUser()
+        XCTAssertEqual(current?.id, "alice")
+    }
+
     func testConcurrentRequestsShareRefreshAndUseBearerWithoutBrowserCookies() async throws {
         let data = try pair(user())
         let transport = SessionTestTransport(refreshData: data, held: ["/im/v1/auth/refresh"])
@@ -167,16 +197,30 @@ final class SessionTests: XCTestCase {
         let applicant = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let registered = try await applicant.login(username: username, password: password, displayName: "iOS applicant")
         let applicantClient = IMClient(baseURL: base, session: applicant)
-        let joined = try await applicantClient.joinCompany()
-        XCTAssertEqual(joined.id, registered.id)
-        XCTAssertEqual(joined.membership_status, "pending")
+        XCTAssertEqual(registered.membership_status, "pending")
+        XCTAssertFalse(registered.accountEnabled)
 
         let admin = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let adminUser = try await admin.login(username: "ios-contract-admin", password: "isolated-contract-password")
-        XCTAssertTrue(adminUser.is_company_admin)
+        XCTAssertTrue(adminUser.canManageTeam)
         let adminClient = IMClient(baseURL: base, session: admin)
         let approved = try await adminClient.changeSettingsMember(registered.id, approve: true)
         XCTAssertEqual(approved.membership_status, "active")
+        let planner = try await adminClient.agentContact(id: "contract-planner")
+        let assistant = try XCTUnwrap(planner)
+        let personal = try await adminClient.createConversation(title: "Internal planning", type: "group",
+                                                                participants: [assistant.actor], userID: adminUser.id)
+        XCTAssertEqual(personal.visibility, "private")
+        do {
+            let _: Conversation = try await applicantClient.get("/im/v1/conversations/\(personal.id.pathComponent)")
+            XCTFail("A nonmember could read the internal group")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 404)
+        }
+        let shared = try await adminClient.createConversation(title: "Shared planning", type: "group",
+                                                              participants: [assistant.actor], userID: adminUser.id, visibility: "public")
+        let visible: Conversation = try await applicantClient.get("/im/v1/conversations/\(shared.id.pathComponent)")
+        XCTAssertEqual(visible.visibility, "public")
         let room = try await adminClient.createConversation(title: "Contract file transfer", type: "group",
                                                             participants: [.init(type: "user", id: registered.id)],
                                                             userID: adminUser.id, visibility: "private")
@@ -199,12 +243,33 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(suspended.membership_status, "suspended")
         do {
             _ = try await applicantClient.protectedResource(attachment.url)
-            XCTFail("The old company session still read its protected attachment after suspension")
+            XCTFail("The old team session still read its protected attachment after suspension")
         } catch let error as APIError {
             XCTAssertEqual(error.status, 401)
         }
         let signedInAgain = try await applicant.login(username: username, password: password)
         XCTAssertEqual(signedInAgain.membership_status, "suspended")
+        let invite = try await adminClient.createCompanyInvite(note: "iOS join recovery", maxUses: 1)
+        do {
+            let _: AuthUser = try await applicantClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+            XCTFail("Suspended users must not recover access with an invitation")
+        } catch let error as APIError { XCTAssertEqual(error.status, 409) }
+
+        let rejectedSession = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
+        let rejectedUser = try await rejectedSession.register(username: "ios-rejected-" + UUID().uuidString.lowercased(), password: password)
+        let rejectedClient = IMClient(baseURL: base, session: rejectedSession)
+        let pendingPage = try await adminClient.settingsMembers(status: "pending")
+        XCTAssertTrue(pendingPage.members.contains { $0.id == rejectedUser.id })
+        let rejected = try await adminClient.reviewJoinRequest(rejectedUser.id, approve: false)
+        XCTAssertEqual(rejected.membership_status, "rejected")
+        let preview = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertTrue(preview.valid)
+        let recovered: AuthUser = try await rejectedClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+        XCTAssertTrue(recovered.accountEnabled)
+        let refreshed = try await rejectedSession.updateUser()
+        XCTAssertTrue(refreshed.accountEnabled)
+        let consumed = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertFalse(consumed.valid)
     }
 
     func testForegroundClientAutomaticallyReportsSystemTimezoneOnEachActivation() async throws {
@@ -268,17 +333,46 @@ final class SessionTests: XCTestCase {
         XCTAssertThrowsError(try ServerOrigin.parse("http://im.example.test", allowLoopback: true))
         XCTAssertNoThrow(try ServerOrigin.parse("http://127.0.0.1:19443", allowLoopback: true))
         XCTAssertThrowsError(try ServerOrigin.parse("http://127.0.0.1:19443"))
+
+        // RFC1918 private IPv4 and `.local` hosts are allowed over HTTP in both Debug and Release (`allowLoopback: false`).
+        for allowedLAN in [
+            "http://10.0.1.8:18011",
+            "http://172.16.0.5:18011",
+            "http://172.31.255.254:18011",
+            "http://192.168.1.25:18011",
+            "http://macbook-air.local:18011",
+            "https://macbook.tail1234.ts.net",
+        ] {
+            XCTAssertNoThrow(try ServerOrigin.parse(allowedLAN), "Expected \(allowedLAN) to be accepted")
+        }
+
+        // Public cleartext HTTP, official domains, CGNAT, link-local, and leading-zero IPv4 octets must be rejected.
+        for rejectedHTTP in [
+            "http://im.crewden.work",
+            "http://sub.crewden.work:18011",
+            "http://10.evil.com:18011",
+            "http://192.168.evil.com:18011",
+            "http://100.64.0.1:18011",
+            "http://169.254.1.1:18011",
+            "http://172.15.0.1:18011",
+            "http://172.32.0.1:18011",
+            "http://010.0.0.1:18011",
+            "http://8.8.8.8:18011",
+        ] {
+            XCTAssertThrowsError(try ServerOrigin.parse(rejectedHTTP, allowLoopback: true), "Expected \(rejectedHTTP) to be rejected")
+        }
     }
 }
 
 private actor SessionTestTransport: HTTPTransport {
     let refreshData: Data
     let refreshStatus: Int
+    let usageStatus: Int
     var held: Set<String>
     var requests: [URLRequest] = []
     var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     var paused: [String: [CheckedContinuation<Void, Never>]] = [:]
-    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = []) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held }
+    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = [], usageStatus: Int = 200) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held; self.usageStatus = usageStatus }
     func recorded() -> [URLRequest] { requests }
     func waitFor(_ path: String) async {
         if requests.contains(where: { $0.url?.path == path }) { return }
@@ -293,6 +387,9 @@ private actor SessionTestTransport: HTTPTransport {
         requests.append(request)
         for waiter in waiters.removeValue(forKey: path) ?? [] { waiter.resume() }
         if held.contains(path) { await withCheckedContinuation { paused[path, default: []].append($0) } }
+        if path.hasPrefix("/im/v1/usage/") {
+            return (Data(#"{"detail":"expired"}"#.utf8), HTTPURLResponse(url:request.url!, statusCode:usageStatus, httpVersion:nil, headerFields:[:])!)
+        }
         let isRefresh = path == "/im/v1/auth/refresh"
         let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data((path == "/im/v1/auth/logout" ? #"{"ok":true}"# : "{}").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: isRefresh ? refreshStatus : 200, httpVersion: nil, headerFields: [:])!)

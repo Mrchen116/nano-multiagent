@@ -19,6 +19,8 @@ struct AssistantCreationDraft: Equatable {
     var name = L("小助理", "My assistant")
     var variant = 0
     var collaborationScope = "team"
+    var mainRuntime: String = "dsh"
+    var defaultModel: String = ""
     var requestKey = UUID().uuidString
     var previousRequestKey: String?
 
@@ -56,6 +58,12 @@ struct AssistantCreationDraft: Equatable {
         ]
         if let scope { input["collaboration_scope"] = .string(scope) }
         if let avatar { input["avatar_variant"] = .number(Double(avatar)) }
+        if mainRuntime != "dsh" {
+            input["main_runtime"] = .string(mainRuntime)
+            if !defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input["default_model"] = .string(defaultModel.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
         return input
     }
 }
@@ -83,7 +91,10 @@ struct PersonalAssistantSetup: View {
         struct Choice: Decodable { let model: String }
         let default_model: String
         let models: [Choice]
-        var ready: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
+        let main_runtimes: [WorkerRuntimeCatalogItem]?
+        var hasApiModel: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
+        var readyCliRuntimes: [WorkerRuntimeCatalogItem] { (main_runtimes ?? []).filter { $0.runtime != "dsh" && $0.ready_for_main == true } }
+        var ready: Bool { hasApiModel || !readyCliRuntimes.isEmpty }
     }
     private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
     private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == draft.nodeID } }
@@ -139,13 +150,13 @@ struct PersonalAssistantSetup: View {
                                 modelOptions
                             }.padding(.vertical, 10)
                         } label: {
-                            Label(L("工作电脑与模型", "Computer and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
+                            Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
                         }
                     } else if onboarding.nodes.isEmpty {
                         firstComputer(onboarding)
                     } else {
                         VStack(alignment: .leading, spacing: 15) {
-                            Label(L("工作电脑", "Work computer"), systemImage: "desktopcomputer").font(.title3.bold())
+                            Label(L("工作节点", "Node"), systemImage: "desktopcomputer").font(.title3.bold())
                             computerOptions(onboarding)
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 17))
@@ -208,6 +219,14 @@ struct PersonalAssistantSetup: View {
                          ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
                          : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
                         .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    if draft.mainRuntime != "dsh" {
+                        Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }.padding(.horizontal, 14).padding(.vertical, 10)
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             }
@@ -236,8 +255,8 @@ struct PersonalAssistantSetup: View {
             .background(Color("Butter").opacity(0.7), in: RoundedRectangle(cornerRadius: 18))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("先连接一台电脑", "Connect your first computer")).font(.title.bold())
-                Text(L("助手在电脑上工作，你在手机上和它聊天。先去电脑安装 Crewden，再回来连接。", "Your assistant works on your computer. Install Crewden there, then come back to connect and chat on your phone."))
+                Text(L("先连接一个节点", "Connect your first node")).font(.title.bold())
+                Text(L("助手在节点上工作，你在手机上和它聊天。先去安装并启动 Crewden 节点，再回来连接。", "Your assistant works on your node. Install Crewden there, then come back to connect and chat on your phone."))
                     .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             connectionActions(onboarding)
@@ -251,12 +270,12 @@ struct PersonalAssistantSetup: View {
         NavigationLink {
             SettingsBindingView(client: client, user: user, onAccountUpdated: { Task { await refresh() } })
         } label: {
-            Label(L("已有电脑绑定链接", "I have a binding link"), systemImage: "link")
+            Label(L("已有节点绑定链接", "I have a binding link"), systemImage: "link")
                 .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
         }
         if onboarding.install.available {
             DisclosureGroup(L("用命令安装", "Install with a command")) {
-                Button(copyDone ? L("已复制安装命令", "Installation command copied") : L("复制电脑安装命令", "Copy computer install command"), systemImage: "doc.on.doc") {
+                Button(copyDone ? L("已复制安装命令", "Installation command copied") : L("复制节点安装命令", "Copy node install command"), systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = onboarding.install.command
                     copyDone = true
                 }
@@ -273,14 +292,14 @@ struct PersonalAssistantSetup: View {
                     .disabled(busy)
             }
         } else if !onboarding.nodes.isEmpty {
-            Picker(L("电脑", "Computer"), selection: $draft.nodeID) {
+            Picker(L("节点", "Node"), selection: $draft.nodeID) {
                 ForEach(onboarding.nodes) { item in
                     Text(item.name + " · " + settingsStatus(item.status)).tag(item.id)
                 }
             }.pickerStyle(.menu).disabled(busy).accessibilityIdentifier("assistant.setup.computer")
         }
         if node?.status != "online" && (personal?.creation == nil || alternatives.isEmpty) {
-            Text(node == nil ? L("在电脑上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your computer, then connect it with the binding link.") : L("打开这台电脑上的 Crewden 以继续设置。", "Open Crewden on this computer to continue.")).font(.callout)
+            Text(node == nil ? L("在目标设备上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your node, then connect it with the binding link.") : L("启动此节点上的 Crewden 以继续设置。", "Start Crewden on this node to continue.")).font(.callout)
             connectionActions(onboarding)
         }
     }
@@ -294,7 +313,30 @@ struct PersonalAssistantSetup: View {
                     .foregroundStyle(NanoTheme.muted)
             }
         } else if let setup, setup.ready {
-            Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
+            if !setup.readyCliRuntimes.isEmpty {
+                Picker(L("主运行引擎", "Main runtime"), selection: $draft.mainRuntime) {
+                    if setup.hasApiModel {
+                        Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
+                    }
+                    ForEach(setup.readyCliRuntimes) { item in
+                        Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: setup.main_runtimes)).tag(item.runtime)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: draft.mainRuntime) { _, _ in draft.defaultModel = "" }
+            }
+            if draft.mainRuntime != "dsh", let cli = setup.readyCliRuntimes.first(where: { $0.runtime == draft.mainRuntime }) {
+                Label(WorkerRuntimeOrder.displayName(cli.runtime, catalog: setup.main_runtimes) + (cli.default_model.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle").font(.subheadline)
+                if !cli.models.isEmpty {
+                    Picker(L("模型", "Model"), selection: $draft.defaultModel) {
+                        Text(L("跟随引擎默认", "Engine default")).tag("")
+                        ForEach(cli.models) { model in Text(model.displayLabel).tag(model.id) }
+                    }
+                    .pickerStyle(.menu)
+                }
+            } else if setup.hasApiModel {
+                Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
+            }
         }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID) }
     }
@@ -358,6 +400,11 @@ struct PersonalAssistantSetup: View {
             let value: ModelState = try await client.send("/im/v1/nodes/\(node.id.pathComponent)/setup", body: ModelServiceSetupInput(action: .status))
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
             setup = value; modelError = nil
+            if !value.hasApiModel, let firstCli = value.readyCliRuntimes.first, draft.mainRuntime == "dsh" {
+                draft.mainRuntime = firstCli.runtime
+            } else if value.hasApiModel, !value.readyCliRuntimes.contains(where: { $0.runtime == draft.mainRuntime }) {
+                draft.mainRuntime = "dsh"
+            }
         } catch {
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
             if assistantAccessLost(error) { setup = nil }

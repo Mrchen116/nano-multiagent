@@ -6,7 +6,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes, type MemoryRouterProps } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as distillSelection from "./components/distill-selection";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
@@ -197,6 +198,7 @@ function mockFetch(opts: {
     return created;
   }
   const fn = httpFixture(async (url, init): Promise<Response> => {
+    if (url.endsWith("/im/v1/auth/me")) return jsonResponse(useAuthStore.getState().user);
     if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: FIXTURES.agents.map(a => ({ kind:"agent", user_id:a.user_id, agent_id:a.agent_id, display_name:a.display_name, owner_id:"u-self", owner_display_name:"You", node_name:"laptop-prod", status:"online", work_mode:"single_thread" })), next_cursor:null });
     if (url.endsWith("/commands")) { const state = opts.dynamicAgentState?.(); return jsonResponse({items: FIXTURES.agents.filter(a => conversations.find(c => c.id === url.split("/")[4])?.participants.some(p => p.type === "agent" && p.id === a.agent_id)).map(a => ({agent_id:a.agent_id,display_name:a.display_name,status:"available",skills:[],commands:state?.commands ?? []}))}); }
     if (url.endsWith("/read")) { const id=url.split("/")[4]; return jsonResponse(conversations.find(c => c.id===id)); }
@@ -421,7 +423,7 @@ describe("ChatWorkspacePage — integration", () => {
         locale: "en",
         default_entry_node_id: null,
         membership_status: "active" as const,
-        is_company_admin: true,
+        team_role: "admin" as const, is_company_admin: true,
         owned_node_ids: [],
         created_at: "2026-05-01T00:00:00Z"
       }
@@ -979,9 +981,28 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("prefills the distiller skill prompt for a single-source conversation", async () => {
+  it("hides skill distillation in both menus and leaves the native context menu alone", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
+    const row = await screen.findByRole("button", { name: /Planner/ });
+    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: "Distill to skill" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "New conversation" });
+    expect(trigger.title).not.toContain("Generate skill");
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Generate skill" })).toBeNull();
+  });
+
+  function renderWithLegacyDistillation() {
+    const entry = vi.spyOn(distillSelection, "DISTILL_ENTRY_ENABLED", "get").mockReturnValue(true);
+    onTestFinished(() => entry.mockRestore());
+    renderAtRoute("/chat");
+  }
+
+  it("prefills the distiller skill prompt for a single-source conversation", async () => {
+    const user = userEvent.setup();
+    renderWithLegacyDistillation();
     const plannerRow = await screen.findByRole("button", { name: /Planner/ });
     fireEvent.contextMenu(plannerRow);
 
@@ -1009,7 +1030,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("does not preselect an ineligible source conversation from the right-click entry and shows a recoverable notice", async () => {
     const user = userEvent.setup();
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     const missingTranscriptRow = await screen.findByRole("button", { name: /Empty Group/ });
     fireEvent.contextMenu(missingTranscriptRow);
 
@@ -1026,9 +1047,10 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("keeps a second Gateway source unavailable while an execution agent can be chosen on the selected Gateway", async () => {
     const user = userEvent.setup();
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
 
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     const crossGateway = screen.getByRole("checkbox", { name: /Research Squad/ }) as HTMLInputElement;
@@ -1052,9 +1074,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ distillerVisible: false });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1071,9 +1094,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ disabledSkills: ["conversation-skill-distiller"] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1091,9 +1115,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ toolAllowlist: ["read"] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1110,9 +1135,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ toolAllowlist: [] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1129,9 +1155,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ distillPromptError: "source session file is unavailable" });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -2113,7 +2140,7 @@ describe("ChatWorkspacePage — integration", () => {
     }));
     await screen.findByText(message.content, { selector: "span" });
     await act(async () => { finishPost(jsonResponse(message)); });
-    expect(await screen.findByText("Waiting for computer update")).toBeInTheDocument();
+    expect(await screen.findByText("Waiting for node update")).toBeInTheDocument();
     await waitFor(()=>expect(screen.getByRole("textbox")).toHaveValue(""));
     expect(screen.getAllByText(message.content,{selector:"span"})).toHaveLength(1);
   });

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import { getPersonalAgent, type PersonalAgentState } from '../../personal-agent/personal-agent-api';
+import type { publicAgentsFromContacts } from './public-agents';
 import type { AgentRowProps } from './agent-row';
 import { AgentLifecycleRow as AgentRow } from './agent-lifecycle';
 
@@ -31,4 +32,39 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
       <AgentRow agent={{...(agent ?? {node_status: null, health: null}), agent_id: binding.agent_id, display_name: binding.display_name, description: agent?.description ?? '', role: 'personal', owner_id: agent?.owner_id ?? self}} nodes={[]} isActive={isActive} isMobile={isMobile} onSelect={onSelect} />
     </section>}
   </>;
+}
+
+type DirectoryAgent = ReturnType<typeof publicAgentsFromContacts>[number];
+
+export function matchesAgent(agent: DirectoryAgent, query: string) {
+  return `${agent.display_name} ${agent.agent_id} ${agent.description} ${agent.signature ?? ""}`.toLowerCase().includes(query);
+}
+
+/** Group only visible contacts. A personal binding already rendered above is excluded. */
+export function AgentGroups({agents, activeId, isMobile, onSelect}: {
+  agents: DirectoryAgent[]; activeId?: string;
+  isMobile: boolean; onSelect: (id: string) => void;
+}) {
+  const {t} = useTranslation();
+  const self = useAuthStore(s => s.user?.id);
+  const personal: DirectoryAgent[] = [], managed: DirectoryAgent[] = [], others: DirectoryAgent[] = [];
+  for (const agent of agents) {
+    if (!self || (agent.owner_user_id ?? agent.owner_id) !== self) others.push(agent);
+    else if (agent.role === 'personal') personal.push(agent);
+    else managed.push(agent);
+  }
+  // Keep a contact-only PA separate even while the binding is still loading.
+  return [
+    {label:t('pa.create'), rows:personal},
+    {label:t('agents.managedGroup'), rows:managed},
+    {label:t('agents.othersGroup'), rows:others, team:true},
+  ].map(({label, rows, team}) => rows.length ? (
+    <section className="agent-directory-group" aria-label={label} key={label}>
+      <h2>{label}</h2>
+      <div className="agent-group-rows">
+        {rows.map(agent => <AgentRow key={agent.agent_id} team={team} agent={agent} nodes={[]}
+          isActive={agent.agent_id === activeId} isMobile={isMobile} onSelect={onSelect} />)}
+      </div>
+    </section>
+  ) : null);
 }

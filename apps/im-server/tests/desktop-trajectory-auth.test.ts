@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,9 +13,9 @@ async function setup() {
   const app = await createServer({ dbPath: join(dir, 'im.sqlite3'), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
   closers.push(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
 
-  const ownerPair = await app.im.identity.register('alice', 'password1', 'Alice');
+  const ownerPair = await registerActiveUser(app.im.identity, 'alice', 'password1', 'Alice');
   app.im.identity.initializeCompany(ownerPair.user.id);
-  const strangerPair = await app.im.identity.register('bob', 'password2', 'Bob');
+  const strangerPair = await registerActiveUser(app.im.identity, 'bob', 'password2', 'Bob');
 
   const owner = ownerPair.user.owner_id;
   const now = new Date().toISOString();
@@ -23,8 +24,8 @@ async function setup() {
   app.im.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch,runtime_token_hash) VALUES('node-1',?,5,'hash')").run(owner);
 
   app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,is_stale,created_at,updated_at) VALUES('e1',?,'company:default','node-1','Engineer','global',0,?,?)").run(owner, now, now);
-  app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,is_stale,created_at,updated_at) VALUES('pa-alice',?,?,'node-1','PA','global',0,?,?)").run(owner, `personal:${owner}`, now, now);
-  app.im.db.prepare("INSERT INTO conversations(id,type,title,space_id,created_at) VALUES('conv-pa','direct','PA',?,?)").run(`personal:${owner}`, now);
+  app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,is_stale,created_at,updated_at) VALUES('pa-alice',?,?,'node-1','PA','global',0,?,?)").run(owner, 'company:default', now, now);
+  app.im.db.prepare("INSERT INTO conversations(id,type,title,space_id,created_at) VALUES('conv-pa','direct','PA',?,?)").run('company:default', now);
   app.im.db.prepare("INSERT INTO personal_agent_bindings VALUES('bind-1',?,?, 'pa-alice','node-1',5,'conv-pa','PA','req-1','active',NULL,?)")
     .run(owner, ownerPair.user.id, now);
 
@@ -63,7 +64,7 @@ it('authorizes local trajectory read even when >16MiB blocked WorkSync from sync
     headers: strangerHeaders,
     payload: { session_id: 'unsynced-subagent-session' },
   });
-  expect(deniedStranger.statusCode).toBe(404);
+  expect(deniedStranger.statusCode).toBe(403);
 
   // Active company member can authorize shared e1, but CANNOT authorize Alice's Personal Agent.
   app.im.db.prepare("UPDATE users SET membership_status='active' WHERE id=?").run(strangerUser.id);
@@ -89,7 +90,7 @@ it('validates workspace vs chat attachment sources against conversation membersh
   app.im.db.prepare("UPDATE users SET membership_status='active' WHERE id=?").run(strangerUser.id);
 
   // Create a private conversation owned only by Alice with an image attachment.
-  app.im.db.prepare("INSERT INTO conversations(id,type,title,space_id,created_at) VALUES('priv-conv','direct','Private',?,?)").run(`personal:${ownerUser.owner_id}`, now);
+  app.im.db.prepare("INSERT INTO conversations(id,type,title,space_id,created_at) VALUES('priv-conv','direct','Private',?,?)").run('company:default', now);
   app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('priv-conv',?)").run(ownerUser.id);
   const imgUrl = '/im/v1/conversations/priv-conv/images/img-1';
   app.im.db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at) VALUES('msg-1','priv-conv',?,'user','pic',?,'completed',?)")
@@ -131,7 +132,7 @@ it('authorizes workspace open for both global and single_thread owned Agents whi
     .prepare(
       "INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,is_stale,created_at,updated_at) VALUES('pa-single',?,?,'node-1','Single Thread PA','single_thread',0,?,?)",
     )
-    .run(ownerUser.owner_id, `personal:${ownerUser.owner_id}`, now, now);
+    .run(ownerUser.owner_id, 'company:default', now, now);
 
   const singleThreadOwnerOk = await app.inject({
     method: 'POST',

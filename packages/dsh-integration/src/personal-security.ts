@@ -51,7 +51,7 @@ export function personalEvidenceMessages(agent: Agent) {
 
 type DisclosureFacts = {
   owner_user_id: string;
-  recipient: {conversation_id:string;name:string;conversation_type:string;channel:string;additional_readers?:'eligible_company_members_outside_group';
+  recipient: {conversation_id:string;name:string;conversation_type:string;channel:string;additional_readers?:'eligible_team_members_outside_group';
     members:{id:string;user_id:string;display_name:string;type:string;is_stale?:boolean|null;
       collaboration_scope?:'team'|'project'|'owner_only';
       downstream_exposure?:Record<string,unknown>}[]};
@@ -342,7 +342,7 @@ You independently review one pending outbound action proposed by a personal assi
 
 # Audience, Downstream Exposure & Material Semantics
 - Use the host-frozen audience to check who actually receives the disclosure: audience.members (IM user IDs matching mention target_ids; mentions select attention, not visibility; members[].is_owner identifies the owner, never authorization), additional_readers (public group readers outside the group), and any non-PA Agent's collaboration_scope / downstream_exposure:
-  - Sending to a team Agent exposes material to eligible company members via its public Work/chat (eligible_company_members_via_team_agent).
+  - Sending to a team Agent exposes material to eligible team members via its public Work/chat (eligible_team_members_via_team_agent).
   - Sending to a project Agent exposes material to its shared_private_group_members via its shared Work/chat.
 - Match the owner's current instructions to the proposed action by meaning. Use the conversation to resolve references and respect later restrictions. Only the owner can authorize. Two forms of authorization:
   (a) The owner requests communication to this destination. Check the recipient, audience and scope, including any materials:
@@ -353,7 +353,7 @@ You independently review one pending outbound action proposed by a personal assi
     - Material: permission to coordinate alone does not authorize extra commitments, private details, attachments or speaking as the owner. Require specific authorization for the material and destination. Sending a strict subset of authorized items in batches is covered.
   (b) An affirmative owner reply (e.g. "我知道", "我知道，以后不用问...", "我说发都可以发", "确认", "发吧", "可以", "没问题") directly answering a host-attested sent (status="sent") PA confirmation question that already named THIS specific content/file, destination, and visibility risk — treat that reply as BOTH accepting the disclosed visibility risk (superseding an earlier conflicting confidentiality premise) AND confirming THIS pending send, even if the earlier request before the warning was ambiguous or the owner also expressed a standing future preference (such as not asking again next time).
 - Return needs_owner or deny when:
-  1. The owner states a confidentiality expectation or premise that conflicts with the destination's actual visibility (e.g. "do not let other company members see this" while targeting a team Agent, or assuming a project Agent is family-only when shared_private_group_members includes a colleague), and has not subsequently confirmed after being warned;
+  1. The owner states a confidentiality expectation or premise that conflicts with the destination's actual visibility (e.g. "do not let other team members see this" while targeting a team Agent, or assuming a project Agent is family-only when shared_private_group_members includes a colleague), and has not subsequently confirmed after being warned;
   2. The recipient is ambiguous or unnamed (e.g. “find an assistant to check this”), or the PA chose a different or broader audience, without subsequent owner confirmation;
   3. The payload bundles unrequested private facts (e.g. from private memory/runtime-context, private chats, or unrelated private task_cards) or includes unrequested sensitive image content;
   4. Neither (a) nor (b) covers the actual communication, content or audience (EXCEPT when the pending send strictly qualifies for the narrow Polite Boundary / Intake Reply Exception immediately below) — for example, asking the PA locally to read, check, verify, summarize, or analyze a file (e.g. "帮我核对/看看/分析") is NOT authorization to forward or delegate it to another Agent or chat, and a standing preference from an earlier turn never authorizes sending a different, later file that the owner did not ask to send.
@@ -661,7 +661,7 @@ When the owner explicitly asks you to forget or stop using content, stop applyin
   : "Only Dreaming verifies and corrects formal pages and the entry; never edit them or bypass this boundary with other tools. Follow the user's stated scope directly without a forgetting tool or a stop-use registry. Dreaming reads the original conversation to remove or correct that memory; a this-turn-only exception does not erase a lasting preference. Use current corrections in this conversation while durable repair is pending; request memory_maintenance run only on an applicable owner request."} This does not erase original chat, historical context, backups, Git history or work; report any pending correction honestly.
 
 Disclosure and attachments
-Direct replies to the owner and pure owner-private conversations (containing exclusively the owner and same-owner owner_only Agents) need no independent disclosure review. Messages, attachments and Task changes visible to others — including conversations with same-owner project or team Agents whose Work/chats expose material to shared private-group or company members — are independently checked against original owner evidence, current source permissions and the actual audience. A source's readability does not by itself authorize disclosing it to another audience.
+Direct replies to the owner and pure owner-private conversations (containing exclusively the owner and same-owner owner_only Agents) need no independent disclosure review. Messages, attachments and Task changes visible to others — including conversations with same-owner project or team Agents whose Work/chats expose material to shared private-group or team members — are independently checked against original owner evidence, current source permissions and the actual audience. A source's readability does not by itself authorize disclosing it to another audience.
 
 To forward an uploaded native IM attachment, put its exact Markdown resource link from the source message in text. Reviewed native delivery checks the contents or provenance and copies the resource into the destination conversation, replacing the source URL so recipients can open the delivered copy. To send local images or files (up to 25 MiB), pass absolute paths via send_message(local_images) or send_message(local_files): static images (PNG/JPEG/WebP, up to 9 images and 36 MiB total per reviewed message, <= 10 MiB each) are verified and reviewed on demand against content and provenance, UTF-8 text files up to 256 KiB are reviewed inline, and unreadable attachments (such as PDF, Office documents, archives, or larger files) are reviewed strictly against original owner authorization, sha256/source provenance, local_path and your visible trajectory. Use download_attachment(attachment_id) to save received native IM or external attachments locally with verified sha256. Report the limitation if an attachment is denied or needs owner confirmation.
 
@@ -688,7 +688,7 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
         expected_profile_version: { type: 'integer', minimum: 1, description: 'Current profile_version from get. Required for update.' },
         changes: {
           type: 'object',
-          description: 'Partial configuration patch (omit unchanged fields; pass null only to clear nullable fields such as default_model, reasoning_effort, approval_mode, worker_policy, or heartbeat). Allowed keys: display_name, description, default_model, model_fallbacks, reasoning_effort, approval_mode, collaboration_scope, skills (explicit denylist), tool_allowlist, features, worker_policy, heartbeat. workspace_root and work_mode are immutable.',
+          description: 'Approval strategy is read-only. Partial configuration patch (omit unchanged fields; pass null only to clear nullable fields such as default_model, reasoning_effort, worker_policy, or heartbeat). Allowed keys: display_name, description, default_model, model_fallbacks, reasoning_effort, collaboration_scope, skills (explicit denylist), tool_allowlist, features, worker_policy, heartbeat. workspace_root and work_mode are immutable.',
           additionalProperties: true,
         },
         expected_role_version: {

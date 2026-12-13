@@ -43,7 +43,7 @@ it.each([
   { name: "desktop rail", View: AgentsRailDesktop },
 ])("$name follows live agent health without polling contacts", async ({ View }) => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const agent = { kind: "agent", user_id: "user-1", agent_id: "planner", display_name: "Planner", status: "online" } as const;
+  const agent = { kind: "agent", owner_user_id: "owner", user_id: "user-1", agent_id: "planner", display_name: "Planner", status: "online" } as const;
   const degraded = { state: "degraded" };
   const readContacts = vi.fn(() => Response.json({ items: [{ ...agent, health: degraded }], next_cursor: null }));
   vi.stubGlobal("fetch", async (url: string) => {
@@ -81,7 +81,7 @@ it("keeps newer presence events when the first contact snapshot arrives late", a
     ? read() : new Response(null, { status: 404 }));
   renderDirectory(AgentsListPage);
   await waitFor(() => expect(read).toHaveBeenCalledOnce());
-  const agent = { user_id: "user-1", kind: "agent", agent_id: "planner", display_name: "Planner", status: "online" };
+  const agent = { user_id: "user-1", kind: "agent", owner_user_id: "owner", agent_id: "planner", display_name: "Planner", status: "online" };
   emit({ eventType: "agent.status_changed", payload: { agent_id: "planner", status: "online", health: { state: "degraded" } } });
   emit({ eventType: "agent.status_changed", payload: { agent_id: "planner", status: "online" } });
   await act(async () => finish(Response.json({ items: [agent], next_cursor: null })));

@@ -6,6 +6,7 @@ import type { AgentProfileSummary } from "@nano/product-contracts/configuration"
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
 import type {
   AgentWorkerPolicy,
+  MainAgentRuntime,
   WorkerModelOption,
   WorkerModelProbeStatus,
   WorkerRuntime,
@@ -17,6 +18,7 @@ import { readHttpError } from "../../auth/http-error";
 
 export type {
   AgentWorkerPolicy,
+  MainAgentRuntime,
   WorkerModelOption,
   WorkerModelProbeStatus,
   WorkerRuntime,
@@ -32,6 +34,7 @@ type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "displa
   "profile_version" | "default_model" | "workspace_root" | "workspace_is_default">;
 interface AgentRow extends ProfileFields {
   avatar_variant?: number;
+  main_runtime?: MainAgentRuntime;
   node_id?: string | null;
   node_name?: string | null;
   node_status?: string | null;
@@ -54,6 +57,9 @@ export interface HeartbeatConfig {
 // feat-394 M9-E: CronConfig removed — cron has no per-agent config; enable lives in features["cron_scheduling"].
 
 export interface AgentConfig extends AgentRow {
+  signature?: string;
+  signature_source?: "manual" | "auto" | "legacy";
+  signature_status?: "pending" | "ready" | "failed" | "empty";
   // feat-379-M3: per-agent feature flags (key → bool); absent in old IM responses → treat as {}
   features?: Record<string, boolean>;
   // feat-379-M3: user custom instructions appended as pa.user_custom segment
@@ -141,6 +147,7 @@ export interface CapabilitySnapshot {
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
   worker_runtimes?: WorkerRuntimeCatalogItem[];
+  main_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 export interface NodeCapabilities extends CapabilitySnapshot {}
@@ -171,6 +178,7 @@ export interface AgentDetailNodeView {
 }
 
 export interface NodeAgentCreateRequest {
+  signature_mode?: "manual" | "auto";
   avatar_variant?: number;
   agent_id: string;
   owner_id: string;
@@ -183,6 +191,7 @@ export interface NodeAgentCreateRequest {
   skills_selection_mode?: "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
+  main_runtime?: MainAgentRuntime;
   default_model: string | null;
   model_fallbacks?: string[];
   reasoning_effort: string | null;
@@ -198,6 +207,7 @@ export interface CreateAgentRequest extends NodeAgentCreateRequest {
 }
 
 export interface UpdateAgentConfigRequest {
+  signature_mode?: "manual" | "auto";
   profile_version: number;
   display_name: string;
   description: string;
@@ -211,6 +221,7 @@ export interface UpdateAgentConfigRequest {
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
   confirm_scope_widen?: boolean;
+  main_runtime?: MainAgentRuntime;
   default_model: string | null;
   model_fallbacks?: string[];
   reasoning_effort: string | null;
@@ -440,6 +451,7 @@ function toCapabilitySnapshot(
     features: "features" in raw && Array.isArray(raw.features) ? raw.features.filter(feature => !['memory_curation', 'skill_creation'].includes(feature.key)) : [],
     fixed_tools: raw.fixed_tools ?? [],
     worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
+    ...("main_runtimes" in raw && Array.isArray(raw.main_runtimes) ? { main_runtimes: raw.main_runtimes } : {}),
   };
 }
 
@@ -541,6 +553,7 @@ export function normalizeAgentConfigResponse(config: WireAgentConfig): AgentConf
 
   return {
     ...config,
+    main_runtime: config.main_runtime ?? "dsh",
     avatar_variant: config.avatar_variant ?? undefined,
     skills: config.skills?.filter(name => name !== 'skill-creator') ?? [],
     features: Object.fromEntries(Object.entries(config.features ?? {}).filter(([key]) => !['memory_curation', 'skill_creation'].includes(key))),
@@ -685,6 +698,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       profile_version: next.profile_version,
       display_name: next.display_name,
       description: next.description,
+      ...(next.signature_mode ? { signature_mode: next.signature_mode } : {}),
       ...(next.features !== undefined ? { features: next.features } : {}),
       // feat-394 M9-E: pass heartbeat cadence when present; enable is in features.
       ...(next.heartbeat !== undefined ? { heartbeat: next.heartbeat } : {}),
@@ -694,10 +708,10 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       tool_allowlist: next.tool_allowlist,
       collaboration_scope: next.collaboration_scope,
       ...(next.confirm_scope_widen ? { confirm_scope_widen: true } : {}),
+      ...(next.main_runtime !== undefined ? { main_runtime: next.main_runtime } : {}),
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
-      ...(next.approval_mode !== undefined ? { approval_mode: next.approval_mode } : {}),
       ...(next.worker_policy !== undefined ? {worker_policy:next.worker_policy} : {}),
   }}));
   return normalizeAgentConfigResponse(raw);

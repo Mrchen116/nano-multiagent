@@ -63,7 +63,7 @@ describe("stale-while-error preservation across polled and settings views", () =
     sessionStorage.clear();
     useAuthStore.getState().setSession({
       access_token: "test-token",
-      user: { ...TEST_AUTH_USER, is_company_admin: true, membership_status: "active" },
+      user: { ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true, membership_status: "active" },
     });
     vi.stubGlobal(
       "ResizeObserver",
@@ -86,6 +86,9 @@ describe("stale-while-error preservation across polled and settings views", () =
     vi.stubGlobal(
       "fetch",
       httpFixture(async (url) => {
+        if (url.endsWith("/people/" + TEST_AUTH_USER.id)) {
+          return jsonResponse({person:{ user_id: TEST_AUTH_USER.id, kind:"human", display_name:"Me",username:"me"},agents:[]});
+        }
         if (url.includes("/people")) {
           if (fail) return new Response(null, { status: 503 });
           return jsonResponse({

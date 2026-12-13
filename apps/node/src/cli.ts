@@ -21,15 +21,16 @@ const { values, positionals } = parseArgs({
     "auto-bind": { type: "boolean" },
     "recover-device": { type: "boolean" },
     "im-service-url": { type: "string" },
+    "pairing-code": { type: "string" },
     help: { type: "boolean", short: "h" },
   },
 });
 let closeEarlyLease: (() => Promise<void>) | undefined;
 const command = positionals[0] ?? "start";
-const action = command === "setup" ? "start" : command;
+const action = command === "setup" || command === "pair" ? "start" : command;
 if (values.help) {
   process.stdout.write(
-    "Usage: pnpm pa [setup|start|stop|restart|status|bind|migrate|local-admin|browser pair|browser status|browser disconnect] [--config path] [--foreground] [--im-service-url URL] [--auto-bind] [--recover-device]\n",
+    "Usage: pnpm pa [setup|pair|start|stop|restart|status|bind|migrate|local-admin|browser pair|browser status|browser disconnect] [--config path] [--foreground] [--im-service-url URL] [--pairing-code CODE] [--auto-bind] [--recover-device]\n",
   );
 } else
   try {
@@ -64,9 +65,29 @@ if (values.help) {
       throw new Error("Unknown personal-assistant command: " + action);
     if (command === "setup" && !values["im-service-url"])
       throw new Error("setup requires --im-service-url <your Nano IM address>");
-    const config = command === "setup"
-      ? await import("./bootstrap.js").then(({bootstrapNode}) => bootstrapNode(values["im-service-url"]!, values.config))
-      : await NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
+    if (command === "pair") {
+      if (!values["im-service-url"]?.trim())
+        throw new Error("pair requires --im-service-url <your Crewden IM address>");
+      if (!values["pairing-code"]?.trim())
+        throw new Error("pair requires --pairing-code <one-time pairing code>");
+    }
+    const config = await (async () => {
+      if (command === "setup") {
+        const { bootstrapNode } = await import("./bootstrap.js");
+        return bootstrapNode(values["im-service-url"]!, values.config);
+      }
+      if (command === "pair") {
+        const { existsSync } = await import("node:fs");
+        const { connectionConfigPathForOrigin } = await import("./local-connection.js");
+        const resolvedConfigPath = connectionConfigPathForOrigin(values["im-service-url"]!, values.config);
+        if (!existsSync(resolvedConfigPath)) {
+          const { bootstrapNode } = await import("./bootstrap.js");
+          return bootstrapNode(values["im-service-url"]!, resolvedConfigPath);
+        }
+        return NodeConfiguration.read(resolvedConfigPath);
+      }
+      return NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
+    })();
     const configPath = config.path;
     const reconnect = process.platform === "win32" && command === "setup" && !!config.value.node.user_id && !!config.value.im_service.token;
     const returnToSetup = async () => {
@@ -112,22 +133,31 @@ if (values.help) {
       config.validateNodeSettings();
       for (const agent of config.value.agents) config.runtime(agent);
     }
-    if (values["im-service-url"])
-      config.value.im_service.url = values["im-service-url"];
+    if (values["im-service-url"]) {
+      config.value.im_service.url =
+        command === "pair" ? new URL(values["im-service-url"]).origin : values["im-service-url"];
+    }
     if (
+      command === "pair" ||
       action === "bind" ||
       values["recover-device"] ||
       (["start", "restart"].includes(action) &&
         (!config.value.node.user_id || !config.value.im_service.token))
     ) {
-      if ((await manageGateway(configPath, config.value, "status")).state)
-        throw new Error("Stop this node before device binding");
+      if ((await manageGateway(configPath, config.value, "status")).state) {
+        if (command === "pair") {
+          await manageGateway(configPath, config.value, "stop");
+        } else {
+          throw new Error("Stop this node before device binding");
+        }
+      }
       const abort = new AbortController();
       process.once("SIGINT", () => abort.abort());
       const {bindDevice} = await import("./device-binding.js");
       const result = await bindDevice(config, {
         auto:
           values["auto-bind"] || process.env.NANO_MULTIAGENT_AUTO_BIND === "1",
+        pairingCode: values["pairing-code"]?.trim() || undefined,
         recover: values["recover-device"],
         signal: abort.signal,
         report: (text) => process.stdout.write(text + "\n"),
@@ -169,7 +199,7 @@ if (values.help) {
         "--config",
         configPath,
         ...(values["im-service-url"]
-          ? ["--im-service-url", values["im-service-url"]]
+          ? ["--im-service-url", config.value.im_service.url]
           : []),
       ];
       if (process.env.CREWDEN_SUPERVISED_GATEWAY === "1") {
@@ -180,7 +210,7 @@ if (values.help) {
     } else {
       applyGatewayEnvironment(config.value);
       const args = values["im-service-url"]
-        ? ["--im-service-url", values["im-service-url"]]
+        ? ["--im-service-url", config.value.im_service.url]
         : [];
       const result = await manageGateway(
         configPath,

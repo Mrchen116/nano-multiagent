@@ -83,7 +83,7 @@ async function fillIdentity(agentId: string) {
 }
 
 async function selectCustomPath(user: ReturnType<typeof userEvent.setup>, path?: string) {
-  await user.click(screen.getByRole("button", { name: /Default path.*Change/i }));
+  await user.click(screen.getByRole("button", {name: /Change path/i}));
   if (path !== undefined) {
     fireEvent.change(screen.getByLabelText(/^Custom path/), {
       target: { value: path },
@@ -107,7 +107,11 @@ describe("agent create workspace selection", () => {
     const user = userEvent.setup();
     renderCreatePage();
     await fillIdentity("agent-edited-path");
+    expect(await screen.findByTestId("workspace-create-card")).toHaveTextContent(/runs tasks/i);
+    expect(screen.getByTestId("workspace-create-card")).toHaveTextContent(/cannot change/i);
 
+    expect(screen.queryByRole("button", { name: /Show path|Hide path/i })).toBeNull();
+    expect(screen.getByText("/srv/agents/agent-edited-path")).toBeVisible();
     await selectCustomPath(user);
 
     expect(screen.getByLabelText(/^Custom path/)).toHaveValue(
@@ -217,7 +221,7 @@ describe("agent create workspace selection", () => {
     ["workspace_parent_missing", /parent directory does not exist on MacBook/i],
     ["workspace_parent_unusable", /parent directory is not usable on MacBook/i],
     ["workspace_target_not_directory", /target exists but is not a directory/i],
-    ["workspace_initialization_failed", /selected node could not initialize this workspace/i],
+    ["workspace_initialization_failed", /could not set up this folder.*check the path and permissions/i],
   ])("preserves the draft and localizes %s", async (code, expectedMessage) => {
     const user = userEvent.setup();
     apiMocks.createNodeAgentMock.mockRejectedValue(
@@ -240,15 +244,11 @@ describe("agent create workspace selection", () => {
 });
 
 
-it("confirms inheritance for the selected workspace and clears the previous label while changing it", async () => {
+it("does not fetch or offer approval overrides when choosing a workspace", async () => {
   const user = userEvent.setup();
-  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "cc" : "codex"}));
   renderCreatePage();
   await fillIdentity("approval-check");
-  await screen.findByRole("option", {name: "Follow node (Codex)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/agents/approval-check");
   await selectCustomPath(user, "/srv/custom-cc");
-  expect(screen.getByRole("option", {name: /Follow node/})).toHaveTextContent("strategy unconfirmed");
-  await screen.findByRole("option", {name: "Follow node (CC)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/custom-cc");
+  expect(screen.queryByLabelText("Approval strategy")).toBeNull();
+  expect(apiMocks.getNodeApprovalRulesMock).not.toHaveBeenCalled();
 });

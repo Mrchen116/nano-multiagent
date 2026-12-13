@@ -9,7 +9,8 @@ import type { Conversation } from "./chat-types";
 import { useMembershipCache } from "./use-membership-cache";
 import { draftFailures, interactionDraftRecord, noteDraftFailed, resetInteractionBackground } from './interaction-background';
 
-const { list } = vi.hoisted(() => ({ list: vi.fn() }));
+const { list, me } = vi.hoisted(() => ({ list: vi.fn(), me: vi.fn() }));
+vi.mock("../auth/auth-api", () => ({getMe:me}));
 vi.mock("./chat-api", () => ({ listConversations: list }));
 let subscriber: UserStreamSubscriber;
 vi.mock("../../realtime/user-stream", () => ({
@@ -28,6 +29,7 @@ function change(id = "removed") {
 beforeEach(() => {
   resetInteractionBackground('owner');
   list.mockReset().mockResolvedValue([]);
+  me.mockReset().mockImplementation(async () => useAuthStore.getState().user);
   useAuthStore.getState().setSession({ access_token: "token", user: testAuthUser("owner", "owner", "Owner") });
 });
 
@@ -36,6 +38,9 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   const agent = {user_id:"a-user", agent_id:"a", status:"online", health:{state:"healthy"}};
   const agents = ["contacts", "owner", "agents"];
   const other = ["contacts", "other", "agents"];
+  const pages = {pageParams:[undefined], pages:[{items:[{person:{user_id:"lin"}, agents:[agent]}]}]};
+  client.setQueryData(["people-directory", "owner", ""], pages);
+  client.setQueryData(["people-directory", "other", ""], pages);
   client.setQueryData(agents, [agent]);
   client.setQueryData(other, [agent]);
   for (const agent_id of ["a", "hidden"]) {
@@ -43,6 +48,28 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   }
   expect(client.getQueryData(agents)).toEqual([{...agent, status:"offline", health:null}]);
   expect(client.getQueryData(other)).toEqual([agent]);
+  expect(client.getQueryData(["people-directory", "owner", ""])).toBe(pages);
+  expect(client.getQueryData(["people-directory", "other", ""])).toEqual(pages);
+});
+
+it.each(["change","recovery"])("cancels stale profile reads and clears only the current viewer on %s", async reason => {
+  const {client} = fixture();
+  const profile = ["person-profile","owner","lin"];
+  const other = ["person-profile","other","lin"];
+  for (const key of [profile,other]) client.setQueryData(key, "old signature");
+  let request!: AbortSignal;
+  const pending = client.fetchQuery({queryKey:profile, queryFn:({signal}) => {
+    request = signal;
+    return new Promise(() => {});
+  }}).catch(() => {});
+  await act(async () => {
+    if (reason === "recovery") await subscriber.onRecovery!();
+    else subscriber.onEvent({eventType:"contacts.changed",payload:{},contactDelta:{removed_user_ids:["private"],upserts:[]}});
+  });
+  expect(request.aborted).toBe(true);
+  await pending;
+  expect(client.getQueryData(profile)).toBeUndefined();
+  expect(client.getQueryData(other)).toBe("old signature");
 });
 
 it("drops revoked people and assistants immediately while keeping already loaded pages", () => {
@@ -50,10 +77,11 @@ it("drops revoked people and assistants immediately while keeping already loaded
   const people = ["people-directory", "owner", ""];
   const row = (user_id: string) => ({ person: {user_id}, agents: [] });
   client.setQueryData(people, {pageParams:[undefined, "next"], pages:[
-    {items:[row("removed"), row("keep")]}, {items:[{...row("second"), agents:[{user_id:"private"}]}]},
+    {items:[row("removed"), row("keep")]}, {items:[{...row("second"), agents:[{user_id:"private", agent_id:"a"}]}]},
   ]});
   act(() => subscriber.onEvent({eventType:"contacts.changed", payload:{},
     contactDelta:{removed_user_ids:["removed", "private"], upserts:[]}}));
+  act(() => subscriber.onEvent({eventType:"agent.status_changed", payload:{agent_id:"a",status:"online"}}));
   expect(client.getQueryData(people)).toEqual({pageParams:[undefined, "next"],
     pages:[{items:[row("keep")]}, {items:[row("second")]}]});
 });
@@ -262,6 +290,35 @@ it.each([
   expect(client.getQueryData(people)).toBeUndefined();
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);
+});
+
+
+it("updates the shared crew projection when another administrator changes team settings", async () => {
+  const current = useAuthStore.getState().user!;
+  useAuthStore.getState().replaceUser({...current, team:{name:"Before",active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0}});
+  const {client} = fixture();
+  client.setQueryData(["team","settings"], {name:"Before", public_application_enabled:false});
+  me.mockResolvedValue({...useAuthStore.getState().user,team:{name:"Design Crew",active_member_count:1,invite_enabled:false,public_application_enabled:true,pending_request_count:0}});
+  await act(async () => subscriber.onEvent({eventType:"team.settings_changed",payload:{name:"Design Crew",public_application_enabled:true}}));
+  expect(useAuthStore.getState().user?.team).toMatchObject({name:"Design Crew",public_application_enabled:true});
+  expect(client.getQueryState(["team","settings"])?.isInvalidated).toBe(true);
+});
+
+// Whole projections prevent remote setting and membership events from mixing old counts with new policy.
+it('keeps pending applications visible after another device closes applications and refreshes active counts after approval', async () => {
+  const current = useAuthStore.getState().user!;
+  const base={name:'Crew',active_member_count:1,invite_enabled:false,public_application_enabled:true,pending_request_count:0};
+  useAuthStore.getState().replaceUser({...current,team:base});
+  fixture();
+  me.mockResolvedValue({...current,team:{...base,public_application_enabled:false,pending_request_count:1}});
+  await act(async () => {
+    subscriber.onEvent({eventType:'team.join_requests_changed',payload:{pending_count:1}});
+    subscriber.onEvent({eventType:'team.settings_changed',payload:{name:'Crew',public_application_enabled:false}});
+  });
+  expect(useAuthStore.getState().user?.team).toMatchObject({active_member_count:1,public_application_enabled:false,pending_request_count:1});
+  me.mockResolvedValue({...current,team:{...base,public_application_enabled:false,active_member_count:2,pending_request_count:0}});
+  await act(async () => subscriber.onEvent({eventType:'contacts.changed',payload:{}}));
+  expect(useAuthStore.getState().user?.team).toMatchObject({active_member_count:2,pending_request_count:0});
 });
 
 it("refreshes reader-specific mention previews on directory changes without a membership event", async () => {

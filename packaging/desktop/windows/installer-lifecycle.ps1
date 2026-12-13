@@ -58,7 +58,7 @@ try {
     $loopback = "http://127.0.0.1:$($state.port)"
     $null = Invoke-WebRequest "$loopback/desktop/bootstrap?nonce=$($state.boot_nonce)" -SessionVariable web
     $account = @{username='installer-smoke'; display_name='Installer Smoke'; password=[guid]::NewGuid().ToString()} | ConvertTo-Json
-    $session = Invoke-RestMethod "$loopback/im/v1/auth/register" -WebSession $web -Method Post -ContentType 'application/json' -Body $account
+    $session = Invoke-RestMethod "$loopback/im/v1/auth/setup" -WebSession $web -Method Post -ContentType 'application/json' -Body $account
     $bound = Invoke-RestMethod "$loopback/desktop/v1/local-node/connect" -WebSession $web -Method Post -ContentType 'application/json' -Body '{}' -Headers @{Authorization="Bearer $($session.access_token)"}
     if (!$bound.ok) { throw 'Desktop did not bind the disposable account' }
     $conn = @(Get-ChildItem "$env:NANO_INSTALL_ROOT/connections" -Directory)[0].FullName

@@ -9,9 +9,19 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   password_reset_mode: "admin",
   oauth_providers: [],
   setup_required: false,
+  team_name: "",
+  public_application_enabled: false,
 };
 
 let cachedConfig: AuthConfig | null = null;
+let configRequest: Promise<AuthConfig> | null = null;
+
+/** Reload the shared capability snapshot after changing team settings. */
+export function invalidateAuthConfig() {
+  cachedConfig = null;
+  window.dispatchEvent(new Event("crewden:auth-config-changed"));
+}
+
 
 /** Read the currently cached instance auth config without triggering a network request. */
 export function getCachedAuthConfig(): AuthConfig | null {
@@ -34,16 +44,16 @@ export function setAuthConfigCacheForTest(config: AuthConfig | null) {
 }
 
 /** Load instance authentication capabilities from GET /im/v1/auth/config with retry on transient failure. */
-export function useAuthConfig(enabled = true) {
+export function useAuthConfig(enabled = true, revalidateOnMount = false) {
   const [config, setConfig] = useState<AuthConfig | null>(cachedConfig);
-  const [loading, setLoading] = useState<boolean>(enabled && cachedConfig === null);
+  const [loading, setLoading] = useState<boolean>(enabled && (revalidateOnMount || cachedConfig === null));
   const [error, setError] = useState<boolean>(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(false);
     try {
-      const next = await getAuthConfig();
+      const next = await (configRequest ??= getAuthConfig().finally(() => { configRequest = null; }));
       cachedConfig = next;
       setConfig(next);
     } catch (err) {
@@ -65,9 +75,17 @@ export function useAuthConfig(enabled = true) {
     if (cachedConfig) {
       setConfig(cachedConfig);
       setLoading(false);
+      if (revalidateOnMount) void load();
       return;
     }
     void load();
+  }, [enabled, load, revalidateOnMount]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const reload = () => { void load(); };
+    window.addEventListener("crewden:auth-config-changed", reload);
+    return () => window.removeEventListener("crewden:auth-config-changed", reload);
   }, [enabled, load]);
 
   useEffect(() => {

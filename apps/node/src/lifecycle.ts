@@ -21,7 +21,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setGlobalProxyFromEnv } from "node:http";
 import lockfile from "proper-lockfile";
 import { windowsHost } from "./windows-platform.js";
-import { syncDirectoryIfSupported } from "./platform-io.js";
+import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import type { NodeRelease } from "@nano/product-contracts";
@@ -58,11 +58,11 @@ export async function atomicPrivate(path: string, value: unknown) {
     await file.writeFile(
       typeof value === "string" ? value : JSON.stringify(value),
     );
-    await file.sync();
+    await syncFileIfPermitted(file);
   } finally {
     await file.close();
   }
-  await rename(temporary, path);
+  await renameWithRetry(temporary, path);
   await syncDirectoryIfSupported(dirname(path));
 }
 export async function processBirth(pid: number): Promise<string | undefined> {
@@ -110,7 +110,11 @@ async function ownedState(config: string, observed?: GatewayState) {
     );
   // A previous boot cannot own a live PID, even if Windows has reassigned it.
   if (process.platform === "win32" && /^[1-9]\d*$/.test(state.process_start)) {
-    if (BigInt(state.process_start) < await currentWindowsBootFileTime()) return;
+    const bootFileTime = await currentWindowsBootFileTime().catch((error) => {
+      process.stderr.write(`[lifecycle] windows boot-filetime probe failed, falling back to PID birth check: ${String(error)}\n`);
+      return null;
+    });
+    if (bootFileTime !== null && BigInt(state.process_start) < bootFileTime) return;
   }
   const birth = await processBirth(state.pid);
   if (!birth) return;

@@ -315,6 +315,7 @@ export class CronOwners {
   private readonly disabled = new Set<string>();
   private now = () => Date.now();
   private logicalClock = false;
+  private hostBridge = false;
 
   /** Close timer admission synchronously, before asynchronous owner teardown. */
   block(agentId: string, disabled: boolean): void { if (disabled) this.disabled.add(agentId); else this.disabled.delete(agentId); }
@@ -326,13 +327,22 @@ export class CronOwners {
     this.logicalClock = true;
   }
 
+  /** Delegate scheduling to the node-authoritative `HostScheduler` (never mount DSH `ScheduleService`). */
+  useHostBridge(): void {
+    this.hostBridge = true;
+  }
+
   get isLogicalClock(): boolean {
     return this.logicalClock;
   }
 
+  get isHostBridged(): boolean {
+    return this.hostBridge;
+  }
+
   private async mountService(owner: Owner): Promise<void> {
     if (owner.availabilityFiber) return;
-    if (this.logicalClock) {
+    if (this.logicalClock || this.hostBridge) {
       // Logical-clock mode drives scheduleDomain directly on advanceClock; never mount
       // wall-clock ScheduleService (whose setTimeout timer would fire past-wall-clock tasks
       // and whose unmount/remount cycle would drop schedule_* tools mid-turn).

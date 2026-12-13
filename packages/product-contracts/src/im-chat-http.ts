@@ -106,6 +106,7 @@ const message = z.object({
   tool_calls:z.array(tool).optional(),thinking:z.array(thinking).optional(),process_summary:summary.optional(),
   background_returns:z.array(background).optional(),reply_process:z.array(replyProcessItem).optional(),elapsed_ms:number.nullish(),
   kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
+  agent_handling:z.enum(['waiting','accepted','thinking']).optional(),
   task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
   receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
   client_idempotency_key:string.optional(),
@@ -160,8 +161,12 @@ function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['m
 ) { return {route:{url,method},response,body,query}; }
 
 const none = z.undefined(), empty = z.strictObject({});
+// People is an identity directory. Presence belongs to the contact and status APIs.
+const peopleAgent = agentContact.pick({
+  kind: true, user_id: true, agent_id: true, display_name: true, avatar_variant: true, role: true,
+});
 const peoplePage = z.object({
-  items: z.array(z.object({person:humanContact, agents:z.array(agentContact)})),
+  items: z.array(z.object({person:humanContact.omit({signature:true}), agents:z.array(peopleAgent)})),
   next_cursor: string.nullable(),
 });
 const conversations = '/im/v1/conversations';
@@ -172,6 +177,7 @@ const state = '/im/v1/conversations/:conversation_id/messages/:message_id/intera
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
   listPeople:endpoint('/im/v1/people','GET',peoplePage,none,z.object({q:string.optional(),cursor:string.optional()})),
+  getPerson:endpoint('/im/v1/people/:user_id','GET',z.object({person:humanContact,agents:z.array(agentContact)}),none,none),
   listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
   getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),

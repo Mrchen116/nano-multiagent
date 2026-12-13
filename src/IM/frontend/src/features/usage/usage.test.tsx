@@ -1,0 +1,203 @@
+import {setDesktopBootContextForTest} from '../../desktop/desktop-context';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { withMemoryRouter, createTestQueryClient } from '../../test/query-providers';
+import { useAuthStore } from '../auth/auth-store';
+import { setLanguage } from '../../i18n';
+import { UsageConsentCard, useUsageActivity, useOnboardingUsage } from './usage-consent';
+import { startActiveUsageReporter, getUsageConsent, reportUsage, pauseUsage, usageScope } from './usage-api';
+
+const state = {enabled:false,available:true,receiver:'https://stats.example.test/im/v1/usage/ingest',policy_version:'1',retention_days:90,scope:'current_server_account',generation:'',suspended:false};
+let consent = {...state};
+let rejectSave = false;
+const fetchMock=vi.fn();
+beforeEach(()=>{ localStorage.clear();setLanguage('zh');consent={...state};rejectSave=false;
+  useAuthStore.getState().setSession({access_token:'test',user:{id:'usage-user',username:'alex',display_name:'Alex',owner_id:'usage-user',locale:'zh',default_entry_node_id:null,created_at:'2026-12-11T00:00:00Z',membership_status:'active',team_role:'owner',is_company_admin:true,owned_node_ids:[]}});
+  fetchMock.mockReset();globalThis.fetch=fetchMock;
+  fetchMock.mockImplementation(async (url,init)=>{
+    if(String(url).endsWith('/usage/consent')){
+      if(init?.method==='PATCH'){
+        if(rejectSave)return Response.json({detail:'unavailable'},{status:503});
+        const {scope,enabled}=JSON.parse(init.body);
+        if(scope==='team')Object.assign(consent,{team_enabled:enabled});
+        else consent={...consent,enabled,generation:'new-generation'};
+      }
+      return Response.json(consent);
+    }
+    return Response.json({status:'ok'});
+  });
+});
+afterEach(()=>vi.useRealTimers());
+function Host(){useUsageActivity();return <><UsageConsentCard/><button>继续</button></>}
+it('does not create an identity or collect until explicit consent; skipping stays available',async()=>{
+  render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  await screen.findByRole('checkbox',{name:'帮助改进 Crewden'});
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
+  fireEvent.pointerDown(document);fireEvent.click(screen.getByRole('button',{name:'继续'}));
+  expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(false);
+  expect(Object.keys(localStorage).some(k=>k.includes('usage-device'))).toBe(false);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeChecked());
+  expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH'&&JSON.parse(init.body).enabled)).toBe(true);
+});
+it('pauses immediately on withdrawal and never reports save success after a failure',async()=>{
+  consent={...state,enabled:true,generation:'old'};
+  render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeChecked());
+  rejectSave=true;fireEvent.click(screen.getByRole('checkbox'));
+  await screen.findByText(/此客户端已暂停发送，但关闭设置未确认保存/);
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  expect(screen.getByRole('button',{name:'继续'})).toBeEnabled();
+  rejectSave=false;fireEvent.click(screen.getByRole('button',{name:'重试'}));
+  await screen.findByText('已关闭');
+});
+it('only reports recent visible activity, caps rate and does not add sleep time',()=>{
+  vi.useFakeTimers();let visible=true;vi.spyOn(document,'visibilityState','get').mockImplementation(()=>visible?'visible':'hidden');
+  const report=vi.fn();const stop=startActiveUsageReporter(report);
+  act(()=>vi.advanceTimersByTime(90_000));expect(report).not.toHaveBeenCalled();
+  fireEvent.pointerDown(document);act(()=>vi.advanceTimersByTime(15_000));expect(report).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(document);act(()=>vi.advanceTimersByTime(15_000));expect(report).toHaveBeenCalledTimes(1);
+  visible=false;act(()=>vi.advanceTimersByTime(120_000));expect(report).toHaveBeenCalledTimes(1);
+  visible=true;act(()=>vi.advanceTimersByTime(120_000));expect(report).toHaveBeenCalledTimes(1);
+  stop();vi.restoreAllMocks();
+});
+
+it('ignores telemetry authentication failures without refreshing or clearing the session',async()=>{
+  fetchMock.mockResolvedValue(Response.json({detail:'unauthorized'},{status:401}));
+  await expect(getUsageConsent()).rejects.toThrow();
+  const scope=usageScope('usage-user');pauseUsage(scope,false);
+  await reportUsage(scope,{...state,enabled:true,generation:'current',policy_version:'1',retention_days:90,scope:'current_server_account'},'active');
+  expect(useAuthStore.getState().accessToken).toBe('test');
+  expect(fetchMock.mock.calls.some(([url])=>String(url).includes('/auth/refresh'))).toBe(false);
+});
+
+it('keeps a pending withdrawal visible after remount instead of implying the server is off',async()=>{
+  consent={...state,enabled:true,generation:'still-on'};
+  pauseUsage(usageScope('usage-user'),true);
+  render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  await screen.findByText(/此客户端已暂停发送，但关闭设置未确认保存/);
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+});
+
+it('reports consented activity on LAN HTTP where randomUUID is unavailable',async()=>{
+ const saved=crypto.randomUUID;Object.defineProperty(crypto,'randomUUID',{configurable:true,value:undefined});
+ try{pauseUsage(usageScope('usage-user'),false);await reportUsage(usageScope('usage-user'),{...state,enabled:true,generation:'lan-generation',policy_version:'1',retention_days:90,scope:'current_server_account'},'active');
+ expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(true);
+ }finally{Object.defineProperty(crypto,'randomUUID',{configurable:true,value:saved});}
+});
+
+function Creation() {
+  const usage = useOnboardingUsage(true);
+  return <>{usage.choice}<button onClick={usage.confirm}>创建个人助手</button></>;
+}
+
+it('keeps the onboarding selection as a draft until assistant creation', async () => {
+  pauseUsage(usageScope('usage-user'), false);
+  render(withMemoryRouter(createTestQueryClient(), <Creation/>));
+  const choice = await screen.findByRole('checkbox', {name: '帮助改进 Crewden'});
+  expect(choice).toBeChecked();
+  fireEvent.click(screen.getByText('了解详情'));
+  expect(screen.getByText(/stats.example.test/)).toBeVisible();
+  fireEvent.click(choice);
+  fireEvent.click(screen.getByText('创建个人助手'));
+  const patches = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+  expect(patches()).toHaveLength(0);
+  fireEvent.click(choice);
+  expect(patches()).toHaveLength(0);
+  fireEvent.click(screen.getByText('创建个人助手'));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({enabled:true,receiver:state.receiver});
+});
+
+
+const preferencePath = '/desktop/v1/usage/preference';
+const installation = {available:true, receiver:'https://app.example.test/im/v1/usage/ingest', decision:'undecided', suspended:false};
+function desktop() {
+  setDesktopBootContextForTest({imOrigin:'https://team.example', contextEpoch:7, platform:'win32-x64'});
+  const server = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === preferencePath) {
+      if (init.method === 'POST') {
+        const {enabled} = JSON.parse(init.body);
+        return Response.json({...installation, decision: enabled ? 'accepted' : 'declined', suspended:rejectSave});
+      }
+      return Response.json(installation);
+    }
+    return server(url, init);
+  });
+}
+afterEach(()=>setDesktopBootContextForTest(undefined));
+
+it.each([true,false])('stores the submitted desktop draft (%s) once without authorizing the current IM',async enabled=>{
+  desktop();
+  const cache=createTestQueryClient();
+  const view=render(withMemoryRouter(cache,<Creation/>));
+  const checkbox=await screen.findByRole('checkbox');
+  expect(checkbox).toBeChecked();
+  fireEvent.click(screen.getByText('了解详情'));
+  expect(screen.getByText(/app.example.test/)).toBeVisible();
+  if(!enabled)fireEvent.click(checkbox);
+  const posts=()=>fetchMock.mock.calls.filter(([,init])=>init?.method==='POST');
+  expect(posts()).toHaveLength(0);
+  fireEvent.click(screen.getByText('创建个人助手'));
+  await waitFor(()=>expect(posts()).toHaveLength(1));
+  expect(posts()[0][0]).toBe(preferencePath);
+  expect(JSON.parse(posts()[0][1].body)).toEqual({enabled,receiver:installation.receiver,context_epoch:7});
+  expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH')).toBe(false);
+  view.unmount();
+  render(withMemoryRouter(cache,<Creation/>));
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('shows a retry for unsaved desktop choices and keeps team and personal choices independent',async()=>{
+  desktop();
+  Object.assign(consent,{team_enabled:false,team_suspended:false});
+  render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
+  const box = await screen.findByRole('checkbox',{name:'这台电脑上的使用统计'});
+  await waitFor(()=>expect(box).toBeEnabled());
+  rejectSave=true;
+  fireEvent.click(box);
+  await screen.findByRole('alert');
+  expect(screen.queryByText('已关闭')).toBeNull();
+  rejectSave=false;
+  fireEvent.click(screen.getByText('重试'));
+  await waitFor(()=>expect(box).toBeChecked());
+  fireEvent.click(screen.getByRole('checkbox',{name:'团队汇总统计'}));
+  await waitFor(()=>expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH'&&JSON.parse(init.body).scope==='team')).toBe(true));
+  await waitFor(()=>expect(screen.getByRole('checkbox',{name:'团队汇总统计'})).toBeChecked());
+  expect(screen.queryByRole('checkbox',{name:'当前团队的个人使用统计'})).toBeNull();
+  expect(box).toBeChecked();
+});
+
+it('only reports to the host after acceptance, with the current session and epoch',async()=>{
+  desktop();
+  render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  const box=await screen.findByRole('checkbox',{name:'这台电脑上的使用统计'});
+  await waitFor(()=>expect(box).toBeEnabled());
+  const events=()=>fetchMock.mock.calls.filter(([url])=>url==='/desktop/v1/usage/event').map(([,init])=>{
+    expect(init.headers.get('Authorization')).toBe('Bearer test');
+    return JSON.parse(init.body);
+  });
+  expect(events()).toEqual([]);
+  fireEvent.click(box);
+  await screen.findByText('本机统计已开启');
+  fireEvent.click(screen.getByText('有帮助'));
+  await waitFor(()=>expect(events()).toEqual([{kind:'entered',context_epoch:7},{kind:'feedback_helpful',context_epoch:7}]));
+  fireEvent.click(box);
+  await screen.findByText('本机统计已关闭');
+  expect(screen.queryByText('遇到问题')).toBeNull();
+  expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(false);
+});
+
+it('retains independent withdrawal for a previous account grant on desktop',async()=>{
+  desktop();
+  consent={...state,enabled:true,generation:'prior'};
+  render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
+  const account=await screen.findByRole('checkbox',{name:'当前团队的个人使用统计'});
+  expect(account).toBeChecked();
+  fireEvent.click(account);
+  await screen.findByText('已关闭');
+  expect(account).not.toBeChecked();
+  expect(fetchMock.mock.calls.some(([url,init])=>url===preferencePath&&init.method==='POST')).toBe(false);
+});

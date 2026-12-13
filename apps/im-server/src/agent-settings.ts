@@ -61,11 +61,14 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   const tools: Row[] = capabilities.tools ?? [];
   const models: Row[] = capabilities.models ?? [];
   const workMode: 'global' | 'single_thread' = profile.work_mode === 'global' ? 'global' : 'single_thread';
+  const mainRuntime = (profile.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
   const rawFeatures = (capabilities.features ?? []).filter((item: Row) =>
-    !Array.isArray(item?.modes) || item.modes.includes(workMode));
+    (!Array.isArray(item?.modes) || item.modes.includes(workMode)) &&
+    (mainRuntime === 'dsh' || item?.key !== 'plugin_management'));
   const features: Row = Object.fromEntries(Object.entries(JSON.parse(profile.features_json)).filter(([key]) =>
     !['memory_curation', 'skill_creation'].includes(key)
     && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy')
+    && (mainRuntime === 'dsh' || key !== 'plugin_management')
     && (workMode === 'global' || key !== 'proactive_planning')));
   const definitions: FeatureDependency[] = rawFeatures.map((item: Row) => ({
     key: String(item.key),
@@ -78,26 +81,45 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
       skills: Array.isArray(item.requires?.skills) ? item.requires.skills : [],
     },
   }));
-  const draft = {features, tool_allowlist: configuredTools, skills: configuredSkills, skills_selection_mode: mode, work_mode: workMode};
+  const draft = {features, tool_allowlist: configuredTools, skills: configuredSkills, skills_selection_mode: mode, work_mode: workMode, main_runtime: mainRuntime};
   const catalog = derivedCurrent ? {features: definitions, tools: tools.map(tool => String(tool.name)), skills: skills.map(skill => String(skill.name))} : undefined;
   const resolvedFeatures = derivedCurrent ? effectiveCapabilityFeatures(draft, definitions, catalog) : {};
   const resolvedTools = derivedCurrent ? effectiveSelectedTools(draft, catalog) : configuredTools;
-  const modelNames: string[] = [...new Set([profile.default_model ?? (derivedCurrent ? capabilities.platform_default_model : null), ...JSON.parse(profile.model_fallbacks_json)].filter(Boolean))] as string[];
-  const mainModel = models.find(model => model.name === modelNames[0]);
-  const level = profile.reasoning_effort ?? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null);
-  const computerSkillActive = derivedCurrent ? isComputerUseSkillActive(draft, definitions, catalog) : false;
-  const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
   const rawWorkerPolicy = profile.worker_policy_json ? JSON.parse(profile.worker_policy_json) as { allowed_runtimes?: string[] } : null;
   const nodeWorkerRuntimes: Row[] = Array.isArray(capabilities.worker_runtimes) ? capabilities.worker_runtimes : [];
+  const mainCliEntry = mainRuntime !== 'dsh'
+    ? nodeWorkerRuntimes.find(item => item && item.runtime === mainRuntime)
+    : undefined;
+  const inheritedDefaultModel = mainRuntime === 'dsh'
+    ? (derivedCurrent ? capabilities.platform_default_model : null)
+    : (derivedCurrent ? (typeof mainCliEntry?.default_model === 'string' ? mainCliEntry.default_model : null) : null);
+  const modelNames: string[] = mainRuntime === 'dsh'
+    ? [...new Set([profile.default_model ?? inheritedDefaultModel, ...JSON.parse(profile.model_fallbacks_json)].filter(Boolean))] as string[]
+    : [...new Set([profile.default_model ?? inheritedDefaultModel].filter(Boolean))] as string[];
+  const mainModel = mainRuntime === 'dsh' ? models.find(model => model.name === modelNames[0]) : undefined;
+  const cliModels: Row[] = Array.isArray(mainCliEntry?.models) ? mainCliEntry.models : [];
+  const mainCliModel = mainRuntime !== 'dsh' ? cliModels.find(model => model?.id === modelNames[0]) : undefined;
+  const level = profile.reasoning_effort ?? (
+    mainRuntime === 'dsh'
+      ? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null)
+      : (derivedCurrent && typeof mainCliModel?.default_reasoning_effort === 'string' ? mainCliModel.default_reasoning_effort : null)
+  );
+  const computerSkillActive = derivedCurrent ? isComputerUseSkillActive(draft, definitions, catalog) : false;
+  const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
   const enabledNodeRuntimes = new Set(
     nodeWorkerRuntimes.filter(item => item && item.enabled === true && typeof item.runtime === 'string').map(item => String(item.runtime)),
   );
+  if (mainRuntime !== 'dsh') {
+    enabledNodeRuntimes.delete('dsh');
+    enabledNodeRuntimes.add(mainRuntime);
+  }
   const revokedRuntimes =
     derivedCurrent && rawWorkerPolicy && Array.isArray(rawWorkerPolicy.allowed_runtimes) && nodeWorkerRuntimes.length > 0
       ? rawWorkerPolicy.allowed_runtimes.filter(rt => !enabledNodeRuntimes.has(rt))
       : [];
   return {
     profile_version: profile.profile_version,
+    main_runtime: mainRuntime,
     derived_current: derivedCurrent,
     models: modelNames.map(name => ({name, ...pick(models.find(model => model.name === name) ?? {}, ['display_name','provider','provider_display_name']), source: name === modelNames[0] && !profile.default_model ? 'inherited' : 'explicit'})),
     reasoning: level == null ? null : {value:level,source:profile.reasoning_effort == null ? 'inherited' : 'explicit'},

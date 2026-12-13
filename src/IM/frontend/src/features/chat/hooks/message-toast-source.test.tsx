@@ -24,7 +24,7 @@ beforeEach(() => {
   sessionStorage.clear();
   useAuthStore.getState().setSession({ access_token: "test", user: {
     id: "self", username: "nano", display_name: "Test User", owner_id: "self", locale: "en",
-    membership_status: "active", is_company_admin: true, default_entry_node_id: null, owned_node_ids: [], created_at: ""
+    membership_status: "active", team_role: "admin" as const, is_company_admin: true, default_entry_node_id: null, owned_node_ids: [], created_at: ""
   } });
 });
 

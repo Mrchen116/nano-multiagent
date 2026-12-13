@@ -235,6 +235,24 @@ export class MessageRecords {
       }, row);
       return {recipient_id:recipient.user_id, display_name:recipient.display_name, recipient, status:row.status as 'sent'|'received'|'read'};
     });
+    // The relay's transport "sent" does not mean the node acknowledged this message.
+    // Only a committed read in a running turn can advance the line past acceptance.
+    if (receipts.length === 1 && receipts[0]!.recipient.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id) {
+      const relay = this.db.prepare(`
+        SELECT r.receipt_status, json_extract(t.payload,'$.status') AS turn_status
+        FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
+        LEFT JOIN direct_message_turns d ON d.message_id=r.message_id
+        LEFT JOIN agent_work_turns t USING(session_id,turn_id)
+        WHERE r.message_id=? AND c.type='direct' AND c.external_source IS NULL
+          AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+          AND COALESCE(d.replied,0)=0
+          AND json_extract(r.payload_json,'$.agent_id')=?
+      `).get(next.id, receipts[0]!.recipient.id);
+      if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {
+        next = {...next, agent_handling: relay.turn_status === 'running' ? 'thinking'
+          : relay.receipt_status || relay.turn_status ? 'accepted' : 'waiting'};
+      }
+    }
     return {...next, receipts};
   }
   /** Project public message data and non-enumerable internal details from stored columns.

@@ -59,6 +59,7 @@ def digest_file(path: Path) -> str:
 
 def tracked_release_assets(root: Path):
     assets = [
+        "apps/im-server/assets",
         "packages/dsh-integration/assets",
         "packages/dsh-integration/cordis.patch.yml",
         "packages/personal-assistant/assets",
@@ -155,7 +156,7 @@ def build_graph(root: Path, store: Path, foreign_parts: set[str]):
     visited = set()
     store_candidates: dict[str, list[tuple[str, str]]] = {}
     dsh_web_prefixes: list[str] = []
-    pending = [root / "apps/node"]
+    pending = [root / "apps/node", root / "apps/im-server"]
     while pending:
         package = pending.pop().resolve()
         if package in visited:

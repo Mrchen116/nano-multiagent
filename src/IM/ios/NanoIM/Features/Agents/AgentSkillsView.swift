@@ -222,6 +222,7 @@ struct AgentUsageChart: View {
 
 struct AgentCronView: View {
     let client: IMClient; let agentID: String
+    var onArrange: (@MainActor () async -> Void)? = nil
     @State private var read: AgentSettingsRead<[AgentCronJob]>?
     private var jobs: [AgentCronJob] { (read?.data ?? []).filter { ScheduleDisplay.isVisible(status: $0.status) } }
     @State private var error: String?
@@ -296,19 +297,18 @@ struct AgentCronView: View {
                     }
                 }
             }
-            if jobs.isEmpty && read?.source == "current" {
+            if jobs.isEmpty && read?.source == "current" && read?.data != nil && error == nil {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                     VStack(spacing: 8) {
                         CrewdenIconBadge(symbol: "calendar.badge.clock", tone: .brand, size: 40)
-                        Text(L("暂无定时任务", "No scheduled jobs")).font(.subheadline.weight(.medium))
-                        Text(L("此页仅查看和删除现有任务；通过 Agent 对话安排任务。", "View and delete existing jobs here. Arrange jobs through the Agent conversation."))
-                            .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                        Text(L("暂无待执行的定时任务", "No upcoming scheduled jobs")).font(.subheadline.weight(.medium))
+                        if let onArrange {
+                            Button(L("发消息安排", "Schedule in chat")) { Task { await onArrange() } }
+                                .buttonStyle(.crewdenSecondary)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
-            } else {
-                Text(L("此页仅查看和删除现有任务；通过 Agent 对话安排任务。", "View and delete existing jobs here. Arrange jobs through the Agent conversation."))
-                    .font(.caption).foregroundStyle(NanoTheme.muted).padding(.horizontal, 4)
             }
         }
         .navigationTitle(L("定时任务", "Scheduled jobs")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)

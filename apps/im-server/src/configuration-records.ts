@@ -15,6 +15,7 @@ export interface AgentProfileRecord {
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
+  main_runtime: import('@nano/product-contracts').MainAgentRuntime;
   worker_policy_json: string | null;
   workspace_root: string | null;
   workspace_is_default: number | null;
@@ -31,6 +32,7 @@ export interface AgentProfileRecord {
   is_stale: number;
 }
 export interface ConfigOperationRecord {
+  created_at: string;
   error_code: string | null;
   error_message: string | null;
   operation_id: string;

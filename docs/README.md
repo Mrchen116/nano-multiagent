@@ -26,6 +26,7 @@
 | 理解所有 Agent 默认无摘要换窗、稳定短引用、简洁预算、历史恢复与显式回退 | [`specs/gateway/agent-capabilities.md`](specs/gateway/agent-capabilities.md)；插件操作见 [compaction 指导](../packages/personal-assistant/assets/skills/nano-plugin-development/references/compaction.md) |
 | 让 Agent 开发 workspace 插件、查询当前 API 与验证实际效果 | [随包插件开发 Skill](../packages/personal-assistant/assets/skills/nano-plugin-development/SKILL.md)；产品边界见 [`specs/gateway/agent-capabilities.md`](specs/gateway/agent-capabilities.md) |
 | 更新已安装的电脑端、处理一次性旧版过渡或失败恢复 | [`operations/gateway.md`](operations/gateway.md#更新已安装的电脑端) |
+| 查看发行后的产品使用统计、本人同意与失败隔离 | [`specs/im/usage-telemetry.md`](specs/im/usage-telemetry.md) |
 | 查看任务图、持续推进、一小时内等待复查与固定聊天反馈 | [`specs/im/task-graphs.md`](specs/im/task-graphs.md) → [`specs/gateway/task-graphs.md`](specs/gateway/task-graphs.md) |
 | 编写或归并行为契约 | [`specs/CONTRIBUTING.md`](specs/CONTRIBUTING.md) → [`specs/README.md`](specs/README.md) |
 | 查询默认开发基线与 PR 目标 | [分支规则](development/change-workflow.md#开发基线与-pr-目标) |

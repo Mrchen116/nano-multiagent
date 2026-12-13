@@ -1,4 +1,4 @@
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 /**
  * Prompt preview reflects features-based heartbeat/cron state.
@@ -57,7 +57,7 @@ import { agentSummary, confirmedSettingsRead, nodeCapabilities } from "../../../
 
 function renderDetailPage() {
   const queryClient = createTestQueryClient();
-  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
+  return render(withMemoryDataRouter(queryClient, <AgentDetailPage />));
 }
 
 // Capability features that include heartbeat + cron_scheduling.
@@ -180,6 +180,7 @@ describe("cadence input shows actual backend value", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Preview Agent" });
 
+    await userEvent.click(screen.getByRole("button", { name: "Automation" }));
     const everyInput = document.querySelector<HTMLInputElement>("#heartbeat-every");
     const unitSelect = document.querySelector<HTMLSelectElement>("#heartbeat-every-unit");
     expect(everyInput, "cadence amount input must be rendered when heartbeat is on").not.toBeNull();
@@ -204,6 +205,7 @@ describe("cadence input shows actual backend value", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Preview Agent" });
 
+    await userEvent.click(screen.getByRole("button", { name: "Automation" }));
     const everyInput = document.querySelector<HTMLInputElement>("#heartbeat-every");
     const unitSelect = document.querySelector<HTMLSelectElement>("#heartbeat-every-unit");
     expect(everyInput, "cadence amount input must render").not.toBeNull();

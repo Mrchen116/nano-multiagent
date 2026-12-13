@@ -180,6 +180,7 @@ python3 evals/dolphinbench/run_suite.py \
 
 | 日期 | Run ID | Nano Commit | 范围 / 题数 | 模型 / 审批 / Judge | `product` | `memory-only` | `search-only` | 关键过程指标 / 备注 |
 |---|---|---|---|---|---:|---:|---:|---|
+| 2026-12-13 | [`dolphin-morgan-s753-preview-ed3b3e789`](runs/2026-12-13-ed3b3e789-morgan-s753-preview.md) | `ed3b3e789` | `morgan 1:753`（93 题） | `gpt-6.2-sol (high)` / `codex` (`gpt-6-luna`) / `gpt-6.2-sol@high` | **91.4%** (85/93) | **92.5%** (86/93) | **87.1%** (81/93) | preview 复用 12 月 10 日快照，仅跑测试。8 路 36.1 分钟，审批拒绝 18 → 0，外部参数含内部回链 42 → 0 场 |
 | 2026-12-10 | [`dolphin-morgan-s753-843e982`](runs/2026-12-10-843e982-morgan-s753.md) | `843e98207` | `morgan 1:753`（93 题） | `gpt-6.2-sol (high)` / **`codex` (`gpt-6-luna`)** / `gpt-6.2-sol@high` | **82.8%** (77/93) | **81.7%** (76/93) | **88.2%** (82/93) | **当前主基线（`feat-860`+`bugfix-904`+`CodexApproval` 首个正式长程基线）**：Dreaming 活跃夜 `185→128`（-30.8%）、calls `2,724→2,424`（-11.0%）；测试误拒 `7/6/5` 次全致 FAIL（非拒审率 `89.5% / 87.4% / 93.2%`，后续 `d2435b33e` / `feat-916` 18 例定向复测将误拒压至 `3/1/0`、14/18 翻盘 PASS）；记忆仓扩至 255 文件 / 869.7 KB（`timeline/daily/` 493.3 KB、`_index.md` 19.1 KB）；详析见报告 |
 | 2026-11-29 | `morgan-v1-s1-753` | `92811469f` | `morgan 1:753`（93 题） | `gpt-6.2-sol (high)` / **无审批** / `gpt-6.2-sol@high` | **87.1%** (81/93) | 83.9% (78/93) | 未跑 | `feat-860` 前无审批基线（原表误记 `memory-only` 为 `78.5%`，已按归档 `report.json` 勘误）；Dreaming 185 次 / 2,724 calls，记忆仓 240 文件 / 608.6 KB（`timeline/daily/` 68.9%） |
 

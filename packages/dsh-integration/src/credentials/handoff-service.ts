@@ -213,6 +213,21 @@ function validateCliDeclarativeValues(
   }
 }
 
+export interface CredentialHostBridge {
+  listSlots(agentId: string, consumerId?: string): Promise<CredentialSlotSummary[]>;
+  resolveSlot(agentId: string, consumerId: string, slotId: string): Promise<ResolvedCredentialSlot | undefined>;
+  submitAndVerify(input: SubmitAndVerifyInput): Promise<SubmitAndVerifyResult>;
+  attemptStatus(input: AttemptStatusInput): Promise<AttemptStatusResult>;
+  clearSlot(agentId: string, consumerId: string, slotId: string): Promise<{ cleared: boolean; unmounted_servers?: string[] }>;
+  clearFromRemote(input: {
+    agentId: string;
+    consumer_id: string;
+    credential_slot: string;
+    clear_seq: number;
+    cleared_through_card_seq: number;
+  }): Promise<{ status: 'cleared' | 'superseded_by_newer_credential'; unmounted_servers?: string[] }>;
+}
+
 /**
  * Consumer-agnostic protected credential store & handoff service isolated strictly by
  * `(agentId, consumerId, slotId)`.
@@ -229,25 +244,36 @@ export class CredentialHandoffService extends Service {
   private readonly domain: Promise<Domain<CredentialHandoffDomainSpec>>;
   private readonly getLifecycleRevision: (agentId: string) => number;
   private readonly getDynamicMcp: () => DynamicMcpService | undefined;
+  private hostBridge?: CredentialHostBridge;
 
   constructor(
     ctx: Context,
     options: {
       getLifecycleRevision?: (agentId: string) => number;
       getDynamicMcp?: () => DynamicMcpService | undefined;
+      hostBridge?: CredentialHostBridge;
     } = {},
   ) {
     super(ctx, 'nanoCredentials');
     this.getLifecycleRevision = options.getLifecycleRevision ?? (() => 1);
     this.getDynamicMcp = options.getDynamicMcp ?? (() => ctx.get('nanoDynamicMcp'));
+    this.hostBridge = options.hostBridge;
     this.domain = ctx.storageDomain.open(credentialHandoffDomain);
     ctx.effect(() => async () => {
       await (await this.domain).close();
     });
   }
 
+  /** Attach the node-authoritative `HostCredentialVault` bridge once initialized under Nano Node. */
+  setHostBridge(bridge: CredentialHostBridge): void {
+    this.hostBridge = bridge;
+  }
+
   /** List all non-secret slot metadata owned by `agentId` (optionally filtered by `consumerId`). */
   async listSlots(agentId: string, consumerId?: string): Promise<CredentialSlotSummary[]> {
+    if (this.hostBridge) {
+      return this.hostBridge.listSlots(agentId, consumerId);
+    }
     const entries = await this.ctx.credentials.listRecords();
     const out: CredentialSlotSummary[] = [];
     for (const entry of entries) {
@@ -278,6 +304,11 @@ export class CredentialHandoffService extends Service {
     consumerId: string,
     slotId: string,
   ): Promise<ResolvedCredentialSlot | undefined> {
+    if (this.hostBridge) {
+      const slot = await this.hostBridge.resolveSlot(agentId, consumerId, slotId);
+      if (slot?.values) this.redaction.registerValues(Object.values(slot.values));
+      return slot;
+    }
     const key = encodeSlotCredentialKey(agentId, consumerId, slotId);
     const record = await this.ctx.credentials.readRecord(key);
     const parsed = parseSlotGrantRecord(record, agentId, consumerId, slotId);
@@ -411,6 +442,22 @@ export class CredentialHandoffService extends Service {
    */
   async submitAndVerify(input: SubmitAndVerifyInput): Promise<SubmitAndVerifyResult> {
     this.redaction.registerValues(Object.values(input.values));
+    if (this.hostBridge) {
+      const result = await this.hostBridge.submitAndVerify(input);
+      if (result.status === 'verified' && input.delivery_mode === 'mcp' && input.mount_spec && (input.mount_spec.kind === 'mcp_http' || input.mount_spec.kind === 'mcp_stdio')) {
+        const dynamicMcp = this.getDynamicMcp();
+        if (dynamicMcp) {
+          await dynamicMcp.mount(input.agent_id, {
+            mountSpec: input.mount_spec,
+            targetBinding: input.target_binding,
+            targetDisplay: input.target_display,
+            consumerId: input.consumer_id,
+            slotId: input.credential_slot,
+          }).catch(() => {});
+        }
+      }
+      return result;
+    }
 
     const deliveryMode = credentialDeliveryModeSchema.parse(input.delivery_mode);
     const targetBinding = credentialTargetBindingSchema.parse(input.target_binding);
@@ -682,6 +729,9 @@ export class CredentialHandoffService extends Service {
 
   /** Query idempotent status of a previously submitted verification attempt. */
   async attemptStatus(input: AttemptStatusInput): Promise<AttemptStatusResult> {
+    if (this.hostBridge) {
+      return this.hostBridge.attemptStatus(input);
+    }
     const dom = await this.domain;
     const row = dom.table('attempts').get(attemptKey(input.submit_attempt_id));
     if (row && row.agent_id === input.agent_id) {
@@ -743,6 +793,10 @@ export class CredentialHandoffService extends Service {
     const unmountedServers = dynamicMcp
       ? await dynamicMcp.unmountForSlot(agentId, consumerId, slotId)
       : [];
+
+    if (this.hostBridge) {
+      await this.hostBridge.clearSlot(agentId, consumerId, slotId);
+    }
 
     const key = encodeSlotCredentialKey(agentId, consumerId, slotId);
     let snapshotCardSeq = 0;
@@ -859,6 +913,17 @@ export class CredentialHandoffService extends Service {
     clear_seq: number;
     cleared_through_card_seq: number;
   }): Promise<{ status: 'cleared' | 'superseded_by_newer_credential'; unmounted_servers?: string[] }> {
+    if (this.hostBridge) {
+      const res = await this.hostBridge.clearFromRemote(input);
+      if (res.status === 'cleared') {
+        const bridgeMcp = this.getDynamicMcp();
+        const unmounted = bridgeMcp
+          ? await bridgeMcp.unmountForSlot(input.agentId, input.consumer_id, input.credential_slot).catch(() => [])
+          : [];
+        return { ...res, ...(unmounted.length ? { unmounted_servers: unmounted } : {}) };
+      }
+      return res;
+    }
     const key = encodeSlotCredentialKey(input.agentId, input.consumer_id, input.credential_slot);
     let superseded = false;
     await this.ctx.credentials.modifyRecord(key, async prev => {

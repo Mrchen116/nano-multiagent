@@ -2,8 +2,8 @@ import { captureContactChanges } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
-import { externalAvatarId } from "./identity.js";
-import { isPersonalCollaborationScope } from '@nano/product-contracts';
+import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
+import { isPersonalCollaborationScope, isMainAgentRuntime, type MainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -51,7 +51,7 @@ export class PersonalAgents {
     const binding = this.binding(owner), node=binding?one(this.db,'SELECT status FROM nodes WHERE node_id=?',binding.node_id):undefined;
     const runtime=binding?one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',binding.binding_id,binding.node_epoch):undefined;
     const profile=binding?readAgentProfile(this.db,binding.agent_id):undefined;
-    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
+    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,main_runtime:profile?.main_runtime ?? 'dsh',collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
       policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key,collaboration_scope:binding.collaboration_scope ?? 'team'}:null};
   }
   private activeBinding(principal: Row): Row | undefined {
@@ -59,7 +59,7 @@ export class PersonalAgents {
       JOIN users u ON u.id=b.owner_user_id JOIN agent_profiles a ON a.agent_id=b.agent_id
       WHERE b.node_id=? AND b.owner_id=? AND b.status='active'
       AND n.owner_id=b.owner_id AND n.node_epoch=b.node_epoch
-      AND a.is_stale=0 AND (u.membership_status='active' OR u.personal_space_enabled=1)`, principal.node_id, principal.owner_id);
+      AND a.is_stale=0 AND u.membership_status='active'`, principal.node_id, principal.owner_id);
     return binding?.node_epoch===principal.node_epoch ? binding : undefined;
   }
   authority(principal: Row, args: Row): Row {
@@ -617,20 +617,28 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const u=user(req),input=body(req);
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
+    if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
+    const requestedMainRuntime: MainAgentRuntime = isMainAgentRuntime(input.main_runtime) ? input.main_runtime : 'dsh';
+    const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
+    const requestedReasoningEffort = typeof input.reasoning_effort === 'string' && input.reasoning_effort.trim() ? input.reasoning_effort.trim() : null;
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
-    return ops.serialized(`personal:${u.owner_id}`,async()=>{
+    const soloPersonalOnly = isSoloPersonalOnly(ctx);
+    const effectiveInputScope = input.collaboration_scope === undefined
+      ? undefined
+      : (soloPersonalOnly ? 'owner_only' : input.collaboration_scope);
+    return ops.serialized(`pa-owner:${u.owner_id}`,async()=>{
       let b=pa.binding(u.owner_id);
       const confirming = input.confirm_binding_id !== undefined;
       if (confirming && (!b || b.binding_id !== input.confirm_binding_id || b.request_key !== input.request_key || b.node_id !== input.node_id)) {
         fail(409, 'personal_agent_creation_changed');
       }
-      const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=?',id,u.owner_id,u.owner_id);
+      const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=? AND n.revoked_at IS NULL',id,u.owner_id,u.owner_id);
       if(!nodeBinding(input.node_id)) {
         if(b?.status==='pending' && b.node_id===input.node_id && b.request_key===input.request_key) discardUncommittedBinding(b,u.owner_id);
         fail(404,'node_not_found');
       }
       if(b?.status==='active') {
-        if(b.request_key===input.request_key && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+        if(b.request_key===input.request_key && effectiveInputScope!==undefined && effectiveInputScope!==(b.collaboration_scope ?? 'team')) {
           fail(409,'collaboration_scope_conflict');
         }
         return pa.state(u.owner_id);
@@ -638,7 +646,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       let alreadyCommitted=false;
       if(b) {
         const sameRequest=b.request_key===input.request_key;
-        if(sameRequest && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+        if(sameRequest && effectiveInputScope!==undefined && effectiveInputScope!==(b.collaboration_scope ?? 'team')) {
           fail(409,'collaboration_scope_conflict');
         }
         try {
@@ -689,10 +697,9 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           fail(404,'node_not_found');
         }
         if(!b) {
-          const requestedScope = input.collaboration_scope ?? 'team';
+          const requestedScope = soloPersonalOnly ? 'owner_only' : (input.collaboration_scope ?? 'team');
           const id=randomUUID(),agent=`pa_${id.replaceAll('-','').slice(0,12)}`,conversation=chatId('c_');
           transaction(ctx.db,()=>{
-            ctx.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(u.id);
             ctx.db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,u.owner_id,u.id,agent,node.node_id,node.node_epoch,conversation,input.display_name.trim(),input.request_key,'pending',null,now());
             ctx.db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES(?,?)').run(id,requestedScope);
             ctx.db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(id);
@@ -707,14 +714,14 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
         const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
-        const paFeatures=definitionsForRole(true);
+        const paFeatures=definitionsForRole(true, undefined, 'global', requestedMainRuntime);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
         const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
         const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
-        let candidate={agent_id:b.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:null,model_fallbacks:[],workspace_root:null};
+        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:requestedDefaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
         for(const feature of paFeatures) {
           if (feature.key === 'computer_use' && !supportsComputerUse) continue;
-          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
+          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{features:paFeatures}).draft;
         }
         candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
         try {
@@ -728,13 +735,14 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       const publishContacts = captureContactChanges(ctx, {agentIds:[b!.agent_id]});
       transaction(ctx.db,()=>{
         const agentUser=ctx.messaging.agentUser(b!.agent_id);
-        const space=`personal:${u.owner_id}`;
+        const space='company:default';
         ctx.db.prepare('UPDATE agent_profiles SET space_id=? WHERE agent_id=?').run(space,b!.agent_id);
         ctx.db.prepare('INSERT OR IGNORE INTO conversations(id,title,type,owner_id,space_id,creator_id,config_agent_id,created_at) VALUES(?,?,?,?,?,?,?,?)').run(b!.conversation_id,b!.display_name,'direct',u.owner_id,space,u.id,b!.agent_id,now());
         for(const id of [u.id,agentUser.id])ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(b!.conversation_id,id);
         ctx.db.prepare("UPDATE personal_agent_bindings SET status='active' WHERE binding_id=?").run(b!.binding_id);
       });
       publishContacts();
+      const ready=pa.binding(u.owner_id);if(ready)ctx.usageFacts?.snapshot(ready.agent_id);
       reply.code(201);return pa.state(u.owner_id);
     });
   } });

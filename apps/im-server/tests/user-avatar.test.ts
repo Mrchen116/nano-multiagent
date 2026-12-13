@@ -148,7 +148,8 @@ it("serializes concurrent PUT and DELETE for the same user and enforces selfMana
   const admin = await register("admin");
   app.im.identity.initializeCompany(admin.user.id);
   const member = await register("member");
-  const outsider = await register("outsider"); // personal_space_enabled=1, membership_status='none'
+  const outsider = await register("outsider");
+  db.prepare("UPDATE users SET membership_status='pending' WHERE id=?").run(outsider.user.id);
   const applicant = await register("applicant");
   await req(member.access_token, "POST", "/im/v1/company/join", {});
   await req(admin.access_token, "POST", `/im/v1/company/members/${member.user.id}/approve`, {});
@@ -159,7 +160,7 @@ it("serializes concurrent PUT and DELETE for the same user and enforces selfMana
   await req(applicant.access_token, "PUT", "/im/v1/me/avatar", img, { "content-type": "image/png" });
   await req(memberAuth.access_token, "PUT", "/im/v1/me/avatar", img, { "content-type": "image/png" });
   await req(applicant.access_token, "POST", "/im/v1/company/join", {});
-  db.prepare("UPDATE users SET personal_space_enabled=0 WHERE id=?").run(applicant.user.id);
+  db.prepare("UPDATE users SET membership_status='pending' WHERE id=?").run(applicant.user.id);
   const pendingAuth = await app.im.identity.login("applicant", "password-123");
 
   // Unauthenticated & Gateway token -> 401
@@ -314,7 +315,7 @@ it("isolates external shadow senders, broadcasts user.profile_updated, and keeps
   const guardBefore = app.im.personal!.authorizationGuard(bindingRow);
   const obsBefore = JSON.stringify(app.im.personal!.observations(paPrincipal, { agent_id: bindingRow.agent_id, limit: 10 }));
 
-  // Owner uploads avatar -> peer receives user.profile_updated, outsider does NOT, PA authorizationGuard & observations stay byte-identical!
+  // Owner uploads avatar -> peer receives user.profile_updated, other active member does too, PA authorizationGuard & observations stay byte-identical!
   const png = await makePng(128, 128);
   const uploaded = (await req(admin.access_token, "PUT", "/im/v1/me/avatar", png, { "content-type": "image/png" })).json();
   await req(peerAuth.access_token, "PUT", "/im/v1/me/avatar", png, { "content-type": "image/png" });
@@ -325,7 +326,7 @@ it("isolates external shadow senders, broadcasts user.profile_updated, and keeps
   expect(obsAfter).toBe(obsBefore);
   expect(obsAfter).not.toContain("avatar_version");
   expect(peerEvents.some(e => e.event_type === "user.profile_updated" && e.data?.user_id === admin.user.id && e.data?.avatar_version === uploaded.avatar_version)).toBe(true);
-  expect(outsiderEvents.some(e => e.event_type === "user.profile_updated" && e.data?.user_id === admin.user.id)).toBe(false);
+  expect(outsiderEvents.some(e => e.event_type === "user.profile_updated" && e.data?.user_id === admin.user.id)).toBe(true);
 
   // External mirrored shadow message under owner's account must NEVER carry owner's avatar_version.
   const shadowConvId = "c_extshadow";

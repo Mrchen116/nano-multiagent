@@ -35,7 +35,8 @@ export function capabilityCatalog(
 ): CapabilityCatalog & { fixed_tools: string[] } {
   const role = personal ? "personal" : "root";
   const effectiveMode = personal ? "global" : (mode === "single_thread" ? "single_thread" : "global");
-  const features = definitionsForRole(personal, caps?.features ?? [], effectiveMode);
+  const mainRuntime = (draft as { main_runtime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime } | null | undefined)?.main_runtime ?? "dsh";
+  const features = definitionsForRole(personal, caps?.features ?? [], effectiveMode, mainRuntime);
   const fixed = [...new Set([...(caps?.fixed_tools ?? []), ...fixedTools(mode, role, false)])];
   const baseCatalog: CapabilityCatalog = {
     features,
@@ -140,6 +141,7 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   caps: CapabilitySnapshot | undefined,
   agentId?: string,
   personal = false,
+  page?: string,
 ) {
   const { t, i18n } = useTranslation();
   const latest = useRef(draft); latest.current = draft;
@@ -159,8 +161,17 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     document.addEventListener("keydown", remember, true);
     return () => { document.removeEventListener("pointerdown", remember, true); document.removeEventListener("keydown", remember, true); };
   }, []);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // A usage check belongs to the editor that initiated it, even on a round trip.
+  const generation = useRef(0);
+  function cancelChecks() {
+    generation.current++;
+    pending.current = false;
+    setToast(null);
+  }
+  useLayoutEffect(() => {
+    cancelChecks();
+    return () => { generation.current++; };
+  }, [page]);
   function show(blocks: CapabilityBlock[], anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null) {
     const block = blocks.find(item => !["required_by_feature", "fixed_capability"].includes(item.code)) ?? blocks[0]; if (!block) return;
     const names = (block.required_by ?? []).map(key => t(caps?.features?.find(f => f.key === key)?.label_i18n ?? key)).join("、");
@@ -212,6 +223,7 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
       }).map(({name}) => ({ kind: "skill" as const, name })),
     ];
     if (agentId && removed.length) {
+      const started = generation.current;
       pending.current = true;
       try {
         const usage = await getAgentCapabilityUsage(agentId);
@@ -221,8 +233,8 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
           if (usage.busy.some(x => x.kind === target.kind && x.name === target.name)) blocks.push({ code: "capability_busy", target });
         }
       } catch { blocks.push({ code: "capability_unavailable", target: removed[0] }); }
-      finally { pending.current = false; }
-      if (!mounted.current) return;
+      if (generation.current !== started) return;
+      pending.current = false;
       if (blocks.some(b => ["active_tasks", "active_schedules", "capability_busy", "capability_unavailable"].includes(b.code))) { show(blocks, anchor); return; }
     }
     // Preserve text/model edits made while the usage request was in flight.
@@ -249,5 +261,5 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     setDraft(current => current ? restoreBlockedCapabilities(current, blocks, caps, personal) : current);
     show(blocks); return true;
   }
-  return { apply, toggleTool, skills, reject, toast: toast ? <CapabilityToast {...toast} /> : null };
+  return { apply, toggleTool, skills, reject, cancelChecks, toast: toast ? <CapabilityToast {...toast} /> : null };
 }

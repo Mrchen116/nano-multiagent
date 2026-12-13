@@ -1,3 +1,4 @@
+import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
@@ -5,7 +6,7 @@ import { WorkspaceWelcome } from './components/workspace-welcome';
 import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
 import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
 import { FirstUseWelcome } from '../onboarding/first-use-welcome';
-import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
+import { directAgentStatus, PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
 import {
@@ -19,7 +20,10 @@ import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-set
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
+import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
+import { isDesktopSoloMode } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
+import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -95,7 +99,7 @@ import {
   registerOptimisticCallbacks,
   useFailedSendConversationIds,
 } from "./optimistic-send-store";
-import { isDistillConversationEligible } from "./components/distill-selection";
+import { DISTILL_ENTRY_ENABLED, isDistillConversationEligible } from "./components/distill-selection";
 import {
   GroupSettings,
   type GroupSettingsAgentOption,
@@ -431,6 +435,7 @@ export function ChatWorkspacePage() {
   const [showPublicGroups, setShowPublicGroups] = useState(false);
   const closePublicGroups = useCallback(() => setShowPublicGroups(false), []);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showWorkspaceSwitch, setShowWorkspaceSwitch] = useState(false);
   const [showGroupSettings, setShowGroupSettings] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<ChatWorkspaceError | null>(null);
   const [distillMode, setDistillMode] = useState(false);
@@ -457,6 +462,7 @@ export function ChatWorkspacePage() {
   );
   const mountedVisitKeyRef = useRef<string | null>(null);
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
+  const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1 && !s.user.team.invite_enabled && !s.user.team.public_application_enabled && s.user.team.pending_request_count === 0);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
   const personalAgent = useQuery({
@@ -483,7 +489,6 @@ export function ChatWorkspacePage() {
   const personalSetupPending = Boolean(personalAgent.data?.creation || rawPersonalBinding?.status === 'pending');
   const personalBinding = personalSetupPending ? null : rawPersonalBinding;
   const isPersonalConversation = Boolean(personalBinding && conversationId===personalBinding.conversation_id);
-  const personalSpace = useAuthStore((s) => s.user?.personal_space_enabled);
   useEffect(() => {
     const starter = location.state?.onboardingStarter;
     if (!conversationId || typeof starter !== "string") return;
@@ -692,6 +697,7 @@ export function ChatWorkspacePage() {
   const contactsQuery = useQuery({
     queryKey: ["contacts", selfUserId],
     queryFn: ({signal}) => listContacts("", undefined, signal),
+    refetchInterval: isOnlineAuth ? 30_000 : false,
     enabled: isOnlineAuth,
   });
   const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
@@ -2030,8 +2036,15 @@ export function ChatWorkspacePage() {
 
   const showList = !isMobile || !conversationId;
   const showDetail = !isMobile || Boolean(conversationId);
-  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
+  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus === "active" && isSingleMemberOwner && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
     && conversationsQuery.data !== undefined && localConversations.length === 0;
+  const soloState = useSoloWorkspaceState();
+  const shouldAutoRouteSoloOnboarding =
+    isDesktopSoloMode() &&
+    showFirstUseWelcome &&
+    personalAgent.dataUpdatedAt > 0 &&
+    conversationsQuery.dataUpdatedAt > 0 &&
+    !(location.state as { skipOnboarding?: boolean } | null)?.skipOnboarding;
   const visibleWorkspaceError = workspaceError?.conversationId === (conversationId ?? "")
     ? workspaceError
     : null;
@@ -2076,6 +2089,9 @@ export function ChatWorkspacePage() {
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
+  if (shouldAutoRouteSoloOnboarding) {
+    return <Navigate to="/onboarding" replace />;
+  }
   return (
     <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>
     <AvatarIdentities actors={workspaceActors} source="members">
@@ -2131,6 +2147,7 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
+          joinRequestsEntry={<JoinRequestsEntry />}
           conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}
@@ -2163,18 +2180,21 @@ export function ChatWorkspacePage() {
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
           onSelectMessage={(id, messageId, threadRoot) => navigate(`/chat/${encodeURIComponent(id)}?message_id=${encodeURIComponent(messageId)}${threadRoot ? `&thread=${encodeURIComponent(threadRoot)}` : ""}`)}
           onNewChat={() => setShowNewChat(true)}
-          onDiscover={() => setShowPublicGroups(true)}
+          onDiscover={soloState.isSoloPersonalOnly ? undefined : () => setShowPublicGroups(true)}
           onNewGroup={() => setShowNewGroup(true)}
+          soloMode={soloState.isSoloPersonalOnly}
+          onInviteOrPair={soloState.isSoloOwnerSession ? () => navigate("/settings/remote-access") : undefined}
+          onJoinTeam={soloState.isSoloHostDesktop ? () => setShowWorkspaceSwitch(true) : undefined}
           contacts={contactsQuery.data}
           onStartDirectChat={openDirectChatWithContact}
-          onOpenPeopleDirectory={() => navigate("/people")}
+          onOpenPeopleDirectory={soloState.isSoloPersonalOnly ? undefined : () => navigate("/people")}
           distillMode={distillMode}
           selectedDistillConversationIds={selectedDistillConversationIds}
           selectedDistillSourceNodeId={selectedDistillSourceNodeId}
           selectedDistillEligibleCount={selectedDistillConversations.length}
           distillNotice={distillNotice}
           onToggleDistillConversation={toggleDistillConversation}
-          onEnterDistillMode={enterDistillMode}
+          onEnterDistillMode={DISTILL_ENTRY_ENABLED ? enterDistillMode : undefined}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: contactPresenceStatus(a) }))}
@@ -2257,7 +2277,14 @@ export function ChatWorkspacePage() {
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
-            collaborationContent={activeConversation && isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
+            collaborationContent={activeConversation?.type === 'direct' && !activeConversation.is_observer && headerAgentContext.agentId ?
+              <PersonalAgentCollaboration
+                agentId={headerAgentContext.agentId}
+                state={isPersonalConversation ? personalAgent.data : undefined}
+                status={!showContext && !isOffline && historyReady && selfUserId
+                  ? directAgentStatus(streamState.messages, selfUserId, publicAgents.find(a => a.agent_id === headerAgentContext.agentId)?.status === 'offline')
+                  : undefined}
+              /> : undefined}
             onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
@@ -2381,7 +2408,7 @@ export function ChatWorkspacePage() {
           error={createGroupMutation.isError && !pendingProjectContextShare}
           agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || (c.owner_user_id ?? c.owner_id) === selfUserId)).map(c => ({
             agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username,
-            node_name: c.node_name, space_id: c.space_id, collaboration_scope: c.collaboration_scope,
+            node_name: c.node_name, owner_id: c.owner_id, collaboration_scope: c.collaboration_scope,
             ...(c.kind === "agent" ? { kind: c.kind, status: contactPresenceStatus(c) } : { kind: c.kind, status: c.status }),
           }))}
           onClose={() => { setPendingProjectContextShare(null); setShowNewGroup(false); }}
@@ -2557,7 +2584,6 @@ export function ChatWorkspacePage() {
           key={`group:${groupPersonAnchor.userId}`}
           anchor={groupPersonAnchor}
           contact={visibleHumansById.get(groupPersonAnchor.userId)!}
-          contacts={contactsQuery.data ?? []}
           canMention={
             !activeConversation.external_source
             && activeConversation.can_write !== false
@@ -2583,6 +2609,10 @@ export function ChatWorkspacePage() {
           }}
         />
       )}
+      <DesktopWorkspaceSwitchDialog
+        open={showWorkspaceSwitch}
+        onClose={() => setShowWorkspaceSwitch(false)}
+      />
     </div>
     </AvatarIdentities>
     </MentionDirectory>

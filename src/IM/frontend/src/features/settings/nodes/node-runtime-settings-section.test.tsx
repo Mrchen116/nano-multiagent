@@ -180,7 +180,7 @@ describe("NodeRuntimeSettingsSection", () => {
     getCaps.mockRejectedValueOnce(new Error("transient timeout"));
     await qc.invalidateQueries({ queryKey: ["settings", "node-capabilities", "node-1"] });
 
-    expect(await within(section).findByRole("status")).toHaveTextContent(/刷新节点能力目录失败/);
+    expect(await within(section).findByRole("status")).toHaveTextContent(/刷新电脑能力目录失败/);
     expect(within(section).getByRole("checkbox", { name: /Codex CLI/ })).toBeChecked();
     expect(within(section).getByRole("button", { name: "保存设置" })).toBeEnabled();
     getCaps.mockRestore();

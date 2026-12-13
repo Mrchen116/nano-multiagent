@@ -1,3 +1,4 @@
+import {signatureView} from './agent-signatures.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -12,11 +13,12 @@ import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField} from './control.js';
+import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField, normalizeMainRuntimeTransition} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
+import {CLI_PROBE_REQUEST_TIMEOUT_MS} from './node-rpc.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {
   inspectionTimeouts,
@@ -36,7 +38,7 @@ function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProf
 function requireNode(ctx: ImContext, node: string, owner: string) {
   const n = one(
     ctx.db,
-    "SELECT * FROM nodes WHERE node_id=? AND owner_id=?",
+    "SELECT * FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL",
     node,
     owner,
   );
@@ -44,8 +46,9 @@ function requireNode(ctx: ImContext, node: string, owner: string) {
   return n;
 }
 function nodeResponse(n: Row) {
+  const { created_at: _createdAt, revoked_at: _revokedAt, ...rest } = n;
   return {
-    ...n,
+    ...rest,
     owner_id: n.owner_id ?? "",
     relay_enabled: !!n.relay_enabled,
     reporting_enabled: !!n.reporting_enabled,
@@ -134,7 +137,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   app.route({...jsonRouteOptions(controlHttp.nodes),handler:async (req, reply) => {
     const owner = (await user(req)).owner_id;
-    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
+    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY node_id", owner)
       .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
     if (query(req, controlHttp.nodes.route).include === "creation_capabilities") {
       reply.header("Cache-Control", "private, no-store");
@@ -175,7 +178,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
-      20_000,
+      CLI_PROBE_REQUEST_TIMEOUT_MS,
     );
     try {
       const response = await ctx.gateway.request(nodeId, "node.workers.refresh", {}, controller.signal);
@@ -293,7 +296,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(Object.assign(new Error("Custom ACP worker save timed out"), { statusCode: 504 })),
-      20_000,
+      CLI_PROBE_REQUEST_TIMEOUT_MS,
     );
     try {
       const response = await ctx.gateway.request(nodeId, "node.acp_workers.upsert", payload, controller.signal);
@@ -344,7 +347,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const message = response.message || "Failed to delete custom ACP worker";
         if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
         if (code === "acp_worker_not_found") fail(404, { code, message });
-        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime") fail(409, { code, message });
+        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime" || code === "acp_worker_in_use_by_main_agent") fail(409, { code, message });
         fail(502, { code, message });
       }
       catalogs.invalidateNode(nodeId);
@@ -410,13 +413,13 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       b = parseConfigurationInput(req.body, true);
     requireNode(ctx, id, u.owner_id);
     const result = await createAgent(ctx,u.owner_id,id,b);
-    return reply.code(201).send(result);
+    return reply.code(201).send(result && {...result,...signatureView(ctx.db,result)});
   }});
   app.route({...jsonRouteOptions(controlHttp.agents), handler: async (req) => {
     const u = await user(req);
     return all(
       ctx.db,
-      "SELECT p.*,n.status AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND n.owner_id=? ORDER BY p.created_at,p.rowid",
+      "SELECT p.*,CASE WHEN n.revoked_at IS NOT NULL THEN 'offline' ELSE COALESCE(n.status,'offline') END AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL) ORDER BY p.created_at,p.rowid",
       u.owner_id,
       u.owner_id,
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({
@@ -479,7 +482,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       } else display = readSettingsSnapshot(ctx,profile,'configuration');
     }
     if (error) display.error = error;
-    return {config:profileResponse(profile,true),node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
+    return {config:{...profileResponse(profile,true),...signatureView(ctx.db,profile)},node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
       display,live_capabilities:live,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
@@ -542,20 +545,26 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
             )
               copyConfigurationField(r, live, k);
       }
-      return r;
+      return {...r,...signatureView(ctx.db,p)};
     });
   }});
   app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
     const u = await user(req),
       id = controlRouteId(req, 'agent_id'),
       b = parseConfigurationInput(req.body);
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const candidateFor = (p: AgentProfileRecord): ConfigurationCandidate => {
+      if (b.signature_mode && (isPersonalAgent(ctx.db,id) || (b.signature_mode==='auto' && p.work_mode!=='global'))) fail(422,'invalid signature mode');
       const previous = fromProfile(p);
+      const prevRuntime = previous.main_runtime ?? 'dsh';
+      const targetRuntime = b.main_runtime ?? prevRuntime;
       const c: ConfigurationCandidate = {
         ...previous,
+        main_runtime: targetRuntime,
         work_mode: b.work_mode ?? previous.work_mode,
         display_name: b.display_name,
-        description: b.description ?? "",
+        description: b.description ?? p.description ?? "",
+        signature_mode:b.signature_mode,
         skills: b.skills ?? previous.skills,
         skills_selection_mode: b.skills_selection_mode ?? previous.skills_selection_mode,
         tool_allowlist: b.tool_allowlist ?? previous.tool_allowlist,
@@ -573,11 +582,22 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         if (k in b && (k === "reasoning_effort" || b[k] !== null)) c[k] = b[k];
       if (b.heartbeat != null && !("heartbeat_json" in b))
         c.heartbeat_json = JSON.stringify(b.heartbeat);
-      return c;
+      const rawFeatures = rawBody.features && typeof rawBody.features === 'object' ? (rawBody.features as Record<string, unknown>) : undefined;
+      const isDshToCli = prevRuntime === 'dsh' && targetRuntime !== 'dsh';
+      const inheritedFallbacks =
+        isDshToCli && JSON.stringify(rawBody.model_fallbacks ?? []) === JSON.stringify(previous.model_fallbacks ?? []);
+      const inheritedApproval = isDshToCli && rawBody.approval_mode === (previous.approval_mode ?? null);
+      const inheritedPluginMgmt = isDshToCli && rawFeatures?.plugin_management === (previous.features?.plugin_management === true);
+      return normalizeMainRuntimeTransition(c, {
+        previousRuntime: prevRuntime,
+        explicitFallbacks: Array.isArray(rawBody.model_fallbacks) && rawBody.model_fallbacks.length > 0 && !inheritedFallbacks,
+        explicitApprovalMode: 'approval_mode' in rawBody && rawBody.approval_mode != null && !inheritedApproval,
+        explicitPluginManagement: rawFeatures?.plugin_management === true && !inheritedPluginMgmt,
+      });
     };
     return ops.serialized(id, async () => {
       const recovered = await ops.recoverEdit(id, u.owner_id, b.profile_version, candidateFor);
-      if (recovered) return recovered;
+      if (recovered) return {...recovered,...signatureView(ctx.db,recovered)};
       const p = requireProfile(ctx, id, u.owner_id);
       if (!p.node_id)
         fail(422, {
@@ -601,7 +621,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         });
       }
       requireSettingsNodeOnline(ctx, p);
-      return ops.update(p, candidateFor(p), u.owner_id);
+      const updated=await ops.update(p, candidateFor(p), u.owner_id);
+      return {...updated,...signatureView(ctx.db,updated)};
     });
   }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {

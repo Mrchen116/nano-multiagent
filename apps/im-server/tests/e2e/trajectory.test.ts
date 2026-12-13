@@ -177,6 +177,7 @@ it('embeds a scoped prepared capability in authenticated HTML and starts the nod
   cleanups.push(()=>rmSync(dir,{recursive:true,force:true}));
   writeFileSync(join(dir,'index.html'),'<html><body><div id="root"></div></body></html>');
   const f=await start(undefined,{IM_FRONTEND_DIST_DIR:dir}),device=await registeredMain(f);
+  const policy=openDatabase(f.dbPath);policy.exec('UPDATE team_settings SET public_application_enabled=1');policy.close();
   const registered=await f.http('POST','/im/v1/auth/register',{username:'html-reader',password:'secret-password',display_name:'Reader'},undefined,{'x-im-session':'browser',origin:'http://127.0.0.1:8011'});
   expect(registered.status).toBe(201);
   const db=openDatabase(f.dbPath);db.prepare("UPDATE users SET membership_status='active' WHERE id=?").run(registered.body.user.id);db.close();

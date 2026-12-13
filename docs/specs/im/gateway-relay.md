@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: feat-926
+> 对齐: feat-934
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -315,7 +315,7 @@ IM 接收 Gateway 的自进化 system notification 时，校验来源 AgentProfi
 #### Scenario: 自演化创建技能后继续启用自己的技能
 - **WHEN** 当前已注册且管理者 active 的 Gateway 为自身节点 Agent 调用 `POST /im/v1/agents/{agent_id}/skills/enable`
 - **THEN** 仅接受 profile_version 和要启用的技能 ID，按现有 optimistic locking / Gateway apply 协议合并到已有技能列表，保留工作模式、工具、模型及其他完整配置。
-- **AND** 真人凭据、其他节点 Agent、过期版本、停用或已交接机器被拒绝；该入口不授予完整配置、公司策略或他人设备管理权限。
+- **AND** 真人凭据、其他节点 Agent、过期版本、停用或已交接机器被拒绝；该入口不授予完整配置、团队策略或他人设备管理权限。
 
 #### Scenario: 实时连接断开时独立补传 Work
 - **GIVEN** 节点的当前绑定、账号与设备 epoch 仍有效，实时 WS 暂时断开
@@ -412,7 +412,7 @@ IM SHALL 为已绑定节点的 **PA 与普通 Agent** 提供通用受保护凭�
 
 ### Requirement: 全局 Agent 运行健康态与入站处理失败结构化系统提示及重试
 
-IM 持久化维护每个全局 Agent 的当前运行健康态（`healthy` / `degraded`、故障分类、连续失败次数、最近失败时间及仅管理者可见的模型名、轮次与受限脱敏详情），并在健康态变化时随 `agent.status_changed` 实时推送给有权限的客户端。当全局 Agent 上报入站中继处理失败时，IM 不再把发送方原消息的 `delivery_status` 倒退标为 `failed`，而是在对应会话（含原话题）幂等落入一条 `system_notice.kind = "agent_processing_failed"` 的持久化系统提示；若原消息由另一 Agent 发出，IM 在当前未恢复故障期内至多向原发送方 Agent 单向回流一次脱敏后的该系统提示，且绝不再次投递给故障方 Agent。IM 向 Agent 发送消息接口的返回体在目标对端 Agent 当前离线或处于 `degraded` 态时附带即时状态字段。IM 为失败方 Agent 的管理者提供幂等 `retry-processing` 端点，校验管理者归属后在不新建重复用户/对端气泡的前提下重投原入站请求，并随重试执行结果原地更新原系统提示的状态（`retrying` → `recovered` / `failed`）。所有面向非管理者人类及跨 Agent 的响应与事件均在服务端剥离模型名、轮次与技术详情。
+IM 持久化维护每个全局 Agent（以及配置为外部 CLI 主运行引擎的 SingleThread Agent）的当前运行健康态（`healthy` / `degraded`、故障分类——含外部 CLI 专属分类 `cli_auth_required` 与 `cli_rate_limited`、连续失败次数、最近失败时间及仅管理者可见的模型名、轮次与受限脱敏详情），并在健康态变化时随 `agent.status_changed` 实时推送给有权限的客户端。当全局 Agent 上报入站中继处理失败时，IM 不再把发送方原消息的 `delivery_status` 倒退标为 `failed`，而是在对应会话（含原话题）幂等落入一条 `system_notice.kind = "agent_processing_failed"` 的持久化系统提示；若原消息由另一 Agent 发出，IM 在当前未恢复故障期内至多向原发送方 Agent 单向回流一次脱敏后的该系统提示，且绝不再次投递给故障方 Agent。IM 向 Agent 发送消息接口的返回体在目标对端 Agent 当前离线或处于 `degraded` 态时附带即时状态字段。IM 为失败方 Agent 的管理者提供幂等 `retry-processing` 端点，校验管理者归属后在不新建重复用户/对端气泡的前提下重投原入站请求，并随重试执行结果原地更新原系统提示的状态（`retrying` → `recovered` / `failed`）。所有面向非管理者人类及跨 Agent 的响应与事件均在服务端剥离模型名、轮次与技术详情。
 
 #### Scenario: 全局 Agent 处理失败生成持久系统提示且不倒退标红原消息
 - **GIVEN** 人类或 Agent A 在会话中发出一条已落盘消息并中继给全局 Agent B
@@ -426,3 +426,9 @@ IM 持久化维护每个全局 Agent 的当前运行健康态（`healthy` / `deg
 - **WHEN** 失败方 Agent 的管理者调用 `retry-processing`
 - **THEN** 提示原地更新为 `retrying` 并向目标节点下发携带原消息的独立重试中继，重复调用不产生第二个并发中继
 - **AND** 重试中继回报 `completed` 后，原提示原地更新为 `recovered`；非管理者调用返回 403
+
+#### Scenario: 外部 CLI 主 Agent（含 Global、PA 与外部 CLI SingleThread）未登录或订阅限流上报专属分类并支持恢复收敛
+- **GIVEN** 某个主运行引擎为 `codex`、`claude` 或 `antigravity` 的 Global、PA 或 SingleThread Agent 在本机遭遇认证失效或订阅配额触顶
+- **WHEN** 节点识别并经 `agent.health.report` 上报 `cli_auth_required` 或 `cli_rate_limited`（附经脱敏的诊断详情）
+- **THEN** IM 持久化该 Agent 的 `degraded` 健康态与专属故障分类并经 `agent.status_changed` 推送至有权限客户端（非管理者视角仍剥离模型名与技术细节）
+- **AND** 当用户修复终端登录、限流解除后再次交互成功，或管理者热切换至其他可用主运行引擎成功完成处理时，节点上报 `healthy`，IM 实时收敛健康态并推送恢复事件

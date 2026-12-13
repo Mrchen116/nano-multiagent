@@ -31,7 +31,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage, mentionContactNames, peoplePage } from './contacts.js';
+import { contactDetail, contactPage, mentionContactNames, peoplePage, personProfile } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -222,6 +222,7 @@ export class Messaging {
    *   Transaction owners that must not announce a rolled-back write call this after commit.
    */
   publishCommitted(frame:MessageEventFrame):void {
+    this.ctx.usageFacts?.message(frame);
     this.ctx.gateway.broadcast('conversation-readers',frame);
   }
   get db() {
@@ -437,10 +438,10 @@ export class Messaging {
     const rows = scope === "public" ? all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
       : all(this.db, `SELECT c.id FROM conversations c
       LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
-      WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR (c.type='direct' AND EXISTS (
+      WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id AND h.user_id=?) OR (c.type='direct' AND EXISTS (
         SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
         JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
-      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId);
+      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId,userId);
     return this.conversationRows(rows.filter(c => conversationAccess(this.db,c.id,userId)).map(c => c.id), userId);
   }
 
@@ -551,23 +552,7 @@ export class Messaging {
     if (b.type === "group" && hasProjectAgent) {
       assertProjectAgentCrossGroupShare(this.db, p.owner_id, null, memberRows, b.confirm_project_context_share === true && p.kind !== "agent");
     }
-    const actorAccount = p.kind === "agent" ? ownerAccount(this.db, p.owner_id) : p;
-    const contactingTeamAgent = profiles.some(profile => profile.agent_owner_id !== p.owner_id && canCollaborateWithAgent(this.db, actorAccount, profile));
-    const sharedTeamGroup = b.type === "group" && !allSameOwner && profiles.some(profile => canAgentUseCompanySpace(this.db, profile)
-      && fullIds.some(id => !canActorAccess(this.db, id, profile.space_id)));
-    const mixedOwnerSpaces = allSameOwner && profiles.length > 0 && (
-      new Set(profiles.map(profile => profile.space_id)).size > 1
-      || (b.type === "group" && (hasPrivateAgent || hasProjectAgent) && !!ownerAccount(this.db, p.owner_id)?.personal_space_enabled)
-    );
-    const explicitPublicCompanyGroup = b.type === "group" && b.visibility === "public" && !hasPrivateAgent && !hasProjectAgent && !profiles.length && canAccessSpace(actorAccount, "company:default");
-    const ownerDefaultSpace = defaultSpace(ownerAccount(this.db, p.owner_id) ?? p);
-    const space = inheritedSpace ?? (
-      contactingTeamAgent || sharedTeamGroup || explicitPublicCompanyGroup
-        ? "company:default"
-        : mixedOwnerSpaces
-          ? ownerDefaultSpace
-          : profiles[0]?.space_id ?? (ids.some(id => id !== p.id) && !profiles.length && !allSameOwner ? "company:default" : ownerDefaultSpace)
-    );
+    const space = "company:default";
     // Runtime users carry no human membership; their live profile and owner confer scope.
     if (p.kind === "agent") {
       if (!canActorAccess(this.db, p.id, space)) fail(404, "resource not accessible");
@@ -579,18 +564,13 @@ export class Messaging {
     const pairKey = [...ids].sort().join("|");
     const key = b.type === "direct" && !force ? `${space}|${pairKey}` : null;
     if (key) {
-      const candidateSpaces = allSameOwner
-        ? [...new Set([space, `personal:${p.owner_id}`, "company:default"])]
-        : [space];
-      for (const candidateSpace of candidateSpaces) {
-        const existing = one(this.db, "SELECT id FROM conversations WHERE space_id=? AND (direct_key=? OR direct_key=?)", candidateSpace, `${candidateSpace}|${pairKey}`, pairKey);
-        if (existing && conversationAccess(this.db, existing.id, p.id)) return this.conversation(existing.id, p.id);
-      }
+      const existing = one(this.db,"SELECT id FROM conversations WHERE direct_key=?",key);
+      if (existing && conversationAccess(this.db,existing.id,p.id)) return this.conversation(existing.id,p.id);
     }
     const id = chatId("c_");
     const publishContacts = b.type === 'group' && hasProjectAgent
       ? captureContactChanges(this.ctx, {agentIds:profiles.filter(row => row.collaboration_scope === 'project').map(row => row.agent_id)}) : undefined;
-    const effectiveVisibility = b.type === "group" && space === "company:default" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? "public" : "private";
+    const effectiveVisibility = b.type === "group" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? (allSameOwner ? "private" : "public") : "private";
     transaction(this.db, () => {
       this.db
         .prepare(
@@ -1324,6 +1304,7 @@ export class Messaging {
     let delivered = false;
     for (const m of messages) {
       const e = this.records.createdEvent(m.id);
+      this.ctx.usageFacts?.message({event_type:e.event_type,message_id:m.id,data:m,created_at:e.created_at});
       const data = JSON.parse(e.payload_json);
       this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...this.message(m.id),message_id:m.id,event_id:e.event_id}});
       this.wakePersonalEvent(e.event_id);
@@ -1480,20 +1461,12 @@ export class Messaging {
       return id;
     }
     const owner = ownerAccount(this.db, agentProfile.owner_id);
-    if (targetProfile ? !agentAvailable(this.db, targetProfile) : !owner || (u.membership_status !== "active" && !u.personal_space_enabled)) {
+    if (targetProfile ? !agentAvailable(this.db, targetProfile) : !owner || u.membership_status !== "active") {
       fail(404, "target not accessible");
     }
     const pairKey = [a.id, u.id].sort().join("|");
-    const candidateSpaces = [...new Set([
-      agentProfile.space_id,
-      targetProfile?.space_id,
-      owner?.personal_space_enabled ? `personal:${agentProfile.owner_id}` : undefined,
-      "company:default",
-    ].filter((s): s is string => !!s))];
-    for (const candidateSpace of candidateSpaces) {
-      const old = one(this.db, "SELECT id FROM conversations WHERE space_id=? AND (direct_key=? OR direct_key=?)", candidateSpace, `${candidateSpace}|${pairKey}`, pairKey);
-      if (old) return old.id;
-    }
+    const old = one(this.db,"SELECT id FROM conversations WHERE direct_key=?",`company:default|${pairKey}`);
+    if (old) return old.id;
     if (!create) return;
     const space = targetProfile && targetProfile.space_id !== agentProfile.space_id
       ? defaultSpace(owner!)
@@ -1581,6 +1554,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const viewer = ctx.identity.authenticateRequest(req);
     return peoplePage(db, viewer, query(req, chatHttp.listPeople.route));
   } });
+  app.route({ ...chatRoute('getPerson'), handler: req =>
+    personProfile(db, ctx.identity.authenticateRequest(req), params(req).user_id)
+  });
   app.route({ ...chatRoute('listContacts'), handler: (req) => {
     const viewer = ctx.identity.authenticateRequest(req), q = query(req, chatHttp.listContacts.route);
     if (q.kind && !chatHttp.listContacts.query.shape.kind.safeParse(q.kind).success) fail(400, "invalid kind");

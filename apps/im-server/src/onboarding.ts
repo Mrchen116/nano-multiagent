@@ -1,3 +1,4 @@
+import { usageNodeMeta } from './usage-facts.js';
 import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
@@ -44,6 +45,7 @@ function setupStatus(value: Row) {
     catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
+    ...(Array.isArray(value.main_runtimes) ? { main_runtimes: value.main_runtimes } : {}),
     ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
     ...(value.error ? { error: error(value.error) } : {}),
   };
@@ -52,12 +54,14 @@ function setupStatus(value: Row) {
 /** Bridge first-run setup to the currently owned node over its existing connection. */
 export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, releaseDirectory: string, iosDownloadUrl?: string) {
   const catalogs = catalogReads(ctx);
+  const usageSetups = new Map<string,{owner:string;generation:string;kind:'api'|'subscription'}>();
   app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: req => {
     const user = ctx.identity.authenticateRequest(req);
     return {
-      nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? ORDER BY rowid', user.owner_id),
-      agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
+      nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid', user.owner_id),
+      agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode,main_runtime FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
+        trackDownloads: !!ctx.usage?.options.acceptToken,
         allowPrivateHttp: ctx.allowPrivateHttp,
         releaseBaseUrl: ctx.releaseBaseUrl,
         officialReleases: ctx.officialReleases,
@@ -68,11 +72,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const user = ctx.identity.authenticateRequest(req), nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
-      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=?', nodeId, user.owner_id)) fail(404, 'node_id not found');
+      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL', nodeId, user.owner_id)) fail(404, 'node_id not found');
     };
     owned();
     const input = body(req);
-    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover'].includes(input.action)) fail(422, 'invalid setup action');
+    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
     const payload = fields(input, ['action', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
     if (input.models !== undefined) {
@@ -98,7 +102,19 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     }
     const connection = ctx.gateway.nodes.get(nodeId);
     if (['save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
+    const usageBefore=ctx.usage?.factState(user.owner_id);
     const result = await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
+    const usageState=ctx.usage?.factState(user.owner_id);
+    const operation=result.operation;
+    if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation&&['save','login'].includes(input.action)&&operation?.id){
+      if(usageSetups.size>=128)usageSetups.delete(usageSetups.keys().next().value!);
+      usageSetups.set(operation.id,{owner:user.owner_id,generation:usageState.generation,kind:input.action==='login'?'subscription':'api'});
+    }
+    const observed=operation?.id?usageSetups.get(operation.id):undefined;
+    if(operation&&observed&&observed.owner===user.owner_id&&observed.generation===usageState?.generation&&operation.state==='succeeded'){
+      ctx.usage?.metric(user.owner_id,'model_ready',1,'model_ready',usageNodeMeta(ctx,nodeId));
+      ctx.usage?.metric(user.owner_id,observed.kind,1,`setup:${operation.id}`,usageNodeMeta(ctx,nodeId));usageSetups.delete(operation.id);
+    }
     const revision = result.revision;
     if (connection && ctx.gateway.nodes.get(nodeId) === connection && revision) {
       catalogs.observeModelRevision(connection, revision);
@@ -106,6 +122,10 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (['save','remove'].includes(input.action) && !result.error && !result.error_code) {
       if (!revision) catalogs.invalidateNode(nodeId);
       if (input.action === 'save' && (!result.operation || result.operation.state === 'succeeded')) {
+        if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation){
+          ctx.usage?.metric(user.owner_id, 'model_ready', 1, 'model_ready',usageNodeMeta(ctx,nodeId));
+          if(!result.operation)ctx.usage?.metric(user.owner_id, 'api', 1, 'model_api',usageNodeMeta(ctx,nodeId));
+        }
         setImmediate(() => {
           try {
             if (!ctx.db.isOpen) return;
@@ -127,7 +147,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
-      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=?', nodeId, user.owner_id)) {
+      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL', nodeId, user.owner_id)) {
         fail(404, 'node_id not found');
       }
     };

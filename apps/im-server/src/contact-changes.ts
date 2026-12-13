@@ -16,6 +16,22 @@ export function markContactsChanged(db: DatabaseSync): void {
   revisions.set(db, randomUUID());
 }
 
+function connectedReaders(ctx: ImContext): Row[] {
+  const online = Array.from(ctx.gateway?.browsers ?? [], browser => browser.userId);
+  if (!online.length) return [];
+  return all(ctx.db, `SELECT id, owner_id, username, membership_status FROM users
+    WHERE membership_status='active' AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(online));
+}
+
+/** Invalidate after an asynchronous admission or a hosting change with no identifiable row delta. */
+export function broadcastContactDirectoryChange(ctx: ImContext): void {
+  markContactsChanged(ctx.db);
+  const audience = connectedReaders(ctx);
+  if (audience.length) ctx.gateway.broadcast(audience.map(row => row.id), {
+    op: 'event', event_type: 'contacts.changed', data: {},
+  });
+}
+
 /** Capture only affected contacts before a synchronous write.
  *
  * Args:
@@ -27,11 +43,8 @@ export function markContactsChanged(db: DatabaseSync): void {
  */
 export function captureContactChanges(ctx: ImContext, scope: ContactScope): () => void {
   const db = ctx.db;
-  const online = [...new Set(Array.from(ctx.gateway?.browsers ?? [], b => b.userId))];
-  if (!online.length) return () => markContactsChanged(db);
-  const readers = all(db, `SELECT id, owner_id, username, membership_status, personal_space_enabled
-    FROM users WHERE id IN (SELECT value FROM json_each(?)) AND (membership_status='active' OR personal_space_enabled=1)`,
-    JSON.stringify(online));
+  const readers = connectedReaders(ctx);
+  if (!readers.length) return () => markContactsChanged(db);
   const before = projectForReaders(db, readers, scope);
   return () => {
     markContactsChanged(db);
@@ -53,7 +66,7 @@ export function captureContactChanges(ctx: ImContext, scope: ContactScope): () =
     for (const {ids, delta} of batches.values()) {
       ctx.gateway.broadcast(ids, {op:'event', event_type:'contacts.changed', data:{}, contact_delta:delta});
     }
-    if ('memberId' in scope && online.includes(scope.memberId)) {
+    if ('memberId' in scope && readers.some(reader => reader.id === scope.memberId)) {
       ctx.gateway.broadcast([scope.memberId], {op:'event',event_type:'contacts.changed',data:{}});
     }
   };

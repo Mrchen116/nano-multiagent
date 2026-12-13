@@ -11,6 +11,7 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
 
 enum AgentConfigSaveOutcome: Equatable {
     case saved
+    case needsRuntimeSwitch
     case needsScopeWiden
     case conflicted
     case pending
@@ -18,10 +19,120 @@ enum AgentConfigSaveOutcome: Equatable {
     case failed
 }
 
+struct AgentSignatureField: View {
+    @Binding var draft: AgentDraft
+    let saved: AgentConfig?
+    @State private var help = false
+
+    private var value: String {
+        if case .manual(let text) = draft.signatureIntent { return text }
+        return saved?.signature ?? ""
+    }
+
+    private var automatic: Bool {
+        draft.supportsAutomaticSignature && (draft.signatureIntent.map { $0 == .auto } ?? (saved == nil || saved?.signature_source == "auto"))
+    }
+
+    private func edit(_ text: String) {
+        let restored = saved?.signature_source == "manual" && text == saved?.signature
+        draft.signatureIntent = restored ? nil : .manual(text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Button { help.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text(L("个性签名", "Signature")).foregroundStyle(NanoTheme.ink)
+                        Image(systemName: "questionmark.circle")
+                    }
+                }
+                .accessibilityLabel(L("关于个性签名", "About signatures"))
+                Spacer()
+                if draft.supportsAutomaticSignature {
+                    Button {
+                        draft.signatureIntent = saved?.signature_source == "auto" && saved?.signature_status != "failed" ? nil : .auto
+                    } label: {
+                        Label(L("AI 生成", "Generate with AI"), systemImage: "sparkles")
+                    }
+                    .disabled(draft.signatureIntent == .auto || (automatic && saved?.signature_source == "auto" && saved?.signature_status != "failed"))
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .tint(NanoTheme.accent)
+            if help {
+                Text(L("能看到这位助手的人都能看到签名。", "Anyone who can see this assistant can see its signature."))
+                if draft.supportsAutomaticSignature {
+                    Text(L("AI 根据名字和角色约定更新签名。手写或清空后，自动更新会停止。", "AI uses the name and role. Writing or clearing the signature stops updates."))
+                }
+            }
+            HStack {
+                TextField(L("比如，帮你把灵感整理成读书笔记", "I turn your ideas into reading notes"), text: Binding(get: { value }, set: { edit($0) }))
+                    .font(.subheadline)
+                    .foregroundStyle(NanoTheme.ink)
+                    .accessibilityLabel(L("个性签名", "Signature"))
+                    .accessibilityIdentifier("agent-signature")
+                if !value.isEmpty || (automatic && (help || saved != nil)) {
+                    Button { edit("") } label: {
+                        Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(NanoTheme.muted)
+                    }
+                    .accessibilityLabel(automatic ? L("清空并关闭自动更新", "Clear and turn off updates") : L("清空签名", "Clear signature"))
+                }
+            }
+            .padding(10)
+            .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(NanoTheme.border, lineWidth: 1) }
+            if !draft.signatureIsValid {
+                Text(L("签名请写在一行内，最多 80 个字符。", "Use one line, up to 80 characters.")).foregroundStyle(.red)
+            } else if draft.signatureIntent == nil, let saved, saved.signature_source == "legacy", !saved.description.isEmpty {
+                Text(L("旧介绍仅自己可见 · ", "Private description · ") + saved.description)
+                Button(L("用作签名", "Use as signature")) {
+                    edit(saved.description.components(separatedBy: .newlines).joined(separator: " "))
+                }.tint(NanoTheme.accent)
+            } else if automatic {
+                if draft.signatureIntent == .auto {
+                    Text(saved == nil ? L("创建后自动生成，未写角色约定时留空。", "Generated after creation if a role is set.") : L("保存后开启自动生成，未写角色约定时留空。", "Save to enable AI generation. A role is required."))
+                } else if saved?.signature_status == "pending" {
+                    Text(L("正在生成签名…", "Generating signature…"))
+                } else if saved?.signature_status == "failed" {
+                    Text(L("生成失败，可再点 AI 生成并保存。", "Generation failed. Choose Generate with AI and save to retry."))
+                } else if help {
+                    Text(value.isEmpty ? L("写下角色约定后自动生成。", "Add a role to generate a signature.") : L("自动更新已开启", "Automatic updates are on"))
+                }
+            } else if draft.signatureIntent == .manual("") && draft.supportsAutomaticSignature {
+                Text(L("保存后清空签名并停止自动更新。", "Save to clear the signature and stop automatic updates."))
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(NanoTheme.muted)
+    }
+}
+
+enum AgentConfigEntry: Hashable {
+    case settings, abilities, automation
+
+    func includesFeature(_ key: String) -> Bool {
+        guard !["memory_curation", "skill_creation"].contains(key) else { return false }
+        return ["heartbeat", "cron_scheduling"].contains(key) ? self == .automation : self == .abilities
+    }
+
+    var title: String {
+        switch self {
+        case .settings: L("助手设置", "Assistant settings")
+        case .abilities: L("能力", "Capabilities")
+        case .automation: L("自动化", "Automation")
+        }
+    }
+}
+
 struct AgentConfigView: View {
     let client: IMClient; let agentID: String
     var personal = false
     var onDeleted: (() -> Void)? = nil
+    var entry: AgentConfigEntry = .settings
+    var onOpenChat: (@MainActor (String) -> Void)? = nil
+    var onArrange: (@MainActor () async -> Void)? = nil
+    @State private var leavingForChat = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -40,6 +151,7 @@ struct AgentConfigView: View {
     @State private var currentConfig: AgentConfig?
     @State private var confirmLeave = false
     @State private var confirmScopeWiden = false
+    @State private var confirmRuntimeSwitch = false
     @State private var preview: AgentPrompt?
     @State private var saved = false
     @State private var lifecycleUserID: String?
@@ -53,12 +165,8 @@ struct AgentConfigView: View {
 
     private var dirty: Bool {
         guard let config else { return false }
-        var baseline = config.draft
-        baseline.fixed_tools = draft.fixed_tools
-        baseline.tool_allowlist = baseline.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        var current = draft
-        current.tool_allowlist = current.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        return current != baseline
+        return draft.editableValues(capabilities: capabilities, personal: personal)
+            != config.draft.editableValues(capabilities: capabilities, personal: personal)
     }
 
     private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
@@ -69,49 +177,40 @@ struct AgentConfigView: View {
 
     private var canSave: Bool {
         let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
-        return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var models: [AgentModelOption] { capabilities?.models ?? [] }
+    private var isExternalCli: Bool { draft.main_runtime != "dsh" }
+    private var mainRuntimes: [WorkerRuntimeCatalogItem] {
+        (capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? []).filter { $0.runtime != "dsh" }
+    }
+    private var activeCliEntry: WorkerRuntimeCatalogItem? {
+        isExternalCli ? mainRuntimes.first(where: { $0.runtime == draft.main_runtime }) : nil
+    }
+    private var models: [AgentModelOption] {
+        if isExternalCli {
+            return (activeCliEntry?.models ?? []).map { opt in
+                let reasoning: AgentModelOption.Reasoning? = (opt.reasoning_efforts?.isEmpty == false)
+                    ? AgentModelOption.Reasoning(kind: "selectable", default: opt.default_reasoning_effort ?? opt.reasoning_efforts?.first, levels: opt.reasoning_efforts)
+                    : nil
+                return AgentModelOption(name: opt.id, provider: nil, reasoning: reasoning, display_name: opt.display_name, provider_display_name: nil)
+            }
+        }
+        return capabilities?.models ?? []
+    }
+    private var activeDefaultModel: String? {
+        isExternalCli ? activeCliEntry?.default_model : capabilities?.platform_default_model
+    }
     private var reasoning: AgentModelOption.Reasoning? {
-        models.first { $0.name == (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model) }?.reasoning
+        models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
     private var defaultModelLabel: String {
-        L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+        if isExternalCli {
+            return L("跟随引擎默认", "Engine default") + (activeDefaultModel.map { " · " + modelLabel($0) } ?? "")
+        }
+        return L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
     }
     private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
-
-    private var enabledToolCount: Int {
-        let fixed = capabilities?.fixedTools(mode: draft.work_mode, personal: personal) ?? AgentCapabilities.modeFixedTools(mode: draft.work_mode, personal: personal)
-        let effectiveStatic = draft.effectiveSelectedTools(capabilities: capabilities)
-        let allowsManager = effectiveStatic.contains("plugin_manager")
-        let base = (capabilities?.tools ?? []).filter { $0.name != "memory" }
-        let missingFixed = fixed.filter { name in name != "memory" && !base.contains { $0.name == name } }.map { AgentOption(name: $0) }
-        let visibleOptions = base + missingFixed
-        let missingStored = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities).filter { tool in tool != "memory" && !visibleOptions.contains { $0.name == tool } }
-        return visibleOptions.filter { option in
-            if option.source_group == "workspace" { return fixed.contains(option.name) || (allowsManager && option.enabled != false) }
-            return fixed.contains(option.name) || effectiveStatic.contains(option.name)
-        }.count + missingStored.count
-    }
-
-    private var disabledSkillsCount: Int {
-        guard let capabilities else { return 0 }
-        let computerEnabled = draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
-        let available = capabilities.skills.filter {
-            $0.name != "skill-creator"
-                && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
-                && ($0.name != "nano-computer-use" || computerEnabled)
-        }.map(\.name)
-        return available.filter { !draft.skillSelected($0) }.count
-    }
-
-    private var proactiveSummary: String? {
-        let modeFeatures = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal) ?? []
-        guard modeFeatures.contains(where: { $0.key == "proactive_planning" }) else { return nil }
-        let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
-        return resolved["proactive_planning"] == true ? L("主动筹划开", "Proactive on") : L("主动筹划关", "Proactive off")
-    }
 
     private var heroAvatarIdentity: AvatarIdentity {
         AvatarIdentity.actor(ActorRef(
@@ -126,21 +225,29 @@ struct AgentConfigView: View {
     var body: some View {
         ScrollViewReader { proxy in
             CrewdenFormPage {
-                heroCard
+                if entry == .settings { heroCard }
                 if let config {
                     if let settingsRead, settingsRead.source != "current" {
                         offlineDetails(settingsRead)
                     }
-                    scopeSection
-                    AgentRoleEditor(
-                        client: client,
-                        agentID: agentID,
-                        online: lifecycleContact?.status == "online" && !deleting,
-                        hasUnsavedChanges: $roleHasUnsavedChanges
-                    )
-                    modelAndEngineSection(config)
-                    capabilityGridSection
-                    ownershipSection(config)
+                    switch entry {
+                    case .settings:
+                        scopeSection
+                        AgentRoleEditor(
+                            client: client,
+                            agentID: agentID,
+                            online: lifecycleContact?.status == "online" && !deleting,
+                            hasUnsavedChanges: $roleHasUnsavedChanges
+                        )
+                        modelAndEngineSection(config)
+                        ownershipSection(config)
+                        connections
+                    case .abilities:
+                        capabilityGridSection
+                        featureSection
+                    case .automation:
+                        automationSection
+                    }
                     if let capabilityError {
                         CrewdenFeedbackBanner(error: capabilityError, retryTitle: L("重读能力", "Reload capabilities")) {
                             Task { await load() }
@@ -169,31 +276,45 @@ struct AgentConfigView: View {
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
         .capabilityToast($capabilityToast)
-        .navigationTitle(L("Agent 配置", "Agent configuration"))
+        .onChange(of: dirty) { _, changed in if changed { saved = false } }
+        .navigationTitle(entry.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .navigationBarBackButtonHidden(protectDraft)
+        .interactiveDismissDisabled(protectDraft)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? L("保存中", "Saving") : L("保存", "Save")) { Task { await save() } }
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
-            }
-        }
-        .navigationBarBackButtonHidden(dirty || pending || roleHasUnsavedChanges)
-        .toolbar {
-            if dirty || pending || roleHasUnsavedChanges {
+            if protectDraft {
                 ToolbarItem(placement: .navigation) {
-                    Button(L("返回", "Back")) { confirmLeave = true }
+                    Button(L("返回", "Back")) { leavingForChat = false; confirmLeave = true }
+                        .disabled(busy)
+                }
+            }
+            if onArrange != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { requestChat() } label: { Label(L("发消息", "Message"), systemImage: "bubble.left") }
+                        .disabled(busy || config == nil)
                 }
             }
         }
-        .confirmationDialog(L("离开并放弃未保存草稿？", "Leave and discard unsaved draft?"), isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button(L("离开", "Leave"), role: .destructive) { dismiss() }
+        .confirmationDialog(pending
+            ? L("离开不会撤回已提交的请求。", "Leaving will not withdraw the submitted request.")
+            : L("「\(entry.title)」有未保存的修改", "Unsaved changes in \(entry.title)"),
+            isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button(pending ? L("离开", "Leave") : L("放弃修改并离开", "Discard changes and leave"), role: .destructive) {
+                if leavingForChat { leaveForChat() } else { dismiss() }
+            }
+            Button(L("继续编辑", "Keep editing"), role: .cancel) {}
         }
         .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
-            Button(L("确认放宽并保存", "Confirm and save")) { Task { await save(confirmedScopeWiden: true) } }
+            Button(L("确认放宽并保存", "Confirm and save")) { Task { await save(confirmedScopeWiden: true, confirmedRuntimeSwitch: true) } }
         } message: {
             Text(scopeWidenMessage)
+        }
+        .alert(L("确认切换主运行引擎？", "Confirm switching main runtime?"), isPresented: $confirmRuntimeSwitch) {
+            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("确认切换并保存", "Confirm switch and save")) { Task { await save(confirmedRuntimeSwitch: true) } }
+        } message: {
+            Text(L("切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。", "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved."))
         }
         .sheet(item: $preview) { value in AgentTextSheet(title: L("提示词预览", "Prompt preview"), text: value.prompt, preview: true) }
         .task { lifecycleUserID = await client.session.currentUser()?.owner_id; await load() }
@@ -209,6 +330,22 @@ struct AgentConfigView: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
+    }
+
+    private var protectDraft: Bool { dirty || pending || roleHasUnsavedChanges }
+
+    private func requestChat() {
+        if protectDraft {
+            leavingForChat = true
+            confirmLeave = true
+        } else {
+            leaveForChat()
+        }
+    }
+
+    private func leaveForChat() {
+        dismiss()
+        Task { await onArrange?() }
     }
 
     private var scopeWidenMessage: String {
@@ -245,7 +382,7 @@ struct AgentConfigView: View {
                             }
                             .disabled(personal || configurationDisabled)
                             .accessibilityLabel(L("名称", "Name"))
-                        let _ = config
+                        Text(config.agent_id).font(.caption).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
                     } else {
                         Text(agentID).font(.headline).foregroundStyle(NanoTheme.ink)
                     }
@@ -260,19 +397,9 @@ struct AgentConfigView: View {
                 }
             }
 
-            if config != nil {
-                TextField(L("一句话简介，让团队知道它擅长什么", "Short bio so teammates know what it helps with"), text: $draft.description, axis: .vertical)
-                    .font(.subheadline)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(NanoTheme.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(NanoTheme.border.opacity(0.8), lineWidth: 1)
-                    }
+            if let config, !personal {
+                AgentSignatureField(draft: $draft, saved: config)
                     .disabled(configurationDisabled)
-                    .accessibilityLabel(L("描述", "Description"))
             }
 
             Rectangle().fill(NanoTheme.border.opacity(0.65)).frame(height: 0.5)
@@ -306,13 +433,6 @@ struct AgentConfigView: View {
                 if !labels.isEmpty {
                     CrewdenDivider()
                     CrewdenKeyValueRow(label: L("已知模型", "Reported models"), value: labels)
-                }
-                if let inherited = data["inherited_approval_rules"].stringValue {
-                    CrewdenDivider()
-                    CrewdenKeyValueRow(
-                        label: L("继承的审批规则", "Inherited approval"),
-                        value: ["cc": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited
-                    )
                 }
                 CrewdenDivider()
                 Button {
@@ -377,14 +497,23 @@ struct AgentConfigView: View {
             footer: explanation,
             contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         ) {
-            CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+            VStack(alignment: .leading, spacing: 10) {
+                CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+                if personal && isExternalCli {
+                    Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
         }
     }
 
-    // MARK: - Section 4: Model, Approval & Background Engines
+    // MARK: - Section 4: Model & Background Engines
 
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
-        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][capabilities?.inherited_approval_rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
@@ -395,7 +524,49 @@ struct AgentConfigView: View {
             return draft.reasoning_effort.isEmpty ? L("模型固定或未报告", "Fixed or unreported") : reasoningLevelLabel(draft.reasoning_effort)
         }()
 
-        return CrewdenSection(L("模型与执行", "Model & execution")) {
+        return CrewdenSection(L("模型与执行", "Model & execution"), footer: draft.work_mode == "global" || personal
+            ? L("主引擎负责对话和决策。遇到耗时的任务，助手可交给后台引擎处理。", "The main engine handles conversations and decisions. Background engines can take on longer tasks.")
+            : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
+            // Main runtime selector (owned node ready external CLIs + built-in DSH; no local CLI install/login UI on iOS)
+            if !mainRuntimes.isEmpty || isExternalCli {
+                let dshAvailable = !(capabilities?.models.isEmpty ?? true) || capabilities?.platform_default_model != nil
+                let selectableCliRuntimes = mainRuntimes.filter { $0.ready_for_main == true || $0.runtime == draft.main_runtime }
+                Menu {
+                    Picker(L("主运行引擎", "Main runtime"), selection: Binding(
+                        get: { draft.main_runtime },
+                        set: { next in draft.switchMainRuntime(to: next) }
+                    )) {
+                        if dshAvailable || draft.main_runtime == "dsh" {
+                            Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
+                        }
+                        ForEach(selectableCliRuntimes) { item in
+                            Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: mainRuntimes)).tag(item.runtime)
+                        }
+                    }
+                } label: {
+                    CrewdenRow(
+                        L("主运行引擎", "Main runtime"),
+                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: mainRuntimes),
+                        symbol: "terminal",
+                        tone: .brand
+                    ) {
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(capabilities == nil || configurationDisabled)
+
+                if isExternalCli && !personal {
+                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
+
+                CrewdenDivider()
+            }
+
             // Primary model
             Menu {
                 Picker(L("主模型", "Primary model"), selection: Binding(
@@ -445,101 +616,74 @@ struct AgentConfigView: View {
                 CrewdenKeyValueRow(label: L("推理强度", "Reasoning effort"), value: reasoningDisplay)
             }
 
-            CrewdenDivider()
+            if !isExternalCli {
+                CrewdenDivider()
 
-            // Fallback models (compact expandable)
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
-            } label: {
-                CrewdenRow(
-                    L("备用模型", "Fallback models"),
-                    subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
-                    symbol: "arrow.triangle.branch",
-                    tone: .neutral
-                ) {
-                    HStack(spacing: 4) {
-                        Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
-                        Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            if showFallbacks {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
-                        HStack(spacing: 8) {
-                            Text("\(index + 1). " + modelLabel(model))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(NanoTheme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button { draft.model_fallbacks.swapAt(index, index - 1) } label: {
-                                Image(systemName: "arrow.up")
-                            }
-                            .buttonStyle(.crewdenChip)
-                            .disabled(index == 0 || configurationDisabled)
-                            .accessibilityLabel(L("上移备用模型", "Move fallback up"))
-
-                            Button { draft.model_fallbacks.remove(at: index) } label: {
-                                Image(systemName: "minus")
-                            }
-                            .buttonStyle(.crewdenChip)
-                            .disabled(configurationDisabled)
-                            .accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                // Fallback models (compact expandable)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
+                } label: {
+                    CrewdenRow(
+                        L("备用模型", "Fallback models"),
+                        subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
+                        symbol: "arrow.triangle.branch",
+                        tone: .neutral
+                    ) {
+                        HStack(spacing: 4) {
+                            Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
+                            Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
                         }
                     }
+                }
+                .buttonStyle(.plain)
 
-                    let candidates = models.filter {
-                        $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
-                            && !draft.model_fallbacks.contains($0.name)
-                    }
-                    Menu {
-                        ForEach(candidates) { model in
-                            Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
+                if showFallbacks {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
+                            HStack(spacing: 8) {
+                                Text("\(index + 1). " + modelLabel(model))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(NanoTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button { draft.model_fallbacks.swapAt(index, index - 1) } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .buttonStyle(.crewdenChip)
+                                .disabled(index == 0 || configurationDisabled)
+                                .accessibilityLabel(L("上移备用模型", "Move fallback up"))
+
+                                Button { draft.model_fallbacks.remove(at: index) } label: {
+                                    Image(systemName: "minus")
+                                }
+                                .buttonStyle(.crewdenChip)
+                                .disabled(configurationDisabled)
+                                .accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                            }
                         }
-                    } label: {
-                        Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NanoTheme.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(NanoTheme.softAccent, in: Capsule())
+
+                        let candidates = models.filter {
+                            $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
+                                && !draft.model_fallbacks.contains($0.name)
+                        }
+                        Menu {
+                            ForEach(candidates) { model in
+                                Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
+                            }
+                        } label: {
+                            Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(NanoTheme.softAccent, in: Capsule())
+                        }
+                        .disabled(capabilities == nil || candidates.isEmpty || configurationDisabled)
                     }
-                    .disabled(capabilities == nil || candidates.isEmpty || configurationDisabled)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 12)
             }
-
-            CrewdenDivider()
-
-            // Approval mode
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("操作审批", "Operation approval"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(NanoTheme.ink)
-                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
-                            .font(.caption)
-                            .foregroundStyle(NanoTheme.muted)
-                    }
-                }
-                CrewdenSegmentControl(
-                    options: [
-                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
-                        CrewdenSegmentOption(value: "cc", title: "CC"),
-                        CrewdenSegmentOption(value: "codex", title: "Codex"),
-                    ],
-                    selection: $draft.approval_mode,
-                    disabled: configurationDisabled
-                )
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-
             // Background execution engines (Global / PA only)
             if draft.work_mode != "single_thread" || personal {
                 CrewdenDivider()
@@ -566,24 +710,85 @@ struct AgentConfigView: View {
         }
     }
 
-    // MARK: - Section 5: 2×2 Capability & Runtime Entry Grid
+    // MARK: - Connections, capabilities and automation
+
+    private var connections: some View {
+        CrewdenSection {
+            NavigationLink {
+                AgentChannelsView(client: client, agentID: agentID)
+            } label: {
+                CrewdenNavRow(title: L("外部通道", "Channels"), subtitle: L("接收其他平台的消息", "Receive messages from other platforms"), symbol: "antenna.radiowaves.left.and.right")
+            }
+            .buttonStyle(.plain)
+            if onOpenChat == nil {
+                ForEach([AgentConfigEntry.abilities, .automation], id: \.self) { page in
+                    CrewdenDivider()
+                    NavigationLink {
+                        AgentConfigView(client: client, agentID: agentID, personal: personal, entry: page)
+                    } label: {
+                        CrewdenNavRow(title: page.title, symbol: page == .abilities ? "sparkles" : "calendar.badge.clock")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(protectDraft)
+                }
+            }
+        }
+    }
+
+    private var featureSection: some View {
+        let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
+        return AgentFeatureRows(
+            title: entry == .automation ? L("自动运行", "Automatic actions") : L("功能", "Features"),
+            features: features.filter { entry.includesFeature($0.key) },
+            resolvedFeatures: draft.effectiveFeatures(capabilities: capabilities, personal: personal),
+            personal: personal, workMode: draft.work_mode, disabled: configurationDisabled || checkingCapability,
+            onCapabilityChange: changeCapabilities
+        )
+    }
+
+    @ViewBuilder
+    private var automationSection: some View {
+        let features = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
+        featureSection
+        CrewdenSection {
+            NavigationLink {
+                AgentCronView(client: client, agentID: agentID, onArrange:
+                    features["cron_scheduling"] == true && config?.features["cron_scheduling"] == true && !protectDraft ? onArrange : nil)
+            } label: {
+                CrewdenNavRow(title: L("当前计划", "Current schedules"),
+                              subtitle: L("查看或取消运行中和已暂停的定时任务", "Review or cancel active and paused jobs"),
+                              symbol: "calendar.badge.clock")
+            }
+            .buttonStyle(.plain)
+            if draft.work_mode == "global" {
+                CrewdenDivider()
+                NavigationLink {
+                    AgentEventSourcesView(client: client, agentID: agentID)
+                } label: {
+                    CrewdenNavRow(title: L("外部事件源", "Event sources"),
+                                  subtitle: L("收到邮件或其他外部事件时唤醒助手", "Wake the assistant on new mail or other events"),
+                                  symbol: "bolt.horizontal.circle", tone: .warm)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        if features["heartbeat"] == true {
+            AgentHeartbeatFields(draft: $draft, client: client, agentID: agentID, disabled: configurationDisabled)
+        }
+    }
 
     private var capabilityGridSection: some View {
         let columns = dynamicTypeSize.isAccessibilitySize
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        let toolsSubtitle: String = {
-            let base = L("\(enabledToolCount) 项工具", "\(enabledToolCount) tools")
-            return proactiveSummary.map { "\(base) · \($0)" } ?? base
-        }()
-        let skillsSubtitle = disabledSkillsCount == 0
-            ? L("默认全启用", "All enabled")
-            : L("已禁用 \(disabledSkillsCount) 项", "\(disabledSkillsCount) disabled")
-        let heartbeatSubtitle = draft.heartbeat.every.flatMap { $0.isEmpty ? nil : L("每 \($0) 心跳", "Every \($0)") }
-            ?? L("心跳与定时任务", "Heartbeat & jobs")
+        let tools = draft.toolOptions(capabilities: capabilities, personal: personal)
+        let skills = draft.skillOptions(capabilities: capabilities, personal: personal)
+        let unknown = L("目录未就绪", "Catalog unavailable")
+        let toolsSubtitle = capabilities == nil ? unknown : enabledSummary(tools.enabled.count, tools.options.count)
+        let skillsSubtitle = capabilities == nil ? unknown : enabledSummary(skills.filter { draft.skillSelected($0.name) }.count, skills.count)
 
         return VStack(alignment: .leading, spacing: 6) {
-            Text(L("能力与运行", "Capabilities & runtime"))
+            Text(L("技能与工具", "Skills and tools"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 4)
@@ -593,6 +798,7 @@ struct AgentConfigView: View {
                 NavigationLink {
                     AgentToolsAndFeaturesView(
                         draft: $draft,
+                        showFeatures: false,
                         capabilities: capabilities,
                         personal: personal,
                         disabled: configurationDisabled,
@@ -609,13 +815,14 @@ struct AgentConfigView: View {
                     )
                 } label: {
                     capabilityTile(
-                        title: L("工具与特性", "Tools & features"),
+                        title: L("工具", "Tools"),
                         subtitle: toolsSubtitle,
                         symbol: "wrench.and.screwdriver.fill",
                         tone: .brand
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(capabilities == nil)
 
                 NavigationLink {
                     AgentSkillsPickerView(
@@ -636,53 +843,45 @@ struct AgentConfigView: View {
                     )
                 } label: {
                     capabilityTile(
-                        title: L("技能选择", "Skills"),
+                        title: L("技能", "Skills"),
                         subtitle: skillsSubtitle,
                         symbol: "sparkles",
                         tone: .warm
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(capabilities == nil)
 
-                NavigationLink {
-                    AgentPluginsView(client: client, agentID: agentID, onChanged: { await load() })
-                } label: {
-                    capabilityTile(
-                        title: L("插件", "Plugins"),
-                        subtitle: L("管理已装插件", "Manage plugins"),
-                        symbol: "puzzlepiece.extension.fill",
-                        tone: .neutral
-                    )
+                if !isExternalCli {
+                    NavigationLink {
+                        AgentPluginsView(client: client, agentID: agentID, onChanged: { await load() })
+                    } label: {
+                        capabilityTile(
+                            title: L("插件", "Plugins"),
+                            subtitle: L("管理已装插件", "Manage plugins"),
+                            symbol: "puzzlepiece.extension.fill",
+                            tone: .neutral
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
-                NavigationLink {
-                    AgentHeartbeatAndScheduleView(
-                        draft: $draft,
-                        client: client,
-                        agentID: agentID,
-                        disabled: configurationDisabled,
-                        capabilityToast: $capabilityToast,
-                        dirty: dirty && !pending && !conflicted,
-                        canSave: canSave,
-                        busy: busy,
-                        error: error,
-                        saved: saved,
-                        scopeWidenMessage: scopeWidenMessage,
-                        onDiscard: discardDraft,
-                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
-                    )
-                } label: {
-                    capabilityTile(
-                        title: L("心跳与定时", "Heartbeat & jobs"),
-                        subtitle: heartbeatSubtitle,
-                        symbol: "clock.badge.checkmark",
-                        tone: .brand
-                    )
+                if let onOpenChat {
+                    NavigationLink {
+                        AgentSkillsView(client: client, agentID: agentID, canManage: true, global: draft.work_mode == "global", onOpenChat: onOpenChat)
+                    } label: {
+                        capabilityTile(title: L("技能使用情况", "Skill usage"), subtitle: L("查看调用记录", "View activity"),
+                                       symbol: "chart.bar.fill", tone: .brand)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(protectDraft)
                 }
-                .buttonStyle(.plain)
             }
         }
+    }
+
+    private func enabledSummary(_ count: Int, _ total: Int) -> String {
+        L("已启用 \(count) / \(total)", "\(count) / \(total) enabled")
     }
 
     private func capabilityTile(title: String, subtitle: String, symbol: String, tone: CrewdenIconTone) -> some View {
@@ -742,21 +941,16 @@ struct AgentConfigView: View {
                 CrewdenDivider()
                 CrewdenKeyValueRow(label: L("版本", "Version"), value: String(config.profile_version))
                 CrewdenDivider()
-                CrewdenKeyValueRow(
-                    label: L("工作模式", "Work mode"),
-                    value: config.work_mode == "global" ? L("全局模式", "Global") : L("单会话", "Single conversation")
-                )
-                CrewdenDivider()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("工作目录", "Working directory"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(NanoTheme.muted)
-                    Text(config.workspace_root ?? L("等待电脑确认工作目录", "Waiting for the computer to confirm the working directory"))
+                    Text(config.workspace_root ?? L("等待节点确认工作目录", "Waiting for the node to confirm the working directory"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(NanoTheme.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(L("工作模式和目录在创建后固定。", "Work mode and directory are fixed after creation."))
+                    Text(L("工作目录在创建后固定。", "The working directory is fixed after creation."))
                         .font(.caption2)
                         .foregroundStyle(NanoTheme.muted)
                 }
@@ -795,14 +989,15 @@ struct AgentConfigView: View {
                             DisclosureGroup(L("查看服务端配置", "Inspect server configuration")) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
-                                    if !currentConfig.description.isEmpty { Text(currentConfig.description).font(.caption) }
+                                    if !personal, let signature = currentConfig.signature {
+                                        Text(L("签名", "Signature") + " · " + signature).font(.caption)
+                                    }
                                     Text(L("模型", "Model") + ": " + (currentConfig.default_model ?? "—")).font(.caption)
                                     Text(L("备用模型", "Fallbacks") + ": " + currentConfig.model_fallbacks.joined(separator: ", ")).font(.caption)
                                     Text(L("工具", "Tools") + ": " + currentConfig.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", ")).font(.caption)
                                     Text(L("已禁用 Skills: ", "Disabled skills: ") + (currentConfig.skills ?? []).joined(separator: ", ")).font(.caption)
                                     Text(L("Skills 选择模式", "Skill selection mode") + ": " + (currentConfig.skills_selection_mode ?? "explicit_denylist")).font(.caption)
                                     Text(L("推理强度", "Reasoning effort") + ": " + (currentConfig.reasoning_effort ?? L("默认", "Default"))).font(.caption)
-                                    Text(L("审批模式", "Approval mode") + ": " + (currentConfig.approval_mode ?? L("继承", "Inherited"))).font(.caption)
                                     Text(L("协作范围", "Collaboration scope") + ": " + (currentConfig.collaboration_scope == "owner_only" ? L("私有（仅自己与名下助手）", "Private (you & your assistants)") : currentConfig.collaboration_scope == "project" ? L("项目级（共处私密群成员）", "Project (shared private group members)") : L("团队公开", "Team public"))).font(.caption)
                                     ForEach(currentConfig.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
                                         Text("\(agentFeatureName(key)): \(currentConfig.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))").font(.caption)
@@ -816,6 +1011,9 @@ struct AgentConfigView: View {
                             .font(.subheadline.weight(.medium))
 
                             Button(L("保留草稿，基于此版本继续编辑", "Keep draft and edit against this version")) {
+                                if let config {
+                                    draft.rebaseUneditedFields(from: config.draft, onto: currentConfig.draft)
+                                }
                                 self.config = currentConfig; conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenOutlineFull)
@@ -831,7 +1029,7 @@ struct AgentConfigView: View {
                         }
                     }
                 }
-            } else {
+            } else if entry == .settings {
                 Button {
                     Task { await loadPreview() }
                 } label: {
@@ -909,7 +1107,7 @@ struct AgentConfigView: View {
             draft.fixed_tools = capabilities?.fixed_tools ?? []
             settingsRead = value.display; ready = value.ready
             if value.pending_operation != nil { pending = true }
-            capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待电脑确认配置", "Waiting for configuration from the computer")
+            capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待节点确认配置", "Waiting for configuration from the node")
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -921,8 +1119,12 @@ struct AgentConfigView: View {
     }
 
     @discardableResult
-    private func save(confirmedScopeWiden: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
-        guard let config, ready, !deleting else { return .failed }
+    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
+        guard let config, canSave else { return .failed }
+        if !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
+            confirmRuntimeSwitch = true
+            return .needsRuntimeSwitch
+        }
         if !confirmedScopeWiden && config.collaboration_scope == "owner_only" && draft.collaboration_scope != "owner_only" {
             if !fromSubpage { confirmScopeWiden = true }
             return .needsScopeWiden
@@ -966,11 +1168,13 @@ struct AgentConfigView: View {
             var current = value.draft
             current.fixed_tools = draft.fixed_tools
             current.tool_allowlist = current.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-            if !dirty || current.payload(personal: personal, capabilities: capabilities) == draft.payload(personal: personal, capabilities: capabilities) {
+            var expected = draft.payload(personal: personal, capabilities: capabilities)
+            expected.removeValue(forKey: "signature_mode")
+            if !dirty || (value.profile_version != config?.profile_version && value.matchesSignature(of: draft) && current.payload(personal: personal, capabilities: capabilities) == expected) {
                 config = value; draft = current; saved = true; error = nil
             } else if value.profile_version != config?.profile_version {
                 currentConfig = value; conflicted = true; saved = false
-                error = L("电脑已确认其他配置，请核对当前版本及草稿。", "The computer confirmed different settings. Review the current version against your draft.")
+                error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
             } else {
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
             }
@@ -988,11 +1192,48 @@ struct AgentConfigView: View {
     }
 }
 
+private struct AgentFeatureRows: View {
+    let title: String
+    let features: [AgentFeature]
+    let resolvedFeatures: [String: Bool]
+    let personal: Bool
+    let workMode: String
+    let disabled: Bool
+    let onCapabilityChange: ([CapabilityAction]) -> Void
+
+    var body: some View {
+        if !features.isEmpty {
+            CrewdenSection(title) {
+                ForEach(Array(features.enumerated()), id: \.element.id) { index, feature in
+                    if index > 0 { CrewdenDivider() }
+                    let isOn = resolvedFeatures[feature.key] ?? feature.default_on
+                    let baseSubtitle = agentFeatureSubtitle(feature.key, personal: personal, workMode: workMode)
+                    let unavailableText = feature.available ? nil : L("当前节点暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this node (missing required tools or skills).")
+                    let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
+                    CrewdenToggleRow(
+                        title: agentFeatureName(feature.key),
+                        subtitle: subtitle.isEmpty ? nil : subtitle,
+                        isOn: Binding(
+                            get: { isOn },
+                            set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
+                        )
+                    )
+                    .accessibilityIdentifier("agent-feature-" + feature.key)
+                    .disabled(disabled || (!feature.available && !isOn))
+                    .capabilityAnchor("feature:" + feature.key)
+                }
+            }
+        }
+
+    }
+}
+
 // MARK: - Subpage 1: Tools & Features
 
 /// Dedicated subpage for runtime features (including Proactive planning ↔ Task graph dependency) and tool toggles.
 struct AgentToolsAndFeaturesView: View {
     @Binding var draft: AgentDraft
+    var showFeatures = true
     let capabilities: AgentCapabilities?
     var personal = false
     var disabled = false
@@ -1009,28 +1250,23 @@ struct AgentToolsAndFeaturesView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var enabledOnly = false
     @State private var expandedTool: String?
     @State private var confirmScopeWiden = false
 
     var body: some View {
         let resolvedFeatures = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
-        let features = (capabilities?.featuresForMode(mode: draft.work_mode, personal: personal) ?? [])
+        let features = (capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? [])
             .filter { !["memory_curation", "skill_creation"].contains($0.key) }
 
-        let fixed = capabilities?.fixedTools(mode: draft.work_mode, personal: personal) ?? AgentCapabilities.modeFixedTools(mode: draft.work_mode, personal: personal)
-        let effectiveStatic = draft.effectiveSelectedTools(capabilities: capabilities)
-        let allowsManager = effectiveStatic.contains("plugin_manager")
-        let baseTools = (capabilities?.tools ?? []).filter { $0.name != "memory" }
-        let missingFixed = fixed.filter { name in name != "memory" && !baseTools.contains { $0.name == name } }.map { AgentOption(name: $0) }
-        let allTools = baseTools + missingFixed
+        let tools = draft.toolOptions(capabilities: capabilities, personal: personal)
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let visibleTools = trimmed.isEmpty ? allTools : allTools.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
-                || ($0.description?.localizedCaseInsensitiveContains(trimmed) ?? false)
+        let visibleTools = tools.options.filter {
+            (!enabledOnly || tools.enabled.contains($0.name)) &&
+            (trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed)
+                || ($0.description?.localizedCaseInsensitiveContains(trimmed) ?? false))
         }
-        let missingStored = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities).filter { tool in
-            tool != "memory" && !allTools.contains { $0.name == tool }
-        }
+        let missingStored = tools.missing.filter { trimmed.isEmpty || $0.localizedCaseInsensitiveContains(trimmed) }
 
         CrewdenFormPage {
             CrewdenFeedbackBanner(
@@ -1038,30 +1274,14 @@ struct AgentToolsAndFeaturesView: View {
                 notice: saved ? L("配置已保存。", "Configuration saved.") : nil
             )
 
-            if !features.isEmpty {
-                CrewdenSection(L("功能特性", "Runtime features")) {
-                    ForEach(Array(features.enumerated()), id: \.element.id) { index, feature in
-                        if index > 0 { CrewdenDivider() }
-                        let isOn = resolvedFeatures[feature.key] ?? draft.isFeatureEnabled(feature)
-                        let baseSubtitle = agentFeatureSubtitle(feature.key, personal: personal, workMode: draft.work_mode)
-                        let unavailableText = feature.available ? nil : L("当前电脑暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this computer (missing required tools or skills).")
-                        let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
-                        CrewdenToggleRow(
-                            title: agentFeatureName(feature.key),
-                            subtitle: subtitle.isEmpty ? nil : subtitle,
-                            isOn: Binding(
-                                get: { isOn },
-                                set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
-                            )
-                        )
-                        .accessibilityIdentifier("agent-feature-" + feature.key)
-                        .disabled(disabled || (!feature.available && !isOn))
-                        .capabilityAnchor("feature:" + feature.key)
-                    }
-                }
+            if showFeatures {
+                AgentFeatureRows(title: L("功能", "Features"), features: features, resolvedFeatures: resolvedFeatures,
+                                 personal: personal, workMode: draft.work_mode, disabled: disabled, onCapabilityChange: onCapabilityChange)
             }
 
             NanoSearchField(text: $search, prompt: L("搜索工具名称或说明", "Search tools"))
+
+            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).font(.subheadline).padding(.horizontal, 4)
 
             CrewdenSection(L("可用工具", "Available tools"), trailing: "\(visibleTools.count)") {
                 if visibleTools.isEmpty {
@@ -1072,9 +1292,7 @@ struct AgentToolsAndFeaturesView: View {
                 } else {
                     ForEach(Array(visibleTools.enumerated()), id: \.element.id) { index, option in
                         if index > 0 { CrewdenDivider() }
-                        let isOn = option.source_group == "workspace"
-                            ? (fixed.contains(option.name) || (allowsManager && option.enabled != false))
-                            : (fixed.contains(option.name) || effectiveStatic.contains(option.name))
+                        let isOn = tools.enabled.contains(option.name)
                         let description = option.description ?? ""
                         let needsExpansion = description.count > 72 || description.contains("\n")
                         let isExpanded = expandedTool == option.name
@@ -1146,7 +1364,8 @@ struct AgentToolsAndFeaturesView: View {
         } message: {
             Text(scopeWidenMessage)
         }
-        .navigationTitle(L("工具与特性", "Tools & features"))
+        .navigationTitle(showFeatures ? L("工具与特性", "Tools & features") : L("工具", "Tools"))
+        .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -1154,7 +1373,7 @@ struct AgentToolsAndFeaturesView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -1183,25 +1402,23 @@ struct AgentSkillsPickerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var enabledOnly = false
     @State private var confirmScopeWiden = false
 
     var body: some View {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let computerEnabled = draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
-        let availableSkills = (capabilities?.skills ?? []).filter {
-            $0.name != "skill-creator"
-                && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
-                && ($0.name != "nano-computer-use" || computerEnabled)
-        }
+        let availableSkills = draft.skillOptions(capabilities: capabilities, personal: personal)
         let candidateNames = availableSkills.map(\.name)
         let enabledSkillSet = Set(candidateNames.filter { draft.skillSelected($0) })
-        let filteredSkills = trimmed.isEmpty ? availableSkills : availableSkills.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
+        let filteredSkills = availableSkills.filter {
+            (!enabledOnly || enabledSkillSet.contains($0.name)) &&
+            (trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed)
                 || ($0.description?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                || ($0.location?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                || ($0.location?.localizedCaseInsensitiveContains(trimmed) ?? false))
         }
         let uncataloged = draft.skills.filter { skill in
-            skill != "skill-creator"
+            !enabledOnly && (trimmed.isEmpty || skill.localizedCaseInsensitiveContains(trimmed)) && skill != "skill-creator"
                 && ((skill != "nano-proactive-care" && skill != "nano-event-source-development") || personal || draft.work_mode == "global")
                 && (skill != "nano-computer-use" || computerEnabled)
                 && !(capabilities?.skills.contains { $0.name == skill } ?? false)
@@ -1219,6 +1436,7 @@ struct AgentSkillsPickerView: View {
                 .padding(.horizontal, 4)
 
             NanoSearchField(text: $search, prompt: L("搜索技能名称或说明", "Search skills"))
+            Toggle(L("仅看已启用", "Enabled only"), isOn: $enabledOnly).font(.subheadline).padding(.horizontal, 4)
 
             if capabilities == nil {
                 CrewdenLoadingCard(title: L("正在读取技能目录…", "Loading skill catalog…"))
@@ -1296,7 +1514,8 @@ struct AgentSkillsPickerView: View {
         } message: {
             Text(scopeWidenMessage)
         }
-        .navigationTitle(L("技能选择", "Skills"))
+        .navigationTitle(L("技能", "Skills"))
+        .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -1304,86 +1523,7 @@ struct AgentSkillsPickerView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
-            dismiss()
-        case .saved, .blocked, .failed:
-            break
-        }
-    }
-}
-
-// MARK: - Subpage 3: Heartbeat & Scheduled Jobs
-
-/// Dedicated subpage pairing draft-backed heartbeat settings with separately managed cron jobs.
-struct AgentHeartbeatAndScheduleView: View {
-    @Binding var draft: AgentDraft
-    let client: IMClient
-    let agentID: String
-    var disabled = false
-    @Binding var capabilityToast: CapabilityToastMessage?
-    var dirty = false
-    var canSave = false
-    var busy = false
-    var error: String? = nil
-    var saved = false
-    var scopeWidenMessage = ""
-    var onDiscard: (() -> Void)? = nil
-    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmScopeWiden = false
-
-    var body: some View {
-        CrewdenFormPage {
-            CrewdenFeedbackBanner(
-                error: error,
-                notice: saved ? L("配置已保存。", "Configuration saved.") : nil
-            )
-
-            AgentHeartbeatFields(draft: $draft, client: client, agentID: agentID, disabled: disabled)
-
-            CrewdenSection(
-                L("定时任务", "Scheduled jobs"),
-                footer: L("定时任务独立于上方心跳设置，增删后立即生效。", "Scheduled jobs are managed independently from heartbeat settings.")
-            ) {
-                NavigationLink {
-                    AgentCronView(client: client, agentID: agentID)
-                } label: {
-                    CrewdenNavRow(
-                        title: L("现有定时任务", "Existing scheduled jobs"),
-                        subtitle: L("查看、核对或删除已安排的周期任务", "Review or remove scheduled recurring jobs"),
-                        symbol: "calendar.badge.clock",
-                        tone: .brand
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        } footer: {
-            if let onDiscard, let onSave {
-                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
-                    Task { await triggerSave(onSave, confirmed: false) }
-                }
-            }
-        }
-        .capabilityToast($capabilityToast)
-        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
-            if let onSave {
-                Button(L("确认放宽并保存", "Confirm and save")) {
-                    Task { await triggerSave(onSave, confirmed: true) }
-                }
-            }
-        } message: {
-            Text(scopeWidenMessage)
-        }
-        .navigationTitle(L("心跳与定时", "Heartbeat & jobs"))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
-        switch await action(confirmed) {
-        case .needsScopeWiden:
-            confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -1402,11 +1542,11 @@ struct AgentHeartbeatFields: View {
 
     var body: some View {
         CrewdenSection(
-            L("心跳设置", "Heartbeat settings"),
+            L("定期检查设置", "Check-in settings"),
             footer: L("按你所在地时间生效；修改后随主配置保存。", "Uses your local time; saved with the assistant configuration.")
         ) {
             CrewdenFieldRow(
-                label: L("心跳间隔", "Interval"),
+                label: L("检查间隔", "Interval"),
                 prompt: L("例如 30m / 1h", "e.g. 30m / 1h"),
                 text: Binding(get: { draft.heartbeat.every ?? "" }, set: { draft.heartbeat.every = $0.isEmpty ? nil : $0 }),
                 autocapitalization: .never,
@@ -1465,35 +1605,38 @@ struct AgentHeartbeatFields: View {
 
 func agentFeatureName(_ key: String) -> String {
     switch key {
-    case "intelligent_ui": return L("交互式回复", "Intelligent UI")
+    case "intelligent_ui": return L("交互卡片", "Interactive cards")
     case "plugin_management": return L("插件开发与管理", "Plugin development & management")
     case "computer_use": return L("电脑操作", "Computer use")
     case "task_graph": return L("任务图", "Task graphs")
     case "proactive_planning": return L("主动筹划", "Proactive planning")
     case "dreaming": return L("自动整理记忆", "Auto memory")
     case "cron_scheduling": return L("定时任务", "Scheduled jobs")
-    case "heartbeat": return L("心跳", "Heartbeat")
+    case "heartbeat": return L("定期检查", "Periodic check-ins")
     default: return key
     }
 }
 
 func agentFeatureSubtitle(_ key: String, personal: Bool = false, workMode: String = "global") -> String? {
     switch key {
-    case "proactive_planning" where personal:
-        return L("在对话空闲时自动整理进展，并提出下一步建议。",
-                 "Automatically summarizes progress and suggests next steps between chats.")
-    case "proactive_planning":
-        return L("自动跟进会话进展，并在任务面板提出待确认建议。",
-                 "Tracks chat progress and suggests next-step tasks for your review.")
-    case "task_graph" where personal || workMode == "global":
-        return L("管理任务清单与长线目标（开启主动筹划时需保持启用）。",
-                 "Manage tasks and long-term goals (required while Proactive planning is on).")
+    case "intelligent_ui":
+        return L("优先用卡片帮你对比和选择。关闭后仍可能收到卡片。", "Favor cards so you can compare options and choose in chat. You may still get cards when this is off.")
+    case "plugin_management":
+        return L("需要新功能时，助手可以帮你开发、安装和管理插件。", "Build, install and manage plugins to give your assistant new capabilities.")
     case "computer_use":
-        return L("在后台标签页操作日常或隔离 Chrome 浏览器，以及控制本机桌面原生应用窗口。",
-                 "Browse webpages in daily or isolated Chrome background tabs and operate native desktop windows.")
+        return L("让助手操作已连接电脑上的 Chrome 和桌面应用，帮你填表、录入数据。", "Click, type and fill out forms in Chrome and desktop apps on the connected computer.")
+    case "task_graph" where personal || workMode == "global":
+        return L("把复杂任务拆成步骤，跟踪进度，方便下次接着做。", "Break work into steps, track progress and pick up where you left off.")
+    case "proactive_planning" where personal:
+        return L("根据你的进展，整理明天的重点，列出需要你拍板的事。", "Review your progress, highlight tomorrow’s priorities and flag decisions for you.")
+    case "proactive_planning":
+        return L("跟进协作进展，在原对话里提出下一步建议，交给负责人拍板。", "Follow the team’s progress and suggest next steps for review in the original chat.")
+    case "heartbeat":
+        return L("按设定的间隔检查任务清单，没有需要处理的事时保持安静。", "Send proactive updates on a schedule, with a configurable frequency and active hours.")
+    case "cron_scheduling":
+        return L("在对话里告诉助手要做什么、什么时候做。", "Run scheduled tasks automatically when they are due.")
     case "dreaming":
-        return L("定期沉淀长期记忆，关闭后仍可手动整理。",
-                 "Periodically updates long-term memory; manual updates remain available when off.")
+        return L("自动整理重要信息，方便以后聊天时参考。关闭后仍可查阅和手动整理记忆。", "Automatically save key details for future chats. You can still use and organize saved memories when this is off.")
     default:
         return nil
     }

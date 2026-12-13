@@ -126,7 +126,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
   const cleanup = () => {
     const abandoned = all(db, `SELECT u.* FROM work_sync_uploads u WHERE u.committed=0 AND
       (u.updated_at<? OR NOT EXISTS (SELECT 1 FROM node_binding_state b JOIN nodes n ON n.node_id=b.node_id AND n.owner_id=b.owner_id
-       JOIN users a ON a.owner_id=b.owner_id AND (a.personal_space_enabled=1 OR a.membership_status='active')
+       JOIN users a ON a.owner_id=b.owner_id AND a.membership_status='active'
        WHERE b.node_id=u.node_id AND b.owner_id=u.owner_id AND b.node_epoch=u.node_epoch AND b.runtime_token_hash IS NOT NULL))`, Date.now() - limits.partialTtlMs);
     for (const row of abandoned) {
       db.prepare('DELETE FROM work_sync_parts WHERE upload_id=?').run(row.id);
@@ -298,7 +298,15 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
           try { await directoryHandle.sync(); } finally { await directoryHandle.close(); }
         }
         const file = await open(join(folder, String(part)), 'w', 0o600);
-        try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+        try {
+          await file.writeFile(bytes);
+          try {
+            await file.sync();
+          } catch (syncError) {
+            const code = (syncError as NodeJS.ErrnoException).code;
+            if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+          }
+        } finally { await file.close(); }
         if (process.platform !== 'win32') {
           const folderHandle = await open(folder, 'r');
           try { await folderHandle.sync(); } finally { await folderHandle.close(); }

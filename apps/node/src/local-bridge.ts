@@ -33,6 +33,20 @@ export interface LocalNodeBridgeOptions {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
   }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
+  importModels?: (input: {
+    providers: unknown[];
+    credentials: unknown;
+  }) => Promise<{
+    imported_providers: string[];
+    imported_models: string[];
+    provider_name_map: Record<string, string>;
+    model_name_map: Record<string, string>;
+    default_model: string;
+  }>;
+  syncAgentKnowledge?: (input: {
+    target_agent_id: string;
+    custom_knowledge: unknown;
+  }) => Promise<{ synced: boolean }>;
   upsertAcpWorker?: (
     runtimeId: CustomAcpWorkerRuntime,
     input: CustomAcpWorkerUpsertInput,
@@ -254,6 +268,73 @@ export class LocalNodeBridge {
       return;
     }
 
+    if (msg.method === localBridgeRequests.importModels.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_busy', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.importModels) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Hot model import is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.importModels({
+          providers: msg.providers,
+          credentials: msg.credentials,
+        });
+        await sendFrame(localBridgeReply('importModels', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        const rawCode =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+              ? (error as { code: string }).code
+              : 'model_import_failed';
+        const code = rawCode === 'busy' ? 'node_busy' : rawCode;
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.syncAgentKnowledge.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_busy', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.syncAgentKnowledge) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Online knowledge sync is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.syncAgentKnowledge({
+          target_agent_id: msg.target_agent_id,
+          custom_knowledge: msg.custom_knowledge,
+        });
+        await sendFrame(localBridgeReply('syncAgentKnowledge', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code: 'sync_knowledge_failed',
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
     if (msg.method === localBridgeRequests.upsertAcpWorker.shape.method.value) {
       if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
@@ -334,31 +415,53 @@ export class LocalNodeBridge {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'epoch_mismatch', message: 'Node binding epoch changed' }));
         return;
       }
-      const binding = this.options
+      const agentBindings = this.options
         .bindings()
-        .find(item => item.agentId === agentId && item.ownerId === ownerId && item.conversationId === `global:${agentId}`);
-      if (!binding) {
+        .filter(item => item.agentId === agentId && item.ownerId === ownerId);
+      const exactBinding = agentBindings.find(
+        item => item.sessionId === sessionId
+          && (item.conversationId === `global:${agentId}` || item.conversationId === `history:${sessionId}`),
+      );
+      const activeBinding = agentBindings.find(item => item.conversationId === `global:${agentId}`);
+      const historyBindings = agentBindings.filter(item => item.conversationId === `history:${item.sessionId}`);
+      const candidates = exactBinding
+        ? [exactBinding]
+        : [
+            ...(activeBinding ? [activeBinding] : []),
+            ...historyBindings.reverse(),
+          ];
+      if (candidates.length === 0) {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'not_found', message: '该执行不可访问' }));
         return;
       }
-      const scope: TrajectoryScope = {
-        observerId,
-        rootAgentId: agentId,
-        rootSessionId: binding.sessionId,
-        sessionId,
-        ownerId,
-        nodeId: this.options.nodeId,
-        nodeEpoch: currentEpoch ?? nodeEpoch ?? 0,
-      };
-      try {
-        const prepared = await this.options.runtime.request('trajectory.prepare', scope);
+      let prepared: unknown;
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        const scope: TrajectoryScope = {
+          observerId,
+          rootAgentId: agentId,
+          rootSessionId: candidate.sessionId,
+          sessionId,
+          ownerId,
+          nodeId: this.options.nodeId,
+          nodeEpoch: currentEpoch ?? nodeEpoch ?? 0,
+        };
+        try {
+          prepared = await this.options.runtime.request('trajectory.prepare', scope);
+          lastError = undefined;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!lastError) {
         activeObservers.add(observerId);
         await sendChunked(localBridgeReply('ready', { type: 'ready', observerId, ...(prepared as object) }));
-      } catch (error) {
+      } else {
         await sendFrame(localBridgeReply('failed', {
           type: 'failed',
           observerId,
-          message: error instanceof Error ? error.message : String(error),
+          message: lastError instanceof Error ? lastError.message : String(lastError),
         }));
       }
       return;

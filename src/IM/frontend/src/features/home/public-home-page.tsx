@@ -225,9 +225,9 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
                     </a>
                     <Link
                       className="crew-secondary-cta"
-                      to={user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register'}
+                      to={user ? (accountEnabled(user) ? '/chat' : '/membership') : '/join'}
                     >
-                      {user ? t('crewdenDownload.openWorkspace') : text('finale.ctaSecondary')}
+                      {user ? t('crewdenDownload.openWorkspace') : t('teamJoin.siteJoin')}
                     </Link>
                   </div>
                 </div>

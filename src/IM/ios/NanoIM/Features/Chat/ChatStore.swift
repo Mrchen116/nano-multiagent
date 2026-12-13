@@ -31,6 +31,7 @@ final class ChatStore {
     var threadRevision = 0
     private var notifiedDedupeKeys: [String] = []
     var taskCardsRevision = 0
+    var joinRequestsRevision = 0
     var timelines: [String: [TimelineItem]] = [:]
     var unreadThreads: [String: [UnreadThreadSummary]] = [:]
     private var receivedTimelineResults: Set<String> = []
@@ -872,6 +873,8 @@ final class ChatStore {
                 correctForegroundContent(epoch: token)
                 let events = try await stream.connect(after: cursor ?? sync.max_event_id, contactsRevision: sync.contacts_revision)
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
+                _ = try? await client.session.updateUser()
+                guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
@@ -1452,9 +1455,15 @@ final class ChatStore {
                  }) async {
         let data = event.data ?? .null
         if event.event_type == "contacts.changed" {
+            // Revoke visibility before any network read. Only full invalidations also signal hosting changes.
             contactsChanged(event.contact_delta)
+            if event.contact_delta == nil { _ = try? await client.session.updateUser() }
             return
         }
+        if ["team.settings_changed", "team.join_requests_changed"].contains(event.event_type) {
+            _ = try? await client.session.updateUser()
+        }
+        if event.event_type == "team.join_requests_changed" { joinRequestsRevision += 1 }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
             applyAgentStatusEvent(data)
             NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])

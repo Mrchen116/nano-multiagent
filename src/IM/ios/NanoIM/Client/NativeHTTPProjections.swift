@@ -135,7 +135,7 @@ extension SettingsAccountUpdate: IMHTTPBody {
 }
 
 extension SettingsActionBody: IMHTTPBody {
-    static let imRequests: Set<IMNativeOperation> = [.identityChangeMember, .identityCreateMemberResetLink, .identityJoin, .identityRevokeInvite]
+    static let imRequests: Set<IMNativeOperation> = [.identityChangeMember, .identityCreateMemberResetLink, .identityRevokeInvite]
 }
 
 extension SettingsBinding: IMHTTPReply {
@@ -202,6 +202,7 @@ extension ItemsPage: IMHTTPReply {
     static var imReplies: Set<IMNativeOperation> {
         switch T.self {
         case is ChatCommandSet.Type: return [.chatGetConversationCommands]
+        case is PersonProfile.Type: return [.chatListPeople]
         case is Contact.Type: return [.chatListContacts]
         case is Conversation.Type: return [.chatListConversations]
         case is PersonalBlockedContact.Type: return [.personalBlocks]

@@ -19,11 +19,15 @@ const read = route(get);
 interface ImRouteIdentity {
   methods: readonly ImHttpMethod[];
   requestBodies: Partial<ImHttpRequestBodies<ImHttpMethod>>;
-  requires?: 'downloads' | 'release';
+  requires?: 'downloads' | 'release' | 'solo';
   websocket?: true;
 }
 
 const routes = {
+  '/im/v1/usage/consent': route({ ...get, PATCH: 'json' }),
+  '/im/v1/usage/activity': route({ POST: 'json' }),
+  '/im/v1/usage/ingest': route({ POST: 'json' }),
+  '/im/v1/usage/summary': read,
   '/*': route({ OPTIONS: 'none' }),
   '/downloads': { ...read, requires: 'downloads' },
   '/downloads/*': { ...read, requires: 'downloads' },
@@ -82,6 +86,9 @@ const routes = {
   '/im/v1/attachments/capacity': read,
   '/im/v1/audio/transcriptions': route({ POST: 'binary' }),
   '/im/v1/auth/config': read,
+  '/im/v1/auth/invite-preview': read,
+  '/im/v1/team/settings': route({ ...get, PUT: 'json' }),
+  '/im/v1/team/redeem-invite': route({ POST: 'json' }),
   '/im/v1/auth/email-code/send': route({ POST: 'json' }),
   '/im/v1/auth/login': route({ POST: 'json' }),
   '/im/v1/auth/logout': route({ POST: 'json' }),
@@ -89,12 +96,15 @@ const routes = {
   '/im/v1/auth/oauth/:provider/callback': read,
   '/im/v1/auth/oauth/:provider/start': read,
   '/im/v1/auth/oauth/exchange': route({ POST: 'json' }),
+  '/im/v1/auth/pair-redeem': route({ POST: 'json' }),
   '/im/v1/auth/password-reset/confirm': route({ POST: 'json' }),
   '/im/v1/auth/password-reset/link/confirm': route({ POST: 'json' }),
   '/im/v1/auth/password-reset/link/inspect': route({ POST: 'json' }),
   '/im/v1/auth/refresh': route({ POST: 'json' }),
   '/im/v1/auth/register': route({ POST: 'json' }),
   '/im/v1/auth/setup': route({ POST: 'json' }),
+  '/im/v1/auth/solo-access-policy': { ...route({ PUT: 'json' }), requires: 'solo' },
+  '/im/v1/auth/solo-bootstrap': { ...route({ POST: 'json' }), requires: 'solo' },
   '/im/v1/auth/ws-ticket': route({ POST: 'json' }),
   '/im/v1/bind': route({ POST: 'json' }),
   '/im/v1/company/invites': route({ ...get, POST: 'json' }),
@@ -104,6 +114,7 @@ const routes = {
   '/im/v1/company/members/:user_id/:action': route({ POST: 'json' }),
   '/im/v1/company/members/:user_id/password-reset-link': route({ POST: 'json' }),
   '/im/v1/people': read,
+  '/im/v1/people/:user_id': read,
   '/im/v1/contacts': read,
   '/im/v1/contacts/:user_id': read,
   '/im/v1/conversations': route({ ...get, POST: 'json' }),
@@ -136,6 +147,7 @@ const routes = {
   '/im/v1/conversations/distill-prompt': route({ POST: 'json' }),
   '/im/v1/conversations/external/find-or-create': route({ POST: 'json' }),
   '/im/v1/device-binding/accept': route({ POST: 'json' }),
+  '/im/v1/device-binding/accept-pairing': route({ POST: 'json' }),
   '/im/v1/device-binding/cancel': route({ POST: 'json' }),
   '/im/v1/device-binding/commit': route({ POST: 'json' }),
   '/im/v1/device-binding/decline': route({ POST: 'json' }),
@@ -188,6 +200,10 @@ const routes = {
   '/im/v1/personal-agent/sources': read,
   '/im/v1/policies': route({ ...get, PATCH: 'json' }),
   '/im/v1/public/install': read,
+  '/im/v1/solo/devices': read,
+  '/im/v1/solo/devices/:device_id/revoke': route({ POST: 'json' }),
+  '/im/v1/solo/pairings': route({ POST: 'json' }),
+  '/im/v1/solo/team-hosting': route({ ...get, PUT: 'json' }),
   '/im/v1/sync': read,
   '/im/v1/task-graphs': route({ ...get, POST: 'json' }),
   '/im/v1/task-graphs/:graph_id': route({ ...get, DELETE: 'json' }),

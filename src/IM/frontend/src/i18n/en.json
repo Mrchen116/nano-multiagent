@@ -96,11 +96,13 @@
       "loading": "Checking instance setup status…",
       "configError": "Could not verify instance setup status. Try again.",
       "oneTimeNote": "This setup page closes permanently once the first administrator is created.",
-      "goToLogin": "Go to sign in"
+      "goToLogin": "Go to sign in",
+      "teamName": "Crew name",
+      "defaultTeamName": "{{name}}'s Crew"
     },
     "register": {
       "title": "Create your account",
-      "subtitle": "A space of your own. Then an assistant to work with you.",
+      "subtitle": "Create your account to join this team.",
       "username": "Username",
       "password": "Password",
       "displayName": "Display name",
@@ -212,18 +214,17 @@
     "noSearchResults": "No matching teammates found",
     "loadError": "Could not load teammates right now.",
     "retry": "Retry",
-    "personalSpaceTitle": "You’re in your personal space",
-    "personalSpaceBody": "Once your team membership is approved, teammates, their public personal assistants, and shared Agents appear here.",
+    "personalSpaceTitle": "Waiting for team approval",
+    "personalSpaceBody": "Team members will be available after your application is approved.",
     "openTeamAccess": "View team membership"
   },
   "me": {
     "title": "Me",
     "sections": {
       "account": "Account",
-      "accountSubtitle": "Profile and spaces",
-      "nodes": "Nodes",
-      "nodesSubtitle": "Computers and servers running your assistants",
-      "nodesConnectedPrefix": "Runs your assistants",
+      "accountSubtitle": "Profile and sign-in security",
+      "nodes": "My computers",
+      "nodesSubtitle": "Connect a computer to run assistants",
       "models": "AI Models & API",
       "modelsSubtitle": "AI model providers and API keys",
       "policies": "Usage & Policies",
@@ -272,15 +273,15 @@
     },
     "nodes": {
       "title": "Nodes",
-      "subtitle": "Manage connected nodes (computers and servers) and updates.",
-      "loading": "Loading nodes…",
-      "empty": "No devices bound yet",
-      "emptyBody": "Bind a device to run and manage your own Agents.",
-      "bindStart": "Start Gateway on your device and connect it to this IM.",
+      "subtitle": "Manage connected nodes and updates.",
+      "loading": "Loading computers…",
+      "empty": "No nodes bound yet",
+      "emptyBody": "Bind a node to run and manage your own Agents.",
+      "bindStart": "Start Gateway on your node and connect it to this IM.",
       "bindConfirm": "Open the binding link provided by Gateway and confirm with your current account.",
-      "refresh": "Refresh devices",
+      "refresh": "Refresh nodes",
       "refreshing": "Refreshing…",
-      "loadFailed": "Unable to load devices. Please try again.",
+      "loadFailed": "Unable to load computers. Please try again.",
       "aliasLabel": "Alias {{nodeId}}",
       "liveSnapshot": "Live Snapshot",
       "heartbeat": "Heartbeat",
@@ -309,10 +310,8 @@
     },
     "account": {
       "title": "Account",
-      "subtitle": "Manage your profile, spaces and team membership.",
       "identity": {
         "heading": "Personal profile",
-        "subtitle": "How your team and assistants know you.",
         "displayName": "Display name",
         "username": "Username",
         "userId": "User ID",
@@ -324,7 +323,6 @@
         "upload": "Upload photo",
         "change": "Change photo",
         "remove": "Remove",
-        "changeTrigger": "Change profile photo",
         "cropTitle": "Adjust avatar",
         "cropDescription": "Drag to reposition and zoom to frame your circular profile photo.",
         "zoomLabel": "Zoom",
@@ -364,26 +362,29 @@
         "saveFailed": "Save failed: {{detail}}"
       },
       "spaces": {
-        "heading": "Spaces and team",
-        "subtitle": "Personal access and team membership are separate.",
-        "personal": "Personal space",
+        "heading": "Crew",
+        "subtitle": "Membership and assistant visibility determine access within your crew.",
+        "personal": "Local crew",
         "available": "Available",
         "unavailable": "Not enabled",
-        "personalHint": "Manage your private chats, assistants and tasks.",
-        "companyOnly": "This account uses the team space.",
+        "personalHint": "Private conversations and assistants stay visible only to authorized members.",
+        "companyOnly": "This account belongs to this crew.",
         "team": "Team",
         "states": {
           "none": "Not joined",
           "pending": "Awaiting approval",
           "suspended": "Suspended",
           "member": "Member",
-          "admin": "Administrator"
+          "admin": "Administrator",
+          "owner": "Owner",
+          "rejected": "Declined"
         },
         "hints": {
-          "none": "Apply when you need to collaborate. Personal access needs no approval.",
+          "none": "Join with an invitation or a public application.",
           "pending": "Your application is awaiting administrator approval.",
           "active": "You can access shared team content.",
-          "suspended": "Team access is suspended; your personal access is separate."
+          "suspended": "Crew access is suspended. Contact an administrator.",
+          "rejected": "Your application was declined."
         },
         "join": "Apply to join",
         "application": "View application",
@@ -392,12 +393,11 @@
       },
       "linked": {
         "heading": "Related settings",
-        "subtitle": "Connect and manage computers in their own page.",
         "computers": "My computers",
         "summary": "{{count}} computers connected",
         "summary_one": "{{count}} computer connected",
         "summary_other": "{{count}} computers connected",
-        "empty": "No computers connected. Connect one to run your assistant.",
+        "empty": "Connect a computer to run assistants.",
         "manage": "Manage computers"
       },
       "security": {
@@ -551,8 +551,15 @@
     "detail": {
       "selectPrompt": "Select an agent",
       "selectHint": "Choose an agent to view or edit its configuration.",
-      "openChat": "Open chat",
       "openChatPending": "Opening direct chat…",
+      "editPages": {"config": "Settings", "abilities": "Capabilities", "automation": "Automation"},
+      "leaveTitle": "Unsaved changes in {{page}}",
+      "leaveBody": "Leaving will discard your changes on this page.",
+      "discardAndLeave": "Leave without saving",
+      "confirmingTitle": "Waiting for save confirmation",
+      "confirmingBody": "Leaving won’t cancel your request. You can check the result when you return.",
+      "waitHere": "Keep waiting",
+      "leavePending": "Leave for now",
       "saveAgent": "Save Agent",
       "save": "Save",
       "saving": "Saving…",
@@ -578,20 +585,19 @@
       }
     },
     "eventSources": {
-      "title": "External event sources",
-      "subtitle": "Connect Gmail, generic Webhooks, or local listener scripts so your assistant quietly gathers updates and wakes promptly on urgent events.",
-      "chatAssist": "Ask assistant in chat",
-      "addButton": "+ Add event source",
-      "addFirstButton": "+ Add first event source",
-      "offlineBanner": "This device is offline or read-only. You can inspect configured sources and recent events; reconnect to add, edit, or restart sources.",
+      "title": "When updates arrive",
+      "subtitle": "Let your assistant follow emails or app notifications and act when needed.",
+      "chatAssist": "Ask my assistant to set up",
+      "addButton": "Add source",
+      "offlineBanner": "View only until the computer reconnects.",
       "oauthSuccess": "Gmail authorization succeeded. Your node is starting incremental sync.",
       "oauthError": "Gmail authorization did not complete{{reason}}. Please try again.",
       "dismiss": "Dismiss",
       "loading": "Loading event sources…",
       "loadError": "Unable to load event sources: {{error}}",
       "retry": "Retry",
-      "emptyTitle": "No external event sources yet",
-      "emptyDesc": "Connect a personal Gmail inbox, create a Webhook URL for iOS Shortcuts or external automation, or ask your assistant in chat to build and register a local SDK listener.",
+      "emptyTitle": "No sources yet",
+      "emptyDesc": "For example, ask your assistant to flag important emails.",
       "type": {
         "gmail": "Gmail",
         "gmailDesc": "Built-in source · OAuth & incremental sync",
@@ -731,13 +737,13 @@
       }
     },
     "channels": {
-      "title": "External channels",
+      "title": "External connections",
       "subtitle": "Manage this Agent's connections to external messaging platforms. Configuration and runtime status are stored separately.",
-      "loading": "Loading channels…",
-      "loadError": "Unable to load channel configuration",
+      "loading": "Loading connections…",
+      "loadError": "Unable to load connection configuration",
       "empty": {
-        "title": "No external channels yet",
-        "description": "Add a channel so users can reach this Agent from an external messaging platform. Feishu and personal WeChat are supported."
+        "title": "No external connections yet",
+        "description": "Chat with your assistant in Feishu or WeChat."
       },
       "provider": {
         "added": "Added"
@@ -798,17 +804,17 @@
         "groupBackgroundEffect": "Group background context is incomplete: messages without an @Bot mention do not enter the Agent context."
       },
       "dialog": {
-        "addTitle": "Add channel",
-        "editTitle": "Edit Feishu channel",
-        "editTitleGeneric": "Edit {{provider}} channel",
+        "addTitle": "Add connection",
+        "editTitle": "Edit Feishu connection",
+        "editTitleGeneric": "Edit {{provider}} connection",
         "chooseProvider": "Choose an external messaging provider",
         "credentialsSubtitle": "Enter application credentials and connect online"
       },
       "credentials": {
         "keep": "Keep existing secret",
-        "keepHelp": "Do not change the saved channel secret",
+        "keepHelp": "Do not change the saved connection secret",
         "replace": "Replace secret",
-        "replaceHelp": "Enter and save a new channel secret",
+        "replaceHelp": "Enter and save a new connection secret",
         "secretHelp": "The secret is stored securely and will not be displayed again."
       },
       "validation": {
@@ -816,7 +822,7 @@
         "appSecret": "Enter an App Secret"
       },
       "actions": {
-        "add": "Connect channel",
+        "add": "Add connection",
         "edit": "Edit",
         "rescan": "Re-scan QR",
         "close": "Close",
@@ -835,12 +841,12 @@
         "detail": "Settings are read-only until the connection is restored and refreshed."
       },
       "confirm": {
-        "disableTitle": "Disable the Feishu channel?",
-        "disableTitleGeneric": "Disable the {{provider}} channel?",
+        "disableTitle": "Disable the Feishu connection?",
+        "disableTitleGeneric": "Disable the {{provider}} connection?",
         "disableBody": "New messaging stops after the node applies this change. Saved credentials are retained.",
         "disableAction": "Confirm disable",
-        "deleteTitle": "Delete the Feishu channel?",
-        "deleteTitleGeneric": "Delete the {{provider}} channel?",
+        "deleteTitle": "Delete the Feishu connection?",
+        "deleteTitleGeneric": "Delete the {{provider}} connection?",
         "deleteBody": "Credentials are removed from IM immediately. The card remains until the node stops; history is retained.",
         "deleteAction": "Confirm delete"
       },
@@ -907,13 +913,13 @@
         "title": "Instructions & behavior",
         "sub": "Tune how this agent talks and what it does.",
         "initialRole": "Initial role agreement",
-        "initialRolePlaceholder": "Describe this Agent’s responsibilities and how it should help you",
-        "initialRoleHelp": "Optional. Saved when the Agent is created; edit it later in Role agreement. Limit: 2,000 UTF-16 units.",
+        "initialRolePlaceholder": "For example, plan weekend trips to places I can reach by train.",
+        "initialRoleHelp": "Tell your assistant what it should take care of. You can also leave this blank and discuss it with your assistant after creation.",
         "initialRoleConflict": "This workspace already has a different role agreement. Leave the initial role empty to keep it, or choose another workspace.",
-        "initialRoleTooLong": "The initial role exceeds the 2,000 UTF-16 unit limit.",
+        "initialRoleTooLong": "The initial role exceeds the limit. Shorten it to continue.",
         "roleAgreement": {
           "title": "Role agreement",
-          "help": "Long-term responsibilities, goals, and who does what. Future Agent requests and Dreaming batches use the saved agreement.",
+          "help": "Describe the assistant’s responsibilities and your preferences. It uses this guidance in conversations and when organizing memories.",
           "unset": "No role agreement saved. The Agent will ask you to define one.",
           "saved": "Role agreement saved.",
           "loading": "Loading role agreement…",
@@ -937,8 +943,11 @@
         "projectShort": "Project",
         "ownerOnly": "Private (you & your assistants)",
         "ownerOnlyShort": "Private",
-        "teamHelp": "Teammates can find and message this assistant or add it to groups. Direct messages, mentions and replies arrive promptly; other group messages arrive in batches.",
-        "projectHelp": "Visible and open for direct chat (and Global Work in global mode) only to teammates sharing an active private group with this assistant; freezes automatically when no private group is shared.",
+        "teamPaHelp": "Teammates can find and message your personal assistant. Only you can see its work history.",
+        "teamSingleHelp": "Teammates can find and message this assistant.",
+        "projectSingleHelp": "Only teammates who share a private group with this assistant can find and message it. Without a shared group, past chats become read-only.",
+        "teamHelp": "Teammates can find and message this assistant and see its work history.",
+        "projectHelp": "Only teammates who share a private group with this assistant can find it, message it and see its work history. Without a shared group, past chats become read-only.",
         "ownerOnlyHelp": "Hidden from teammates; collaborates only with you and your own assistants in direct chats or internal private groups.",
         "ownerOnlyPaHelp": "Hidden from teammates and never sends or delegates messages externally; still silently observes chats you allow and reports back to you.",
         "tightenScopeNotice": "Saving removes this assistant from groups with teammates and makes existing teammate direct chats read-only.",
@@ -949,6 +958,10 @@
         "widenScopeGlobalToTeamBody": "Switch this Global assistant to Team public? All teammates will be able to message it and view its full Global Work and trajectories, including earlier private task history.",
         "widenScopeThreadBody": "Widen this assistant’s collaboration scope? Eligible teammates will be able to discover and start chats with it; your existing private direct chat history remains private.",
         "widenScopeConfirm": "Confirm and save",
+        "paExternalCliRiskNotice": "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced.",
+        "runtimeSwitchTitle": "Confirm switching main runtime?",
+        "runtimeSwitchBody": "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved.",
+        "runtimeSwitchConfirm": "Confirm switch and save",
         "approvalMode": "Approval strategy",
         "approvalInherit": "Follow node ({{strategy}})",
         "approvalUnknown": "strategy unconfirmed",
@@ -971,8 +984,19 @@
         "skillsGroupComplete": "Complete group",
         "skillsGroupClear": "Clear group",
         "skillsCompatibility": "Compatibility (Claude/Codex)",
-        "tools": "Tool Allowlist",
+        "tools": "Tools",
         "toolsCount": "{{enabled}} / {{total}} enabled",
+        "mainRuntime": "Main Runtime",
+        "mainRuntimeDsh": "Built-in engine (LLM API)",
+        "mainRuntimeHelp": "Your assistant uses this engine to chat with you, plan work and handle simple tasks directly.",
+        "backgroundRuntimeHelp": "Background engines usually handle complex tasks like writing code and running tests. These tasks may account for most of your token usage. Choose a default engine and model based on your coding preferences and plan limits.",
+        "mainRuntimeNotice": "The external engine manages permissions for its own tools. In a chat, high-risk actions through Crewden require human confirmation.",
+        "mainRuntimeNotReady": "Not ready",
+        "mainRuntimeNotInstalled": "Not installed",
+        "mainRuntimeNotLoggedIn": "Sign-in required",
+        "mainRuntimeAcpFailed": "ACP handshake failed",
+        "mainRuntimeFollowEngineDefault": "Engine default ({{model}})",
+        "mainRuntimeFollowEngineDefaultPlain": "Engine default",
         "model": "Default Model",
         "fallbackToggle": "Fallbacks",
         "fallbackUnset": "unset",
@@ -1073,27 +1097,26 @@
       },
       "workspaceCreate": {
         "title": "Workspace",
-        "sub": "Files are stored here. This path cannot be changed after creation.",
+        "sub": "Your assistant runs tasks and works with files here by default. You cannot change the workspace after creation.",
         "defaultPathLabel": "Default path",
-        "agentIdPlaceholder": "<agent-id>",
         "defaultPathUnavailable": "Assigned automatically by the selected node",
         "changePath": "Change",
         "customPathLabel": "Custom path",
         "useDefault": "Use default",
         "pathPlaceholder": "/Users/me/projects/research-agent",
-        "pathHelp": "Absolute path on the selected node. The parent directory must exist; existing directories require confirmation.",
+        "pathHelp": "Enter the full folder path on the selected node. For an existing project, use its project folder.",
         "pathRequired": "Enter an absolute path on the target node.",
         "pathAbsolute": "Workspace Root must be an absolute path or start with ~/.",
         "parentMissing": "The parent directory does not exist on {{node}}.",
         "parentUnusable": "The parent directory is not usable on {{node}}.",
         "targetNotDirectory": "The target exists but is not a directory.",
-        "initializationFailed": "The selected node could not initialize this workspace.",
+        "initializationFailed": "Could not set up this folder on the selected node. Check the path and permissions.",
         "alreadyAssigned": "This directory already belongs to Agent {{agent}}. Choose another path.",
         "unknownAgent": "another Agent",
-        "existingTitle": "This is an existing directory",
-        "existingBody": "The Agent will use this directory. Existing files will not be overwritten; missing Agent starter files are added after confirmation.",
-        "existingConfirm": "I understand and agree to let this Agent use the existing directory.",
-        "confirmRequired": "Confirm that you understand this is an existing directory."
+        "existingTitle": "Use this existing directory?",
+        "existingBody": "Creating the assistant won’t overwrite existing files. The assistant may modify them when running tasks.",
+        "existingConfirm": "I understand and want to use this folder.",
+        "confirmRequired": "Confirm that the assistant can use this folder."
       },
       "errors": {
         "agentIdRequired": "Agent ID is required.",
@@ -1358,14 +1381,15 @@
     "mode": "Work mode",
     "globalMode": "Global mode",
     "threadMode": "Single Thread mode",
-    "mine": "Mine",
+    "managedGroup": "Agents I manage",
+    "othersGroup": "Other members’ agents",
     "search": "Find Agent",
     "plugins": {
       "title": "Plugins",
       "description": "Enable or disable plugins installed by your assistant.",
       "refresh": "Refresh plugins",
-      "scope": "Private plugins for this Agent",
-      "scopeHelp": "Plugins belong privately to this Agent and do not affect other Agents sharing the same workspace. Disabling keeps the package installed; tool permissions are managed separately in Config.",
+      "scope": "Who can use these plugins?",
+      "scopeHelp": "Only this assistant can use these plugins. Disabling a plugin keeps it installed. Adjust tool permissions in Capabilities.",
       "loading": "Loading plugins…",
       "unavailable": "Plugin status is unavailable",
       "operationFailed": "Plugin change failed",
@@ -1387,7 +1411,7 @@
       "manage": "Manage plugins"
     },
     "settings": {
-      "offline": "Computer offline · Read-only",
+      "offline": "Node offline · Read-only",
       "unknown": "Connection unconfirmed · Read-only",
       "refreshing": "Refreshing · Read-only",
       "refreshingEditable": "Refreshing · You can edit; save after confirmation",
@@ -1508,7 +1532,7 @@
     "newGroup": {
       "title": "New group chat",
       "subtitle": "Choose people and Agents you manage",
-      "personalScope": "Groups with a personal assistant stay private in your personal space.",
+      "personalScope": "Groups with private assistants are visible only to their members.",
       "privateAgentScope": "Groups with a private assistant stay private for you and your own assistants only.",
       "projectAgentScope": "Groups with a project assistant stay private; group members can message the assistant directly and view its Work.",
       "crossGroupShareTitle": "Confirm sharing project context across private groups?",
@@ -1568,7 +1592,7 @@
       "runningCount": "{{count}} running",
       "more": "Load more",
       "open": "Open Work",
-      "computer": "Computer"
+      "computer": "Node"
     },
     "messagePane": {
       "accessErrorTitle": "Conversation unavailable",
@@ -1585,11 +1609,16 @@
         "ownerMetaFailures": "{{count}} consecutive failures",
         "peerSummary": "{{agent}} is currently unable to respond ({{reason}}). Please contact its owner.",
         "switchModel": "Switch model",
+        "switchEngine": "Switch engine / settings",
+        "cliAuthGuidance": "Sign in again in your computer’s terminal or switch the main runtime",
+        "cliRateLimitedGuidance": "Background schedules and proactive checks are paused until recovery; retry later or switch runtime",
         "openWork": "View work",
         "category": {
           "model_unavailable": "Model service temporarily unavailable",
           "auth_failed": "Model authentication failed",
           "rate_limited": "Model rate limit reached",
+          "cli_auth_required": "Local CLI sign-in expired",
+          "cli_rate_limited": "Local CLI subscription rate-limited",
           "context_overflow": "Context length exceeded",
           "network_error": "Model network connection failed",
           "execution_failed": "Internal runtime error"
@@ -1831,7 +1860,7 @@
       "nodes": "Computers",
       "pairBrowser": "Connect Daily Chrome",
       "models": "Model services",
-      "company": "Company members",
+      "company": "Team members",
       "policies": "Usage & policies",
       "account": "Account settings",
       "people": "People",
@@ -1971,25 +2000,30 @@
   "feature": {
     "intelligent_ui": {
       "label": "Intelligent UI",
-      "help": "Guide this Agent to use interactive cards when helpful. Turning this off removes that guidance; cards can still be sent when the message tool is enabled."
+      "help": "Favor cards so you can compare options and choose in chat. You may still get cards when this is off."
     },
     "plugin_management": {
       "label": "Plugin development & management",
-      "help": "Allow the assistant to author, install, and manage workspace plugins and inspect host runtime contracts read-only."
+      "help": "Build, install and manage plugins to give your assistant new capabilities."
     },
     "computer_use": {
       "label": "Computer use",
-      "help": "Browse webpages in daily or isolated Chrome background tabs and operate native desktop app windows (enables the computer_use tool and its dedicated guidance skill)."
+      "help": "Click, type and fill out forms in Chrome and desktop apps on the connected computer."
     },
     "unavailable": "Currently unavailable on this computer (missing required tools or skills).",
     "task_graph": {
       "label": "Task Graphs",
-      "help": "Allow the agent to save plans, exploration branches and progress for the Tasks page. Turning this off keeps existing records."
+      "help": "Break work into steps, track progress and pick up where you left off."
     },
     "proactive_planning": {
+      "about": "About proactive planning",
+      "schedule": "Your assistant records progress when conversations quiet down. With new activity, it plans overnight, by default between 03:00 and 06:00.",
+      "personalDelivery": "When there’s news worth sharing, it prepares a morning briefing and flags decisions for your review.",
+      "globalDelivery": "Your assistant uses its role to suggest actions for review in the original conversation. Only urgent items prompt an alert during working hours.",
+      "whenOff": "Turning this off stops automatic tracking and overnight planning. Tasks, memories and role agreements stay. Assigned work and scheduled reminders continue.",
       "label": "Proactive planning",
-      "help": "Quietly updates agreed task progress after conversations settle, then prepares substantive notes, morning brief handoffs, and Proposed cards after 03:00 Dreaming. Turning this off stops automatic quiet and nightly wakes while keeping manual task graphs and your explicit tasks and schedules active.",
-      "globalHelp": "Quietly updates agreed task progress in each originating conversation after activity settles, then reviews ROLE.md and active goals after 03:00 Dreaming to surface bounded Proposed cards on the originating group or 1-on-1 task board (silent by default with no morning greetings; working-hours nudges only for urgent prep or role-scoped risks). Turning this off stops automatic quiet and nightly wakes while keeping explicit tasks and schedules active."
+      "help": "Review your progress, highlight tomorrow’s priorities and flag decisions for you.",
+      "globalHelp": "Follow the team’s progress and suggest next steps for review in the original chat."
     },
     "heartbeat": {
       "label": "Scheduled Check-in (Heartbeat)",
@@ -2001,7 +2035,7 @@
     },
     "dreaming": {
       "label": "Dreaming · Automatic memory organization",
-      "help": "Periodically update long-term memory. When off, existing memories remain readable and you can request manual organization.",
+      "help": "Automatically save key details for future chats. You can still use and organize saved memories when this is off.",
       "unavailable": "Currently unavailable. Missing tools: {{tools}}"
     }
   },
@@ -2189,7 +2223,7 @@
     "readOnly": "Read only · join to collaborate",
     "join": "Join group",
     "history": "Dissolved group · read-only history",
-    "public": "Company public",
+    "public": "Team public",
     "private": "Private · members only",
     "visibility": "Visibility",
     "noTasks": "No tasks",
@@ -2234,7 +2268,7 @@
       "quickCaptureAdd": "+ Add",
       "splitGoal": "Multi-step goal",
       "splitGoalMobile": "Split goal",
-      "targetPersonalHint": "Personal space, visible only to you and your assistant",
+      "targetPersonalHint": "Your private conversation, visible only to its members",
       "targetGroupHint": "Shared team space for group collaboration",
       "noWritableChat": "No writable chat",
       "candidateRegion": "Needs your call and Stashed",
@@ -2350,7 +2384,7 @@
   },
   "company": {
     "suspendAction": "Suspend",
-    "subtitle": "Approve new members and manage access to the team workspace.",
+    "subtitle": "Approve new members and manage access to the crew.",
     "refreshList": "Refresh",
     "member": "Member",
     "role": "Role",
@@ -2360,31 +2394,32 @@
     "empty": "No members yet. New registrations will appear here.",
     "loadFailed": "Unable to load members. Please try again.",
     "updateFailed": "Unable to update this member. Refresh the list and try again.",
-    "lastAdminError": "The company must keep at least one active administrator. This member cannot be suspended.",
-    "approvedFeedback": "{{name}} can now access the company workspace.",
-    "suspendedFeedback": "Company access has been suspended for {{name}}.",
+    "lastAdminError": "The team must keep at least one active administrator. This member cannot be suspended.",
+    "approvedFeedback": "{{name}} can now access the crew workspace.",
+    "suspendedFeedback": "Crew access has been suspended for {{name}}.",
     "suspendTitle": "Suspend {{name}}?",
     "statusLabel": {
       "pending": "Pending approval",
       "active": "Active",
-      "suspended": "Suspended"
+      "suspended": "Suspended",
+      "rejected": "Declined"
     },
     "title": "Team members",
     "pending": "Waiting for approval",
-    "pendingHint": "Your account is ready. An administrator must approve access to the company workspace.",
+    "pendingHint": "Your account is ready. An administrator must approve access to the crew workspace.",
     "suspended": "Membership suspended",
-    "suspendedHint": "Company access has been suspended. Contact an administrator for details.",
+    "suspendedHint": "Crew access has been suspended. Contact an administrator for details.",
     "refresh": "Refresh status",
     "cooldown": "Too many requests. Try again in {{seconds}} seconds.",
     "approve": "Approve",
     "suspend": "Suspend member",
     "confirm": "Confirm suspension",
     "cancel": "Cancel",
-    "impact": "This closes company access and live connections, including {{nodes}} nodes and {{agents}} agents. History is preserved.",
+    "impact": "This closes crew access and live connections, including {{nodes}} nodes and {{agents}} agents. History is preserved.",
     "active": "Active",
     "admin": "Administrator",
     "more": "Load more",
-    "readOnly": "Only company administrators can edit policies.",
+    "readOnly": "Only team administrators can edit policies.",
     "capacity": "Attachment capacity",
     "capacityHint": "Review attachment storage across the service and its members. Uploads pause at the limit; text chat remains available.",
     "service": "Service",
@@ -2406,7 +2441,7 @@
       "error": "The link has expired, or this account cannot receive the device."
     },
     "notJoined": "Not in a team yet",
-    "notJoinedHint": "Your personal space is ready. Apply to join the team; an administrator will approve team access.",
+    "notJoinedHint": "Your local crew is ready. Apply to join the team; an administrator will approve team access.",
     "join": "Apply to join team",
     "continuePersonal": "Continue personal use",
     "resetLinkAction": "Reset link",
@@ -2415,8 +2450,8 @@
     "resetLinkCopy": "Copy link",
     "resetLinkCopied": "Reset link copied.",
     "resetLinkFailed": "Could not create a password reset link.",
-    "invitesTitle": "Registration invites",
-    "invitesSubtitle": "Create and manage invite codes for new accounts.",
+    "invitesTitle": "Invite teammates",
+    "invitesSubtitle": "Share an invite link—teammates open it directly with the invite code pre-filled.",
     "invitesModeHint": "Current instance mode is {{mode}}. Invite codes are enforced when set to invite mode.",
     "invitesCreate": "New invite",
     "invitesCreating": "Creating…",
@@ -2436,14 +2471,17 @@
       "exhausted": "Used up",
       "expired": "Expired",
       "revoked": "Revoked"
-    }
+    },
+    "owner": "Owner",
+    "rejected": "Application declined",
+    "rejectedHint": "Your application was declined. Ask a team member for an invitation."
   },
   "realtime": {
-    "reconnecting": "Connection interrupted. Retrying in {{seconds}}s.",
-    "cooldown": "Real-time updates are busy. Retrying automatically in {{seconds}}s.",
+    "agentReadOnly": "Agent settings are temporarily read-only.",
+    "reconnecting": "Reconnecting to live updates.",
+    "cooldown": "Live updates are busy. We’ll retry shortly.",
     "retrying": "Reconnecting…",
-    "offlineCached": "Offline — viewing cached chats. Reconnecting in {{seconds}}s.",
-    "offlineRetrying": "Offline — trying to reconnect…",
+    "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",
     "signInAgain": "Sign in again"
   },
@@ -2451,32 +2489,32 @@
     "continue": "Set up your assistant",
     "team": "Team membership",
     "bindNext": "Continue model and assistant setup",
-    "bindWaiting": "Confirmed. Waiting for your computer to finish connecting…",
-    "transferHistory": "The device, assistants, and assistant work history will transfer to this account. Private assistants move into the recipient’s personal space. Existing private chats, attachments, and task graphs will not transfer.",
-    "bindTitle": "Connect your computer",
-    "bindDescription": "This computer will connect to your personal space and run the assistants you create.",
-    "bindAccept": "Connect this computer",
+    "bindWaiting": "Confirmed. Waiting for your node to finish connecting…",
+    "transferHistory": "The device, assistants, and assistant work history will transfer to this account. Private assistants move into the recipient’s local crew. Existing private chats, attachments, and task graphs will not transfer.",
+    "bindTitle": "Connect your node",
+    "bindDescription": "This node will connect to your local crew and run the assistants you create.",
+    "bindAccept": "Connect this node",
     "bindAccount": "Signed in as",
-    "bindComplete": "Account and computer confirmed.",
-    "bindWorkspace": "Your computer.\nYour assistant’s workspace.",
+    "bindComplete": "Account and node confirmed.",
+    "bindWorkspace": "Your node.\nYour assistant’s workspace.",
     "bindSceneDetail": "A place to turn ideas into work, and keep things moving.",
-    "bindSceneFoot": "This computer joins your account only after you confirm.",
-    "bindComputer": "Computer to connect",
-    "bindLoading": "Loading computer details…",
+    "bindSceneFoot": "This node joins your account only after you confirm.",
+    "bindComputer": "Node to connect",
+    "bindLoading": "Loading node details…",
     "bindConfirmLabel": "Confirm connection",
     "bindConnectingLabel": "Connecting",
     "bindConnectedLabel": "Binding complete",
     "bindConnectingTitle": "Preparing your assistant’s workspace",
-    "bindConnectedTitle": "This computer is linked to your account",
-    "bindConnectedNote": "Return to setup to check the connection. Once the computer is online, you can connect a model.",
-    "bindWaitingNote": "Your account is confirmed. Keep the installer open on your computer until the connection is complete.",
+    "bindConnectedTitle": "This node is linked to your account",
+    "bindConnectedNote": "Return to setup to check the connection. Once the node is online, you can connect a model.",
+    "bindWaitingNote": "Your account is confirmed. Keep the installer open on your node until the connection is complete.",
     "bindProgress": "Connection progress",
     "bindAccountCheck": "Confirm the account",
     "bindAccountHint": "Make sure this is the account you want to use",
     "bindAccountDone": "Confirmed by you",
-    "bindComputerCheck": "Connect the computer",
-    "bindComputerHint": "This page updates when your computer finishes connecting",
-    "bindComputerDone": "Confirmed by the computer"
+    "bindComputerCheck": "Connect the node",
+    "bindComputerHint": "This page updates when your node finishes connecting",
+    "bindComputerDone": "Confirmed by the node"
   },
   "nodeUpdate": {
     "available": {
@@ -2548,8 +2586,8 @@
       "body": "Run a one-time upgrade on this computer to enable updates here."
     },
     "source": {
-      "title": "Update through your deployment",
-      "body": "This computer runs from source. Use your existing deployment process."
+      "title": "Source installation",
+      "body": "Update Crewden using your existing deployment process."
     },
     "unpublished": {
       "title": "No installable version",
@@ -2571,11 +2609,11 @@
     "requestError": "The operation may have changed. Refreshing its status; check before retrying.",
     "progressChip": "Update in progress",
     "recoveryChip": "Recovery needed",
-    "waitMessage": "Waiting for computer update",
-    "waitRecovery": "Will continue when the computer recovers. No need to resend."
+    "waitMessage": "Waiting for node update",
+    "waitRecovery": "Will continue when the node recovers. No need to resend."
   },
   "computers": {
-    "operatingSystem": "Computer operating system",
+    "operatingSystem": "Operating system",
     "reconnectAction": "Reconnect this computer",
     "recoveryBody": "Open Crewden on this computer to reconnect. Your chats and files are kept.",
     "windows": {
@@ -2584,23 +2622,23 @@
       "checkAgain": "Check again",
       "download": "Download Windows installer",
       "redownload": "Download again",
-      "alreadyInstalled": "Already installed? Connect this computer",
+      "alreadyInstalled": "Already installed? Connect this node",
       "reopen": "Reopen Crewden",
       "open": "Open Crewden to connect",
       "initialTitle": "Install Crewden for Windows",
       "initialHelp": "Double-click the downloaded installer, then return here to connect.",
-      "downloadedTitle": "Connect this computer",
-      "downloadedHelp": "Finish installing on this computer, then open Crewden to connect your account.",
-      "waitingTitle": "Confirm your account and computer",
+      "downloadedTitle": "Connect this node",
+      "downloadedHelp": "Finish installing on this machine, then open Crewden to connect your account.",
+      "waitingTitle": "Confirm your account and node",
       "waitingHelp": "Check the service address in Crewden, then confirm your account in the browser. If nothing opened, try again.",
-      "waiting": "Waiting for your computer to come online",
-      "online": "You can now connect a model on this computer."
+      "waiting": "Waiting for your node to come online",
+      "online": "You can now connect a model on this node."
     },
     "account": "My account",
     "summary": "{{total}} computers · {{online}} online",
     "subtitle": "Your computers and assistants",
     "connect": "Connect computer",
-    "connected": "Connected computers",
+    "connected": "Computers for your assistants",
     "private": "Only visible to you",
     "unnamed": "Unnamed computer",
     "viewDetails": "View {{name}} details",
@@ -2616,9 +2654,9 @@
     "lastSeen": "Last online {{time}}",
     "reconnect": "Open Crewden on this computer to reconnect",
     "noConnection": "No connection recorded",
-    "help": "Your assistants work on your computers. Keep Crewden running to continue the conversation anytime.",
+    "help": "Keep Crewden running on your computer so assistants can keep working.",
     "emptyTitle": "Connect your first computer",
-    "emptyBody": "Install Crewden on a computer to give your assistants a place to work.",
+    "emptyBody": "Install and open Crewden on your computer to run assistants.",
     "loadHelp": "Check your connection and try again.",
     "stale": "Could not refresh. Showing the last known status.",
     "name": "Computer name",
@@ -2635,18 +2673,18 @@
     "assistantsFailed": "Could not load assistants",
     "createAssistant": "Create assistant",
     "diagnostics": "Connection diagnostics",
-    "id": "Computer ID",
+    "id": "Node ID",
     "connectionLog": "Connection record",
     "noError": "No error recorded",
     "notFound": "This computer is no longer listed. Return and refresh.",
     "releaseReady": "Crewden {{version}} is ready",
     "updateStages": "Update stages",
     "continueOnComputer": "Continue on this computer",
-    "getStarted": "Give your assistants a place to work",
+    "getStarted": "Set up a computer for your assistants",
     "recoveryOn": "Complete these steps on “{{name}}”. Its status will update when it reconnects.",
-    "connectBody": "Install Crewden on the computer where your assistants will work, then confirm with your current account.",
+    "connectBody": "Install Crewden on the machine where your assistants will work, then confirm with your current account.",
     "installFailed": "Could not load installation instructions. Please retry.",
-    "noInstaller": "No computer installer is available from this service yet. Please try again later.",
+    "noInstaller": "No node installer is available from this service yet. Please try again later.",
     "installMethod": "Installation method",
     "agentMode": "Ask a local agent",
     "manualMode": "Install manually",
@@ -2661,14 +2699,14 @@
     "copyFailed": "Could not copy automatically. Select the text above and copy it manually.",
     "platforms": "Supports macOS / Linux. On Windows, use WSL.",
     "refreshList": "Finished on the computer? Refresh list",
-    "agentInstructions": "Help me install or recover the Crewden computer client and connect to {{origin}}. Wait for current tasks to finish, then run the command provided by this service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Let me confirm any binding; do not request passwords or model keys.",
+    "agentInstructions": "Help me install or recover the Crewden node and connect to {{origin}}. Wait for current tasks to finish, then run the command provided by this service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Let me confirm any binding; do not request passwords or model keys.",
     "stage": {
       "prepare": "Prepare",
       "idle": "Wait for idle",
       "switch": "Switch"
     },
-    "agentRecoveryInstructions": "Help me recover Crewden on this computer. Wait for current tasks to finish, then run the recovery command provided by the service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Ask me to complete any confirmation; do not request passwords or model keys.",
-    "title": "Computers",
+    "agentRecoveryInstructions": "Help me recover Crewden on this node. Wait for current tasks to finish, then run the recovery command provided by the service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Ask me to complete any confirmation; do not request passwords or model keys.",
+    "title": "My computers",
     "summary_one": "{{total}} computer · {{online}} online",
     "summary_other": "{{total}} computers · {{online}} online"
   },
@@ -2745,18 +2783,18 @@
     "composeUnavailable": "This conversation is unavailable or you do not have permission to write."
   },
   "firstUse": {
-    "eyebrow": "Your personal space",
+    "eyebrow": "Your local crew",
     "title": "Your personal assistant starts here.",
     "intro": "First, give your assistant a place to work. Then bring something you’d like help with. One step at a time.",
     "setupTitle": "Make room for your assistant",
-    "accountReady": "Your account and personal space are ready",
+    "accountReady": "Your account and local crew are ready",
     "done": "Done",
     "continue": "Continue assistant setup",
     "resume": "No need to finish all at once. Come back whenever you’re ready.",
     "progressError": "We couldn’t check your setup progress.",
     "steps": {
       "computer": {
-        "title": "Connect a computer",
+        "title": "Connect a node",
         "body": "Give your assistant a place to work and save files."
       },
       "model": {
@@ -2769,7 +2807,7 @@
       }
     },
     "actions": {
-      "computer": "Connect your first computer",
+      "computer": "Connect your first node",
       "model": "Continue model setup",
       "assistant": "Create your personal assistant"
     },
@@ -2801,7 +2839,7 @@
     "signIn": "Sign in"
   },
   "cooperation": {
-    "chatOpenFailed": "Your teammate was created, but the chat could not open. Use Send message to retry.",
+    "chatOpenFailed": "Your assistant was created. Select “{{action}}” to try opening the chat again.",
     "label": "Working agreement",
     "eyebrow": "Getting to know each other",
     "step1": "Share context",
@@ -3743,5 +3781,65 @@
     "terminalVerifiedNote": "Credentials verified and stored on your node. Your assistant will resume your request.",
     "terminalCancelledNote": "Credential setup was cancelled. Ask your assistant again whenever you're ready.",
     "terminalExpiredNote": "This credential card has expired. Ask your assistant to issue a new one."
+  },
+  "teamSettings": {
+    "title": "Crew settings",
+    "name": "Crew name",
+    "joinOptions": "Joining options",
+    "allowApplications": "Allow public applications",
+    "applicationsHint": "New registrations require administrator approval. Invitation links still grant direct access.",
+    "saved": "Saved"
+  },
+  "teamJoin": {
+    "loadingTitle": "Checking how to join",
+    "loadingHint": "Loading this crew’s joining options.",
+    "invitedTitle": "Join {{name}}",
+    "applicationTitle": "Apply to join {{name}}",
+    "invitedSubtitle": "Create your account to enter the crew directly.",
+    "applicationSubtitle": "An administrator must approve your application. You will enter automatically once approved.",
+    "inviter": "Invited by {{name}}",
+    "invitationBanner": "You’re invited to {{name}}",
+    "join": "Join crew",
+    "apply": "Submit application",
+    "joining": "Joining…",
+    "applyToJoin": "Apply to join",
+    "pasteInvite": "Paste an invitation link",
+    "inviteLink": "Invitation link",
+    "invitePlaceholder": "Paste a crew invitation link or code",
+    "invalidInput": "Enter a valid crew invitation link or code.",
+    "invalidInvite": "This invitation has expired. Ask a crew member for a new link.",
+    "sameTeamRequired": "Use an invitation for this crew.",
+    "tryAgain": "Could not join right now. Please try again.",
+    "destination": "Continue to this crew’s service",
+    "destinationHint": "Your login from this site will not be transferred. Check that this is the crew you intend to join.",
+    "confirmDestination": "Continue to crew",
+    "invalidTitle": "This invitation is no longer valid",
+    "invalidHint": "Ask a crew member for a new invitation link.",
+    "inviteOnlyTitle": "{{name}} is invitation only",
+    "inviteOnlyHint": "This crew does not accept public applications. Ask a crew member for an invitation link.",
+    "openHint": "Apply to join, or use an invitation link for direct access.",
+    "thisTeam": "this crew",
+    "automaticEntry": "You will enter automatically once approved. You can also sign in later to check the result.",
+    "statusUnavailable": "Could not check approval right now. Retrying automatically.",
+    "stateHint": {
+      "pending": "Your application to {{name}} is waiting for administrator approval.",
+      "rejected": "The administrator of {{name}} declined this application. Ask a crew member for an invitation link to join.",
+      "suspended": "Your account in {{name}} has been suspended. Contact an administrator.",
+      "active": "Welcome to {{name}}."
+    },
+    "siteJoin": "Have an invitation? Join a crew",
+    "approvedTitle": "You’ve joined the crew",
+    "entering": "Entering your crew…"
+  },
+  "joinRequests": {
+    "entry": "{{count}} applications to join the crew",
+    "entryLabel": "Applications to join",
+    "title": "Join requests",
+    "hint": "Approved applicants enter automatically. Declined applicants will see the result.",
+    "reject": "Decline",
+    "approved": "Approved {{name}}. They have joined the crew.",
+    "rejected": "Declined the application from {{name}}.",
+    "empty": "No pending applications",
+    "inviteHint": "Invitation links also grant direct access"
   }
 }
