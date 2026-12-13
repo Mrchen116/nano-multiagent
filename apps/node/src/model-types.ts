@@ -42,6 +42,7 @@ export type ModelSetupErrorCode =
   | 'verifier_prepare_timeout'
   | 'verification_timeout'
   | 'anthropic_base_url_v1'
+  | 'access_denied'
   | 'auth_failed'
   | 'endpoint_not_found'
   | 'model_not_found'

@@ -10,6 +10,7 @@ export interface ProbeResult {
 
 const KNOWN_DIAGNOSTIC_CODES = new Set<ModelSetupErrorCode>([
   'anthropic_base_url_v1',
+  'access_denied',
   'auth_failed',
   'endpoint_not_found',
   'model_not_found',
@@ -35,6 +36,9 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
     case 'anthropic_base_url_v1':
       message = `Anthropic Messages appends /v1/messages automatically${statusSuffix}. Remove the trailing /v1 from the API URL and retry.`;
       break;
+    case 'access_denied':
+      message = `The service denied access${statusSuffix}. Check model permissions and service access policies.`;
+      break;
     case 'auth_failed':
       message = `Authentication failed${statusSuffix}. Check the API key and permissions, then retry.`;
       break;
@@ -57,7 +61,7 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
       message = 'Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.';
       break;
     case 'verification_timeout':
-      message = 'The model verification timed out. Check that the service is reachable from this computer and retry.';
+      message = `The model verification timed out${statusSuffix}. Check that the service is reachable from this computer and retry.`;
       break;
     case 'empty_response':
       message = `Model${modelLabel} returned no text response during verification. Check that the model supports text replies.`;
@@ -69,6 +73,7 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
       message = `Connection could not be verified${statusSuffix}. Check the service, models and credentials, then retry.`;
       break;
   }
+  if (modelLabel && code !== 'model_not_found' && code !== 'empty_response') message = `Model${modelLabel}: ${message}`;
   return new ModelSetupError(code, message, undefined, {
     ...(data?.http_status !== undefined ? { http_status: data.http_status } : {}),
     ...(data?.failed_model ? { failed_model: data.failed_model } : {}),
@@ -86,6 +91,7 @@ export async function probeModels(
   type Phase = 'startup' | 'preparation' | 'testing';
   let phase: Phase = 'startup';
   let expiredPhase: Phase | undefined;
+  let currentModel: string | undefined;
   const abort = () => { client?.process.kill('SIGKILL'); };
   const armDeadline = (nextPhase: Phase, ms: number) => {
     clearTimeout(timer);
@@ -105,12 +111,11 @@ export async function probeModels(
     armDeadline('startup', localDeadlineMs);
     await Promise.race([client.rpc.request('model.probe.ready', {}), client.exited.then(() => { throw new Error('Verifier exited before initialization'); })]);
     armDeadline('preparation', localDeadlineMs);
-    client.rpc.onNotification((method, value) => {
-      const notice = value as { id?: string; state?: string } | null;
-      if (phase !== 'preparation' || expiredPhase || method !== 'model.setup.notice' || notice?.id !== 'probe' || notice.state !== 'testing') return;
-      // NativeModelSetup has finished writing the local credential and applying
-      // the provider profile. Only its actual stream verification consumes this budget.
-      armDeadline('testing', 30_000 + candidate.models.length * 45_000);
+    client.rpc.onNotification((method, notice) => {
+      if (expiredPhase || method !== 'model.setup.notice' || notice.id !== 'probe' || notice.state !== 'testing') return;
+      currentModel = notice.model;
+      // Later models update the timeout diagnostic without resetting the shared deadline.
+      if (phase === 'preparation') armDeadline('testing', 30_000 + candidate.models.length * 45_000);
     });
     const result = await client.rpc.request('model.setup.test', { id: 'probe', ...candidate }) as ProbeResult | undefined;
     signal.throwIfAborted();
@@ -118,7 +123,7 @@ export async function probeModels(
   } catch (error) {
     signal.throwIfAborted();
     if (expiredPhase === 'preparation') throw new ModelSetupError('verifier_prepare_timeout', 'This computer timed out preparing the model service. Check the local runtime and retry.');
-    if (expiredPhase === 'testing') throw new ModelSetupError('verification_timeout', 'The model verification timed out. Check that the service is reachable from this computer and retry.');
+    if (expiredPhase === 'testing') throw diagnosticToSetupError({ diagnostic_code: 'verification_timeout', failed_model: currentModel });
     if (expiredPhase === 'startup' || phase === 'startup' || !(error instanceof RpcError)) {
       throw new ModelSetupError('verifier_unavailable', 'The local model verifier stopped or could not start. Retry or check the runtime on this computer.');
     }
