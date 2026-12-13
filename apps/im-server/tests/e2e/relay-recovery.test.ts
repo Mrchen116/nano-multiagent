@@ -122,7 +122,7 @@ it.each(['direct', 'group'] as const)('confirms %s delivery from each real recip
 
 it.each(['turn_end','message_sent'])('ties direct handling to the exact running Inbox turn until %s', async finish => {
   const receiver='http://127.0.0.1:1/im/v1/usage/ingest';
-  const f = await start(undefined,{IM_USAGE_RECEIVER_URL:receiver,IM_USAGE_ALLOW_PRIVATE_HTTP:'1'}), g = await bind(f);
+  const f = await start(undefined,{IM_USAGE_RECEIVER_URL:receiver,IM_USAGE_TOKEN:'test-write',IM_USAGE_ALLOW_PRIVATE_HTTP:'1'}), g = await bind(f);
   expect((await f.http('PATCH','/im/v1/usage/consent',{enabled:true,receiver,policy_version:'1'},f.tokens.alice)).status).toBe(200);
   const chat = (await f.http('POST', '/im/v1/conversations', {
     title: 'Private', type: 'direct', participants: [{ type: 'agent', id: 'global' }],
@@ -173,7 +173,8 @@ it.each(['turn_end','message_sent'])('ties direct handling to the exact running 
   try {
     const metrics=()=>stats.prepare('SELECT payload FROM outgoing').all().map(row=>JSON.parse(String(row.payload)).metrics);
     await expect.poll(()=>metrics().some(m=>m.runs_completed===1)).toBe(true);
-    expect(metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
+    // The worker commits the reply milestone after the execution counter.
+    await expect.poll(()=>metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
   } finally { stats.close(); }
   expect((await history()).agent_handling).toBeUndefined();
   await receipt('completed');

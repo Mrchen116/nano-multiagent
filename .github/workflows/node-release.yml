@@ -11,6 +11,14 @@ on:
         description: Full source commit SHA (40 lowercase hex characters)
         type: string
         required: true
+      usage_distribution:
+        description: 桌面使用统计配置（enabled 要求已设置公开发行地址和写入令牌）
+        required: true
+        type: choice
+        options:
+          - select
+          - disabled
+          - enabled
       macos_distribution:
         description: Mac 分发方式（默认未经 Apple 公证）
         type: choice
@@ -46,16 +54,27 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_COMMIT: ${{ inputs.commit }}
+          USAGE_DISTRIBUTION: ${{ inputs.usage_distribution }}
+          HAS_USAGE_CONFIG: ${{ vars.CREWDEN_USAGE_RECEIVER_URL != '' && vars.CREWDEN_USAGE_WRITE_TOKEN != '' }}
         run: |
           [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$USAGE_DISTRIBUTION" != disabled && ! ( "$USAGE_DISTRIBUTION" == enabled && "$HAS_USAGE_CONFIG" == true ) ]]; then
+            echo "::error::Choose disabled or configure CREWDEN_USAGE_RECEIVER_URL and CREWDEN_USAGE_WRITE_TOKEN and choose enabled."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
       - id: platform
         env:
           MACOS_DISTRIBUTION: ${{ inputs.macos_distribution }}
+          USAGE_DISTRIBUTION: ${{ inputs.usage_distribution }}
         run: |
+          if [[ "$USAGE_DISTRIBUTION" == enabled && ! -f packaging/desktop/verify-usage.py ]]; then
+            echo "::error::Selected source lacks Desktop usage distribution checks."
+            exit 1
+          fi
           if test -f scripts/build-windows-installer.ps1; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           else
@@ -86,6 +105,7 @@ jobs:
     if: needs.source.outputs.desktop == 'true'
     uses: ./.github/workflows/desktop-candidate.yml
     with:
+      usage_distribution: ${{ inputs.usage_distribution }}
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
   sign-macos:

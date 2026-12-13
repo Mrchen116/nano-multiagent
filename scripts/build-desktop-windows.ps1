@@ -5,7 +5,7 @@ param(
     [string]$BaseUrl = '',
     [string]$DefaultImOrigin = $env:CREWDEN_DEFAULT_IM_ORIGIN,
     [string]$UsageReceiverUrl = $env:CREWDEN_USAGE_RECEIVER_URL,
-    [string]$UsageChannel = 'official',
+    [string]$UsageChannel = $(if ($env:CREWDEN_USAGE_CHANNEL) { $env:CREWDEN_USAGE_CHANNEL } else { 'official' }),
     [string]$UsageWriteToken = $env:CREWDEN_USAGE_WRITE_TOKEN,
     [switch]$UsageAllowPrivateHttp,
     [string]$OutDir = 'dist\desktop-windows-release',

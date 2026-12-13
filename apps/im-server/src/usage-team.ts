@@ -5,7 +5,7 @@ import { humanUserSql } from './identity.js';
 import type { UsageStore } from './usage-store.js';
 
 type Team = Extract<UsageSnapshot,{kind:'team'}>;
-type Baseline = {owner:string;id:string;initial:number;event:number;invites:number;peak:number;revision:number};
+type Baseline = {owner:string;installation?:string;id:string;initial:number;event:number;invites:number;peak:number;revision:number};
 const today=(offset=0)=>new Date(Date.now()-offset*86400000).toISOString().slice(0,10);
 
 /** Read aggregate membership only inside the statistics worker and after owner authorization. */
@@ -16,7 +16,9 @@ export class TeamUsage {
   this.db=store.db;
   this.db.exec(`CREATE TABLE IF NOT EXISTS team_grant(singleton INTEGER PRIMARY KEY,receiver TEXT,baseline TEXT);
    CREATE TABLE IF NOT EXISTS team_activity(owner TEXT PRIMARY KEY,day TEXT)`);
-  if(!this.baseline())this.clear();
+  const base=this.baseline();
+  if(!base||!store.state(base.owner).enabled)this.clear();
+  else if(base.installation)this.paused=true;
  }
  private baseline():Baseline|undefined {
   const row=this.db.prepare('SELECT baseline FROM team_grant WHERE receiver=?').get(this.store.receiver);
@@ -24,9 +26,14 @@ export class TeamUsage {
  }
  private save(base:Baseline){this.db.prepare('INSERT OR REPLACE INTO team_grant VALUES(1,?,?)').run(this.store.receiver,JSON.stringify(base));}
  private clear(){this.db.exec('DELETE FROM team_grant; DELETE FROM team_activity');}
+ get linked(){
+  const base=this.baseline();
+  return base?.installation ? base : undefined;
+ }
  suspend(){this.paused=true;}
+ resume(){this.paused=false;}
  state(owner:string){return {team_enabled:!this.paused&&this.baseline()?.owner===owner,team_suspended:this.paused};}
- consent(owner:string,enabled:boolean){
+ consent(owner:string,enabled:boolean,installation?:string){
   if(!enabled)this.clear();
   else if(!this.store.receiver)throw new Error('receiver_unavailable');
   else if(this.baseline()?.owner!==owner){
@@ -37,11 +44,10 @@ export class TeamUsage {
       (SELECT count(*) FROM auth_invite_codes) AS invites
       FROM users u WHERE ${humanUserSql()} AND membership_status='active'`).get()!;
     this.clear();
-    this.save({owner,id:randomUUID(),initial:Number(row.initial),event:Number(row.event),invites:Number(row.invites),peak:Number(row.initial),revision:0});
+    this.save({owner,installation,id:randomUUID(),initial:Number(row.initial),event:Number(row.event),invites:Number(row.invites),peak:Number(row.initial),revision:0});
    }finally{db.close();}
   }
-  this.paused=false;
-  return this.state(owner);
+  else if(installation)this.save({...this.baseline()!,installation});
  }
  active(owner:string){
   if(!this.paused&&this.baseline())this.db.prepare('INSERT OR REPLACE INTO team_activity VALUES(?,?)').run(owner,today());

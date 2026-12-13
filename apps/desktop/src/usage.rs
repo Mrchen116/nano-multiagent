@@ -162,15 +162,17 @@ impl Inner {
         self.decision.as_mut()?.grant.as_mut()
     }
 
-    fn sync(&mut self, state: &HostSharedState) {
+    fn sync(&mut self, state: &HostSharedState) -> bool {
         let mut child = state.solo_im.lock().unwrap();
         if let Some(pipe) = child.as_mut().and_then(|p| p.stdin_guard.as_mut()) {
             let value = self
                 .grant()
                 .map(|g| g.id.to_string())
                 .unwrap_or_else(|| "off".into());
-            let _ = writeln!(pipe, "usage:{value}");
+            return writeln!(pipe, "usage:{value}").is_ok();
         }
+        // A stopped IM must confirm the persisted grant again before reporting.
+        child.is_none()
     }
 }
 
@@ -221,7 +223,10 @@ impl Usage {
     }
 
     pub(crate) fn sync_solo(&self, state: &HostSharedState) {
-        self.inner.lock().unwrap().sync(state);
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.sync(state) {
+            inner.suspended = true;
+        }
     }
 
     fn view(&self, inner: &Inner) -> Value {
@@ -362,9 +367,7 @@ pub(super) async fn choose(
         sender.abort();
     }
     inner.suspended = true;
-    if !choice.enabled {
-        inner.sync(&state);
-    }
+    let stopped = choice.enabled || inner.sync(&state);
     let grant = choice.enabled.then(|| {
         let mut grant = Grant {
             id: Uuid::new_v4(),
@@ -383,9 +386,9 @@ pub(super) async fn choose(
     drop(cfg);
     if write_private_json(&usage.path, &decision).is_ok() {
         inner.decision = Some(decision);
-        inner.suspended = false;
-        if choice.enabled {
-            inner.sync(&state);
+        inner.suspended = !stopped;
+        if choice.enabled && !inner.sync(&state) {
+            inner.suspended = true;
         }
     } else {
         let _ = fs::remove_file(&usage.path);

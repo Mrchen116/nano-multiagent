@@ -332,7 +332,9 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     expect(compose).toContain("${IM_PORT:-18088}:8011");
     expect(compose).toContain('IM_ALLOW_PRIVATE_HTTP: "${IM_ALLOW_PRIVATE_HTTP:-1}"');
 
+    expect(compose).toContain('IM_USAGE_TOKEN: "${IM_USAGE_TOKEN:-}"');
     const migratedDbPath = join(migRoot, "seed-data", "im_service.sqlite3");
+    expect(existsSync(migratedDbPath + ".usage.sqlite")).toBe(false);
     expect(existsSync(`${migratedDbPath}-wal`)).toBe(false);
     expect(existsSync(`${migratedDbPath}-shm`)).toBe(false);
     expect(await readFile(join(migRoot, "seed-data", "uploads", seeded.longAttachmentName), "utf8")).toBe("pdf-binary-content");

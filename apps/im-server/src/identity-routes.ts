@@ -14,10 +14,9 @@ import {
 import { generateCodeVerifier } from 'arctic';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { isIP } from "node:net";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
-import { body, params, query } from "./context.js";
+import { body, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
 import {
   IdentityError,
@@ -145,14 +144,6 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     requireCompanyAdmin(user);
     identity.requireSpace(user, "company:default");
     return user;
-  };
-
-  const source = (request: FastifyRequest) => {
-    const peer = request.raw.socket.remoteAddress ?? request.ip;
-    const forwarded = request.headers["cf-connecting-ip"];
-    return process.env.IM_TRUSTED_PROXY === peer && typeof forwarded === "string" && isIP(forwarded)
-      ? forwarded
-      : peer;
   };
 
   const authConfig = ctx.authConfig ?? {

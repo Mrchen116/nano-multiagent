@@ -44,15 +44,22 @@ export class UsageStore {
    this.db.exec('COMMIT');
   } catch (error) { this.db.exec('ROLLBACK'); throw error; }
  }
- consent(owner:string,enabled:boolean,meta:Meta={}):UsageConsent {
+ /** Persist the optional owner aggregate in the same transaction as personal consent. */
+ consent(owner:string,enabled:boolean,meta:Meta={},saveTeam?:()=>void):UsageConsent {
   if(enabled&&!this.receiver)throw new Error('receiver_unavailable');
-  const old=this.authorization(owner);if(enabled&&old)return this.state(owner);
-  this.db.exec('BEGIN');try {
-   this.db.prepare('DELETE FROM outgoing WHERE owner=?').run(owner);this.db.prepare('DELETE FROM seen WHERE owner=?').run(owner);
-   this.db.prepare('INSERT OR REPLACE INTO consent VALUES(?,?,?,?,?)').run(owner,this.receiver,enabled?randomUUID():'',new Date().toISOString(),enabled?1:0);
+  const existing=enabled&&this.authorization(owner);
+  this.db.exec('BEGIN');
+  try {
+   if(!existing){
+    this.db.prepare('DELETE FROM outgoing WHERE owner=?').run(owner);
+    this.db.prepare('DELETE FROM seen WHERE owner=?').run(owner);
+    this.db.prepare('INSERT OR REPLACE INTO consent VALUES(?,?,?,?,?)').run(owner,this.receiver,enabled?randomUUID():'',new Date().toISOString(),enabled?1:0);
+   }
+   saveTeam?.();
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
-  if(enabled&&!owner.startsWith('desktop:'))try{this.metric(owner,'consent_started',1,'consent',meta);}catch{/* Consent persistence must not depend on statistics capacity. */}return this.state(owner);
+  if(enabled&&!existing&&!owner.startsWith('desktop:'))try{this.metric(owner,'consent_started',1,'consent',meta);}catch{/* Consent persistence must not depend on statistics capacity. */}
+  return this.state(owner);
  }
  private key(r:UsageDaily){return [r.subject_id,r.day,r.channel,r.version,r.platform,r.mode].join('|');}
  metric(owner:string,metric:UsageMetric,value=1,eventKey?:string,meta:Meta={},at=Date.now(),replace=false) {

@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { jsonRouteOptions } from './json-response.js';
 import { isSoloPersonalOnly, requireCompanyAdmin } from './identity.js';
-import { fail, all, query, type ImContext } from './context.js';
+import { fail, all, query, rateLimitSource, type ImContext } from './context.js';
 
 export interface UsageOptions {mode?:'personal'|'team';receiverUrl?:string;channel?:string;token?:string;acceptToken?:string;allowPrivateHttp?:boolean;path?:string}
 type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
@@ -23,12 +23,14 @@ export class Usage {
  private paused=new Set<string>();
  private accepting=false;
  private desktop?:string;
+ private linked?:string;
  private change=0;
  onDesktopAccepted?:(owner:string)=>void;
  constructor(readonly options:UsageOptions,path:string,private activeOwner:(owner:string)=>boolean=()=>true,private soloOwner:()=>string|undefined=()=>undefined,source?:string){
-  this.receiver=normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp);
+  this.receiver=options.token?.trim() ? normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp) : '';
   this.channel=/^[a-zA-Z0-9._-]{1,80}$/.test(options.channel??'')?options.channel!:'unknown';
-  if(!this.receiver&&!options.acceptToken)return;
+  // Reopening an existing store without a receiver must invalidate the previous grants.
+  if(!this.receiver&&!options.acceptToken&&!existsSync(options.path??path))return;
   try {
    const workerUrl=new URL('./usage-worker.js',import.meta.url);
    this.worker=new Worker(existsSync(workerUrl)?workerUrl:new URL('../lib/usage-worker.js',import.meta.url),{workerData:{source,path:options.path??path,receiver:this.receiver,channel:this.channel,token:options.token??'',mode:options.mode??'personal'},execArgv:[]});
@@ -59,17 +61,23 @@ export class Usage {
   if(!this.worker||(op!=='desktop'&&this.outstanding>=256))return Promise.reject(new Error('usage_unavailable'));
   return new Promise((resolve,reject)=>{const id=++this.id;const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('usage_unavailable'));},2000);timer.unref();this.pending.set(id,{resolve,reject,timer});try{this.outstanding++;this.worker!.postMessage({id,op,args});}catch{this.outstanding--;clearTimeout(timer);this.pending.delete(id);reject(new Error('usage_unavailable'));}});
  }
- /** Apply only grants sent by the parent. Never expose them as Web account consent. */
+ /** Only the managed child can resume a linked account after an installation restart. */
  async setDesktop(id?:string){
   if(!this.receiver||this.options.mode!=='personal')return;
   const change=++this.change;
   if(this.desktop)this.states.delete(this.desktop);
-  this.desktop=undefined;
-  const grant=await this.request<UsageConsent & {since:string}>('desktop',[id]);
+  if(this.linked)this.states.delete(this.linked);
+  this.desktop=this.linked=undefined;
+  type Grant=UsageConsent & {since:string};
+  const {grant,account}=await this.request<{grant?:Grant;account?:Grant & {owner:string}}>('desktop',[id,this.soloOwner()]);
   if(change!==this.change||!grant?.enabled)return;
   this.desktop='desktop:'+id;
   this.states.set(this.desktop,grant);
   const owner=this.soloOwner();
+  if(account&&account.owner===owner){
+   this.linked=owner;
+   this.states.set(owner,account);
+  }
   if(owner&&!this.state(owner).enabled)this.onDesktopAccepted?.(owner);
  }
  private sourceFor(owner:string){
@@ -82,11 +90,6 @@ export class Usage {
   const team=await this.request<Pick<UsageConsent,'team_enabled'|'team_suspended'>>('teamState',[owner]);
   return {...this.state(owner),...team};
  }
- async teamConsent(owner:string,enabled:boolean){
-  if(!enabled)this.worker?.postMessage({id:0,op:'teamSuspend',args:[]});
-  const team=await this.request<Pick<UsageConsent,'team_enabled'|'team_suspended'>>('teamConsent',[owner,enabled]);
-  return {...this.state(owner),...team};
- }
  accepts(owner:string,at=Date.now()){owner=this.sourceFor(owner);const s=this.states.get(owner);return this.state(owner).enabled&&!!s?.since&&at>=Date.parse(s.since);}
  anyEnabled(){return this.accepting&&[...this.states].some(([owner,s])=>s.enabled&&!this.paused.has(owner));}
  state(owner:string):UsageConsent {const s=this.states.get(owner);return {enabled:!!s?.enabled&&!this.paused.has(owner)&&this.accepting,available:!!this.receiver&&this.accepting,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:s?.generation??'',suspended:this.paused.has(owner)};}
@@ -96,10 +99,12 @@ export class Usage {
   this.paused.add(owner);
   try {this.worker?.postMessage({id:0,op:'revoke',args:[owner]});} catch {this.close();}
  }
- async consent(owner:string,enabled:boolean,meta:{platform?:UsageDaily['platform'];version?:string}={}){
-  if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner]});}catch{this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
-  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta]);
+ async consent(owner:string,enabled:boolean,meta:{platform?:UsageDaily['platform'];version?:string}={},withTeam=false,link=false){
+  if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner,withTeam]});}catch{this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
+  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta,withTeam,link]);
   if(!this.activeOwner(owner)){this.revoke(owner);return this.state(owner);}
+  if(link)this.linked=owner;
+  else if(!enabled&&this.linked===owner)this.linked=undefined;
   this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
  }
  metric(owner:string,metric:UsageMetric,value=1,key?:string,meta:{mode?:'personal'|'team';platform?:UsageDaily['platform'];version?:string}={},at=Date.now(),replace=false){owner=this.sourceFor(owner);if(!this.state(owner).enabled)return;void this.request('metric',[owner,metric,value,key,meta,at,replace]).catch(()=>{});}
@@ -131,14 +136,12 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
   const user=ctx.identity.authenticateRequest(req);const parsed=usageHttp.setConsent.bodySchema!.safeParse(req.body);if(!parsed.success)fail(422,'invalid_usage_consent');const p=parsed.data;
   if(p.enabled&&p.receiver!==usage.receiver)fail(409,'usage_receiver_changed');
   const teamOwner=ctx.identity.teamRole(user)==='owner';
-  if(p.scope==='team'){
-   if(!teamOwner)fail(403,'team_owner_required');
-   try{return await usage.teamConsent(user.owner_id,p.enabled);}catch{fail(503,'usage_preference_not_saved');}
-  }
+  if(user.membership_status!=='active')fail(422,'invalid_usage_consent');
+  const link=p.enabled&&teamOwner&&usage.options.mode==='personal'&&req.headers['x-crewden-usage-installation']==='1';
   try{
    const nodes=all(ctx.db,'SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL LIMIT 2',user.owner_id);
    const meta=nodes.length===1?usageNodeMeta(ctx,nodes[0].node_id):{};
-   const state=await usage.consent(user.owner_id,p.enabled,meta);
+   const state=await usage.consent(user.owner_id,p.enabled,meta,teamOwner,link);
    if(state.enabled)snapshot(user.owner_id);
    return await usage.preference(user.owner_id,req.headers.accept===usageExtendedAccept&&teamOwner);
   }catch{fail(503,'usage_preference_not_saved');}
@@ -147,7 +150,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
  const rate=new Map<string,{at:number;count:number}>();
  app.route({...jsonRouteOptions(usageHttp.ingest),config:{selfManagedAuth:true},bodyLimit:131072,handler:async req=>{
   const expected=usage.options.acceptToken??'';const token=(req.headers.authorization??'').replace(/^Bearer /,'');if(!expected||Buffer.byteLength(token)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(token),Buffer.from(expected)))fail(403,'usage_ingest_denied');
-  const key=req.ip,now=Date.now();for(const [ip,r]of rate)if(now-r.at>60_000)rate.delete(ip);let r=rate.get(key);if(!r){if(rate.size>=1000)fail(429,'usage_rate_limited');r={at:now,count:0};rate.set(key,r);}if(++r.count>60)fail(429,'usage_rate_limited');
+  const key=rateLimitSource(req),now=Date.now();for(const [ip,r]of rate)if(now-r.at>60_000)rate.delete(ip);let r=rate.get(key);if(!r){if(rate.size>=1000)fail(429,'usage_rate_limited');r={at:now,count:0};rate.set(key,r);}if(++r.count>60)fail(429,'usage_rate_limited');
   const p=usageHttp.ingest.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_batch');try{await usage.ingest(p.data.records);return {status:'ok' as const};}catch{fail(503,'usage_unavailable');}
  }});
  app.route({...jsonRouteOptions(usageHttp.summary),handler:async req=>{requireCompanyAdmin(ctx.identity.authenticateRequest(req));const q=query(req,usageHttp.summary.route);const days=q.days==='90'?90:30;if(q.days&&q.days!=='30'&&q.days!=='90')fail(422,'invalid_usage_days');try{return await usage.summary(days,{channel:q.channel,version:q.version,platform:q.platform},req.headers.accept===usageExtendedAccept);}catch{fail(503,'usage_unavailable');}}});
