@@ -65,7 +65,7 @@ describe("AgentChannelsPanel removal recovery", () => {
       );
     });
 
-    expect(await screen.findByText("还没有外部通道")).toBeInTheDocument();
+    expect(await screen.findByText("还没有外部连接")).toBeInTheDocument();
     await waitFor(() => expect(
       screen.queryByText("temporary gateway failure: response lost"),
     ).toBeNull());

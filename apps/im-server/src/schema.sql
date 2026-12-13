@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT,
     created_at TEXT NOT NULL
-, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT);
+, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT);
 CREATE TABLE IF NOT EXISTS settings_policies (
     singleton_key TEXT PRIMARY KEY,
     default_model TEXT NOT NULL,
@@ -1258,4 +1258,18 @@ CREATE TABLE IF NOT EXISTS conversation_historical_readers (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     archived_at TEXT NOT NULL,
     PRIMARY KEY (conversation_id, user_id)
+);
+
+-- Public text is separate from the owner's historical private description.
+CREATE TABLE IF NOT EXISTS agent_signatures (
+  agent_id TEXT PRIMARY KEY REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+  owner_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  signature TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  source_name TEXT,
+  role_hash TEXT,
+  generation TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0
 );

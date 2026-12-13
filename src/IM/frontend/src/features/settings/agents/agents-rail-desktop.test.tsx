@@ -1,3 +1,5 @@
+import { testAuthUser } from "../../../test/auth-user";
+import { useAuthStore } from "../../auth/auth-store";
 import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,22 +16,23 @@ const SAMPLE_AGENTS = [
 ];
 
 function renderRail(onSelectAgent = vi.fn()) {
+  useAuthStore.setState({ user: testAuthUser("visitor", "visitor", "Visitor") });
   const queryClient = createTestQueryClient();
   return render(withMemoryRouter(queryClient, <AgentsRailDesktop activeId="agent-one" onSelectAgent={onSelectAgent} />));
 }
 
-afterEach(() => apiMocks.listContacts.mockReset());
+afterEach(() => { apiMocks.listContacts.mockReset(); useAuthStore.getState().clear(); });
 
-it("pairs public Agent device fields with their rows and selects the clicked Agent", async () => {
+it("pairs public Agent manager names with their rows and selects the clicked Agent", async () => {
   apiMocks.listContacts.mockResolvedValue(SAMPLE_AGENTS);
   const onSelect = vi.fn();
   renderRail(onSelect);
 
   const planner = await screen.findByRole("button", { name: "Planner" });
   const researcher = screen.getByRole("button", { name: "Researcher" });
-  expect(within(planner).getByText("Mini")).toBeVisible();
+  expect(within(planner).getByText("Planning")).toBeVisible();
   expect(within(planner).queryByText("Laptop")).not.toBeInTheDocument();
-  expect(within(researcher).getByText("Laptop")).toBeVisible();
+  expect(within(researcher).getByText("Research")).toBeVisible();
   expect(planner).toHaveAttribute("aria-current", "page");
   expect(researcher).not.toHaveAttribute("aria-current");
   await userEvent.click(researcher);

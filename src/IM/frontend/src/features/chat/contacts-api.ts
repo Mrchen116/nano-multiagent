@@ -48,3 +48,9 @@ export async function getContact(userId: string): Promise<Contact> {
   const request = chatRequest('getContact',{params:{user_id:userId}});
   return request.decode(await authFetchJson(request.path,request.init));
 }
+
+/** Fetch a teammate and their assistants as visible to the signed-in viewer. */
+export async function getPerson(userId: string, signal: AbortSignal): Promise<ChatResult<'getPerson'>> {
+  const request = chatRequest('getPerson', {params:{user_id:userId}});
+  return request.decode(await authFetchJson(request.path, {...request.init, signal}));
+}

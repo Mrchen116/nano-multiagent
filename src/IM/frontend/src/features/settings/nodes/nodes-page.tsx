@@ -17,7 +17,7 @@ import { NodeDetails } from './node-details';
 import { NodeConnectGuide } from './node-connect-guide';
 import './nodes-page.css';
 
-import { computerName, computerVersion, lastSeenTime, NodeStatus } from './node-display';
+import { computerName, isComputerOnline, lastSeenTime, NodeStatus } from './node-display';
 
 /** Manage owned computers while preserving update and realtime query ownership. */
 export function NodesPage() {
@@ -62,27 +62,28 @@ export function NodesPage() {
     }
   });
   const pairBrowserParam = new URLSearchParams(search).get('pair_browser');
-  const localDesktopPairOpen =
-    Boolean(desktopMode && localNodeId && (pairBrowserParam === '1' || pairBrowserParam === localNodeId));
+  const [localPairTarget, setLocalPairTarget] = useState<string>();
+  const localOwnership = localInspectQuery.data?.ownership;
 
   useEffect(() => {
-    if (!pairBrowserParam || localDesktopPairOpen || !query.data?.length) return;
-    if (autoOpenedPairRef.current === pairBrowserParam) return;
-    const onlineVisible = visibleNodes.filter(n => n.status === 'online');
-    const onlineAll = query.data.filter(n => n.status === 'online');
-    const candidate =
-      pairBrowserParam !== '1'
-        ? query.data.find(n => n.node_id === pairBrowserParam)
-        : onlineVisible.length === 1
-          ? onlineVisible[0]
-          : !onlineVisible.length && onlineAll.length === 1
-            ? onlineAll[0]
-            : undefined;
-    autoOpenedPairRef.current = pairBrowserParam;
-    if (candidate) {
-      setPanel({ kind: 'detail', id: candidate.node_id, pairBrowser: true });
+    if (!pairBrowserParam) {
+      autoOpenedPairRef.current = null;
+      setLocalPairTarget(undefined);
+      return;
     }
-  }, [localDesktopPairOpen, pairBrowserParam, query.data, visibleNodes]);
+    // Decide once, after we can distinguish the local card from its row in the node list.
+    if (!query.data || (desktopMode && !localOwnership) || autoOpenedPairRef.current === pairBrowserParam) return;
+    autoOpenedPairRef.current = pairBrowserParam;
+    const onlineIds = new Set(query.data.filter(n => n.status === 'online').map(n => n.node_id));
+    if (localNodeId && localOwnership === 'managed_online') onlineIds.add(localNodeId);
+    const target = pairBrowserParam === '1'
+      ? onlineIds.size === 1 ? [...onlineIds][0] : undefined
+      : pairBrowserParam;
+    setLocalPairTarget(target === localNodeId ? target : undefined);
+    if (target && target !== localNodeId && query.data.some(n => n.node_id === target)) {
+      setPanel({ kind: 'detail', id: target, pairBrowser: true });
+    }
+  }, [desktopMode, localNodeId, localOwnership, pairBrowserParam, query.data]);
 
   useEffect(() => {
     if (hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' });
@@ -91,14 +92,14 @@ export function NodesPage() {
     returnFocus.current = document.activeElement as HTMLElement;
     mutation.reset(); setPanel({ kind, id });
   }
-  const online = nodes.filter(n => n.status === 'online' && !nodeUpdateSwitching(n.update) && !nodeUpdateNeedsRecovery(n.update)).length;
+  const online = nodes.filter(isComputerOnline).length;
   const hasData = query.data !== undefined;
   return <div className="computers-page"><main className="computers-frame">
     {isMobile && <Link className="computers-back" to="/me" data-testid="nodes-page-back"><NodeIcon name="back"/>{t('me.title')}</Link>}
     <header className="computers-heading"><div><h1>{t('computers.title')}</h1><p>{hasData ? t('computers.summary', { count: nodes.length, total: nodes.length, online }) : t('computers.subtitle')}</p></div>
       {isSoloOwnerSession ? (
         <Link className="node-button" to="/settings/remote-access" data-testid="nodes-connect-multidevice">
-          <NodeIcon name="plus"/>{zh ? '连接手机或其他节点' : 'Connect phone or node'}
+          <NodeIcon name="plus"/>{zh ? '连接手机或其他电脑' : 'Connect phone or computer'}
         </Link>
       ) : (
         <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>
@@ -114,7 +115,7 @@ export function NodesPage() {
         aliasError={mutation.isError}
         onResetAliasError={mutation.reset}
         onOpenRecovery={id => open('recovery', id)}
-        defaultPairBrowserOpen={localDesktopPairOpen}
+        defaultPairBrowserOpen={Boolean(localNodeId && localPairTarget === localNodeId)}
       />
     )}
     {query.isPending ? <div role="status" aria-label={t('settings.nodes.loading')}><div className="node-skeleton"/><div className="node-skeleton"/></div>
@@ -131,7 +132,7 @@ export function NodesPage() {
           return <article className={`computer-card ${offline ? 'offline' : ''}`} key={node.node_id} id={`node-${node.node_id}`}>
             <div className="computer-main"><span className="node-computer-icon"><NodeIcon name="computer"/></span>
               <div className="computer-identity"><h2><button onClick={() => open('detail', node.node_id)}>{name}</button></h2>
-                <div className="computer-metadata"><NodeStatus node={node}/><span>·</span><span>{nodeUpdateNeedsRecovery(node.update) ? t('computers.lastVersion') : 'Nano'} {computerVersion(node)}</span><span>·</span><span>{t('computers.assistantCount', { count: node.agent_count })}</span></div>
+                <div className="computer-metadata"><NodeStatus node={node}/><span>·</span><span>{t('computers.assistantCount', { count: node.agent_count })}</span></div>
               </div><button className="computer-detail-link" aria-label={t('computers.viewDetails', { name })} onClick={() => open('detail', node.node_id)}><span>{t('computers.details')}</span><NodeIcon name="next"/></button>
             </div>
             {node.update && <NodeUpdatePanel nodeId={node.node_id} update={node.update} onInstructions={() => open('recovery', node.node_id)}/>}

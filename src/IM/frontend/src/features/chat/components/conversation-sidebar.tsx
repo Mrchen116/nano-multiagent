@@ -380,7 +380,8 @@ export function ConversationSidebar({
       <header className="chat-sidebar-header">
         <div className="chat-sidebar-header-row" inert={searchActive}>
           <span className="chat-sidebar-title">{t("chat.list.header")}</span>
-          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onInviteOrPair={onInviteOrPair} onJoinTeam={onJoinTeam} />
+          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onInviteOrPair={onInviteOrPair} onJoinTeam={onJoinTeam}
+            onGenerateSkill={distillMode ? undefined : onEnterDistillMode} />
         </div>
         {distillMode && (
           <div className="chat-sidebar-distill-actions">
@@ -528,6 +529,7 @@ export function ConversationSidebar({
                     className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}`}
                     onClick={() => onSelect(c.id)}
                     onContextMenu={(event) => {
+                      if (!onEnterDistillMode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });
@@ -591,13 +593,6 @@ export function ConversationSidebar({
           {!searchLoading && !searchError && searchResult?.next_cursor ? <li><button type="button" className="chat-search-more" onClick={loadMore}>{t('chat.list.loadMore')}</button></li> : null}
         </> : null}
       </ul>
-      {!distillMode && !searchActive && (
-        <footer className="chat-sidebar-secondary">
-          <button type="button" onClick={() => onEnterDistillMode?.()}>
-            {t("chat.list.generateSkill")}
-          </button>
-        </footer>
-      )}
     </aside>
   );
 }

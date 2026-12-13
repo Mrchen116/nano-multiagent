@@ -69,10 +69,10 @@ describe("cli main runtime frontend UX", () => {
     expect(patchOnlyDsh).toMatchObject({
       main_runtime: "codex",
       model_fallbacks: [],
-      approval_mode: null,
       worker_policy: null,
       tool_allowlist: ["task_graph"],
     });
+    expect(patchOnlyDsh).not.toHaveProperty("approval_mode");
     expect(patchOnlyDsh.features?.plugin_management).toBeUndefined();
     expect(patchOnlyDsh.features?.dreaming).toBe(true);
 
@@ -106,11 +106,23 @@ describe("cli main runtime frontend UX", () => {
       />,
     );
     expect(screen.getByTestId("main-runtime-select")).toHaveValue("codex");
+    expect(screen.getByTestId("main-runtime-select")).toHaveAccessibleDescription(/对话.*任务/);
+    expect(screen.getByTestId("external-cli-runtime-note")).toHaveTextContent(/常规工具.*高风险.*人工确认/);
     expect(screen.getByTestId("external-cli-runtime-note")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /备用/ })).not.toBeInTheDocument();
     expect(screen.getByRole("option", { name: /GPT-5\.4/ })).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("main-runtime-select"), { target: { value: "dsh" } });
     expect(onMainRuntimeChange).toHaveBeenCalledWith("dsh");
+  });
+
+  it("describes work visibility only for the relevant assistant type", () => {
+    const {rerender} = render(<CollaborationScopeField value="team" workMode="global" onChange={vi.fn()} />);
+    expect(screen.getByText(/也能查看它的工作记录/)).toBeInTheDocument();
+    rerender(<CollaborationScopeField value="team" personal workMode="global" onChange={vi.fn()} />);
+    expect(screen.getByText(/只有你能查看它的工作记录/)).toBeInTheDocument();
+    rerender(<CollaborationScopeField value="project" workMode="single_thread" onChange={vi.fn()} />);
+    expect(screen.getByText(/共同的私密群/)).toBeInTheDocument();
+    expect(screen.queryByText(/工作记录/)).toBeNull();
   });
 
   it("shows one compact PA external CLI risk notice for both team and owner_only scopes, and hides it for dsh", () => {

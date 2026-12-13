@@ -11,6 +11,7 @@ import { useIsMobile } from "../../hooks/use-is-mobile";
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
 import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { useQuery } from "@tanstack/react-query";
+import { isComputerOnline } from "../settings/nodes/node-display";
 import { listNodes } from "../settings/im-settings-api";
 
 // M20/R12-bis-6: Mobile Me 页按 prototype `im-mypage.jsx::MyPage` 调整:
@@ -26,7 +27,7 @@ const ROW_BASE =
 const ICON_BASE =
   "flex w-[28px] h-[28px] shrink-0 items-center justify-center";
 const LABEL = "flex-1 min-w-0 m-0 text-[15px] font-medium text-[oklch(0.14_0.01_240)]";
-const SUBTITLE = "m-0 mt-[2px] text-[12px] text-[oklch(0.55_0.01_240)]";
+const SUBTITLE = "m-0 mt-[3px] text-[13px] text-[var(--im-text-muted)]";
 const LABEL_DANGER = "flex-1 min-w-0 m-0 text-[15px] font-medium text-red-600 text-[oklch(0.50_0.15_25)]";
 const CHEVRON = "shrink-0 text-[18px] font-light text-[oklch(0.70_0.01_240)]";
 
@@ -43,8 +44,7 @@ export function MePage() {
 
   const nodesQuery = useQuery({ queryKey: ["settings", "nodes"], queryFn: ({signal}) => listNodes(signal), enabled: isMobile, staleTime: 30_000 });
   const ownedNodes = (nodesQuery.data ?? []).filter((n) => user?.owned_node_ids?.includes(n.node_id));
-  const onlineCount = ownedNodes.filter((n) => n.status === "online").length;
-  const offlineCount = ownedNodes.length - onlineCount;
+  const onlineCount = ownedNodes.filter(isComputerOnline).length;
 
   // Desktop viewports have persistent primary navigation and UserMenu; never trap desktop users in the mobile hub.
   if (!isMobile) {
@@ -59,13 +59,14 @@ export function MePage() {
     setLanguage(next);
   };
 
-  const nodesSubtitle =
-    ownedNodes.length > 0
-      ? `${t("me.sections.nodesConnectedPrefix")} · ${t("computers.summary", {
+  const nodesSubtitle = nodesQuery.isError
+    ? t("settings.nodes.loadFailed")
+    : ownedNodes.length > 0
+      ? t("computers.summary", {
           count: ownedNodes.length,
           total: ownedNodes.length,
           online: onlineCount
-        })}${offlineCount > 0 ? ` · ${offlineCount} ${t("common.offline")}` : ""}`
+        })
       : t("me.sections.nodesSubtitle");
 
   return (
@@ -110,7 +111,7 @@ export function MePage() {
       )}
 
       <div
-        className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+        className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
         data-testid="me-card-nodes"
       >
         <Link to="/settings/nodes" className={ROW_BASE} data-testid="me-row-nodes">
@@ -127,19 +128,12 @@ export function MePage() {
               {nodesSubtitle}
             </p>
           </div>
-          {offlineCount > 0 && (
-            <span
-              className="inline-block h-2 w-2 shrink-0 rounded-full"
-              style={{ background: "oklch(0.60 0.01 240)" }}
-              aria-label={`${offlineCount} offline`}
-            />
-          )}
           <span className={CHEVRON} aria-hidden="true" data-testid="me-row-chevron">›</span>
         </Link>
       </div>
 
       <div
-        className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+        className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
         data-testid="me-card-account"
       >
         <Link to="/settings/account" className={ROW_BASE} data-testid="me-row-account">
@@ -160,7 +154,7 @@ export function MePage() {
         </Link>
       </div>
 
-      <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`} data-testid="me-card-models">
+      <div className={`${CARD_BG} ${CARD_BORDER} mt-[8px]`} data-testid="me-card-models">
         <Link to="/settings/models" className={ROW_BASE} data-testid="me-row-models">
           <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="models" /></span>
           <div className="flex-1 min-w-0">
@@ -172,7 +166,7 @@ export function MePage() {
       </div>
 
       {!isDesktopClient() && (
-        <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`}>
+        <div className={`${CARD_BG} ${CARD_BORDER} mt-[8px]`}>
           <Link to="/about#download" className={ROW_BASE}>
             <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="download" /></span>
             <div className="flex-1 min-w-0">
@@ -186,7 +180,7 @@ export function MePage() {
 
       {isSoloOwnerSession && (
         <div
-          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
           data-testid="me-card-remote-access"
         >
           <Link to="/settings/remote-access" className={ROW_BASE} data-testid="me-row-remote-access">
@@ -196,7 +190,7 @@ export function MePage() {
             <div className="flex-1 min-w-0">
               <p className={LABEL}>{lang === "zh" ? "多设备与团队邀请" : "Multi-device & team invite"}</p>
               <p className={SUBTITLE}>
-                {lang === "zh" ? "手机扫码免密连接、添加节点或发邀请链接" : "Pair phone/node or share a team invite link"}
+                {lang === "zh" ? "手机扫码免密连接、添加电脑或发邀请链接" : "Connect a phone or computer or share a team invite link"}
               </p>
             </div>
             <span className={CHEVRON} aria-hidden="true">›</span>
@@ -205,7 +199,7 @@ export function MePage() {
       )}
 
       {!isSoloPersonalOnly && user?.membership_status === "active" && <div
-        className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+        className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
         data-testid="me-card-policies"
       >
         <Link to="/settings/policies" className={ROW_BASE} data-testid="me-row-policies">
@@ -221,7 +215,7 @@ export function MePage() {
       </div>}
 
       {!isSoloPersonalOnly && isTeamAdmin(user) && user?.membership_status === "active" && (
-        <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`} data-testid="me-card-company">
+        <div className={`${CARD_BG} ${CARD_BORDER} mt-[8px]`} data-testid="me-card-company">
           <Link to="/settings/company" className={ROW_BASE} data-testid="me-row-company">
             <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="members" /></span>
             <div className="flex-1 min-w-0">
@@ -233,7 +227,7 @@ export function MePage() {
         </div>
       )}
       <div
-        className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+        className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
         data-testid="me-card-language"
       >
         <div
@@ -280,7 +274,7 @@ export function MePage() {
 
       {desktopMode && (
         <div
-          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
           data-testid="me-card-workspace-switch"
         >
           <button
@@ -306,7 +300,7 @@ export function MePage() {
 
       {!isSoloHostDesktop && (
         <div
-          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          className={`${CARD_BG} ${CARD_BORDER} mt-[8px] rounded-none`}
           data-testid="me-card-signout"
         >
           <button

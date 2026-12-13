@@ -1,3 +1,4 @@
+import { ListChecks } from "lucide-react";
 import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -5,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
-import { useTranslation } from "../../i18n";
+import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
 import { useAuthStore } from "../auth/auth-store";
@@ -178,6 +179,8 @@ export function TaskFocusDesk({
 
   const counts = focus?.counts ?? { needs_you: 0, stashed: 0, active: 0, goals: 0, completed: 0 };
   const actionCount = counts.needs_you + counts.active;
+  const showFirstTask = focusQuery.isSuccess && focus && scope === "mine" && lens === "actions" &&
+    !conversationFilter && !queryText && Object.values(counts).every(count => count === 0);
   const completedNextCursor =
     sectionCursors.completed !== undefined
       ? sectionCursors.completed
@@ -546,7 +549,7 @@ export function TaskFocusDesk({
 
   return (
     <div className="tasks-focus-workspace" ref={menuWrapRef}>
-      <div className="tasks-focus-topbar">
+      <div className={showFirstTask ? "tasks-focus-topbar is-first-task" : "tasks-focus-topbar"}>
         <div className="tasks-topbar-title-group">
           <h1 className="tasks-topbar-title">{t("tasks.focus.heading")}</h1>
           <div className="tasks-scope-tabs" role="tablist" aria-label={t("tasks.focus.lensLabel")}>
@@ -751,7 +754,7 @@ export function TaskFocusDesk({
             </form>
           )}
 
-          {isMobile && (
+          {isMobile && !showFirstTask && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -781,7 +784,13 @@ export function TaskFocusDesk({
         </div>
       </div>
 
-      <div className="tasks-focus-body">
+      <div className={showFirstTask ? "tasks-focus-body tasks-focus-body--empty" : "tasks-focus-body"}>
+        {showFirstTask && (
+          <div className="task-invitation">
+            <ListChecks aria-hidden size={28} />
+            <h2>{getCurrentLanguage() === "zh" ? "今天想完成什么？" : "What would you like to get done?"}</h2>
+          </div>
+        )}
         {/* Quick-capture rounded bar */}
         <form className="tasks-quick-create" onSubmit={e => void submitQuickCapture(e)}>
           <div className="tasks-menu-anchor">
@@ -836,7 +845,7 @@ export function TaskFocusDesk({
             aria-label={t("tasks.focus.quickCaptureAria")}
           />
 
-          {!isMobile && (
+          {(!isMobile || showFirstTask) && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -848,7 +857,7 @@ export function TaskFocusDesk({
                 })
               }
             >
-              {t("tasks.focus.splitGoal")}
+              {t(isMobile ? "tasks.focus.splitGoalMobile" : "tasks.focus.splitGoal")}
             </button>
           )}
 
@@ -878,7 +887,7 @@ export function TaskFocusDesk({
           <div className="tasks-calm-zero" role="alert">
             {t("tasks.unavailable")}
           </div>
-        ) : (
+        ) : showFirstTask ? null : (
           <>
             {focusQuery.isError && (
               <div className="tasks-notice" role="status">

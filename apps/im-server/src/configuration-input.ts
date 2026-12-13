@@ -10,6 +10,7 @@ export interface ConfigurationCandidate extends AgentConfigurationFields {
   agent_id: string;
   initial_role?: string;
   description?: string;
+  signature_mode?: 'auto'|'manual';
   owner_id?: string;
   space_id?: string;
   node_id?: string | null;
@@ -24,11 +25,13 @@ export interface CreateConfigurationInput extends ConfigurationWriteFields {
   agent_id: string;
   display_name: string;
   description?: string;
+  signature_mode?: 'auto'|'manual';
 }
 export interface UpdateConfigurationInput extends ConfigurationWriteFields {
   display_name: string;
   profile_version: number;
   description?: string;
+  signature_mode?: 'auto'|'manual';
   heartbeat?: unknown;
 }
 
@@ -70,6 +73,10 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   if (Array.isArray(p.skills) && p.skills.length > 0 && p.skills_selection_mode !== 'explicit_denylist') fail(422, 'invalid skills_selection_mode');
   if (!create && (typeof p.profile_version !== 'number' || !Number.isInteger(p.profile_version) || p.profile_version < 1)) fail(422, 'invalid profile_version');
   if (p.description != null && typeof p.description !== 'string') fail(422, 'description must be text');
+  const mode=p.signature_mode;
+  if (mode !== undefined && mode !== 'manual' && mode !== 'auto') fail(422,'invalid signature mode');
+  if (mode === 'manual' && (typeof p.description !== 'string' || [...p.description].length>80 || /[\r\n\u2028\u2029]/.test(p.description))) fail(422,'invalid signature');
+  if (mode === 'auto' && p.work_mode && p.work_mode !== 'global') fail(422,'automatic signatures require a global agent');
   let fields: AgentConfigurationFields;
   try { fields = parseAgentConfigurationFields({...p,work_mode:p.work_mode ?? undefined,features:p.features ?? undefined}); }
   catch { fail(422, 'invalid configuration fields'); }
@@ -77,7 +84,7 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   // Explicitly narrow the required fields rather than asserting an HTTP object
   // to a business type. The earlier checks retain their existing error details.
   if (typeof displayName !== 'string') fail(422, 'invalid configuration fields');
-  const input = {...fields, display_name:displayName,
+  const input = {...fields,...(mode ? {signature_mode:mode} as const : {}), display_name:displayName,
     // Creation resolves an omitted mode to the product default; an update that
     // omits it keeps the stored mode instead of resetting it.
     work_mode: create
@@ -105,7 +112,9 @@ export function storedConfigurationCandidate(json: string): ConfigurationCandida
   for (const key of ['description','owner_id','space_id']) if (value[key] !== undefined && typeof value[key] !== 'string') throw new Error(`Invalid stored configuration ${key}`);
   if (value.node_id != null && typeof value.node_id !== 'string') throw new Error('Invalid stored configuration node');
   if (value.initial_role !== undefined && (typeof value.initial_role !== 'string' || value.initial_role.length > 2000)) throw new Error('Invalid stored initial_role');
-  return {...fields,agent_id:fields.agent_id,...(value.avatar_variant === undefined ? {} : {avatar_variant:parseAvatarVariant(value.avatar_variant)}),...(typeof value.initial_role === 'string' ? {initial_role:value.initial_role} : {})};
+  const mode=value.signature_mode;
+  if (mode!==undefined && mode!=='manual' && mode!=='auto') throw new Error('Invalid stored signature mode');
+  return {...fields,...(mode ? {signature_mode:mode} as const : {}),agent_id:fields.agent_id,...(value.avatar_variant === undefined ? {} : {avatar_variant:parseAvatarVariant(value.avatar_variant)}),...(typeof value.initial_role === 'string' ? {initial_role:value.initial_role} : {})};
 }
 
 /** Read the configured resource identity from the HTTP router, never a Row cast. */

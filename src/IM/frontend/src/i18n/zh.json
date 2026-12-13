@@ -222,10 +222,9 @@
     "title": "我",
     "sections": {
       "account": "账号",
-      "accountSubtitle": "个人资料与空间",
-      "nodes": "节点",
-      "nodesSubtitle": "运行助手的节点",
-      "nodesConnectedPrefix": "运行助手的节点",
+      "accountSubtitle": "头像、昵称与登录安全",
+      "nodes": "我的电脑",
+      "nodesSubtitle": "连接运行助手的电脑",
       "models": "AI 模型与 API",
       "modelsSubtitle": "模型接入与 API 密钥配置",
       "policies": "用量与团队规则",
@@ -275,14 +274,14 @@
     "nodes": {
       "title": "节点",
       "subtitle": "管理已连接的节点及更新。",
-      "loading": "节点加载中…",
+      "loading": "电脑加载中…",
       "empty": "还没有绑定节点",
       "emptyBody": "绑定节点后，就可以在上面运行和管理自己的 Agent。",
       "bindStart": "在你的节点上启动 Gateway，并连接到此 IM。",
       "bindConfirm": "打开 Gateway 提供的绑定链接，用当前账号确认绑定。",
       "refresh": "刷新节点",
       "refreshing": "正在刷新…",
-      "loadFailed": "节点加载失败，请重试。",
+      "loadFailed": "电脑加载失败，请重试。",
       "aliasLabel": "节点名称",
       "liveSnapshot": "连接信息",
       "allSaved": "已保存",
@@ -311,11 +310,9 @@
     },
     "account": {
       "title": "账号",
-      "subtitle": "管理个人资料，了解你的空间与团队资格。",
       "identity": {
         "heading": "个人资料",
-        "subtitle": "让团队和助手知道如何称呼你。",
-        "displayName": "显示名",
+        "displayName": "昵称",
         "username": "用户名",
         "userId": "用户 ID",
         "createdAt": "加入时间",
@@ -326,7 +323,6 @@
         "upload": "上传头像",
         "change": "更换头像",
         "remove": "移除",
-        "changeTrigger": "更换个人头像",
         "cropTitle": "调整头像",
         "cropDescription": "拖拽平移并缩放图片以设置圆形个人头像。",
         "zoomLabel": "缩放比例",
@@ -358,7 +354,7 @@
       },
       "actions": {
         "save": "保存",
-        "saveAccount": "保存账户",
+        "saveAccount": "保存修改",
         "saving": "保存中…",
         "discard": "放弃修改",
         "savedJustNow": "已保存。",
@@ -397,13 +393,12 @@
       },
       "linked": {
         "heading": "关联管理",
-        "subtitle": "在专属页面连接和管理节点。",
-        "computers": "我的节点",
-        "summary": "已连接 {{count}} 个节点",
-        "summary_one": "已连接 {{count}} 个节点",
-        "summary_other": "已连接 {{count}} 个节点",
-        "empty": "还没有连接节点，连接后即可运行助手。",
-        "manage": "管理节点"
+        "computers": "我的电脑",
+        "summary": "已连接 {{count}} 台电脑",
+        "summary_one": "已连接 {{count}} 台电脑",
+        "summary_other": "已连接 {{count}} 台电脑",
+        "empty": "连接电脑后即可运行助手。",
+        "manage": "管理电脑"
       },
       "security": {
         "heading": "登录与安全",
@@ -503,7 +498,7 @@
       "saved": "修改已保存。",
       "saveFailed": "保存失败，修改已保留。请重试。",
       "loadFailed": "暂时无法加载，请重试。",
-      "nameRequired": "请输入有效的显示名，不能仅包含空格。",
+      "nameRequired": "请输入昵称，不能只填空格。",
       "modelRequired": "请输入有效的模型名称。",
       "positiveInteger": "请输入大于或等于 1 的整数。"
     },
@@ -539,8 +534,8 @@
     "paSettingUp": "助手设置中",
     "selectTitle": "选择一个 Agent",
     "selectBody": "从左侧选择 Agent，查看和编辑它的配置。",
-    "title": "Agents",
-    "newButton": "创建 Agent",
+    "title": "智能体",
+    "newButton": "创建智能体",
     "loadError": "无法加载 Agent 列表。",
     "unavailablePrivate": "该助手不存在或当前未对外开放。",
     "retry": "重试",
@@ -556,8 +551,15 @@
     "detail": {
       "selectPrompt": "选择一个 Agent",
       "selectHint": "选择一个 Agent 以查看或编辑其配置。",
-      "openChat": "打开聊天",
       "openChatPending": "正在打开直聊…",
+      "editPages": {"config": "助手设置", "abilities": "能力管理", "automation": "自动化"},
+      "leaveTitle": "「{{page}}」有未保存的修改",
+      "leaveBody": "离开后，这些修改将丢失。",
+      "discardAndLeave": "放弃修改并离开",
+      "confirmingTitle": "正在确认保存结果",
+      "confirmingBody": "离开不会撤回已提交的修改。你可以稍后回来查看保存结果。",
+      "waitHere": "继续等待",
+      "leavePending": "暂时离开",
       "saveAgent": "保存 Agent",
       "save": "保存",
       "saving": "保存中…",
@@ -583,20 +585,19 @@
       }
     },
     "eventSources": {
-      "title": "外部事件源",
-      "subtitle": "接入 Gmail、通用 Webhook 或本机监听程序，让助手在空闲时静默沉淀信息，紧急事项及时唤醒。",
-      "chatAssist": "去聊天让助手帮我接入",
-      "addButton": "+ 添加事件源",
-      "addFirstButton": "+ 添加第一个事件源",
-      "offlineBanner": "当前设备离线或处于只读状态，仅支持查看事件源与最近记录；设备恢复在线后可新增、编辑或重启事件源。",
+      "title": "当有新消息时",
+      "subtitle": "让助手关注邮件或应用通知，在需要时帮你处理。",
+      "chatAssist": "让助手帮我设置",
+      "addButton": "添加来源",
+      "offlineBanner": "当前只能查看，电脑恢复连接后可修改。",
       "oauthSuccess": "Gmail 授权已完成，节点正在启动增量监听。",
       "oauthError": "Gmail 授权未完成{{reason}}，请稍后重试。",
       "dismiss": "知道了",
       "loading": "正在加载外部事件源…",
       "loadError": "无法加载外部事件源：{{error}}",
       "retry": "重试",
-      "emptyTitle": "尚未配置外部事件源",
-      "emptyDesc": "你可以接入个人 Gmail 邮箱、创建专属 Webhook 地址供手机快捷指令推送，或在聊天中让助手帮你编写并注册本机 SDK 监听脚本。",
+      "emptyTitle": "还没有添加来源",
+      "emptyDesc": "比如，收到重要邮件时，让助手提醒你。",
       "type": {
         "gmail": "Gmail 邮箱",
         "gmailDesc": "内置官方源 · 授权接入与增量监听",
@@ -736,13 +737,13 @@
       }
     },
     "channels": {
-      "title": "外部通道",
+      "title": "外部连接",
       "subtitle": "管理这个 Agent 在外部 IM 中的连接。配置与运行状态会分别保存。",
-      "loading": "正在加载通道…",
-      "loadError": "无法加载通道配置",
+      "loading": "正在加载连接…",
+      "loadError": "无法加载连接配置",
       "empty": {
-        "title": "还没有外部通道",
-        "description": "添加一个通道，让用户可以从外部 IM 找到这个 Agent。当前支持飞书与个人微信。"
+        "title": "还没有外部连接",
+        "description": "连接后，你可以在飞书或微信里和助手聊天。"
       },
       "provider": {
         "added": "已添加"
@@ -759,10 +760,10 @@
         "summaryLabel": "绑定微信",
         "ownerOnlyNote": "仅限绑定者本人私聊",
         "connectingDetail": "正在建立个人微信官方单连接",
-        "connectedDetail": "个人微信官方通道单连接运行中",
+        "connectedDetail": "已连接个人微信",
         "revokedTitle": "登录已失效",
         "revokedDetail": "微信侧已解除授权或在别处重新扫码，请点击「重新扫码」恢复绑定",
-        "dialogTitle": "扫码绑定微信通道",
+        "dialogTitle": "扫码绑定微信连接",
         "qrLoading": "正在获取微信绑定二维码…",
         "qrAlt": "微信绑定二维码",
         "qrWaitHint": "请使用本人手机微信扫描二维码",
@@ -803,17 +804,17 @@
         "groupBackgroundEffect": "群背景上下文不完整：未 @ 机器人的消息不会进入 Agent 上下文。"
       },
       "dialog": {
-        "addTitle": "添加通道",
-        "editTitle": "编辑飞书通道",
-        "editTitleGeneric": "编辑{{provider}}通道",
+        "addTitle": "添加连接",
+        "editTitle": "编辑飞书连接",
+        "editTitleGeneric": "编辑{{provider}}连接",
         "chooseProvider": "选择要连接的外部 IM 类型",
         "credentialsSubtitle": "填写应用凭据并在线连接"
       },
       "credentials": {
         "keep": "保留现有密钥",
-        "keepHelp": "本次不修改已保存的通道密钥",
+        "keepHelp": "本次不修改已保存的连接密钥",
         "replace": "替换密钥",
-        "replaceHelp": "输入并保存新的通道密钥",
+        "replaceHelp": "输入并保存新的连接密钥",
         "secretHelp": "密钥将安全保存，之后不会再次明文显示。"
       },
       "validation": {
@@ -821,7 +822,7 @@
         "appSecret": "请输入 App Secret"
       },
       "actions": {
-        "add": "连接通道",
+        "add": "添加连接",
         "edit": "编辑",
         "rescan": "重新扫码",
         "close": "关闭",
@@ -840,12 +841,12 @@
         "detail": "连接恢复并刷新信息前，设置仅供查看。"
       },
       "confirm": {
-        "disableTitle": "停用飞书通道？",
-        "disableTitleGeneric": "停用{{provider}}通道？",
+        "disableTitle": "停用飞书连接？",
+        "disableTitleGeneric": "停用{{provider}}连接？",
         "disableBody": "节点应用后将停止新的消息收发，已保存凭据会保留。",
         "disableAction": "确认停用",
-        "deleteTitle": "删除飞书通道？",
-        "deleteTitleGeneric": "删除{{provider}}通道？",
+        "deleteTitle": "删除飞书连接？",
+        "deleteTitleGeneric": "删除{{provider}}连接？",
         "deleteBody": "凭据会立即从 IM 删除；卡片会保留到节点确认停止，历史会话不会删除。",
         "deleteAction": "确认删除"
       },
@@ -897,8 +898,8 @@
         "agentIdHelp": "小写字母、数字、_ 和 -",
         "agentIdPlaceholder": "例如 my_agent",
         "displayName": "显示名",
-        "displayNameRequired": "显示名 *",
-        "displayNamePlaceholder": "例如 我的 Agent",
+        "displayNameRequired": "名字 *",
+        "displayNamePlaceholder": "例如，小麦、旅行搭子",
         "description": "描述",
         "descriptionHelp": "在群聊中显示的简短说明。",
         "descriptionPlaceholder": "这个 agent 做什么?",
@@ -910,14 +911,14 @@
       "behavior": {
         "title": "指令与行为",
         "sub": "调整该 agent 的说话方式与能力。",
-        "initialRole": "初始角色约定",
-        "initialRolePlaceholder": "说明这个 Agent 的职责，以及希望它如何协助你",
-        "initialRoleHelp": "可选。创建时保存，之后可在角色约定中修改；上限为 2,000 个 UTF-16 码元。",
+        "initialRole": "角色约定",
+        "initialRolePlaceholder": "比如，帮我规划周末旅行，优先选能坐火车去的地方。",
+        "initialRoleHelp": "告诉助手你希望它负责什么。也可以先留空，创建后和助手一起商量。",
         "initialRoleConflict": "这个工作区已有不同的角色约定。清空初始角色可保留现有约定，或选择另一个工作区。",
-        "initialRoleTooLong": "初始角色约定超过 2,000 个 UTF-16 码元上限。",
+        "initialRoleTooLong": "角色约定太长了，请精简后再创建。",
         "roleAgreement": {
           "title": "角色约定",
-          "help": "记录长期职责、目标和分工。后续 Agent 请求及 Dreaming 整理采用已保存的约定。",
+          "help": "写下助手的职责和你的偏好。助手会在对话和整理记忆时参考这份约定。",
           "unset": "尚未设置角色约定。Agent 会主动询问。",
           "saved": "角色约定已保存。",
           "loading": "正在读取角色约定…",
@@ -930,7 +931,7 @@
         },
         "features": "特性开关",
         "featuresHelp": "开启或关闭可选的 agent 能力。",
-        "featureDisabledTooltip": "需先在工具允许列表中启用 {{tool}}",
+        "featureDisabledTooltip": "需先在工具中启用 {{tool}}",
         "previewToggle": "预览稳定系统提示词",
         "previewHelp": "此预览不包含角色约定、群聊和记忆等运行时内容。",
         "previewLoading": "加载预览中…",
@@ -941,9 +942,12 @@
         "projectShort": "项目级",
         "ownerOnly": "私有（仅自己与名下助手）",
         "ownerOnlyShort": "私有",
-        "teamHelp": "团队同事可发现并私聊该助手，也可拉入协作群；私聊、@ 或回复会及时提醒，普通群消息合并提醒。",
-        "projectHelp": "仅面向与该助手共处同一私密群的项目同事开放发现与单聊（全局模式下含工作记录）；离开全部共用私密群后自动冻结。",
-        "ownerOnlyHelp": "对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。",
+        "teamPaHelp": "团队成员可以找到并私聊你的个人助手。只有你能查看它的工作记录。",
+        "teamSingleHelp": "团队成员可以找到并私聊助手。",
+        "projectSingleHelp": "只有与助手同处一个私密群的同事能找到它并私聊。没有共同的私密群后，原私聊变为只读。",
+        "teamHelp": "团队成员可以找到并私聊助手，也能查看它的工作记录。",
+        "projectHelp": "只有与助手同处一个私密群的同事能找到它、私聊并查看工作记录。没有共同的私密群后，原私聊变为只读。",
+        "ownerOnlyHelp": "其他同事看不到它。只有你和你名下的助手能与它私聊或组建私密群。",
         "ownerOnlyPaHelp": "对团队同事隐藏且不对外发言或代发消息；仍按聊天访问范围静默观察你参与的聊天，并向你汇报。",
         "tightenScopeNotice": "保存后将自动退出含外部同事的群聊，并将与同事的历史私聊冻结为只读。",
         "tightenToProjectNotice": "保存后将自动退出公开群，并将未与该助手共处私密群的同事历史私聊冻结为只读。",
@@ -979,11 +983,13 @@
         "skillsGroupComplete": "补全本组",
         "skillsGroupClear": "取消本组",
         "skillsCompatibility": "兼容来源（Claude/Codex）",
-        "tools": "工具允许列表",
+        "tools": "工具",
         "toolsCount": "已启用 {{enabled}} / {{total}}",
         "mainRuntime": "主运行引擎",
         "mainRuntimeDsh": "内置引擎 (LLM API)",
-        "mainRuntimeNotice": "该助手由本机外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务将通过后台执行引擎派工。",
+        "mainRuntimeHelp": "主引擎负责日常对话、安排工作和处理简单任务。",
+        "backgroundRuntimeHelp": "写代码、跑测试等复杂任务通常由后台引擎执行，可能消耗大部分 Token。你可以根据编程偏好和套餐额度选择默认引擎和模型。",
+        "mainRuntimeNotice": "常规工具遵循外部引擎的权限设置。聊天中通过 Crewden 执行高风险操作时，需要人工确认。",
         "mainRuntimeNotReady": "未就绪",
         "mainRuntimeNotInstalled": "未安装",
         "mainRuntimeNotLoggedIn": "未登录",
@@ -1032,12 +1038,12 @@
         }
       },
       "heartbeat": {
-        "title": "Heartbeat",
+        "title": "检查频率与时段",
         "sub": "定期唤醒 agent 并带上你们的对话上下文。",
-        "enabledLabel": "启用 heartbeat",
+        "enabledLabel": "启用定期检查",
         "enabledHelp": "Agent 会定期唤醒，检查 HEARTBEAT.md 中的任务清单。",
-        "everyLabel": "节律",
-        "everyHelp": "agent 多久唤醒一次。",
+        "everyLabel": "检查间隔",
+        "everyHelp": "在活跃时段内，助手按这个间隔检查任务。",
         "activeHoursLabel": "活跃时段（可选）",
         "activeHoursStart": "开始时间",
         "activeHoursEnd": "结束时间",
@@ -1090,31 +1096,30 @@
       },
       "workspaceCreate": {
         "title": "工作区",
-        "sub": "文件保存在此路径，创建后不可更改。",
+        "sub": "助手默认在这个文件夹里执行任务、读写文件。创建后不能更换。",
         "defaultPathLabel": "默认路径",
-        "agentIdPlaceholder": "<agent-id>",
         "defaultPathUnavailable": "由所选节点自动分配",
         "changePath": "修改路径",
         "customPathLabel": "自定义路径",
         "useDefault": "使用默认路径",
         "pathPlaceholder": "/Users/me/projects/research-agent",
-        "pathHelp": "所选节点上的绝对路径。父目录必须已存在；使用已有目录时需要确认。",
+        "pathHelp": "填写文件夹在所选节点上的完整路径。要处理已有项目，请填项目所在的文件夹。",
         "pathRequired": "请输入目标节点上的绝对路径。",
         "pathAbsolute": "Workspace Root 必须是绝对路径或以 ~/ 开头。",
         "parentMissing": "{{node}} 上的父目录不存在。",
         "parentUnusable": "{{node}} 上的父目录不可用。",
         "targetNotDirectory": "目标已存在，但不是目录。",
-        "initializationFailed": "选中的节点无法初始化这个 workspace。",
+        "initializationFailed": "无法在所选节点上准备这个文件夹，请检查路径和读写权限。",
         "alreadyAssigned": "该目录已经归属 Agent {{agent}}。请更换路径。",
         "unknownAgent": "其他 Agent",
-        "existingTitle": "这是一个已有目录",
-        "existingBody": "创建后 Agent 会使用此目录。现有文件不会被覆盖，但缺失的 Agent 初始文件会在确认后补齐。",
-        "existingConfirm": "我了解并同意让这个 Agent 使用已有目录。",
-        "confirmRequired": "请先确认你了解这是一个已有目录。"
+        "existingTitle": "使用已有文件夹？",
+        "existingBody": "创建助手时不会覆盖已有文件。之后执行任务时，助手可能会修改这里的文件。",
+        "existingConfirm": "允许助手使用这个文件夹",
+        "confirmRequired": "请先确认允许助手使用这个文件夹。"
       },
       "errors": {
         "agentIdRequired": "请填写 Agent ID",
-        "displayNameRequired": "请填写显示名",
+        "displayNameRequired": "请填写名字",
         "required": "必填",
         "agentIdInvalid": "仅允许小写字母、数字、_ 和 -"
       }
@@ -1362,20 +1367,21 @@
       "天": "天"
     },
     "publicProfile": "资料",
-    "managedBy": "管理员",
+    "managedBy": "管理人",
     "messageOwner": "给 {{name}} 发消息",
     "device": "设备",
     "mode": "工作模式",
     "globalMode": "全局模式",
     "threadMode": "单 Thread 模式",
-    "mine": "我的",
+    "managedGroup": "我管理的智能体",
+    "othersGroup": "其他成员的智能体",
     "search": "查找 Agent",
     "plugins": {
       "title": "插件",
       "description": "管理助手安装的插件，按需启用或停用。",
       "refresh": "刷新插件",
-      "scope": "仅归当前 Agent 独占的插件",
-      "scopeHelp": "插件仅归当前 Agent 独占，不影响共用同一工作区的其他 Agent。停用会保留安装包；工具调用权限在配置页单独管理。",
+      "scope": "哪些助手能用这些插件？",
+      "scopeHelp": "只有这位助手能使用。停用会保留安装包，你可以在「能力管理」里单独调整工具权限。",
       "loading": "正在读取插件…",
       "unavailable": "暂时无法读取插件状态",
       "operationFailed": "插件更改失败",
@@ -1972,38 +1978,43 @@
   },
   "feature": {
     "intelligent_ui": {
-      "label": "Intelligent UI",
-      "help": "引导 Agent 按需使用交互卡片。关闭后不再提供这类指导；消息工具开启时仍可发送卡片。"
+      "label": "交互卡片",
+      "help": "优先用卡片帮你对比和选择。关闭后仍可能收到卡片。"
     },
     "plugin_management": {
       "label": "插件开发与管理",
-      "help": "允许助手在当前工作区创建、安装、启停插件并只读检查宿主运行时契约。"
+      "help": "需要新功能时，助手可以帮你开发、安装和管理插件。"
     },
     "computer_use": {
       "label": "电脑操作",
-      "help": "在后台标签页操作日常或隔离 Chrome 浏览器，以及控制本机桌面原生应用窗口（联动启用电脑操作工具与专属指导 Skill）。"
+      "help": "让助手操作已连接电脑上的 Chrome 和桌面应用，帮你填表、录入数据。"
     },
     "unavailable": "当前电脑暂不支持该特性（缺少必需工具或 Skill）。",
     "task_graph": {
       "label": "任务图",
-      "help": "允许 Agent 记录计划、探索分支和进度，在任务页查看。关闭不删除已有记录。"
+      "help": "把复杂任务拆成步骤，跟踪进度，方便下次接着做。"
     },
     "proactive_planning": {
+      "about": "关于主动筹划",
+      "schedule": "对话告一段落后，助手会记录进展。有新进展时，通常在夜间（默认 03:00–06:00）筹划下一步。",
+      "personalDelivery": "有值得提醒的事时，助手会准备早报，把需要你决定的事项列为「待拍板」。",
+      "globalDelivery": "助手会根据职责，把建议放到原对话的「待拍板」里。一般不会打扰你，紧急事项才会在工作时段提醒。",
+      "whenOff": "关闭后不再自动记录进展或筹划下一步。已有任务、记忆和角色约定会保留，已交办的任务和定时提醒照常执行。",
       "label": "主动筹划",
-      "help": "在对话安静后静默记账目标进展，并在凌晨 03:00 Dreaming 整理记忆后筹划备好次日要点、早报交接与「待拍板」提议卡。关闭后停止自动安静记账与夜间筹划唤醒；你手动维护的任务图、明确交办的任务与自行设定的定时提醒照常运行。",
-      "globalHelp": "在各协作会话安静后原位记账任务进展，并在凌晨 03:00 Dreaming 整理记忆后结合 ROLE.md 与活跃目标在原群或 1 对 1 会话面板挂出有界「待拍板」提议卡（常规提议静默挂板不发早安问候，仅对急需备料或职责内时效风险发送工作时段提醒）。关闭后停止自动安静记账与夜间筹划唤醒；明确交办的任务与既有定时安排照常运行。"
+      "help": "根据你的进展，整理明天的重点，列出需要你拍板的事。",
+      "globalHelp": "跟进协作进展，在原对话里提出下一步建议，交给负责人拍板。"
     },
     "heartbeat": {
-      "label": "定期汇报（Heartbeat）",
-      "help": "定期主动汇报，可设置频率和活跃时段。"
+      "label": "定期检查",
+      "help": "按设定的间隔检查任务清单，没有需要处理的事时保持安静。"
     },
     "cron_scheduling": {
-      "label": "定时任务（Cron）",
-      "help": "到点自动执行计划任务，无需每次手动发起。"
+      "label": "定时任务",
+      "help": "在对话里告诉助手要做什么、什么时候做。"
     },
     "dreaming": {
       "label": "Dreaming · 自动整理记忆",
-      "help": "定期更新长期记忆。关闭后仍可读取已有记忆，也可请求手动整理。",
+      "help": "自动整理重要信息，方便以后聊天时参考。关闭后仍可查阅和手动整理记忆。",
       "unavailable": "当前不可用，缺少工具：{{tools}}"
     }
   },
@@ -2445,11 +2456,11 @@
     "rejectedHint": "管理员未批准你的加入申请。请向团队成员索取邀请链接。"
   },
   "realtime": {
-    "reconnecting": "网络连接不稳定，将在 {{seconds}} 秒后自动重试。",
-    "cooldown": "实时更新暂时繁忙，将在 {{seconds}} 秒后自动重试。",
+    "agentReadOnly": "助手设置暂时只读。",
+    "reconnecting": "正在恢复实时更新。",
+    "cooldown": "实时更新繁忙，稍后自动重试。",
     "retrying": "正在恢复连接…",
-    "offlineCached": "当前离线，正在浏览本地缓存；将在 {{seconds}} 秒后自动重连。",
-    "offlineRetrying": "当前离线，正在尝试恢复连接…",
+    "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
     "signInAgain": "重新登录"
   },
@@ -2507,11 +2518,11 @@
     },
     "switching": {
       "title": "正在更新",
-      "body": "节点即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
+      "body": "电脑即将恢复，你可以继续发消息，消息会等待更新完成后处理。"
     },
     "verifying": {
       "title": "正在确认连接",
-      "body": "新版本正在连接，消息会在节点恢复后继续处理。"
+      "body": "新版本正在连接，消息会在电脑恢复后继续处理。"
     },
     "rolling_back": {
       "title": "正在恢复原版本",
@@ -2519,7 +2530,7 @@
     },
     "succeeded": {
       "title": "已更新",
-      "body": "节点已连接，助手可以继续工作。"
+      "body": "电脑已连接，助手可以继续工作。"
     },
     "cancelled": {
       "title": "已取消更新",
@@ -2535,15 +2546,15 @@
     },
     "interrupted": {
       "title": "更新已中断",
-      "body": "更新进程已停止。节点在线时可重新尝试更新。"
+      "body": "更新进程已停止。电脑在线时可重新尝试更新。"
     },
     "recovery_required": {
-      "title": "需要恢复节点",
-      "body": "节点尚未恢复。聊天和文件已保留，请在此节点上运行恢复命令。"
+      "title": "需要恢复电脑",
+      "body": "电脑尚未恢复。聊天和文件已保留，请在这台电脑上运行恢复命令。"
     },
     "offline": {
-      "title": "节点上线后可更新",
-      "body": "在此节点上打开 Crewden 后，再回来更新。"
+      "title": "电脑上线后可更新",
+      "body": "在这台电脑上打开 Crewden 后，再回来更新。"
     },
     "current": {
       "title": "已是最新版本",
@@ -2551,11 +2562,11 @@
     },
     "legacy": {
       "title": "启用按钮更新",
-      "body": "此节点需要完成一次升级，以后即可在这里点击更新。"
+      "body": "这台电脑需要完成一次升级，以后即可在这里点击更新。"
     },
     "source": {
-      "title": "按原部署方式更新",
-      "body": "此节点由源码运行，请使用原有部署流程更新。"
+      "title": "源码部署",
+      "body": "请按原部署方式更新 Crewden。"
     },
     "unpublished": {
       "title": "暂无可安装的新版本",
@@ -2573,7 +2584,7 @@
     "recover": "查看恢复方法",
     "copy": "复制命令",
     "copied": "已复制",
-    "commandHelp": "先结束正在执行的任务，再在此节点的终端运行以下命令。也可以把命令交给此节点上的 Agent 执行。原身份、助手、模型和文件都会保留。",
+    "commandHelp": "先结束正在执行的任务，再在这台电脑的终端运行以下命令。也可以把命令交给这台电脑上的 Agent 执行。原身份、助手、模型和文件都会保留。",
     "requestError": "操作状态可能已变化，正在刷新。请查看当前状态后重试。",
     "progressChip": "更新中",
     "recoveryChip": "节点需要恢复",
@@ -2582,8 +2593,8 @@
   },
   "computers": {
     "operatingSystem": "系统平台",
-    "reconnectAction": "重新连接此节点",
-    "recoveryBody": "节点尚未恢复。请在此节点上重新打开 Crewden，聊天和文件会保留。",
+    "reconnectAction": "重新连接这台电脑",
+    "recoveryBody": "电脑尚未恢复。请在这台电脑上重新打开 Crewden，聊天和文件会保留。",
     "windows": {
       "unavailable": "Windows 安装包暂不可用",
       "unavailableHelp": "当前服务尚未提供可用的 Windows 安装入口。你可以稍后回来继续。",
@@ -2603,16 +2614,16 @@
       "online": "现在可以为此节点连接模型。"
     },
     "account": "我的账号",
-    "summary": "{{total}} 个节点 · {{online}} 个在线",
-    "subtitle": "你的节点与助手",
-    "connect": "连接节点",
-    "connected": "已连接的节点",
+    "summary": "共 {{total}} 台 · {{online}} 台在线",
+    "subtitle": "你的电脑与助手",
+    "connect": "连接电脑",
+    "connected": "运行助手的电脑",
     "private": "仅你可见",
-    "unnamed": "未命名节点",
+    "unnamed": "未命名电脑",
     "viewDetails": "查看{{name}}详情",
     "details": "详情",
-    "detailsTitle": "节点详情",
-    "backToList": "返回节点列表",
+    "detailsTitle": "电脑详情",
+    "backToList": "返回电脑列表",
     "recoveryTitle": "恢复与安装",
     "lastVersion": "上次版本",
     "assistantCount_zero": "暂无助手",
@@ -2620,23 +2631,23 @@
     "assistantCount_other": "{{count}} 个助手",
     "assistantCount": "{{count}} 个助手",
     "lastSeen": "上次在线于 {{time}}",
-    "reconnect": "启动节点上的 Crewden 即可重新连接",
+    "reconnect": "启动电脑上的 Crewden 即可重新连接",
     "noConnection": "暂无连接记录",
-    "help": "助手在你的节点上工作。保持 Crewden 运行，就能随时继续对话。",
-    "emptyTitle": "连接第一个节点",
-    "emptyBody": "安装并启动 Crewden 节点，\n你的助手就有了可以工作的地方。",
+    "help": "在电脑上保持 Crewden 运行，助手才能继续工作。",
+    "emptyTitle": "连接第一台电脑",
+    "emptyBody": "在电脑上安装并启动 Crewden，就能让助手开始工作。",
     "loadHelp": "请检查网络连接，然后重新试一次。",
     "stale": "刷新失败，以下是上次读取的状态。",
-    "name": "节点名称",
+    "name": "电脑名称",
     "rename": "重命名",
     "saveName": "保存名称",
-    "nameRequired": "请输入节点名称",
+    "nameRequired": "请输入电脑名称",
     "saveFailed": "暂时无法保存，请稍后重试。输入已保留。",
-    "saved": "节点名称已更新",
-    "offlineManage": "请在此节点上打开 Crewden。重新连接后，就可以改名或创建助手。",
-    "updateManage": "节点恢复后可改名或创建助手。",
+    "saved": "电脑名称已更新",
+    "offlineManage": "请在这台电脑上打开 Crewden。重新连接后，就可以改名或创建助手。",
+    "updateManage": "电脑恢复后可改名或创建助手。",
     "lastOnline": "最后在线",
-    "assistantsHere": "在此节点上工作的助手",
+    "assistantsHere": "这台电脑上的助手",
     "noAssistants": "还没有助手",
     "assistantsFailed": "暂时无法读取助手列表",
     "createAssistant": "创建助手",
@@ -2644,29 +2655,29 @@
     "id": "节点 ID",
     "connectionLog": "连接记录",
     "noError": "无异常记录",
-    "notFound": "此节点已不在列表中，请返回刷新。",
+    "notFound": "这台电脑已不在列表中，请返回刷新。",
     "releaseReady": "Crewden {{version}} 已就绪",
     "updateStages": "更新阶段",
-    "continueOnComputer": "到此节点上继续",
+    "continueOnComputer": "到这台电脑上继续",
     "getStarted": "让助手开始工作",
-    "recoveryOn": "请在「{{name}}」上完成以下步骤。节点恢复连接后，页面会更新状态。",
+    "recoveryOn": "请在「{{name}}」上完成以下步骤。电脑恢复连接后，页面会更新状态。",
     "connectBody": "在你想运行助手的设备上安装 Crewden，再用当前账号确认连接。",
     "installFailed": "暂时无法读取安装说明，请重试。",
     "noInstaller": "管理员尚未发布可用的节点安装包，请稍后再试。",
     "installMethod": "安装方式",
     "agentMode": "交给本地 Agent",
     "manualMode": "自己安装",
-    "openAgent": "打开节点上的 Codex 或 Claude Code。",
-    "openTerminal": "打开此节点上的终端。",
+    "openAgent": "打开电脑上的 Codex 或 Claude Code。",
+    "openTerminal": "打开这台电脑上的终端。",
     "giveInstructions": "复制说明，发给 Agent 完成安装。",
     "pasteCommand": "粘贴安装命令，按提示完成安装。",
-    "confirmBinding": "在浏览器确认绑定，回到节点列表。",
-    "returnAfterRecovery": "等待节点重新连接，然后回到列表查看状态。",
+    "confirmBinding": "在浏览器确认绑定，回到电脑列表。",
+    "returnAfterRecovery": "等待电脑重新连接，然后回到列表查看状态。",
     "copyInstructions": "复制安装说明",
     "copyCommand": "复制安装命令",
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",
     "platforms": "支持 macOS / Linux，Windows 可在 WSL 中运行。",
-    "refreshList": "已在节点上完成，刷新列表",
+    "refreshList": "已在电脑上完成，刷新列表",
     "agentInstructions": "请帮我安装或恢复 Crewden 节点，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
     "stage": {
       "prepare": "准备",
@@ -2674,7 +2685,7 @@
       "switch": "切换"
     },
     "agentRecoveryInstructions": "请帮我恢复此节点上的 Crewden。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
-    "title": "节点"
+    "title": "我的电脑"
   },
   "pa": {
     "firstChatTitle": "从一件小事开始",
@@ -2803,7 +2814,7 @@
     "signIn": "登录"
   },
   "cooperation": {
-    "chatOpenFailed": "数字员工已创建，但私聊暂未打开。请点击“发消息”重试。",
+    "chatOpenFailed": "助手已创建。私聊暂时无法打开，请点击“{{action}}”重试。",
     "label": "合作约定",
     "eyebrow": "从认识彼此开始",
     "step1": "聊聊背景",

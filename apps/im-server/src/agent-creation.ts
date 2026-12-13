@@ -1,5 +1,5 @@
 import {inspectionTimeouts} from '@nano/product-contracts';
-import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
+import {singleThreadCreationEnabled, changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
 import {isSoloPersonalOnly} from './identity.js';
 import {candidateFingerprint, normalizeMainRuntimeTransition, profileResponse, optionalText, stringList} from './control.js';
@@ -10,6 +10,12 @@ import {settingsConnection, requireSettingsNodeOnline} from './agent-settings.js
 import {catalogReads, type CatalogScope} from './catalog-reads.js';
 import type {NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {isRecord} from './node-rpc-values.js';
+
+/** Enforce availability before accepting a new request, never when replaying it. */
+export function requireCreationMode(mode: string | null | undefined) {
+  if (!singleThreadCreationEnabled && mode === 'single_thread')
+    fail(422, {code:'single_thread_creation_disabled',message:'New agents must use global mode.'});
+}
 
 /** Keep creation and catalog reads within the owning account's node directory. */
 export function requireOwnedNode(ctx: ImContext, id: string, owner: string): Row {
@@ -245,6 +251,8 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1`, b.agent_id);
     if (pending && (operationId && pending.operation_id !== operationId || pending.operation_kind !== 'create' || pending.owner_id !== owner || pending.node_id !== id))
       fail(409, "agent_id already exists");
+    // operationId comes only from a previously accepted PA request, never from the HTTP body.
+    if (!pending && !operationId) requireCreationMode(b.work_mode);
     const stored = pending && storedConfigurationCandidate(pending.candidate_json);
     const skills = b.skills ?? [];
     const mainRuntime = b.main_runtime ?? 'dsh';
@@ -255,6 +263,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       display_name: b.display_name,
       ...(b.avatar_variant === undefined ? {} : {avatar_variant:b.avatar_variant}),
       description: b.description ?? "",
+      signature_mode:b.signature_mode,
       features: b.features ?? {},
       ...(b.initial_role === undefined ? {} : {initial_role:b.initial_role}),
       skills,
@@ -264,7 +273,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       default_model: b.default_model ?? null,
       model_fallbacks: b.model_fallbacks ?? [],
       reasoning_effort: b.reasoning_effort ?? null,
-      approval_mode: b.approval_mode ?? null,
+      approval_mode: b.approval_mode ?? (stored?.approval_mode === "codex" ? "codex" : null),
       work_mode: b.work_mode ?? "global",
       worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,
@@ -285,7 +294,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       for (const feature of roleFeatures) if (desired[feature.key]) Object.assign(c, changeCapability(c,{kind:'feature',name:feature.key,enabled:true},{features:roleFeatures}).draft);
     }
     if (pending && stored) {
-      if (candidateFingerprint(c) !== pending.candidate_fingerprint || c.description !== (stored.description ?? "") ||
+      if (candidateFingerprint(c) !== pending.candidate_fingerprint || c.signature_mode !== stored.signature_mode || c.description !== (stored.description ?? "") ||
           c.confirm_existing_workspace !== (stored.confirm_existing_workspace === true) || c.initial_role !== stored.initial_role || c.avatar_variant !== stored.avatar_variant) fail(409, "agent_id already exists");
       const recovered = await ops.recover(b.agent_id, owner);
       if (!recovered) fail(409, "agent_id already exists");

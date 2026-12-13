@@ -44,7 +44,7 @@ function formatAcpInUseByMainAgentError(detail: string, zh: boolean): string {
       : `This custom ACP engine is used as main runtime by: ${agents}. Switch those assistants to another main runtime first.`;
   }
   return zh
-    ? "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
+    ? "该自定义 ACP 引擎正被电脑上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
     : detail || "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.";
 }
 
@@ -62,23 +62,23 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "acp_worker_not_found") {
     return zh
-      ? "该自定义 ACP 引擎在节点上已不存在，请刷新查看最新列表。"
-      : "This custom ACP engine no longer exists on the node.";
+      ? "该自定义 ACP 引擎在电脑上已不存在，请刷新查看最新列表。"
+      : "This custom ACP engine no longer exists on the computer.";
   }
   if (code === "node_updating" || status === 409) {
     return zh
-      ? "节点正在升级切换中，请等待恢复在线后再试。"
+      ? "电脑正在升级切换中，请等待恢复在线后再试。"
       : "This node is currently updating; please try again once it is ready.";
   }
   if (code === "node_offline" || status === 503) {
     return zh
-      ? "节点当前离线或未连接，恢复在线后可重试。"
+      ? "电脑当前离线或未连接，恢复在线后可重试。"
       : "This node is currently offline; reconnect and try again.";
   }
   if (code === "unregistered_approval_model" || detail.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选工具审批模型尚未在该节点注册，请切换为已注册模型或默认跟随。"
-      : "The selected tool approval model is not registered on this node.";
+      ? "所选工具审批模型尚未在这台电脑注册，请切换为已注册模型或默认跟随。"
+      : "The selected tool approval model is not registered on this computer.";
   }
   if (code === "invalid_worker_runtimes") {
     return zh
@@ -87,8 +87,8 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "runtime_settings_timeout" || code === "acp_worker_timeout" || status === 504) {
     return zh
-      ? "节点响应超时，请稍后重试。"
-      : "Request timed out while contacting this node. Please try again.";
+      ? "电脑响应超时，请稍后重试。"
+      : "Request timed out while contacting this computer. Please try again.";
   }
   return detail || (zh ? fallbackZh : fallbackEn);
 }
@@ -176,7 +176,7 @@ export function NodeRuntimeSettingsSection({
     mutationFn: () => refreshNodeWorkers(nodeId),
     onSuccess: (res) => {
       setRefreshError(null);
-      setSaveSuccess(text("已刷新节点可用模型。", "Refreshed available models."));
+      setSaveSuccess(text("已刷新电脑可用模型。", "Refreshed available models."));
       queryClient.setQueryData(
         ["settings", "node-capabilities", nodeId],
         (prev: Record<string, unknown> | undefined) =>
@@ -188,7 +188,7 @@ export function NodeRuntimeSettingsSection({
     onError: (err) => {
       setSaveSuccess(null);
       setRefreshError(
-        localizeNodeRuntimeError(err, zh, "刷新节点可用模型失败，请稍后重试。", "Failed to refresh worker models."),
+        localizeNodeRuntimeError(err, zh, "刷新电脑可用模型失败，请稍后重试。", "Failed to refresh worker models."),
       );
     },
   });
@@ -227,7 +227,7 @@ export function NodeRuntimeSettingsSection({
     onError: (err) => {
       setSaveSuccess(null);
       setSaveError(
-        localizeNodeRuntimeError(err, zh, "保存节点运行设置失败，请稍后重试。", "Failed to save node runtime settings."),
+        localizeNodeRuntimeError(err, zh, "保存电脑运行设置失败，请稍后重试。", "Failed to save computer runtime settings."),
       );
     },
   });
@@ -356,25 +356,25 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "决定此节点向全局助手开放哪些执行引擎，以及工具自动审批使用的模型；修改后免重启即时生效。",
-          "Control which execution engines this node exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
+          "选择全局助手可用的执行引擎和工具自动审批模型。修改后立即生效。",
+          "Control which execution engines this computer exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
         )}
       </p>
 
       {!canManage ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {offline
-            ? text("节点当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Node is offline. Reconnect to view or edit execution engines and approval model.")
-            : text("节点正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Node is updating or recovering. Wait until ready to edit these settings.")}
+            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Computer is offline. Reconnect to view or edit execution engines and approval model.")
+            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
         </p>
       ) : capabilitiesQuery.isPending ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
-          {text("正在读取节点执行引擎与模型…", "Loading node execution engines and models…")}
+          {text("正在读取电脑执行引擎与模型…", "Loading computer execution engines and models…")}
         </p>
       ) : capabilitiesQuery.isError && !capabilitiesQuery.data ? (
         <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
           <p className="node-runtime-status err" role="alert">
-            {text("暂时无法读取节点能力目录，请稍后重试。", "Unable to load node capabilities right now.")}
+            {text("暂时无法读取电脑能力目录，请稍后重试。", "Unable to load computer capabilities right now.")}
           </p>
           <button type="button" className="browser-pairing-btn" onClick={() => void capabilitiesQuery.refetch()}>
             {text("重试", "Retry")}
@@ -385,7 +385,7 @@ export function NodeRuntimeSettingsSection({
           {capabilitiesQuery.isError && (
             <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
               <p className="node-runtime-status" role="status">
-                {text("刷新节点能力目录失败，当前显示上次读取的结果；未保存修改已保留。", "Could not refresh node capabilities. Showing last known state; your unsaved edits are preserved.")}
+                {text("刷新电脑能力目录失败，当前显示上次读取的结果；未保存修改已保留。", "Could not refresh computer capabilities. Showing last known state; your unsaved edits are preserved.")}
               </p>
               <button type="button" className="browser-pairing-btn" onClick={() => void capabilitiesQuery.refetch()}>
                 {text("重试", "Retry")}
@@ -398,7 +398,7 @@ export function NodeRuntimeSettingsSection({
             </p>
           )}
 
-          <div className="node-runtime-list" role="group" aria-label={text("节点开放的后台执行引擎", "Node background execution engines")}>
+          <div className="node-runtime-list" role="group" aria-label={text("电脑开放的后台执行引擎", "Background execution engines on this computer")}>
             {orderedRuntimes.map((rt) => {
               const entry = catalogByRuntime.get(rt);
               const isCustom = isCustomAcpWorkerRuntime(rt);

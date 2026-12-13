@@ -49,7 +49,6 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
     default_model: null,
     model_fallbacks: [],
     reasoning_effort: null,
-    approval_mode: null,
     features: nextFeatures,
     tool_allowlist: nextTools,
     worker_policy: stripDshFromWorkerPolicy(draft.worker_policy, nextRuntime),
@@ -76,7 +75,6 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
     tool_allowlist: cleanTools,
     default_model: defaultModel,
     model_fallbacks: mainRuntime === "dsh" ? fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel) : [],
-    ...(draft.approval_mode !== undefined ? { approval_mode: mainRuntime === "dsh" ? draft.approval_mode : null } : {}),
     ...(draft.worker_policy !== undefined ? { worker_policy: draft.work_mode === "single_thread" ? null : stripDshFromWorkerPolicy(draft.worker_policy, mainRuntime) } : {}),
   };
 }

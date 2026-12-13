@@ -57,6 +57,9 @@ export interface HeartbeatConfig {
 // feat-394 M9-E: CronConfig removed — cron has no per-agent config; enable lives in features["cron_scheduling"].
 
 export interface AgentConfig extends AgentRow {
+  signature?: string;
+  signature_source?: "manual" | "auto" | "legacy";
+  signature_status?: "pending" | "ready" | "failed" | "empty";
   // feat-379-M3: per-agent feature flags (key → bool); absent in old IM responses → treat as {}
   features?: Record<string, boolean>;
   // feat-379-M3: user custom instructions appended as pa.user_custom segment
@@ -175,6 +178,7 @@ export interface AgentDetailNodeView {
 }
 
 export interface NodeAgentCreateRequest {
+  signature_mode?: "manual" | "auto";
   avatar_variant?: number;
   agent_id: string;
   owner_id: string;
@@ -203,6 +207,7 @@ export interface CreateAgentRequest extends NodeAgentCreateRequest {
 }
 
 export interface UpdateAgentConfigRequest {
+  signature_mode?: "manual" | "auto";
   profile_version: number;
   display_name: string;
   description: string;
@@ -693,6 +698,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       profile_version: next.profile_version,
       display_name: next.display_name,
       description: next.description,
+      ...(next.signature_mode ? { signature_mode: next.signature_mode } : {}),
       ...(next.features !== undefined ? { features: next.features } : {}),
       // feat-394 M9-E: pass heartbeat cadence when present; enable is in features.
       ...(next.heartbeat !== undefined ? { heartbeat: next.heartbeat } : {}),
@@ -706,7 +712,6 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
-      ...(next.approval_mode !== undefined ? { approval_mode: next.approval_mode } : {}),
       ...(next.worker_policy !== undefined ? {worker_policy:next.worker_policy} : {}),
   }}));
   return normalizeAgentConfigResponse(raw);

@@ -1,3 +1,4 @@
+import {storeSignatureChoice} from './agent-signatures.js';
 import type {AgentProfileSummary} from '@nano/product-contracts';
 import { applyCollaborationScopeTransitionInTx, type ScopeTransitionEffects } from './collaboration.js';
 import { captureTaskContextAccess } from './task-context-access.js';
@@ -140,6 +141,7 @@ export function normalizeMainRuntimeTransition(
   },
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+  if (candidate.signature_mode === 'auto' && target !== 'dsh' && target !== 'claude') fail(422,'automatic signature unavailable for this runtime');
   if (target === 'dsh') {
     if (options.previousRuntime !== 'dsh') {
       const enablePluginManagement =
@@ -449,9 +451,11 @@ export class ConfigOperations {
         (version === undefined || version === op.expected_profile_version)) {
       const stored = storedConfigurationCandidate(op.candidate_json);
       const candidate = candidateFor(profile);
+      if (profile.main_runtime && profile.main_runtime !== 'dsh' && candidate.main_runtime === 'dsh'
+          && candidate.approval_mode == null && stored.approval_mode === 'codex') candidate.approval_mode = 'codex';
       // The Gateway fingerprint includes the server-issued PA binding but excludes the IM description.
       retry = candidateFingerprint({...candidate, personal_agent:stored.personal_agent}) === op.candidate_fingerprint &&
-        (candidate.description ?? '') === (stored.description ?? '');
+        candidate.signature_mode === stored.signature_mode && (candidate.description ?? '') === (stored.description ?? '');
     }
     try {
       const result = await this.confirm(op);
@@ -462,15 +466,26 @@ export class ConfigOperations {
       throw error;
     }
   }
+  // Only fresh writes are locked. Recovery and compensation must replay their exact stored fingerprints.
+  private lockApproval(candidate: ConfigurationCandidate, previous?: AgentProfileRecord): ConfigurationCandidate {
+    if ((candidate.main_runtime ?? 'dsh') !== 'dsh') return candidate;
+    const existing = previous && (previous.main_runtime ?? 'dsh') === 'dsh';
+    const mode = existing ? previous.approval_mode : 'codex';
+    if (candidate.approval_mode !== undefined && candidate.approval_mode !== mode &&
+        (existing || candidate.approval_mode !== null)) {
+      fail(422, {code:'approval_mode_locked',message:'The approval strategy cannot be changed.'});
+    }
+    return {...candidate,approval_mode:mode};
+  }
   async create(candidate: ConfigurationCandidate, owner: string, node: string, operationId?: string) {
     if (readAgentProfile(this.dependencies.db, candidate.agent_id))
       fail(409, "agent_id already exists");
-    return this.submit(() => this.insert(candidate, owner, node, {kind: "create", id: operationId}));
+    return this.submit(() => this.insert(this.lockApproval(candidate), owner, node, {kind: "create", id: operationId}));
   }
   async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
-    return this.submit(() => this.insert(candidate, owner, node, {
+    return this.submit(() => this.insert(this.lockApproval(candidate,profile), owner, node, {
       kind: "apply", previous: fromProfile(profile), version: profile.profile_version,
     }));
   }
@@ -603,6 +618,7 @@ export class ConfigOperations {
         c.display_name || op.agent_id,
         `agent:${op.agent_id}`,
       );
+      if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id);
       // Appearance is center-owned metadata, never sent to the execution runtime.
       if (c.avatar_variant !== undefined) db.prepare('UPDATE agent_profiles SET avatar_variant=? WHERE agent_id=?').run(c.avatar_variant, op.agent_id);
       // All configuration entry points and delayed recovery commit the same PA identity.

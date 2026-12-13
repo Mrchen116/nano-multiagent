@@ -70,8 +70,8 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
       );
     case 'network_unreachable':
       return text(
-        '此节点无法连接到模型服务地址。请检查地址或网络，内网环境可能需要代理。',
-        'Could not reach the model service from this node. Check the URL, network, or proxy settings and retry.',
+        '这台电脑无法连接到模型服务地址。请检查域名、网络或代理设置后重试，原连接保持可用。',
+        'Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.',
       );
     case 'empty_response':
       return text(
@@ -89,15 +89,15 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
         error.message,
       );
     case 'verifier_unavailable':
-      return text('本机模型验证器未能启动或已退出。请重试或检查此节点的运行环境。', error.message);
+      return text('本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。', error.message);
     case 'verifier_prepare_timeout':
-      return text('准备模型服务超时。请检查此节点的运行环境后重试。', error.message);
+      return text('准备模型服务超时。请检查这台电脑的运行环境后重试。', error.message);
     case 'verification_timeout':
-      return text('模型验证超时。请确认此节点可以访问模型服务后重试。', error.message);
+      return text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', error.message);
     case 'in_use':
       return text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message);
     case 'busy':
-      return text('此节点正在处理另一项模型修改，请等待完成。', error.message);
+      return text('这台电脑正在处理另一项模型修改，请等待完成。', error.message);
     case 'conflict':
       return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);
     default:
@@ -181,7 +181,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       if (result.operation && input.action !== 'cancel') setTracked({ id: result.operation.id, action: input.action, onConnected: submitted?.onConnected });
     },
     onError: () => {
-      setError({ code: 'unavailable', message: text('节点尚未确认结果。草稿已保留，请检查连接后重试。', 'Your node has not confirmed the result. Your draft is preserved; check the connection and retry.') });
+      setError({ code: 'unavailable', message: text('电脑尚未确认结果。草稿已保留，请检查连接后重试。', 'Your computer has not confirmed the result. Your draft is preserved; check the connection and retry.') });
       setNeedsReview(true);
       void status.refetch();
     },
@@ -446,13 +446,13 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         if (node.status === 'online') void refetchStatus({cancelRefetch:false});
       }}>{text('重新检查连接', 'Check connection again')}</button>
     </div>}
-    {offline && !proxyState && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在此节点启动 Nano。你的草稿和已保存配置都已保留。', 'Start Nano on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {offline && !proxyState && <div className="model-notice model-error" role="alert"><strong>{text('电脑暂时无法连接', 'Computer unavailable')}</strong><p>{text('请在这台电脑上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this computer. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
     {!authorization && operationFeedback}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
   const subscriptionFields = <>
     {authorization && operationFeedback}
-    {offline && <p className="model-notice model-error" role="alert">{text('节点暂时无法连接，请恢复连接后重试。', 'Your node is unavailable. Reconnect and retry.')}</p>}
+    {offline && <p className="model-notice model-error" role="alert">{text('电脑暂时无法连接，请恢复连接后重试。', 'Your computer is unavailable. Reconnect and retry.')}</p>}
     {!running && <div className="model-subscription-card">
       <div className="model-subscription-hero">
         <span className="model-subscription-badge" aria-hidden="true"><Sparkles size={16} /></span>
@@ -508,11 +508,11 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         </>}
       />
       {feedback}
-      {conflict && !offline && !reconnecting && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对节点上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
-        {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看节点上的最新配置', 'Compare latest configuration')}</button> : <>
-          <div className="model-comparison"><div><strong>{text('节点上的配置', 'On the node')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
+      {conflict && !offline && !reconnecting && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对电脑上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
+        {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看电脑上的最新配置', 'Compare latest configuration')}</button> : <>
+          <div className="model-comparison"><div><strong>{text('电脑上的配置', 'On the computer')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>
-          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用节点上的配置', 'Use node configuration')}</button>
+          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用电脑上的配置', 'Use computer configuration')}</button>
             <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。点击测试并保存以重新应用草稿。', 'Latest version reviewed. Test and save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>}
       {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>{!firstConnection && <button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button>}<button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button></div>}
@@ -532,9 +532,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     </form> : <>
       {!heading && <div className="model-list-heading"><h2>{text('已连接的服务', 'Connected services')}</h2>{addButton}</div>}
       {feedback}
-      {removing && <div className="model-notice model-error"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除此节点上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
+      {removing && <div className="model-notice model-error"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除这台电脑上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
         {data && removing.revision !== data.revision && <p>{text('配置已更新。请保留并重新选择最新列表中的服务。', 'Configuration changed. Keep this service and select it again from the latest list.')}</p>}
         <div className="model-actions"><button disabled={!canWrite || removing.revision !== data?.revision} onClick={() => mutation.mutate({ action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
+      {heading && !!data?.services.length && !offline && <p className="model-list-hint">
+        {text('在「助手设置」里选择这台电脑上已配置的模型。', 'Choose a model configured on this computer in assistant settings.')}
+      </p>}
       <div className="model-card">
         {!data ? <p>{offline ? text('连接后即可读取模型服务。', 'Reconnect to load model services.') : text('正在读取模型服务…', 'Loading model services…')}</p> : data.services.length ? data.services.map(service => {
           const serviceTitle = service.provider === 'openai-codex' && (!service.display_name || service.display_name === 'openai-codex' || /codex/i.test(service.display_name))
@@ -543,15 +546,25 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           return <div className="model-service-row" key={service.provider}>
           <div className="model-service-info"><h3>{serviceTitle}</h3>
             <small>{service.provider === 'openai-codex' ? text('ChatGPT 订阅', 'ChatGPT subscription') : service.source === 'custom' ? text('自定义 API', 'Custom API') : catalog.find(p => p.provider === service.source)?.display_name || service.source}</small>
-            <div className="model-tags">{service.models.map(m => <span key={m.name}>{m.display_name || m.id}</span>)}</div>
           </div>
           <div className="model-row-actions">
             {service.provider !== 'openai-codex' && <button aria-label={`${text('编辑', 'Edit')} ${serviceTitle}`} disabled={!canWrite || !!removing} onClick={() => edit(service)}>{text('编辑', 'Edit')}</button>}
             <button aria-label={`${text('移除', 'Remove')} ${serviceTitle}`} className="model-remove-service" disabled={!canWrite || !!removing} onClick={() => { resetFeedback(); setRemoving({ service: { ...service, display_name: serviceTitle }, revision: data.revision }); }}>{text('移除', 'Remove')}</button>
           </div>
+          <details className="model-inventory">
+            <summary>{text(`已配置 ${service.models.length} 个模型`, `${service.models.length} model${service.models.length === 1 ? '' : 's'} configured`)}</summary>
+            <ul>
+              {service.models.map(model => (
+                <li key={model.id}>
+                  {model.display_name && model.display_name !== model.id && <strong>{model.display_name}</strong>}
+                  <code>{model.id}</code>
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>;
-        }) : !offline && <div className="model-empty"><h3>{text('还没有模型服务', 'No model services yet')}</h3><p>{text('添加一个 API 服务，供此节点上的助手使用。', 'Add an API service for assistants on this node.')}</p></div>}
-      </div><p className="model-hint model-list-hint">{text('在助手设置中选择要使用的模型。', 'Choose which model to use in assistant settings.')}</p>
+        }) : !offline && <div className="model-empty"><h3>{text('还没有模型服务', 'No model services yet')}</h3><p>{text('添加一个 API 服务，供这台电脑上的助手使用。', 'Add an API service for assistants on this computer.')}</p></div>}
+      </div>
     </>}
     {!firstConnection && codex && !codexConnected && <details className="model-subscription" open={authorization || undefined}>
       <summary>{text('登录 ChatGPT 订阅', 'Sign in with ChatGPT subscription')}</summary>

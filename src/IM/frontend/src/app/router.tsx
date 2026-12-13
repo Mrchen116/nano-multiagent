@@ -101,7 +101,7 @@ export const appRoutes: RouteObject[] = [
         children: [
       { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
       { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
-      { path: "people", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
+      { path: "people/:userId?", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
       { path: "tasks/:graphId", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },

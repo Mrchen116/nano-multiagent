@@ -4,7 +4,7 @@ import {definitionsForRole, featureClosure, sanitizeStaticToolAllowlist} from '@
 import {all, one, fail, now, type Row} from './context.js';
 import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
-import {createAgent, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
+import {createAgent, requireCreationMode, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
 import {readConfigOperation} from './configuration-records.js';
 import {requireSettingsNodeOnline} from './agent-settings.js';
@@ -12,11 +12,10 @@ import {requireSettingsNodeOnline} from './agent-settings.js';
 const fields = {
   agent_id:'Required stable unique Agent ID. Keep it unchanged while recovering this request.',
   display_name:'Required visible name.',description:'Short purpose description.',initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
-  work_mode:'single_thread (separate chat contexts) or global (one continuous cross-chat Agent). Omit to use global.',
+  work_mode:'Only global is available for new agents. If the owner explicitly requests single_thread, explain it is unavailable and do not create a substitute.',
   main_runtime:'Main execution engine: dsh (built-in LLM API runtime, default), codex, claude, antigravity, or a node-configured custom ACP engine acp:<slug>.',
   default_model:'A model name from capabilities.models (for dsh) or main_runtime CLI models, or null to inherit default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
-  approval_mode:'cc, codex, or null to follow the target computer.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
@@ -54,7 +53,7 @@ export class PersonalAgentCreation {
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaultScope = isSoloPersonalOnly(ctx) ? 'owner_only' : 'team';
       const defaults={main_runtime:'dsh',work_mode:'global',collaboration_scope:defaultScope,default_model:null,
-        model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
+        model_fallbacks:[],reasoning_effort:null,worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_denylist' as const,
         skills:[] as string[],
         tool_allowlist:sanitizeStaticToolAllowlist(
@@ -86,6 +85,7 @@ export class PersonalAgentCreation {
       if(record) {
         if(record.node_id!==node||record.configuration_json!==frozen)fail(409,'creation_request_key_conflict');
       } else {
+        requireCreationMode(configuration.work_mode);
         requireSettingsNodeOnline(ctx,{owner_id:binding.owner_id,node_id:node});
         const operation=randomUUID().replaceAll('-','');
         ctx.db.prepare('INSERT INTO pa_agent_creations(binding_id,request_key,node_id,agent_id,operation_id,source_message_id,configuration_json,created_at) VALUES(?,?,?,?,?,?,?,?)')

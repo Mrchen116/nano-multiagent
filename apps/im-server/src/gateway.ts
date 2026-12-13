@@ -1,3 +1,4 @@
+import {SignatureJobs} from './agent-signatures.js';
 import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
@@ -76,7 +77,9 @@ export class Gateway {
   channelInitialize?: (nodeId: string) => void;
   eventSourceHandler?: (connection: Connection, type: string, payload: Row) => Row | Promise<Row>;
   eventSourceInitialize?: (nodeId: string) => void;
+  private readonly signatures: SignatureJobs;
   constructor(readonly ctx: ImContext) {
+    this.signatures=new SignatureJobs(ctx);
     this.chat=new ChatStreaming(ctx.db,ctx.messaging?.records,{
       observeStart:(agent,message,source,run)=>ctx.usageFacts?.chatStart(agent,message,source,run),
       observeEnd:(agent,message,outcome,error,elapsed)=>ctx.usageFacts?.chatEnd(agent,message,outcome,error,elapsed),
@@ -762,6 +765,7 @@ export class Gateway {
       ).run(p.status ?? "online", now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
       // Pending observations survive transient review failures. Existing heartbeats retry them without a new user message.
       if((p.status??'online')==='online') {
+        if (p.signature_roles) void this.signatures.observe(c,p.signature_roles).catch(()=>{});
         this.ctx.personal?.retryObservations(c);
         this.ctx.credentialRequests?.retryWakeups(c);
       }

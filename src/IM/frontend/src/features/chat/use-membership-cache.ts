@@ -68,7 +68,9 @@ export function useMembershipCache() {
       supportsDeltas = !!snapshot?.contactsRevision;
       directory.cancel();
       resetFailedAvatarBlobs();
-      void client.resetQueries({ queryKey: ["people-directory", useAuthStore.getState().user?.id] });
+      const viewer = useAuthStore.getState().user?.id;
+      void client.resetQueries({ queryKey: ["people-directory", viewer] });
+      void client.resetQueries({ queryKey: ["person-profile", viewer] });
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {

@@ -83,7 +83,7 @@ try {
   await applicant.waitForURL(url => url.pathname === '/onboarding', {timeout:10_000});
   assert.equal(await applicant.getByRole('button',{name:'Refresh status'}).count(),0);
   await applicant.goto(origin + '/people');
-  await applicant.getByText('Team Administrator',{exact:true}).first().waitFor();
+  await applicant.getByRole('link',{name:/Team Administrator/}).click();
 
   const planner = applicant.getByRole('link', {name:/Planner/});
   await planner.waitFor();

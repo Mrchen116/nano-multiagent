@@ -99,7 +99,7 @@ import {
   registerOptimisticCallbacks,
   useFailedSendConversationIds,
 } from "./optimistic-send-store";
-import { isDistillConversationEligible } from "./components/distill-selection";
+import { DISTILL_ENTRY_ENABLED, isDistillConversationEligible } from "./components/distill-selection";
 import {
   GroupSettings,
   type GroupSettingsAgentOption,
@@ -697,6 +697,7 @@ export function ChatWorkspacePage() {
   const contactsQuery = useQuery({
     queryKey: ["contacts", selfUserId],
     queryFn: ({signal}) => listContacts("", undefined, signal),
+    refetchInterval: isOnlineAuth ? 30_000 : false,
     enabled: isOnlineAuth,
   });
   const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
@@ -2193,7 +2194,7 @@ export function ChatWorkspacePage() {
           selectedDistillEligibleCount={selectedDistillConversations.length}
           distillNotice={distillNotice}
           onToggleDistillConversation={toggleDistillConversation}
-          onEnterDistillMode={enterDistillMode}
+          onEnterDistillMode={DISTILL_ENTRY_ENABLED ? enterDistillMode : undefined}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: contactPresenceStatus(a) }))}
@@ -2583,7 +2584,6 @@ export function ChatWorkspacePage() {
           key={`group:${groupPersonAnchor.userId}`}
           anchor={groupPersonAnchor}
           contact={visibleHumansById.get(groupPersonAnchor.userId)!}
-          contacts={contactsQuery.data ?? []}
           canMention={
             !activeConversation.external_source
             && activeConversation.can_write !== false

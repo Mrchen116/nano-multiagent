@@ -166,7 +166,7 @@ const peopleAgent = agentContact.pick({
   kind: true, user_id: true, agent_id: true, display_name: true, avatar_variant: true, role: true,
 });
 const peoplePage = z.object({
-  items: z.array(z.object({person:humanContact, agents:z.array(peopleAgent)})),
+  items: z.array(z.object({person:humanContact.omit({signature:true}), agents:z.array(peopleAgent)})),
   next_cursor: string.nullable(),
 });
 const conversations = '/im/v1/conversations';
@@ -177,6 +177,7 @@ const state = '/im/v1/conversations/:conversation_id/messages/:message_id/intera
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
   listPeople:endpoint('/im/v1/people','GET',peoplePage,none,z.object({q:string.optional(),cursor:string.optional()})),
+  getPerson:endpoint('/im/v1/people/:user_id','GET',z.object({person:humanContact,agents:z.array(agentContact)}),none,none),
   listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
   getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),

@@ -119,7 +119,6 @@ struct AgentConfig: Codable, Sendable, Equatable {
         value.main_runtime = main_runtime ?? "dsh"
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
-        value.approval_mode = approval_mode ?? ""
         value.worker_policy = work_mode == "single_thread" ? nil : worker_policy
         value.workspace_root = workspace_root ?? ""; value.features = features
         if let data = heartbeat_json?.data(using: .utf8), let heartbeat = try? JSONDecoder().decode(AgentHeartbeat.self, from: data) {
@@ -147,7 +146,6 @@ struct AgentDraft: Equatable, Sendable {
     var default_model = ""
     var model_fallbacks: [String] = []
     var reasoning_effort = ""
-    var approval_mode = ""
     var work_mode = "global"
     var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root = ""
@@ -193,7 +191,6 @@ struct AgentDraft: Equatable, Sendable {
         reasoning_effort = ""
         if next != "dsh" {
             model_fallbacks = []
-            approval_mode = ""
             features.removeValue(forKey: "plugin_management")
             tool_allowlist.removeAll { !Self.externalCliSupportedTools.contains($0) }
             if let policy = worker_policy {
@@ -228,7 +225,6 @@ struct AgentDraft: Equatable, Sendable {
             "default_model": default_model.isEmpty ? .null : .string(default_model),
             "model_fallbacks": .array((isExternalCli ? [] : model_fallbacks).map(JSONValue.string)),
             "reasoning_effort": reasoning_effort.isEmpty ? .null : .string(reasoning_effort),
-            "approval_mode": (isExternalCli || approval_mode.isEmpty) ? .null : .string(approval_mode),
             "skills": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode),
             "tool_allowlist": .array(cleanTools.map(JSONValue.string)),
             "features": .object(cleanFeatures.mapValues(JSONValue.bool)),

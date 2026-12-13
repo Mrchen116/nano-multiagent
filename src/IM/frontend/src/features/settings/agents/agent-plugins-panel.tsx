@@ -8,6 +8,7 @@ import {SettingsReadNotice} from './settings-read-notice';
 /** Installed bundles have their own lifecycle, including plugins that contribute no tools. */
 export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string; readOnly?: boolean}) {
   const {t, i18n} = useTranslation();
+  const zh = i18n.language.startsWith('zh');
   const client = useQueryClient();
   const key = ['settings', 'agents', agentId, 'plugins'];
   const [confirm, setConfirm] = useState<string>();
@@ -69,7 +70,12 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
       <h4 className="font-semibold">{t('agents.plugins.empty')}</h4>
     </div>}
     {data?.entries.map(plugin => {
-      const title = local(plugin.display_name ?? plugin.name);
+      const context = plugin.name === 'dsh-agent-context';
+      const title = context ? (zh ? '长对话接续' : 'Long conversations') : local(plugin.display_name ?? plugin.name);
+      const description = context
+        ? (zh ? '对话变长时，助手可以记下要点、回查原始消息，接着完成当前工作。'
+          : 'The assistant can take notes and look up earlier messages to continue work as the conversation grows.')
+        : local(plugin.description ?? '');
       const pending = data.pending?.target === plugin.name ? data.pending : undefined;
       return <article key={plugin.name} className="im-settings-plugin min-w-0">
         <div className="flex items-start gap-3">
@@ -79,9 +85,8 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h4 className="text-sm font-semibold [overflow-wrap:anywhere]">{title}</h4>
-              {plugin.version && <span className="text-xs text-slate-400">v{plugin.version}</span>}
             </div>
-            <p className="mt-1 text-sm leading-6 text-slate-500 [overflow-wrap:anywhere]">{local(plugin.description ?? "")}</p>
+            <p className="mt-1 text-sm leading-6 text-slate-500 [overflow-wrap:anywhere]">{description}</p>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">
             <button type="button" role="switch" aria-checked={plugin.enabled} aria-label={title} disabled={blocked}
@@ -96,7 +101,11 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
         <details className="mt-2 sm:ml-12">
           <summary className="w-fit cursor-pointer py-1 text-xs text-slate-500 hover:text-[var(--im-accent)]">{t('agents.plugins.details')}</summary>
           <div className="mt-3 grid min-w-0 gap-3 text-xs leading-5">
-            {plugin.name !== title && <p className="break-all font-mono text-slate-500">{plugin.name}</p>}
+            <p className="flex flex-wrap gap-x-2 break-all font-mono text-slate-500">
+              <span>{plugin.name}</span>
+              {plugin.version && <span>v{plugin.version}</span>}
+            </p>
+            {context && plugin.description && <p className="break-words">{local(plugin.description)}</p>}
             {Boolean(plugin.rows?.length) && <div><p className="font-semibold">{t('agents.plugins.entries')}</p><p className="break-words text-slate-500">{plugin.rows?.map(row => local(row.name)).join(' · ')}</p></div>}
             {plugin.diagnostics?.map((diagnostic,index) => <pre key={index} className="whitespace-pre-wrap break-all rounded-lg bg-rose-50 p-3 text-rose-800">{diagnostic}</pre>)}
             {confirm === plugin.name ? <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">

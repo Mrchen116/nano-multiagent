@@ -93,7 +93,7 @@ function makeBridgeAssets(
         display_name: "技术写稿官",
         description: "撰写清晰的技术博文",
         avatar_variant: 3,
-        work_mode: "single_thread",
+        work_mode: "global",
         default_model: "deepseek-chat",
         workspace_root: "/Users/czj/writer-ws",
         workspace_is_default: false,

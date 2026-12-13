@@ -688,7 +688,7 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
         expected_profile_version: { type: 'integer', minimum: 1, description: 'Current profile_version from get. Required for update.' },
         changes: {
           type: 'object',
-          description: 'Partial configuration patch (omit unchanged fields; pass null only to clear nullable fields such as default_model, reasoning_effort, approval_mode, worker_policy, or heartbeat). Allowed keys: display_name, description, default_model, model_fallbacks, reasoning_effort, approval_mode, collaboration_scope, skills (explicit denylist), tool_allowlist, features, worker_policy, heartbeat. workspace_root and work_mode are immutable.',
+          description: 'Approval strategy is read-only. Partial configuration patch (omit unchanged fields; pass null only to clear nullable fields such as default_model, reasoning_effort, worker_policy, or heartbeat). Allowed keys: display_name, description, default_model, model_fallbacks, reasoning_effort, collaboration_scope, skills (explicit denylist), tool_allowlist, features, worker_policy, heartbeat. workspace_root and work_mode are immutable.',
           additionalProperties: true,
         },
         expected_role_version: {

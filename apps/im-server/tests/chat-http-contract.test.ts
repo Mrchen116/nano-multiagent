@@ -34,6 +34,8 @@ it('sends chat operations through the current IM listener and checks their actua
     app.im.identity.run("INSERT INTO agent_profiles(agent_id,owner_id,display_name,created_at,updated_at) VALUES('unbound',?,'Unbound','now','now')",alice.user.id);
     const unbound = await read(chatRequest('getContact',{params:{user_id:'unbound-user'}}));
     expect(unbound).toMatchObject({kind:'agent',agent_id:'unbound',node_name:null,status:'offline'});
+    const profile = await read(chatRequest('getPerson',{params:{user_id:alice.user.id}}), bob.access_token);
+    expect(profile).toMatchObject({person:{username:'alice'},agents:[{agent_id:'unbound'}]});
     const room = await read(chatRequest('createConversation',{body:{title:'Wire room',type:'group',participants:[actor],visibility:'private'}}));
     const params = {conversation_id:room.id};
     expect((await send(chatRequest('getConversation',{params}),bob.access_token)).status).toBe(404);

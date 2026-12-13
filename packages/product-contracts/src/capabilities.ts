@@ -1,6 +1,9 @@
 import {z} from 'zod';
 import type {MainAgentRuntime} from './worker-runtimes.js';
 
+/** Product availability only. Existing assistants keep their execution mode. */
+export const singleThreadCreationEnabled: boolean = false;
+
 /** Browser-safe declarations shared by configuration clients and owners. */
 export interface FeatureDependency {
   key: string;

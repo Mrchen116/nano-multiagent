@@ -175,7 +175,7 @@ function renderAgentConfig({ personal }: { personal: boolean }) {
   const client = createTestQueryClient({ queries: { gcTime: 0 } });
   const router = createMemoryRouter(
     [{ path: "/settings/agents/:agentId", element: <AgentDetailPage personal={personal} /> }],
-    { initialEntries: ["/settings/agents/pa-1?view=config"] },
+    { initialEntries: ["/settings/agents/pa-1?view=abilities"] },
   );
   return render(withDataRouter(client, router));
 }
@@ -211,7 +211,18 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const taskGraphCheckbox = screen.getByRole("checkbox", { name: "任务图" });
     expect(proactiveCheckbox).toBeChecked();
     expect(taskGraphCheckbox).toBeChecked();
-    expect(screen.getByText(/03:00/)).toBeInTheDocument();
+    expect(proactiveCheckbox).toHaveAccessibleDescription(/明天.*拍板/);
+    expect(screen.queryByText(/03:00/)).toBeNull();
+    const help = screen.getByRole("button", {name:"关于主动筹划"});
+    await userEvent.hover(help);
+    expect(screen.getByText(/03:00/)).toBeVisible();
+    await userEvent.click(help);
+    await userEvent.unhover(help);
+    expect(screen.getByText(/早报/)).toBeVisible();
+    expect(proactiveCheckbox).toBeChecked();
+    expect(screen.queryByRole("button", {name:"保存修改"})).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByText(/03:00/)).toBeNull();
 
     await userEvent.click(taskGraphCheckbox);
     expect(taskGraphCheckbox).toBeChecked();
@@ -221,7 +232,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await waitFor(() => expect(proactiveCheckbox).not.toBeChecked());
     expect(taskGraphCheckbox).toBeChecked();
 
-    await userEvent.click(screen.getByRole("button", { name: "保存 Agent" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(updateCalls).toHaveLength(1));
     expect(updateCalls[0]!.payload.features).toMatchObject({
       task_graph: true,
@@ -236,7 +247,15 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     const taskGraphCheckbox = screen.getByRole("checkbox", { name: "任务图" });
     expect(proactiveCheckbox).toBeChecked();
-    expect(screen.getByText(/各协作会话/)).toBeInTheDocument();
+    expect(proactiveCheckbox).toHaveAccessibleDescription(/原对话/);
+    const help = screen.getByRole("button", {name:"关于主动筹划"});
+    help.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByText(/工作时段/)).toBeVisible();
+    expect(screen.queryByText(/早报/)).toBeNull();
+    await userEvent.click(document.body);
+    expect(screen.queryByText(/03:00/)).toBeNull();
+    expect(proactiveCheckbox).toBeChecked();
 
     await userEvent.click(taskGraphCheckbox);
     expect(taskGraphCheckbox).toBeChecked();
@@ -265,6 +284,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const singleRadio = radios.find(el => (el as HTMLInputElement).value === "single_thread")!;
 
     // Switch global -> single_thread -> global: hides proactive_planning & nano-proactive-care in single_thread and restores in global
+    await userEvent.click(screen.getByRole("button", {name:"管理技能"}));
     expect(screen.getByText(/nano-proactive-care/)).toBeInTheDocument();
     await userEvent.click(singleRadio);
     expect(screen.queryByRole("checkbox", { name: "主动筹划" })).not.toBeInTheDocument();
@@ -285,7 +305,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     // Switch back to single_thread and submit creation: payload must not carry proactive_planning
     await userEvent.click(singleRadio);
     await userEvent.type(screen.getByLabelText(/Agent ID/), "single-helper");
-    await userEvent.type(screen.getByLabelText(/显示名/), "Single Helper");
+    await userEvent.type(screen.getByLabelText(/^名字/), "Single Helper");
     await userEvent.click(screen.getByRole("button", { name: /创建 Agent/ }));
 
     await waitFor(() => expect(createCalls).toHaveLength(1));
@@ -293,13 +313,20 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     expect(createCalls[0]!.payload.features).not.toHaveProperty("proactive_planning");
   });
 
-  it("locks proactive_planning checkbox and Save button read-only when the owning node is offline", async () => {
+  it("locks proactive_planning and hides clean save actions when the owning node is offline", async () => {
     mockNodeStatus = "offline";
     renderAgentConfig({ personal: false });
 
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     expect(proactiveCheckbox).toBeDisabled();
-    expect(screen.getByRole("button", { name: "保存 Agent" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "保存修改" })).toBeNull();
     expect(screen.getByTestId("settings-availability")).toHaveTextContent("节点离线 · 只读");
   });
 });
+
+
+// Keep exercising the dormant selector so enabling it again preserves dependency semantics.
+vi.mock("@nano/product-contracts/capabilities", async importOriginal => ({
+  ...await importOriginal<typeof import("@nano/product-contracts/capabilities")>(),
+  singleThreadCreationEnabled: true,
+}));

@@ -8,7 +8,7 @@ import {
   type WorkerRuntimeCatalogItem,
   type WorkerRuntimeModelPolicy,
 } from "@nano/product-contracts/worker-runtimes";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ModelOption } from "./im-agent-config-api";
 
@@ -233,6 +233,7 @@ function cleanRuntimeModels(
 }
 
 export interface WorkerPolicyFieldProps {
+  compact?: boolean;
   workMode?: "global" | "single_thread";
   mainRuntime?: WorkerRuntime;
   value: AgentWorkerPolicy | null | undefined;
@@ -251,6 +252,7 @@ export interface WorkerPolicyFieldProps {
 
 /** Progressive-disclosure engine & model policy control for Global/PA Agent creation and settings. */
 export function WorkerPolicyField({
+  compact = false,
   workMode = "global",
   mainRuntime = "dsh",
   value,
@@ -266,7 +268,8 @@ export function WorkerPolicyField({
   refreshing = false,
   refreshError = null,
 }: WorkerPolicyFieldProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const helpId = useId();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
 
@@ -418,23 +421,31 @@ export function WorkerPolicyField({
     });
   }
 
-  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
+  const help = (
+    <p className="im-agent-field-help" id={helpId}>{t("agents.form.access.backgroundRuntimeHelp")}</p>
+  );
+  if (compact && !expanded && !policy && !offlineNotice && !validationError && !revokedRuntimes.length) {
+    return (
+      <div className="im-worker-policy-root">
+        <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
+          aria-expanded={false} aria-describedby={helpId} onClick={() => setExpanded(true)}>
+          <strong>{text("后台任务", "Background tasks")}</strong>
+          <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
+          <span>{text("自定义", "Customize")}</span>
+        </button>
+        {help}
+      </div>
+    );
+  }
+  const otherEngines = effectiveAllowed.filter(rt => rt !== effectiveDefault)
+    .map(rt => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
 
   return (
     <div className="im-worker-policy-root" data-testid="worker-policy-field">
-      <div className="im-worker-policy-header">
-        <div>
-          <span className="im-worker-policy-label">
-            {text("后台执行引擎与模型", "Background execution engines & models")}
-          </span>
-          <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
-            {text(
-              "仅对当前助手生效；默认跟随节点开放的可用引擎与各自默认模型，无需额外配置。",
-              "Applies to this assistant. By default it inherits available engines enabled on the node and their default models.",
-            )}
-          </p>
-        </div>
-      </div>
+      <span className="im-worker-policy-label">
+        {text("后台执行引擎与模型", "Background execution engines & models")}
+      </span>
+      {help}
 
       <div className={`im-worker-summary-bar${revokedRuntimes.length > 0 || validationError ? " has-warning" : ""}`}>
         <div className="im-worker-summary-main">
@@ -453,15 +464,17 @@ export function WorkerPolicyField({
           </div>
           <div className="im-worker-summary-meta">
             {text(
-              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
-              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
+              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 共 ${effectiveAllowed.length} 个引擎`,
+              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled`,
             )}
+            {otherEngines && text(` · 其他：${otherEngines}`, ` · Others: ${otherEngines}`)}
           </div>
         </div>
         <button
           type="button"
           className="im-worker-btn"
           aria-expanded={expanded}
+          aria-describedby={helpId}
           onClick={() => setExpanded((prev) => !prev)}
         >
           {expanded

@@ -128,6 +128,7 @@ export function ModelReasoningField({
     );
   } else {
     const selectedValue = value ?? descriptor.default;
+    const showRecommendation = !stale && selectedValue !== descriptor.default;
     const levels = stale && value ? [value, ...descriptor.levels] : descriptor.levels;
     field = (
       <>
@@ -138,7 +139,7 @@ export function ModelReasoningField({
           value={selectedValue}
           disabled={disabled}
           aria-invalid={stale}
-          aria-describedby={`${selectId}-help${stale ? ` ${selectId}-error` : ""}`}
+          aria-describedby={stale ? `${selectId}-error` : showRecommendation ? `${selectId}-help` : undefined}
           onChange={(event) => onChange(event.target.value)}
         >
           {levels.map((level) => (
@@ -147,11 +148,13 @@ export function ModelReasoningField({
             </option>
           ))}
         </select>
-        <p id={`${selectId}-help`} className="im-agent-field-help">
-          {t("agents.form.access.reasoning.selectableHelp", {
-            level: reasoningLevelLabel(descriptor.default, t),
-          })}
-        </p>
+        {showRecommendation && (
+          <p id={`${selectId}-help`} className="im-agent-field-help">
+            {t("agents.form.access.reasoning.selectableHelp", {
+              level: reasoningLevelLabel(descriptor.default, t),
+            })}
+          </p>
+        )}
         {stale ? (
           <p id={`${selectId}-error`} className="im-agent-reasoning-error" role="alert">
             {t("agents.form.access.reasoning.staleError")}

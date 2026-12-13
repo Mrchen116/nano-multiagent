@@ -164,6 +164,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
         LEFT JOIN agent_profiles a ON a.agent_id = b.agent_id
         WHERE COALESCE(a.collaboration_scope, 'team') IN ('team', 'owner_only')`);
     });
+    migrate("user-signature-v1", () => addColumn("users", "signature", "TEXT"));
     migrate("user-avatar-v1", () => {
       for (const column of ["avatar_storage_name", "avatar_version", "avatar_content_type"]) {
         addColumn("users", column, "TEXT");

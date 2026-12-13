@@ -1,15 +1,18 @@
+import {AgentDetailPage} from "./agent-detail-page";
+import {createMemoryRouter} from "react-router-dom";
+import {createTestQueryClient, withDataRouter} from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import {focusManager} from "@tanstack/react-query";
-import {act, fireEvent, screen, waitFor, within} from "@testing-library/react";
+import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {afterEach, beforeEach, vi} from "vitest";
 import {useAuthStore} from "../../auth/auth-store";
 import {appRoutes} from "../../../app/router";
-import {renderRouter} from "../../../test/render-router";
+import {renderRouter, TEST_AUTH_USER, TEST_ACCESS_TOKEN} from "../../../test/render-router";
 import type {UserStreamSubscriber} from "../../../realtime/user-stream";
 import type {AgentConfig, AgentRoleDocument} from "./im-agent-config-api";
 
 const stream = vi.hoisted(() => ({subscribers: new Set<UserStreamSubscriber>()}));
-vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: (subscriber: UserStreamSubscriber) => {
+vi.mock("../../../realtime/user-stream", () => ({retryUserStreamNow: vi.fn(), subscribeUserStream: (subscriber: UserStreamSubscriber) => {
   stream.subscribers.add(subscriber); return () => stream.subscribers.delete(subscriber);
 }}));
 const fetchMock = vi.fn();
@@ -26,6 +29,7 @@ const capabilities = {
 let config: AgentConfig;
 let role: AgentRoleDocument;
 let online: boolean;
+let showPeer=false;
 let pending: boolean;
 let settingsRead: () => Promise<Response>;
 let savedRead: (() => Promise<Response>) | undefined;
@@ -48,7 +52,7 @@ const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `$
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
 
 beforeEach(() => {
-  online = true; pending = false;
+  showPeer=false; online = true; pending = false;
   role = {content: "", version: null};
   config = {
     agent_id: "agent-core-1", owner_id: "owner-1", display_name: "Core Planner", description: "Milestone execution coordinator",
@@ -64,6 +68,7 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === `${path}/capability-usage`) return json({checked_at: "now", active_tasks: 0, active_schedules: 0, busy: []});
+    if (showPeer && url === "/im/v1/agents/peer/settings") return json({...settings(),config:{...config,agent_id:"peer",display_name:"Second assistant"}});
     if (url === `${path}/settings`) return settingsRead();
     if (url === `${path}/settings?view=saved` && savedRead) return savedRead();
     if (url === `${path}/role`) {
@@ -76,13 +81,25 @@ beforeEach(() => {
     }
     if (url === `${path}/config` && init?.method === "PATCH") return save(JSON.parse(init.body));
     if (url.includes("/settings/sections/")) return json({source: "current", captured_at: "2026-10-23T00:00:00Z", data: [], error: null});
-    if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}], next_cursor: null});
+    if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}, ...(showPeer ? [{user_id:"peer-user",kind:"agent",agent_id:"peer",display_name:"Second assistant",owner_id:useAuthStore.getState().user?.id,work_mode:"single_thread",status:"online"}] : [])], next_cursor: null});
     if (url.includes('/work?view=summary')) return json({root_agent_id:config.agent_id,main_session_id:null,revision:1,node_connection_state:'online',main_execution:'idle',latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
     if (url === "/im/v1/agents" || url.split("?")[0] === "/im/v1/nodes") return json([]);
     return new Response(null, {status: 404});
   });
 });
 afterEach(() => {vi.useRealTimers(); fetchMock.mockReset(); stream.subscribers.clear();});
+
+it("only shows save actions for edits and hides them again when restored", async () => {
+  open();
+  const input = await screen.findByLabelText("Display Name", {}, {timeout: 5000});
+  await waitFor(() => expect(input).toBeEnabled());
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
+  expect(screen.queryByText(/fixed after creation/i)).toBeNull();
+  fireEvent.change(input,{target:{value:"Edited name"}});
+  expect(screen.getByRole("button",{name:"Save Agent"})).toBeVisible();
+  fireEvent.change(input,{target:{value:"Core Planner"}});
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
+});
 
 it("shows an editable saved draft during inspection and retains edits after confirmation", async () => {
   let finish!: (value: Response) => void;
@@ -98,14 +115,43 @@ it("shows an editable saved draft during inspection and retains edits after conf
   await waitFor(() => expect(screen.getByRole("button", {name:/^Save Agent$/})).toBeEnabled());
 });
 
-it("retains an unsaved configuration draft when switching through the independent Work view",async()=>{
-  config.work_mode='global';
-  const user=userEvent.setup(); open();
-  fireEvent.change(await screen.findByLabelText('Display Name'),{target:{value:'Unsubmitted draft'}});
-  await user.click(screen.getByRole('button',{name:/^Work$/}));
-  expect(screen.queryByRole('textbox',{name:/^Display Name$/})).toBeNull();
-  await user.click(screen.getByRole('button',{name:/^Config$/}));
-  expect(await screen.findByRole('textbox',{name:/^Display Name$/})).toHaveValue('Unsubmitted draft');
+async function leaveWithoutSaving() {
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", {name: /Leave without saving/i}));
+}
+
+it("cancels or resumes the original Back navigation without a second prompt", async () => {
+  const router = createMemoryRouter([{path:"/settings/agents",element:<p>List</p>},{path:"/settings/agents/:agentId",element:<AgentDetailPage/>}], {initialEntries:["/settings/agents","/settings/agents/agent-core-1"]});
+  useAuthStore.getState().setSession({user:TEST_AUTH_USER,access_token:TEST_ACCESS_TOKEN});
+  render(withDataRouter(createTestQueryClient(),router));
+  const input = await screen.findByLabelText("Display Name");
+  fireEvent.change(input, {target:{value:"Unsaved"}});
+  await act(async () => { await router.navigate(-1); });
+  await userEvent.click(screen.getByRole("button", {name:"Keep editing"}));
+  expect(input).toHaveValue("Unsaved");
+  await act(async () => { await router.navigate(-1); });
+  await leaveWithoutSaving();
+  await waitFor(() => expect(router.state.location.pathname).toBe("/settings/agents"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(patches()).toHaveLength(0);
+});
+
+it("keeps edits on Escape and requires discarding before switching to Work", async () => {
+  config.work_mode = "global";
+  const user = userEvent.setup();
+  open();
+  const name = await screen.findByLabelText("Display Name");
+  fireEvent.change(name, {target: {value: "Unsubmitted draft"}});
+  await user.click(screen.getByRole("button", {name: "Work"}));
+  expect(screen.getByRole("dialog")).toHaveTextContent(/settings/i);
+  await user.keyboard("{Escape}");
+  expect(name).toHaveValue("Unsubmitted draft");
+  await user.click(screen.getByRole("button", {name: "Work"}));
+  await leaveWithoutSaving();
+  expect(screen.queryByLabelText("Display Name")).toBeNull();
+  await user.click(screen.getByRole("button", {name:"Config"}));
+  expect(await screen.findByLabelText("Display Name")).toHaveValue("Core Planner");
+  expect(patches()).toHaveLength(0);
 });
 
 it("keeps a freshly read online draft editable when capability confirmation fails, without allowing save",async()=>{
@@ -136,25 +182,33 @@ it.each([403,404])('locks a saved draft when confirmation reports access loss (%
   await waitFor(()=>expect(input).toBeEnabled());
   await act(async()=>finish(json({detail:'Resource not accessible'},status)));
   await waitFor(()=>expect(input).toBeDisabled());
-  expect(screen.getByRole('button',{name:/^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole('button',{name:/^Save Agent$/})).toBeNull();
 });
 
-it("loads settings and saves edited profile, allowlists and the explicit model effort", async () => {
+it("saves profile and capabilities separately against the latest saved version", async () => {
   const user = userEvent.setup(); open();
   const input = await screen.findByLabelText("Display Name");
-  expect(screen.getByLabelText("Workspace Root")).toHaveValue(config.workspace_root);
-  expect(screen.getByRole("option", {name: "Follow node (Codex)"})).toBeInTheDocument();
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
-  await user.selectOptions(screen.getByLabelText("Approval strategy"), "codex");
+  expect(screen.getByText(config.workspace_root!)).toBeVisible();
+  expect(screen.queryByRole("option", {name: /Follow node/})).toBeNull();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
+  expect(screen.queryByLabelText("Approval strategy")).toBeNull();
   await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
   fireEvent.change(input, {target: {value: "Core Planner X"}});
+  await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  await waitFor(() => expect(screen.getByText("v13")).toBeInTheDocument());
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({skills:["plan"],display_name:"Core Planner X",reasoning_effort:"max"});
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
+  await user.click(screen.getByRole("button", {name:"Manage skills"}));
   await user.click(screen.getByRole("button", {name: /^playwright$/i}));
   await user.click(screen.getByRole("button", {name: /^plan$/i}));
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name: /^bash$/i}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
-  await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
+  await waitFor(() => expect(patches()).toHaveLength(2));
+  await user.click(screen.getByRole("button", {name: "Config"}));
+  await waitFor(() => expect(screen.getByText("v14")).toBeInTheDocument());
+  expect(JSON.parse(patches()[0][1].body)).not.toHaveProperty("approval_mode");
+  expect(JSON.parse(patches()[1][1].body)).toMatchObject({profile_version: 13, display_name: "Core Planner X", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
 
 it("keeps saved settings readable and blocks editing when live capabilities are unavailable", async () => {
@@ -164,7 +218,7 @@ it("keeps saved settings readable and blocks editing when live capabilities are 
   expect(await screen.findByLabelText("Display Name")).toBeDisabled();
   expect(screen.getByLabelText("Default Model")).toHaveValue(config.default_model);
   expect(screen.getByLabelText("Reasoning effort")).toHaveValue("high");
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(screen.queryByText(/no longer accepts|Remove unavailable/i)).not.toBeInTheDocument();
   expect(patches()).toHaveLength(0);
 });
@@ -174,11 +228,13 @@ it.each([{disabled: []}, {disabled: ["hidden-disabled-skill"]}])("distinguishes 
   config.skills = disabled; config.skills_selection_mode = "explicit_denylist";
   open();
   await screen.findByLabelText("Display Name");
+  await userEvent.click(screen.getByRole("button", {name: "Capabilities"}));
   expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent(/State unconfirmed/i);
+  if (disabled.length) await userEvent.click(screen.getByRole("button",{name:"View skills"}));
   for (const name of disabled) expect(screen.getByRole("button", {name})).toBeDisabled();
   settingsRead = async () => json({...settings(), live_capabilities: {...capabilities, skills: []}});
   await presence("online");
-  await waitFor(() => expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent("0 selected"));
+  await waitFor(() => expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent(`0 / ${disabled.length} enabled`));
 });
 
 it("blocks save when required fields are empty", async () => {
@@ -214,7 +270,7 @@ it("surfaces a version conflict without replacing the draft or its base version"
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   expect(await screen.findByTestId("agent-save-error")).toHaveTextContent(/409.*profile_version conflict/i);
   expect(screen.getByLabelText("Display Name")).toHaveValue("Draft");
-  expect(screen.getByLabelText("Profile Version")).toHaveValue("v12");
+  expect(screen.getByText("v12")).toBeInTheDocument();
 });
 
 it("confirms an accepted pending save without replaying it or losing its paired effort", async () => {
@@ -226,8 +282,11 @@ it("confirms an accepted pending save without replaying it or losing its paired 
   await waitFor(() => expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled());
   expect(screen.getByTestId("settings-availability")).not.toHaveTextContent(/You can edit/);
   expect(screen.getByLabelText("Reasoning effort")).toHaveValue("max");
+  await user.click(screen.getByRole("button", {name:"Automation"}));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(/won’t cancel/);
+  await user.click(screen.getByRole("button",{name:"Keep waiting"}));
   config = {...config, reasoning_effort: "max", profile_version: 13}; pending = false;
-  await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"), {timeout: 2500});
+  await waitFor(() => expect(screen.getByText("v13")).toBeInTheDocument(), {timeout: 2500});
   expect(patches()).toHaveLength(1);
 });
 
@@ -250,7 +309,7 @@ it("preserves a dirty draft through disconnect, delayed refresh and a remote ver
   expect(screen.getByText(/Settings changed elsewhere/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", {name: /Discard/i}));
   expect(screen.getByLabelText("Display Name")).toHaveValue("Changed elsewhere");
-  expect(screen.getByLabelText("Profile Version")).toHaveValue("v13");
+  expect(screen.getByText("v13")).toBeInTheDocument();
   expect(patches()).toHaveLength(0);
 });
 
@@ -279,7 +338,9 @@ it("discards a late response from the previous connection and waits for stream r
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
   await act(async () => {for (const s of stream.subscribers) s.onConnectionStatus?.({kind: "reconnecting", retryAt: Date.now() + 1000});});
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeDisabled());
-  expect(screen.getByTestId("settings-availability")).toHaveTextContent(/Connection unconfirmed/i);
+  expect(screen.queryByTestId("settings-availability")).toBeNull();
+  expect(screen.getByTestId("connection-notice")).toHaveTextContent(/settings are temporarily read-only/i);
+  expect(screen.queryByText(/Connection unconfirmed/i)).toBeNull();
   await act(async () => {for (const s of stream.subscribers) s.onConnectionStatus?.(null);});
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
   expect(patches()).toHaveLength(0);
@@ -292,6 +353,8 @@ it("shows an unavailable cron observation instead of claiming there are no jobs"
     ? Promise.resolve(json({source: "unavailable", captured_at: null, data: null, error: {code: "offline", message: "offline"}}))
     : original(input, init));
   open(); await screen.findByLabelText("Display Name");
+  expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
+  await userEvent.click(screen.getByRole("button",{name:"Overview"}));
   await waitFor(() => expect(screen.getByTestId("cron-jobs-list")).toHaveTextContent(/No confirmed information/i));
   expect(screen.getByTestId("cron-jobs-list")).not.toHaveTextContent(/no scheduled jobs/i);
 });
@@ -300,7 +363,7 @@ it("shows an accepted pending operation after reopening offline", async () => {
   online = false; pending = true; open();
   await screen.findByLabelText("Display Name");
   expect(screen.getByTestId("settings-availability")).toHaveTextContent(/waiting for.*confirm|awaiting.*confirm/i);
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /^Save Agent$/})).toBeNull();
   expect(patches()).toHaveLength(0);
 });
 
@@ -318,20 +381,22 @@ it("retains missing catalog selections and requires explicit correction before s
   config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-disabled-skill"]; config.skills_selection_mode = "explicit_denylist";
   const user = userEvent.setup(); open();
   fireEvent.change(await screen.findByLabelText("Display Name"), {target: {value: "Kept draft"}});
-  await user.click(screen.getByTestId("pill-selector-tools-toggle"));
-  expect(screen.getByRole("button", {name: "retired-tool"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getAllByText(/No longer available/i)).toHaveLength(2);
+  expect(screen.getByText(/No longer available/i)).toBeInTheDocument();
   expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
   await user.selectOptions(screen.getByLabelText("Default Model"), "codex_oauth:gpt-5.5");
   await user.click(screen.getByRole("button", {name: /Fallbacks.*1/i}));
   await user.click(screen.getByRole("button", {name: /^Remove$/i}));
-  await user.click(screen.getByRole("button", {name: "retired-tool"}));
+  await user.click(screen.getByRole("button", {name: "Remove unavailable tool: retired-tool"}));
+  await waitFor(() => expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled());
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(patches()).toHaveLength(1));
   expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: ["retired-disabled-skill"], skills_selection_mode: "explicit_denylist", tool_allowlist: [], model_fallbacks: []});
 });
 
-it("keeps independently captured heartbeat and prompt bodies after online read failures", async () => {
+it.each([
+  {view: "Automation", label: /View scheduled checklist/i, content: "Remember weekly review"},
+  {view: "Config", label: /Preview stable system prompt/i, content: "Confirmed stable prompt"},
+])("keeps the captured $view preview after an online read failure", async ({view, label, content}) => {
   config.features = {heartbeat: true};
   let fail = false;
   const original = fetchMock.getMockImplementation()!;
@@ -344,19 +409,20 @@ it("keeps independently captured heartbeat and prompt bodies after online read f
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await user.click(screen.getByRole("button", {name: /Preview stable system prompt/i}));
-  expect(await screen.findByText("Remember weekly review")).toBeInTheDocument();
-  expect(await screen.findByText("Confirmed stable prompt")).toBeInTheDocument();
+  if (view === "Automation") await user.click(screen.getByRole("button", {name:view}));
+  const button = screen.getByRole("button", {name:label});
+  await user.click(button);
+  expect(await screen.findByText(content)).toBeInTheDocument();
   await presence("offline");
-  await waitFor(() => expect(screen.getAllByText(/Last confirmed/i).length).toBeGreaterThanOrEqual(2));
+  expect(await screen.findByText(/Last confirmed/i)).toBeInTheDocument();
   fail = true; await presence("online");
-  await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await user.click(screen.getByRole("button", {name: /View scheduled checklist/i}));
-  await waitFor(() => expect(screen.getAllByText(/Refresh failed/i).length).toBeGreaterThanOrEqual(2));
-  expect(screen.getByText("Remember weekly review")).toBeInTheDocument();
-  expect(screen.getByText("Confirmed stable prompt")).toBeInTheDocument();
+  if (view === "Automation") {
+    await waitFor(() => expect(screen.getByTestId("cron-enabled-toggle")).toBeEnabled());
+    await user.click(button);
+    await user.click(button);
+  }
+  expect(await screen.findByText(/Refresh failed/i)).toBeInTheDocument();
+  expect(screen.getByText(content)).toBeInTheDocument();
   expect(screen.queryByText(/Node is offline/i)).not.toBeInTheDocument();
 });
 
@@ -368,6 +434,8 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
+  await user.click(screen.getByRole("button", {name: "Capabilities"}));
+  await user.click(screen.getByRole("button", {name: "Manage skills"}));
   await user.click(screen.getByRole("button", {name: /View skill activity/i}));
   expect(await screen.findByText("No skill usage yet")).toBeInTheDocument();
   fail = true; await presence("online");
@@ -398,8 +466,8 @@ it("blocks an oversized role draft until it fits the save limit", async () => {
   config.owner_id = "user-1";
   open();
   const editor = await screen.findByRole("textbox", {name: "Role agreement"});
-  const save = screen.getByRole("button", {name: "Save Agent"});
   fireEvent.change(editor, {target: {value: "💡".repeat(1000) + "x"}});
+  const save = screen.getByRole("button", {name: "Save Agent"});
   expect(editor).toHaveAttribute("aria-invalid", "true");
   expect(save).toBeDisabled();
   expect(roleWrites()).toHaveLength(0);
@@ -495,4 +563,249 @@ it("retries only unsaved configuration if it fails after the role was saved", as
   await waitFor(() => expect(patches()).toHaveLength(2));
   expect(roleWrites()).toHaveLength(1);
   await waitFor(() => expect(button).toBeDisabled());
+});
+
+it("restores saved information after leaving a draft for Overview",async()=>{
+  config.signature = "Summarizes your milestones";
+  const user=userEvent.setup();open();
+  fireEvent.change(await screen.findByLabelText("Display Name"),{target:{value:"A draft"}});
+  await user.click(screen.getByRole("button",{name:"Overview"}));
+  await leaveWithoutSaving();
+  expect(screen.getByRole("heading",{name:"Core Planner"})).toBeInTheDocument();
+  expect(screen.getByText(config.signature!).closest("header")).not.toBeNull();
+  expect(document.querySelector(".agent-cover")).toBeNull();
+  expect(screen.queryByRole("button", {name:"Show more"})).toBeNull();
+  expect(screen.queryByText(config.description)).not.toBeInTheDocument();
+  const details=screen.getByText("Technical details").closest("details")!;
+  expect(details.open).toBe(false);
+  await user.click(within(details).getByText("Technical details"));
+  expect(within(details).getByText(config.workspace_root!)).toBeVisible();
+  await user.click(screen.getByRole("button",{name:"Config"}));
+  expect(await screen.findByLabelText("Display Name")).toHaveValue("Core Planner");
+  expect(screen.getByRole("navigation",{name:"Jump to settings"})).toBeInTheDocument();
+  expect(document.querySelector(".agent-overview-signature")).toBeNull();
+  expect(patches()).toHaveLength(0);
+});
+
+it("guards switching assistants from a dirty settings page", async () => {
+  config.work_mode = "global";
+  showPeer = true;
+  const user = userEvent.setup();
+  open();
+  const name = await screen.findByLabelText("Display Name");
+  fireEvent.change(name, {target: {value: "Changed in draft"}});
+  await user.click(await screen.findByRole("button", {name: "Second assistant"}));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:/Keep editing/i}));
+  expect(name).toHaveValue("Changed in draft");
+  await user.click(screen.getByRole("button", {name: "Second assistant"}));
+  await leaveWithoutSaving();
+  expect(await screen.findByRole("region",{name:"Overview"})).toHaveTextContent("peer");
+  expect(patches()).toHaveLength(0);
+});
+
+it("protects mobile drafts on the back button, main chat tab and open chat action", async () => {
+  vi.stubGlobal("innerWidth",390);
+  try {
+    config.work_mode="global";
+    const user=userEvent.setup();open();
+    const name = await screen.findByLabelText("Display Name");
+    fireEvent.change(name,{target:{value:"Mobile draft"}});
+    expect(window.dispatchEvent(new Event("beforeunload", {cancelable:true}))).toBe(false);
+    const chat = within(screen.getByRole("navigation",{name:"mobile"})).getAllByRole("link")[0];
+    for(const target of [screen.getByRole("button",{name:"Agents"}),chat,screen.getByRole("button",{name:"Message"})]){
+      await user.click(target);
+      await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:/Keep editing/i}));
+      expect(name).toHaveValue("Mobile draft");
+    }
+    expect(fetchMock.mock.calls.filter(([url,init])=>url==="/im/v1/conversations" && init?.method==="POST")).toHaveLength(0);
+    expect(patches()).toHaveLength(0);
+    fireEvent.change(name,{target:{value:config.display_name}});
+    expect(window.dispatchEvent(new Event("beforeunload", {cancelable:true}))).toBe(true);
+    await user.click(screen.getByRole("button",{name:"Overview"}));
+    expect(await screen.findByRole("region",{name:"Overview"})).toBeVisible();
+  } finally {vi.unstubAllGlobals();}
+});
+
+it("keeps legacy text private on unrelated edits and only publishes a signature on explicit save", async () => {
+  config.signature_source = "legacy";
+  open();
+  const input = await screen.findByLabelText("Signature");
+  expect(input).toHaveValue("");
+  expect(screen.getByText(/Private description/)).toHaveTextContent(config.description);
+  expect(screen.queryByText("Generate with AI")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Display Name"), {target: {value: "Renamed"}});
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  const body = JSON.parse(patches()[0][1]!.body);
+  expect(body.description).toBe(config.description);
+  expect(body).not.toHaveProperty("signature_mode");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.click(screen.getByText("Use as signature"));
+  expect(input).toHaveValue(config.description);
+  fireEvent.change(input, {target: {value: "🧁".repeat(81)}});
+  const nextSave = screen.getByRole("button", {name: "Save Agent"});
+  expect(nextSave).toBeDisabled();
+  fireEvent.change(input, {target: {value: "My new signature"}});
+  await waitFor(() => expect(nextSave).toBeEnabled());
+  fireEvent.click(nextSave);
+  await waitFor(() => expect(patches()).toHaveLength(2));
+  expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "manual", description: "My new signature"});
+});
+
+it("keeps a manual draft during AI refresh and can clear, then resume generation", async () => {
+  config = {...config, work_mode: "global", signature_source: "auto", signature_status: "pending", signature: "Old"};
+  save = body => {
+    config = {...config, ...body, profile_version: config.profile_version + 1,
+      signature_source: body.signature_mode === "auto" ? "auto" : "manual", signature: "", signature_status: body.signature_mode === "auto" ? "pending" : "empty"};
+    return json(config);
+  };
+  open();
+  const input = await screen.findByLabelText("Signature");
+  expect(input).toHaveValue("Old");
+  fireEvent.change(input, {target: {value: "Local draft"}});
+  config = {...config, signature: "Generated", signature_status: "ready"};
+  await presence("online");
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(input).toHaveValue("Local draft");
+  fireEvent.change(input, {target: {value: ""}});
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1]!.body)).toMatchObject({signature_mode: "manual", description: ""});
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.click(screen.getByText("Generate with AI"));
+  expect(patches()).toHaveLength(1);
+  expect(screen.getByText(/Save to turn on AI/)).toBeVisible();
+  const nextSave = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(nextSave).toBeEnabled());
+  fireEvent.click(nextSave);
+  expect(await screen.findByText(/Generating signature/)).toBeVisible();
+  expect(JSON.parse(patches()[1][1]!.body)).toMatchObject({signature_mode: "auto"});
+});
+
+it("accepts a delayed signature receipt without replaying the request", async () => {
+  save = () => {
+    pending = true;
+    return json({detail: {code: "config_apply_pending", message: "Awaiting receipt"}}, 503);
+  };
+  open();
+  fireEvent.change(await screen.findByLabelText("Signature"), {target: {value: "Proofreader"}});
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  await waitFor(() => expect(screen.getByLabelText("Signature")).toBeDisabled());
+  config = {...config, description: "Proofreader", signature_source: "manual", signature: "Proofreader", profile_version: 13};
+  pending = false;
+  await waitFor(() => expect(screen.getByText("v13")).toBeInTheDocument(), {timeout: 2500});
+  expect(button).toBeDisabled();
+  expect(patches()).toHaveLength(1);
+});
+
+it("offers manual signatures without an unusable generation action on Codex", async () => {
+  config = {...config, work_mode: "global", main_runtime: "codex", signature_source: "auto"};
+  open();
+  expect(await screen.findByLabelText("Signature")).toBeInTheDocument();
+  expect(screen.queryByText("Generate with AI")).toBeNull();
+  expect(screen.queryByText(/AI updates it/)).toBeNull();
+});
+
+it("keeps signature help behind a hoverable, keyboard and click disclosure", async () => {
+  config = {...config, work_mode: "global", signature_source: "auto", signature_status: "ready", signature: "Planner"};
+  const user = userEvent.setup();
+  open();
+  const help = await screen.findByRole("button", {name: "About signatures"});
+  expect(screen.queryByText(/Anyone who can see/)).toBeNull();
+  await user.hover(help);
+  expect(screen.getByText(/Anyone who can see/)).toBeVisible();
+  await user.unhover(help);
+  await user.hover(screen.getByRole("button",{name:"Clear and turn off"}));
+  expect(screen.getByText(/Automatic updates are on/)).toBeVisible();
+  await user.hover(document.body);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(help);
+  await user.unhover(help);
+  expect(screen.getByText(/Automatic updates are on/)).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(help).toHaveAttribute("aria-expanded","false");
+  await user.keyboard("{Enter}");
+  await user.click(screen.getByRole("button",{name:"Clear and turn off"}));
+  expect(screen.getByLabelText("Signature")).toHaveValue("");
+  expect(help).toHaveAttribute("aria-expanded","false");
+  expect(patches()).toHaveLength(0);
+});
+
+it("never saves discarded role or skill changes from Automation", async () => {
+  const user = userEvent.setup();
+  config = {...config, owner_id:"user-1", work_mode:"global", features:{heartbeat:true}, heartbeat:{every:"1h"}};
+  open();
+  const editor = await screen.findByRole("textbox", {name:"Role agreement"});
+  await waitFor(() => expect(editor).toBeEnabled());
+  fireEvent.change(editor, {target:{value:"Summarize project updates."}});
+  await user.click(screen.getByRole("button", {name:"Capabilities"}));
+  await leaveWithoutSaving();
+  await user.click(screen.getByRole("button", {name:"Manage skills"}));
+  await user.click(screen.getByRole("button", {name:"playwright"}));
+  await waitFor(() => expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled());
+  await user.click(screen.getByRole("button", {name:/View skill activity/i}));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Capabilities");
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", {name:"playwright"})).toHaveAttribute("aria-pressed","false");
+  await user.click(screen.getByRole("button", {name:"Automation"}));
+  await leaveWithoutSaving();
+  const every = document.querySelector<HTMLInputElement>("#heartbeat-every")!;
+  fireEvent.change(every, {target:{value:"2"}});
+  await user.click(screen.getByRole("button", {name:"Save Agent"}));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(roleWrites()).toHaveLength(0);
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({skills:["plan"], heartbeat:{every:"2h"}});
+  await user.click(screen.getByRole("button", {name:"Config"}));
+  expect(await screen.findByRole("textbox", {name:"Role agreement"})).toHaveValue("");
+});
+
+it("keeps the draft on the original page if the node goes offline", async () => {
+  open();
+  const name = await screen.findByLabelText("Display Name");
+  fireEvent.change(name, {target:{value:"Offline draft"}});
+  await presence("offline");
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  await userEvent.keyboard("{Escape}");
+  expect(name).toBeVisible();
+  expect(name).toHaveValue("Offline draft");
+  expect(patches()).toHaveLength(0);
+});
+
+it("treats cleared active hours like an untouched schedule without a cadence", async () => {
+  config.features = {heartbeat:true};
+  open();
+  await screen.findByLabelText("Display Name");
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  const start = await screen.findByTestId("heartbeat-active-hours-start");
+  fireEvent.change(start, {target:{value:"08:00"}});
+  expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled();
+  fireEvent.change(start, {target:{value:""}});
+  expect(screen.queryByRole("button", {name:"Save Agent"})).toBeNull();
+  await userEvent.click(screen.getByRole("button", {name:"Overview"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("does not promise to discard an accepted save after a failed receipt refresh", async () => {
+  let reads = 0;
+  save = () => {
+    pending = true;
+    settingsRead = async () => ++reads === 1 ? json(settings()) : json({detail:"unreachable"}, 503);
+    return json({detail:{code:"config_apply_pending",message:"Awaiting receipt"}},503);
+  };
+  open();
+  fireEvent.change(await screen.findByLabelText("Display Name"), {target:{value:"Pending name"}});
+  await userEvent.click(screen.getByRole("button",{name:"Save Agent"}));
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2), {timeout:5000});
+  await userEvent.click(screen.getByRole("button", {name:"Automation"}));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(/won’t cancel/);
+  await userEvent.click(within(dialog).getByRole("button",{name:"Leave for now"}));
+  expect(screen.queryByLabelText("Display Name")).toBeNull();
+  expect(patches()).toHaveLength(1);
 });

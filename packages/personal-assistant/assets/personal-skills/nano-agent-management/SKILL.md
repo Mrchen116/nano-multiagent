@@ -46,12 +46,13 @@ description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑�
 2. **高影响改动先用简短人话说明影响，获确认后再提交**：
    - **切换主运行引擎（`main_runtime`）**：支持在 `dsh` 与目标电脑已就绪的本机外部 CLI（`codex` / `claude` / `antigravity`，先由 `get` 核对目标节点 `ready_for_main` 与探测模型）之间随时热切换。切换主运行引擎会开启全新上下文（并注入近期精简交接摘要），从 `dsh` 切往外部 CLI 会自动清理备用模型链、`approval_mode`、`plugin_management` 及 `worker_policy` 中的 `dsh`；须先获得主人明确指令或确认后再提交。
    - **放宽协作范围**：如从私有（`owner_only`）或项目级（`project`）放宽为团队公开（`team`），简述将对哪些人开放可见性、联系与 Work 轨迹。
-   - **放宽权限与安全边界**：如切换 `approval_mode`（`cc` / `codex` / 继承节点）或开启高敏能力（如 `computer_use`）。
+   - **放宽权限与安全边界**：如开启高敏能力（如 `computer_use`）。
    - **大幅重写或清空 `ROLE.md`**：先向主人简述核心变化（或说明清空后该 Agent 将恢复未设置职责状态），收到明确同意后再提交。
 
 ## 局部修改规则与硬边界
 
-- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`approval_mode`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。
+- 审批策略暂时不可修改，即使主人确认也不要提交或清空 `approval_mode`。这不影响切换主运行引擎。
+- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。
 - **`skills` 是禁用名单（`explicit_denylist`）**：`changes.skills` **只列要禁用的 Skill 名称**，`[]` 表示启用全部已发现 Skill。切勿把全部已启用 Skill 填入 `changes.skills`。
 - **Feature 静态依赖须同次满足**：参考 `get` 返回的 `capabilities.features[].requires`。开启带依赖的 Feature（例如开启 `cron_scheduling` 需同时在 `tool_allowlist` 包含 `schedule_create`/`schedule_list`/`schedule_view`/`schedule_edit`；开启 `computer_use` 需包含 `computer_use` 工具且不禁用 `nano-computer-use`；开启 `task_graph` 需同时开启 `cron_scheduling` 并包含 `task_graph` 工具）时，在同一 `changes` 中补齐所需 `features`/`tool_allowlist` 并确保依赖 Skill 未被禁用。
 - **职责约定（`update_role`）**：遵循 `nano-role-agreement` 的统一角色标准（克制正面、不复制无关私人历史或密钥），长度不超过 2,000 个 UTF-16 码元；传入空字符串 `""` 表示清空。始终携带从 `get` / `get_role` 取得的 `expected_role_version`（未设置时传 `null`）。

@@ -30,7 +30,8 @@ export function useAgentSettingsState(agentId: string) {
     },
     staleTime: 0,
     retry: false,
-    refetchInterval: state => state.state.data?.pendingOperation ? 1000 : false,
+    refetchInterval: state => state.state.data?.pendingOperation ? 1000
+      : state.state.data?.config.signature_source === "auto" && streamReady ? 30_000 : false,
   });
   useEffect(() => {
     const prefix = ["settings", "agents", agentId];
@@ -86,5 +87,5 @@ export function useAgentSettingsState(agentId: string) {
   const reason = nodeState === "offline" ? "offline" : nodeState !== "online" ? "unknown"
     : query.isFetching ? (readOnly ? "refreshing" : "refreshingEditable") : query.data?.pendingOperation ? "pending"
     : readOnly ? "failed" : query.isError || !data?.ready ? 'failedEditable' : null;
-  return {query: {...query, data, isLoading: query.isLoading && saved.isLoading}, nodeState, connectionReadOnly, readOnly, reason};
+  return {streamReady, query: {...query, data, isLoading: query.isLoading && saved.isLoading}, nodeState, connectionReadOnly, readOnly, reason};
 }
