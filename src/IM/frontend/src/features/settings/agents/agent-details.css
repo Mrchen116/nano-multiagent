@@ -139,8 +139,7 @@
   .agent-home .im-agent-panel-header { padding:15px 16px 0; }
   .agent-identity { gap:7px; }
   .agent-actions { gap:4px; }
-  .agent-home .agent-actions .agent-chat { padding:9px 11px; }
-  .agent-home .agent-actions .agent-chat svg { display:none; }
+  .agent-home .agent-actions .agent-chat { padding:9px 10px; gap:5px; }
   .agent-tabs { margin:10px 0 8px; justify-content:space-between; }
   .agent-tabs button { padding:8px; font-size:13px; min-height:40px; }
   .agent-home .im-settings-config .agent-settings-fields .im-agent-card { padding:18px; }

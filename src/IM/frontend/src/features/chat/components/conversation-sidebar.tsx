@@ -527,6 +527,7 @@ export function ConversationSidebar({
                     className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}`}
                     onClick={() => onSelect(c.id)}
                     onContextMenu={(event) => {
+                      if (!onEnterDistillMode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });

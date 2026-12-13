@@ -1119,7 +1119,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("agents.detail.openChat") }) : null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
   const [applyPending, setApplyPending] = useState(false);
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -1661,7 +1661,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                 disabled={saving || openDirectChatMutation.isPending}
                 onClick={openChat}
               >
-                <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
+                <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
               </button>
 
         </AgentIdentity>

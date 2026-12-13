@@ -122,7 +122,7 @@ export function AgentProfilePage() {
               disabled={send.isPending}
               onClick={() => send.mutate()}
             >
-              <MessageCircle size={17} aria-hidden="true"/>{t(isOwner ? "agents.detail.openChat" : "chat.contacts.message")}
+              <MessageCircle size={17} aria-hidden="true"/>{t("chat.contacts.message")}
             </button>
         </AgentIdentity>
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />

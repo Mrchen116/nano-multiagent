@@ -551,7 +551,6 @@
     "detail": {
       "selectPrompt": "Select an agent",
       "selectHint": "Choose an agent to view or edit its configuration.",
-      "openChat": "Open chat",
       "openChatPending": "Opening direct chat…",
       "editPages": {"config": "Settings", "abilities": "Capabilities", "automation": "Automation"},
       "leaveTitle": "Unsaved changes in {{page}}",

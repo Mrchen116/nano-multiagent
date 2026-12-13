@@ -498,9 +498,9 @@ describe("agent detail page", () => {
     expect(screen.getByRole("heading", { name: "Instructions & behavior" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", {name:"Capabilities"})).toBeNull();
     expect(screen.getByRole("heading", { name: "Workspace & Runtime" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Open chat/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Message$/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     await waitFor(() => {
       expect(apiMocks.createConversationMock).toHaveBeenCalledWith({
@@ -567,7 +567,7 @@ describe("agent detail page", () => {
     render(withMemoryDataRouter(queryClient, <AgentDetailPage />));
 
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     await waitFor(() => {
       const calls = invalidateSpy.mock.calls.map((c) => JSON.stringify(c[0]));
@@ -594,7 +594,7 @@ describe("agent detail page", () => {
     const view = renderDetailPage();
 
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     const errorBanner = await screen.findByTestId("open-chat-error");
     expect(errorBanner.textContent).toContain("participant_ids contains unknown users");

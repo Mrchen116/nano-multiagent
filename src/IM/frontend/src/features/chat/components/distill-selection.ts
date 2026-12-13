@@ -1,5 +1,8 @@
 import type { Conversation } from "../chat-types";
 
+// Both source and execution require legacy single-thread agents.
+export const DISTILL_ENTRY_ENABLED = false;
+
 export function isDistillConversationEligible(conversation: Conversation): boolean {
   return (
     conversation.run_state !== "running"

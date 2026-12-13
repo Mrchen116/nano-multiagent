@@ -99,7 +99,7 @@ import {
   registerOptimisticCallbacks,
   useFailedSendConversationIds,
 } from "./optimistic-send-store";
-import { isDistillConversationEligible } from "./components/distill-selection";
+import { DISTILL_ENTRY_ENABLED, isDistillConversationEligible } from "./components/distill-selection";
 import {
   GroupSettings,
   type GroupSettingsAgentOption,
@@ -2202,7 +2202,7 @@ export function ChatWorkspacePage() {
           selectedDistillEligibleCount={selectedDistillConversations.length}
           distillNotice={distillNotice}
           onToggleDistillConversation={toggleDistillConversation}
-          onEnterDistillMode={enterDistillMode}
+          onEnterDistillMode={DISTILL_ENTRY_ENABLED ? enterDistillMode : undefined}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: agentPresenceStatus(a.status, a.health) }))}

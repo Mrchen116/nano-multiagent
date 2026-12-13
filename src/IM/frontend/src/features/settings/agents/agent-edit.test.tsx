@@ -612,7 +612,7 @@ it("protects mobile drafts on the back button, main chat tab and open chat actio
     fireEvent.change(name,{target:{value:"Mobile draft"}});
     expect(window.dispatchEvent(new Event("beforeunload", {cancelable:true}))).toBe(false);
     const chat = within(screen.getByRole("navigation",{name:"mobile"})).getAllByRole("link")[0];
-    for(const target of [screen.getByRole("button",{name:"Agents"}),chat,screen.getByRole("button",{name:"Open chat"})]){
+    for(const target of [screen.getByRole("button",{name:"Agents"}),chat,screen.getByRole("button",{name:"Message"})]){
       await user.click(target);
       await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:/Keep editing/i}));
       expect(name).toHaveValue("Mobile draft");

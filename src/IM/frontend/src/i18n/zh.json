@@ -551,7 +551,6 @@
     "detail": {
       "selectPrompt": "选择一个 Agent",
       "selectHint": "选择一个 Agent 以查看或编辑其配置。",
-      "openChat": "打开聊天",
       "openChatPending": "正在打开直聊…",
       "editPages": {"config": "助手设置", "abilities": "能力管理", "automation": "自动化"},
       "leaveTitle": "「{{page}}」有未保存的修改",
