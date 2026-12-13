@@ -16,7 +16,7 @@ const fields = {
   initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'Only global is available for new agents. If the owner explicitly requests single_thread, explain it is unavailable and do not create a substitute.',
   main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',
-  default_model:'A model name from capabilities.models (for dsh) or main_runtime CLI models, or null to inherit default.',
+  default_model:'For dsh use defaults.default_model or a name from capabilities.models. External engines accept a model ID or null to follow the engine default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',

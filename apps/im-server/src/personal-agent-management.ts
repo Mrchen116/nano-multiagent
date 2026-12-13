@@ -814,7 +814,10 @@ export class PersonalAgentManagement {
           this.admitWrite();
           requireSettingsNodeOnline(ctx, current);
           const engine = requireMainRuntime(catalog, candidate.main_runtime, candidate.default_model);
-          candidate.default_model = engine.default_model;
+          // An existing assistant's engine-only patch must replay with the same null model fingerprint.
+          if (candidate.default_model || engine.default_model !== catalog.platform_default_model) {
+            candidate.default_model = engine.default_model;
+          }
         }
         const updated = await ops.update(current, candidate, ownerId);
         const refreshed = readAgentProfile(ctx.db, targetAgentId, ownerId) ?? current;

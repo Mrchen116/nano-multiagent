@@ -57,6 +57,7 @@ it('queries real owner-scoped options and creates one durable independently usab
   expect(created.urls.settings).toContain('/settings/agents/english-coach');
   expect(created.urls.chat).toContain('/chat/');
   expect(f.db.prepare("SELECT username FROM users WHERE username='agent:english-coach'").get()).toBeTruthy();
+  expect(f.db.prepare("SELECT default_model FROM agent_profiles WHERE agent_id='english-coach'").get()).toEqual({default_model:'model'});
   const repeated=await f.call(f.create);
   expect(repeated.agent.agent_id).toBe(created.agent.agent_id);
   expect(f.receipts.size).toBe(1);
@@ -182,13 +183,13 @@ it.each(['codex','claude','antigravity','acp:local','dsh'])('recommends and subm
     worker_runtimes:[external('antigravity',false),external(api?'claude':runtime)],
     features:[{key:'plugin_management',default_on:true,available:true}]});
   const options=await f.call({action:'options'});
-  expect(options.defaults.main_runtime).toBe(runtime);
+  expect(options.defaults).toMatchObject({main_runtime:runtime,default_model:api ? "api" : null});
   expect(options.configuration_fields).toHaveProperty('signature_mode');
   if(!api) expect(options.defaults.features).not.toHaveProperty('plugin_management');
   const input={...options.defaults,agent_id:configuration.agent_id,display_name:configuration.display_name,
     initial_role:configuration.initial_role,description:'private note'};
   await f.call({...f.create,configuration:input});
-  expect(f.intents[0].agent.main_runtime).toBe(runtime);
+  expect(f.intents[0].agent).toMatchObject({main_runtime:runtime,default_model:api ? "api" : null});
   const row=f.db.prepare("SELECT * FROM agent_profiles WHERE agent_id='english-coach'").get()!;
   expect(signatureView(f.db,row)).toMatchObject({signature:'',signature_source:'auto'});
   const requests:unknown[]=[];

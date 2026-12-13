@@ -486,9 +486,9 @@ export function selectMainRuntime(
   model?: string | null,
 ): {main_runtime: MainAgentRuntime; default_model: string | null} | null {
   if (!requested || requested === 'dsh') {
-    const inherits = !!platformDefault && apiModels.includes(platformDefault);
     if (apiModels.length && (!model || apiModels.includes(model))) {
-      return {main_runtime:'dsh', default_model:model || (inherits ? null : apiModels[0]!)};
+      const preferred = platformDefault && apiModels.includes(platformDefault) ? platformDefault : apiModels[0]!;
+      return {main_runtime:'dsh', default_model:model || preferred};
     }
     if (requested || model) return null;
   }

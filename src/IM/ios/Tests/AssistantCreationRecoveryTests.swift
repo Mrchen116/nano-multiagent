@@ -138,6 +138,30 @@ extension AssistantCreationRecoveryTests {
         XCTAssertEqual(draft.main_runtime, "codex")
     }
 
+    func testBuiltinModelIsConcreteAcrossCreationAndEngineChanges() {
+        var caps = AgentCapabilities(node_id: "air", models: [.init(name: "a"), .init(name: "b")],
+                                     skills: [], tools: [], platform_default_model: "b", features: [])
+        var draft = AgentDraft()
+        draft.applyCreationCapabilities(caps, preserveSelection: false)
+        XCTAssertEqual(draft.default_model, "b")
+        caps.platform_default_model = "a"
+        draft.revalidateModel(in: caps)
+        XCTAssertEqual(draft.default_model, "b")
+        draft.switchMainRuntime(to: "codex")
+        XCTAssertEqual(draft.default_model, "")
+        draft.switchMainRuntime(to: "dsh")
+        caps.platform_default_model = "missing"
+        draft.revalidateModel(in: caps)
+        XCTAssertEqual(draft.default_model, "a")
+
+        var pa = AssistantCreationDraft(nodeID: "air")
+        pa.reconcile(caps.runtimeCatalog, apiModels: ["a", "b"], preferred: "b")
+        XCTAssertEqual(pa.submission(for: .init())["default_model"], .string("b"))
+        pa.defaultModel = "a"
+        pa.reconcile(caps.runtimeCatalog, apiModels: ["a", "b"], preferred: "b")
+        XCTAssertEqual(pa.submission(for: .init())["default_model"], .string("a"))
+    }
+
     func testPAOnANewComputerDropsInvalidRuntimeModelAndEffort() {
         var draft = AssistantCreationDraft(nodeID: "mini", name: "Atlas", mainRuntime: "codex", defaultModel: "x", reasoningEffort: "high")
         let cli = WorkerRuntimeCatalogItem(runtime: "claude", enabled: true, available: true, ready_for_main: true,
