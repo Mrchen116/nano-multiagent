@@ -50,6 +50,16 @@ struct AssistantCreationDraft: Equatable {
             ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
     }
 
+    func externalPrivacyScope(binding: NativePersonalAgentState.Binding?, teamDiscoveryEnabled: Bool) -> String? {
+        // Resuming a committed operation can restore the external engine even when discovery now falls back to built-in.
+        if let binding, let runtime = binding.main_runtime, runtime != "dsh" {
+            return binding.collaboration_scope ?? collaborationScope
+        }
+        guard mainRuntime != "dsh" else { return nil }
+        if let binding, binding.node_id == nodeID { return binding.collaboration_scope ?? collaborationScope }
+        return teamDiscoveryEnabled ? collaborationScope : "owner_only"
+    }
+
     mutating func submission(for state: NativePersonalAgentState, teamDiscoveryEnabled: Bool = true) -> [String: JSONValue] {
         let binding = state.binding
         let pendingKey = state.creation?["request_key"].stringValue
@@ -121,7 +131,7 @@ struct PersonalAssistantSetup: View {
         let main_runtimes: [WorkerRuntimeCatalogItem]?
         var hasApiModel: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
         var catalog: MainRuntimeCatalog { .init(hasAPI: hasApiModel, entries: main_runtimes) }
-        var ready: Bool { hasApiModel || !catalog.ready.isEmpty }
+        var ready: Bool { catalog.hasReadyRuntime }
     }
     private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
     private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == draft.nodeID } }
@@ -166,19 +176,30 @@ struct PersonalAssistantSetup: View {
                 } else if let onboarding {
                     if canSetIdentity {
                         assistantIdentity
+                        if let scope = draft.externalPrivacyScope(binding: personal?.binding, teamDiscoveryEnabled: teamDiscoveryEnabled) {
+                            PersonalAssistantPrivacyNote(scope: scope)
+                        }
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
                                 .opacity(canSubmit ? 1 : 0.45)
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
                             .disabled(!canSubmit)
-                        DisclosureGroup(isExpanded: $choosingRuntime) {
+                        // A DisclosureGroup can consume taps intended for its nested engine menu.
+                        Button { choosingRuntime.toggle() } label: {
+                            HStack {
+                                Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer")
+                                Spacer()
+                                Image(systemName: choosingRuntime ? "chevron.down" : "chevron.right")
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .contentShape(Rectangle())
+                        }
+                        if choosingRuntime {
                             VStack(alignment: .leading, spacing: 14) {
                                 computerOptions(onboarding)
                                 modelOptions
-                            }.padding(.vertical, 10)
-                        } label: {
-                            Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
+                            }
                         }
                     } else if onboarding.nodes.isEmpty {
                         firstComputer(onboarding)
@@ -234,30 +255,20 @@ struct PersonalAssistantSetup: View {
                     TextField(L("助手名称", "Assistant name"), text: $draft.name).font(.title3.bold()).submitLabel(.done)
                 }.padding(.horizontal, 14).padding(.vertical, 10)
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                if teamDiscoveryEnabled || draft.mainRuntime != "dsh" {
+                if teamDiscoveryEnabled {
                     VStack(alignment: .leading, spacing: 6) {
-                        if teamDiscoveryEnabled {
-                            Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            CrewdenSegmentControl(
-                                options: [
-                                    CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
-                                    CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
-                                ],
-                                selection: $draft.collaborationScope
-                            )
-                            Text(draft.collaborationScope == "owner_only"
-                                 ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
-                                 : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
-                                .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
-                        }
-                        if draft.mainRuntime != "dsh" {
-                            Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
-                                .font(.caption2)
-                                .foregroundStyle(Color.orange)
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                        }
+                        Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                        CrewdenSegmentControl(
+                            options: [
+                                CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
+                                CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
+                            ],
+                            selection: $draft.collaborationScope
+                        )
+                        Text(draft.collaborationScope == "owner_only"
+                             ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
+                             : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
+                            .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
                     }.padding(.horizontal, 14).padding(.vertical, 10)
                         .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -345,22 +356,13 @@ struct PersonalAssistantSetup: View {
                     .foregroundStyle(NanoTheme.muted)
             }
         } else if let setup, setupNodeID == draft.nodeID {
-            if !setup.catalog.ready.isEmpty {
-                Picker(L("主运行引擎", "Main runtime"), selection: Binding(get: { draft.mainRuntime }, set: { draft.selectRuntime($0) })) {
-                    if setup.hasApiModel {
-                        Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
-                    }
-                    ForEach(setup.catalog.ready) { item in
-                        Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: setup.main_runtimes)).tag(item.runtime)
-                    }
-                }
-                .pickerStyle(.menu)
+            RuntimePicker(catalog: setup.catalog, runtime: draft.mainRuntime, computer: node?.name ?? draft.nodeID) {
+                draft.selectRuntime($0)
             }
-            if draft.mainRuntime != "dsh", let cli = setup.catalog.ready.first(where: { $0.runtime == draft.mainRuntime }) {
-                Label(WorkerRuntimeOrder.displayName(cli.runtime, catalog: setup.main_runtimes) + (cli.default_model.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle").font(.subheadline)
+            if draft.mainRuntime != "dsh", let cli = setup.catalog.entry(draft.mainRuntime) {
                 if !cli.models.isEmpty {
                     Picker(L("模型", "Model"), selection: Binding(get: { draft.defaultModel }, set: { draft.defaultModel = $0; draft.reasoningEffort = "" })) {
-                        Text(L("跟随引擎默认", "Engine default")).tag("")
+                        Text(L("跟随引擎默认", "Engine default") + (cli.default_model.map { " · " + $0 } ?? "")).tag("")
                         ForEach(cli.models) { model in Text(model.displayLabel).tag(model.id) }
                     }
                     .pickerStyle(.menu)
@@ -375,7 +377,6 @@ struct PersonalAssistantSetup: View {
             } else if setup.hasApiModel {
                 Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
             }
-            RuntimeRecovery(catalog: setup.catalog, computer: node?.name ?? draft.nodeID)
         }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name) }
     }
@@ -470,4 +471,32 @@ struct PersonalAssistantSetup: View {
 func assistantAccessLost(_ error: Error) -> Bool {
     guard let api = error as? APIError else { return false }
     return [401, 403, 404].contains(api.status)
+}
+
+struct PersonalAssistantPrivacyNote: View {
+    let scope: String
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(scope == "team"
+                     ? L("助手回复同事前，Crewden 不会额外检查回复中是否包含私人信息。建议使用内置引擎（LLM API）获得这项保护。", "Crewden won’t run an extra privacy check before your assistant replies to teammates. We recommend the built-in engine (LLM API) for this protection.")
+                     : L("使用外部引擎时，向你名下的团队公开或项目级助手转发内容没有额外的隐私检查。建议使用内置引擎（LLM API）。", "With an external engine, messages forwarded to your own team-public or project assistants get no extra privacy check. We recommend the built-in engine (LLM API)."))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { showDetails.toggle() } label: {
+                    Image(systemName: "questionmark.circle").font(.body)
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("了解隐私检查", "About privacy checks"))
+                .tint(NanoTheme.accent)
+            }
+            if showDetails {
+                Text(L("你可以继续使用外部引擎，无需配置 API。即使设为私有，转给你名下团队公开或项目级助手的内容也没有这道检查。电脑和聊天权限仍然生效。", "You can keep using an external engine without setting up an API. Even in Private mode, forwarding to your own team-public or project assistants skips this check. Computer and chat permissions still apply."))
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 }

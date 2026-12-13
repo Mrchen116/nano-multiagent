@@ -176,4 +176,49 @@ extension AssistantCreationRecoveryTests {
         draft.nodeID = "new"
         XCTAssertEqual(draft.submission(for: state, teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
     }
+
+    func testPersonalAssistantPrivacyNoticeMatchesVisibleChoiceAndSubmission() {
+        var draft = AssistantCreationDraft()
+        XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("team"))
+        XCTAssertNil(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true))
+        for runtime in ["codex", "claude", "antigravity", "acp:studio"] {
+            draft.selectRuntime(runtime)
+            XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true), "team")
+            XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: false), "owner_only")
+            XCTAssertEqual(draft.submission(for: .init(), teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
+        }
+        draft.collaborationScope = "owner_only"
+        draft.selectRuntime("codex")
+        XCTAssertEqual(draft.externalPrivacyScope(binding: nil, teamDiscoveryEnabled: true), "owner_only")
+        XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("owner_only"))
+        var bound = pending()
+        bound.binding?.collaboration_scope = "team"
+        bound.binding?.main_runtime = "acp:studio"
+        draft.nodeID = "old"
+        draft.reconcile(.init(hasAPI: false, entries: []))
+        XCTAssertEqual(draft.mainRuntime, "dsh")
+        XCTAssertEqual(draft.externalPrivacyScope(binding: bound.binding, teamDiscoveryEnabled: false), "team")
+        XCTAssertNil(draft.submission(for: bound, teamDiscoveryEnabled: false)["collaboration_scope"])
+    }
+
+    func testMainRuntimeMenuKeepsUnavailableOptionsAndOnlyShowsRecoveryWhenNoneAreReady() {
+        var cli = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true, ready_for_main: true)
+        let acp = WorkerRuntimeCatalogItem(runtime: "acp:studio", display_name: "Studio ACP", enabled: true,
+                                           available: false, unready_reason: "acp_handshake_failed", ready_for_main: false)
+        let mixed = MainRuntimeCatalog(hasAPI: false, entries: [cli, acp])
+        XCTAssertTrue(mixed.hasReadyRuntime)
+        XCTAssertEqual(mixed.unavailableReason("dsh"), "no_llm_api")
+        XCTAssertNil(mixed.unavailableReason("codex"))
+        XCTAssertEqual(mixed.unavailableReason("acp:studio"), "acp_handshake_failed")
+        XCTAssertFalse(mixed.allows("acp:studio"))
+        cli.ready_for_main = false
+        cli.unready_reason = "not_logged_in"
+        let none = MainRuntimeCatalog(hasAPI: false, entries: [cli, acp])
+        XCTAssertFalse(none.hasReadyRuntime)
+        XCTAssertEqual(none.unavailableReason("codex"), "not_logged_in")
+        let builtin = MainRuntimeCatalog(hasAPI: true, entries: [cli, acp])
+        XCTAssertTrue(builtin.hasReadyRuntime)
+        XCTAssertNil(builtin.unavailableReason("dsh"))
+        XCTAssertFalse(builtin.allows("codex"))
+    }
 }

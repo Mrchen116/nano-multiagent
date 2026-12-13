@@ -491,12 +491,7 @@ struct AgentConfigView: View {
                     CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
                 }
                 if personal && isExternalCli {
-                    Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
-                        .font(.caption)
-                        .foregroundStyle(Color.orange)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    PersonalAssistantPrivacyNote(scope: draft.collaboration_scope)
                 }
             }
         }
@@ -1636,12 +1631,10 @@ struct RuntimePicker: View {
     let select: (String) -> Void
 
     var body: some View {
-        if !catalog.external.isEmpty || runtime != "dsh" {
+        if catalog.hasReadyRuntime {
             Menu {
-                if catalog.hasAPI {
-                    option("dsh", title: L("内置引擎 (LLM API)", "Built-in engine (LLM API)"))
-                }
-                ForEach(catalog.ready) { item in
+                option("dsh", title: L("内置引擎 (LLM API)", "Built-in engine (LLM API)"))
+                ForEach(catalog.external) { item in
                     option(item.runtime, title: WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external))
                 }
             } label: {
@@ -1652,38 +1645,52 @@ struct RuntimePicker: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!catalog.hasAPI && catalog.ready.isEmpty)
+        } else {
+            RuntimeRecovery(catalog: catalog, computer: computer).padding(.horizontal, 14)
         }
-        RuntimeRecovery(catalog: catalog, computer: computer).padding(.horizontal, 14)
     }
 
-    private func option(_ id: String, title: String) -> some View {
-        Button { select(id) } label: {
-            if id == runtime { Label(title, systemImage: "checkmark") }
-            else { Text(title) }
+    @ViewBuilder private func option(_ id: String, title: String) -> some View {
+        if let reason = catalog.unavailableReason(id) {
+            Button {} label: {
+                Text(title)
+                Text(reasonLabel(reason))
+            }
+            .disabled(true)
+        } else {
+            Button { select(id) } label: {
+                if id == runtime { Label(title, systemImage: "checkmark") }
+                else { Text(title) }
+            }
+        }
+    }
+
+    private func reasonLabel(_ reason: String) -> String {
+        switch reason {
+        case "no_llm_api": return L("未配置 API", "No API configured")
+        case "not_installed": return L("未安装", "Not installed")
+        case "not_logged_in": return L("未登录", "Not signed in")
+        case "acp_handshake_failed": return L("ACP 连接失败", "ACP connection failed")
+        case "auth_probe_failed": return L("无法确认登录状态", "Couldn’t verify sign-in")
+        default: return L("暂不可用", "Unavailable")
         }
     }
 }
 
-struct RuntimeRecovery: View {
+private struct RuntimeRecovery: View {
     let catalog: MainRuntimeCatalog
     let computer: String
 
     var body: some View {
-        let unavailable = catalog.external.filter { $0.ready_for_main != true }
-        if !unavailable.isEmpty || !catalog.hasAPI {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(L("在「\(computer)」上处理", "On \(computer)")).fontWeight(.medium)
-                if !catalog.hasAPI {
-                    Text(L("内置引擎 · 请先在模型服务中添加 API", "Built-in engine · Add an API in Model services"))
-                }
-                ForEach(unavailable) { item in
-                    Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: unavailable) + " · " + action(item))
-                }
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L("「\(computer)」暂无可用引擎", "No engines available on \(computer)")).fontWeight(.medium)
+            Text(L("内置引擎 · 请先在模型服务中添加 API", "Built-in engine · Add an API in Model services"))
+            ForEach(catalog.external) { item in
+                Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external) + " · " + action(item))
             }
-            .font(.caption).foregroundStyle(NanoTheme.muted)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
         }
+        .font(.caption).foregroundStyle(NanoTheme.muted)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
     }
 
     private func action(_ item: WorkerRuntimeCatalogItem) -> String {
@@ -1691,7 +1698,8 @@ struct RuntimeRecovery: View {
         case "not_installed": return L("未安装，请在电脑上安装", "Install the missing tool")
         case "not_logged_in": return L("未登录，请在电脑上登录", "Sign in to continue")
         case "acp_handshake_failed": return L("握手失败，请检查 ACP 启动命令", "Handshake failed. Check the ACP command")
-        default: return L("无法确认登录状态，请检查登录后重试", "Could not verify sign-in. Check it and retry")
+        case "auth_probe_failed": return L("无法确认登录状态，请检查登录后重试", "Could not verify sign-in. Check it and retry")
+        default: return L("暂不可用，请在电脑上检查引擎设置", "Check the engine settings on your computer")
         }
     }
 }

@@ -516,6 +516,14 @@ struct MainRuntimeCatalog {
     }
 
     var ready: [WorkerRuntimeCatalogItem] { external.filter { $0.ready_for_main == true } }
+    var hasReadyRuntime: Bool { hasAPI || !ready.isEmpty }
+
+    func unavailableReason(_ runtime: String) -> String? {
+        if allows(runtime) { return nil }
+        if runtime == "dsh" { return "no_llm_api" }
+        return entry(runtime)?.unready_reason ?? "unknown"
+    }
+
     func allows(_ runtime: String) -> Bool {
         runtime == "dsh" ? hasAPI : ready.contains { $0.runtime == runtime }
     }
