@@ -56,7 +56,7 @@ try {
     if ($state.im_origin -ne $env:IM_PUBLIC_URL -or !$defaults.allow_private_http_release_base -or
         $defaults.trusted_release_base_url -ne 'http://crewden-ci.local/releases/' -or
         $defaults.usage_channel -ne 'internal' -or !$defaults.usage_allow_private_http -or
-        $defaults.usage_receiver_url -ne "$env:IM_PUBLIC_URL/im/v1/usage/ingest') { throw 'Private policy was not applied' }
+        $defaults.usage_receiver_url -ne "$env:IM_PUBLIC_URL/im/v1/usage/ingest") { throw 'Private policy was not applied' }
 
     $loopback = "http://127.0.0.1:$($state.port)"
     $null = Invoke-WebRequest "$loopback/desktop/bootstrap?nonce=$($state.boot_nonce)" -SessionVariable web
