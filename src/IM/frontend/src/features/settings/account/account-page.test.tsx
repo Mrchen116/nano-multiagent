@@ -281,6 +281,45 @@ describe("account settings", () => {
       "Alex Chen",
     );
   });
+  it.each(["PATCH", "DELETE"])("ignores a late %s after switching accounts without reloading the profile", async method => {
+    mockAccountApi();
+    const api = fetchMock.getMockImplementation()!;
+    let finish!: (response: Response) => void;
+    const next = { ...SAMPLE_USER, id: "user-2", username: "li", display_name: "Li" };
+    let reads = 0;
+    fetchMock.mockImplementation((input, init) => {
+      if (init?.method === method) return new Promise<Response>(resolve => { finish = resolve; });
+      if (input === "/im/v1/me") {
+        reads++;
+        return jsonResponse(reads === 1 ? meBody({ avatar_version: "a1b2c3d4e5f6" }) :
+          { ...meBody(), ...next, user_id: next.id, signature: "New account" });
+      }
+      return api(input, init);
+    });
+    const client = createTestQueryClient();
+    const first = render(withMemoryRouter(client, <AccountPage />));
+    if (method === "PATCH") {
+      fireEvent.change(await screen.findByLabelText("Signature"), {target:{value:"Old account"}});
+      await userEvent.click(screen.getByRole("button", {name:/save account/i}));
+    } else {
+      await userEvent.click(await screen.findByTestId("account-avatar-remove-btn"));
+    }
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    first.unmount();
+    client.clear();
+    useAuthStore.getState().setSession({ access_token:"next", user:next });
+    render(withMemoryRouter(client, <AccountPage />));
+    const signature = await screen.findByLabelText("Signature");
+    expect(signature).toHaveValue("New account");
+    await act(async () => {
+      finish(jsonResponse({ ...meBody(), signature: "Old account" }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(useAuthStore.getState().user?.display_name).toBe("Li");
+    expect(signature).toHaveValue("New account");
+    expect(reads).toBe(2);
+  });
+
   it("keeps the accepted save when an earlier background read completes last", async () => {
     mockAccountApi();
     const original = meBody();

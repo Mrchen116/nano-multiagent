@@ -40,8 +40,9 @@ export function AccountPage() {
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
+  const profileKey = ["settings", "account", "profile", authUser?.id] as const;
   const query = useQuery({
-    queryKey: ["settings", "account"],
+    queryKey: profileKey,
     queryFn: getAccount,
     retry: false,
   });
@@ -88,24 +89,24 @@ export function AccountPage() {
     }
   }, [profile]);
 
-  const applyAvatarProfileUpdate = useCallback(
-    async (updated: AccountProfile) => {
-      await client.cancelQueries({ queryKey: ["settings", "account"], exact: true });
-      client.setQueryData(["settings", "account"], updated);
-      const uid = updated.user_id || updated.id;
-      const nextVersion = updated.avatar_version ?? null;
-      evictUserAvatarBlobs(uid, nextVersion);
-      const current = useAuthStore.getState().user;
-      if (current && current.id === uid) {
-        useAuthStore.getState().replaceUser({
-          ...current,
-          avatar_version: nextVersion,
-        });
-      }
+  function applyProfileUpdate(updated: AccountProfile, source: "avatar" | "profile") {
+    // A mutation can finish after logout, even after the original query cache was cleared.
+    const current = useAuthStore.getState().user;
+    if (!current || current.id !== updated.user_id) return false;
+
+    void client.cancelQueries({ queryKey: profileKey, exact: true });
+    client.setQueryData(profileKey, updated);
+    useAuthStore.getState().replaceUser({
+      ...current,
+      ...(source === "profile" ? { display_name: updated.display_name, locale: updated.locale } : {}),
+      ...(updated.avatar_version !== undefined ? { avatar_version: updated.avatar_version } : {}),
+    });
+    if (source === "avatar") {
+      evictUserAvatarBlobs(current.id, updated.avatar_version ?? null);
       void client.invalidateQueries({ queryKey: ["company", "members"] });
-    },
-    [client],
-  );
+    }
+    return true;
+  }
 
   const formatAvatarMutationError = useCallback(
     (error: unknown) => {
@@ -124,10 +125,10 @@ export function AccountPage() {
 
   const uploadAvatarMutation = useMutation({
     mutationFn: uploadAccountAvatar,
-    async onSuccess(updated) {
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "avatar")) return;
       releasePendingCropUrl();
       setCropState(null);
-      await applyAvatarProfileUpdate(updated);
       setAvatarFeedback({
         kind: "ok",
         message: t("settings.account.avatar.updatedStatus"),
@@ -145,8 +146,8 @@ export function AccountPage() {
 
   const removeAvatarMutation = useMutation({
     mutationFn: deleteAccountAvatar,
-    async onSuccess(updated) {
-      await applyAvatarProfileUpdate(updated);
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "avatar")) return;
       setAvatarFeedback({
         kind: "ok",
         message: t("settings.account.avatar.removedStatus"),
@@ -205,23 +206,8 @@ export function AccountPage() {
   const valid = name.trim().length > 0;
   const mutation = useMutation({
     mutationFn: updateAccount,
-    async onSuccess(updated) {
-      // A pre-save read must not overwrite the response accepted by this save.
-      await client.cancelQueries({
-        queryKey: ["settings", "account"],
-        exact: true,
-      });
-      client.setQueryData(["settings", "account"], updated);
-      const current = useAuthStore.getState().user;
-      if (current)
-        useAuthStore.getState().replaceUser({
-          ...current,
-          display_name: updated.display_name,
-          locale: updated.locale,
-          ...(updated.avatar_version !== undefined
-            ? { avatar_version: updated.avatar_version }
-            : {}),
-        });
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "profile")) return;
       void client.invalidateQueries({ queryKey: ["person-profile", updated.user_id, updated.user_id] });
       setDraft(null);
       setSignatureDraft(null);
