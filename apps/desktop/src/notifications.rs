@@ -1202,13 +1202,61 @@ impl JoinRequestTracker {
     }
 }
 
-async fn pending_join_requests(client: &reqwest::Client, origin: &str, token: &str) -> Option<Vec<Value>> {
+// A failed upgrade consumes a ticket, not the access token. Recheck the role
+// on each attempt without rotating the persisted session on every network error.
+async fn stream_credentials(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    retry_token: Option<String>,
+) -> Option<(String, Value)> {
+    if let Some(token) = retry_token {
+        if let Ok(response) = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
+            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
+        {
+            if response.status().is_success() {
+                if let Ok(user) = response.json::<Value>().await {
+                    return (user["id"] == active.session.user_id).then_some((token, user));
+                }
+            }
+        }
+        // A failed profile lookup must not consume the whole reconnect attempt.
+    }
+    let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
+    if session["user"]["id"] != active.session.user_id { return None; }
+    Some((session["access_token"].as_str()?.to_owned(), session["user"].clone()))
+}
+
+// Resident streams outlive access tokens. Retry a rejected read once through
+// the same serialized rotation as the WebView, then keep the new credential.
+async fn stream_read(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let response = request().bearer_auth(&*token).send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if let Some((fresh, _)) = stream_credentials(host, active, None).await {
+            *token = fresh;
+            return request().bearer_auth(&*token).send().await;
+        }
+    }
+    Ok(response)
+}
+
+async fn pending_join_requests(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+) -> Option<Vec<Value>> {
     let mut members = Vec::new();
     let mut cursor = String::new();
     loop {
-        let response = desktop_http::TEAM_MEMBERS.request(client, origin)
-            .query(&[("status", "pending"), ("cursor", cursor.as_str())])
-            .bearer_auth(token).timeout(Duration::from_secs(8)).send().await.ok()?;
+        let response = stream_read(host, active, token, || {
+            desktop_http::TEAM_MEMBERS.request(&host.http_client, &active.im_origin)
+                .query(&[("status", "pending"), ("cursor", cursor.as_str())])
+                .timeout(Duration::from_secs(8))
+        }).await.ok()?;
         if !response.status().is_success() { return None; }
         let page = response.json::<Value>().await.ok()?;
         members.extend(page["members"].as_array()?.iter().cloned());
@@ -1221,12 +1269,8 @@ async fn pending_join_requests(client: &reqwest::Client, origin: &str, token: &s
 }
 
 async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
-    tracker: &mut SessionCursorTracker) {
-    // The resident stream outlives its 15-minute access token. Reuse the host's
-    // serialized credential exchange before reading a changed admission snapshot.
-    let Ok(session) = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await else { return; };
-    let Some(token) = session["access_token"].as_str() else { return; };
-    if let Some(members) = pending_join_requests(&host.http_client, &active.im_origin, token).await {
+    tracker: &mut SessionCursorTracker, token: &mut String) {
+    if let Some(members) = pending_join_requests(host, active, token).await {
         let attention = host.ui_bridge.window_attention();
         let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
         for notification in notifications {
@@ -1270,36 +1314,39 @@ pub fn spawn_notification_daemon(
             }
             let tracker_ref = tracker.as_mut().unwrap();
 
+            // Limit token reuse to this watch value. A switch also cancels
+            // the retry delay so the next team need not wait for the old one.
             tokio::select! {
                 changed = session_rx.changed() => {
                     host_state.notification_center.set_ws_connected(false);
-                    if changed.is_err() {
-                        return;
+                    if changed.is_err() { return; }
+                }
+                _ = async {
+                    let mut retry = StreamRetry::default();
+                    loop {
+                        run_single_session_stream(&host_state, &active, tracker_ref, &mut retry).await;
+                        host_state.notification_center.set_ws_connected(false);
+                        tokio::time::sleep(retry.delay()).await;
                     }
-                }
-                _ = run_single_session_stream(&host_state, &active, tracker_ref) => {
-                    host_state.notification_center.set_ws_connected(false);
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
+                } => return,
             }
         }
     });
 }
 
 async fn sync_conversations_and_cursor(
-    host: &crate::host_server::HostSharedState,
+    host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
-    access_token: &str,
+    access_token: &mut String,
 ) -> Option<u64> {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
     let http_client = &host.http_client;
     let im_origin = &active.im_origin;
-    if let Ok(res) = desktop_http::SYNC.request(http_client, im_origin)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    {
+    if let Ok(res) = stream_read(host, active, access_token, || {
+        desktop_http::SYNC.request(http_client, im_origin)
+    }).await {
+        if matches!(res.status().as_u16(), 401 | 403) { return None; }
         if res.status().is_success() {
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
@@ -1311,11 +1358,9 @@ async fn sync_conversations_and_cursor(
     }
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
-    if let Ok(conv_res) = desktop_http::CONVERSATIONS.request(http_client, im_origin)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    {
+    if let Ok(conv_res) = stream_read(host, active, access_token, || {
+        desktop_http::CONVERSATIONS.request(http_client, im_origin)
+    }).await {
         if conv_res.status().is_success() {
             if let Ok(conv_json) = conv_res.json::<Value>().await {
                 if let Some(list) = conv_json["items"]
@@ -1330,42 +1375,46 @@ async fn sync_conversations_and_cursor(
     None
 }
 
+#[derive(Default)]
+struct StreamRetry {
+    token: Option<String>,
+    ticket_after: Option<tokio::time::Instant>,
+}
+
+impl StreamRetry {
+    fn delay(&self) -> Duration {
+        let usual = Duration::from_secs(2);
+        let now = tokio::time::Instant::now();
+        self.ticket_after.filter(|at| *at > now).map_or(usual, |at| (at - now).min(usual))
+    }
+}
+
 async fn run_single_session_stream(
     host_state: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker,
+    retry: &mut StreamRetry,
 ) {
     let http_client = &host_state.http_client;
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
-    // 1. Exchange refresh_token for a fresh access_token via serialized host refresh lock
-    //    so background reconnects never race with WebView JTI rotation!
-    let Ok(refresh_json) =
-        crate::host_server::refresh_stored_session_serialized(host_state, &active.storage_key).await
-    else {
+    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry.token.take()).await else {
         return;
     };
-    let Some(access_token) = refresh_json["access_token"].as_str().map(str::to_string) else {
-        return;
-    };
-    let self_user_id = refresh_json["user"]["id"]
-        .as_str()
-        .unwrap_or(&active.session.user_id)
-        .to_string();
-    let user_locale = refresh_json["user"]["locale"].as_str().unwrap_or("zh");
-    tracker.locale = user_locale.to_string();
+    let self_user_id = active.session.user_id.clone();
+    tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
     ui.set_locale(&tracker.locale);
-    let can_review_join_requests = matches!(refresh_json["user"]["team_role"].as_str(), Some("owner" | "admin"));
+    let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
-        sync_join_requests(host_state, active, tracker).await;
+        sync_join_requests(host_state, active, tracker, &mut access_token).await;
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
     let synced_max = sync_conversations_and_cursor(
         host_state,
         active,
-        &access_token,
+        &mut access_token,
     )
     .await;
     let resume_cursor = match tracker.cursor {
@@ -1378,6 +1427,13 @@ async fn run_single_session_stream(
     };
 
     // 3. Mint WS ticket and connect to /im/ws/user
+    retry.token = Some(access_token.clone());
+    // IM limits tickets per session. Keep the HTTP snapshots current even
+    // while another upgrade would be rejected by the server.
+    if retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now()) {
+        return;
+    }
+    retry.ticket_after = None;
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
@@ -1385,6 +1441,15 @@ async fn run_single_session_stream(
     else {
         return;
     };
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        if let Some(seconds) = ticket_res.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+        {
+            retry.ticket_after = Some(tokio::time::Instant::now() + Duration::from_secs(seconds.min(60)));
+        }
+        return;
+    }
     if !ticket_res.status().is_success() {
         return;
     }
@@ -1432,10 +1497,11 @@ async fn run_single_session_stream(
     {
         return;
     }
+    retry.token = None;
     host_state.with_notification_session(active, || center.set_ws_connected(true));
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
-        sync_join_requests(host_state, active, tracker).await;
+        sync_join_requests(host_state, active, tracker, &mut access_token).await;
     }
 
     let mut pending_agent_senders: HashMap<String, String> = HashMap::new();
@@ -1472,7 +1538,7 @@ async fn run_single_session_stream(
                         if let Some(latest_max) = sync_conversations_and_cursor(
                             host_state,
                             active,
-                            &access_token,
+                            &mut access_token,
                         )
                         .await
                         {
@@ -1498,7 +1564,7 @@ async fn run_single_session_stream(
                 // Synchronize unread badge and conversation mute/title cache
                 match event_type.as_str() {
                     "team.join_requests_changed" if can_review_join_requests => {
-                        sync_join_requests(host_state, active, tracker).await;
+                        sync_join_requests(host_state, active, tracker, &mut access_token).await;
                     }
                     "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
@@ -1516,7 +1582,7 @@ async fn run_single_session_stream(
                         let _ = sync_conversations_and_cursor(
                             host_state,
                             active,
-                            &access_token,
+                            &mut access_token,
                         )
                         .await;
                     }
@@ -1569,7 +1635,7 @@ async fn run_single_session_stream(
                                     let _ = sync_conversations_and_cursor(
                                         host_state,
                                         active,
-                                        &access_token,
+                                        &mut access_token,
                                     )
                                     .await;
                                 }
@@ -1674,20 +1740,54 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[tokio::test]
-    async fn join_request_reads_refresh_the_persistent_session_after_the_stream_token_expires() {
-        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+    async fn isolated_session(origin: String) -> (
+        tempfile::TempDir, crate::host_server::RunningHostServer, ActiveDaemonSession,
+    ) {
         use crate::config::{DesktopCliOptions, DesktopPaths, StoredSessionEntry};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {isolated_root:Some(tmp.path().to_owned()),..Default::default()}).unwrap();
+        let host = crate::host_server::start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let session = StoredSessionEntry {user_id:"owner".into(),owner_id:"owner".into(),username:"owner".into(),refresh_token:"valid-refresh".into(),updated_at:0,cached_user:None};
+        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(),session.clone());
+        let active = ActiveDaemonSession {storage_key:origin.clone(),im_origin:origin,session};
+        (tmp, host, active)
+    }
+
+    #[tokio::test]
+    async fn notification_reads_refresh_expired_access_and_reuse_the_rotation() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = rotations.clone();
+        let tickets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = tickets.clone();
         let app = Router::new()
-            .route("/im/v1/auth/refresh", post(|| async { Json(json!({
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
+            }))
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                if headers["authorization"] == "Bearer unavailable" {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
+            }))
+            .route("/im/v1/auth/refresh", post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({
                 "access_token":"fresh", "refresh_token":"rotated", "user":{
                     "id":"owner", "owner_id":"owner", "username":"owner", "display_name":"Owner",
                     "locale":"en", "membership_status":"active", "team_role":"owner", "is_company_admin":true,
                     "default_entry_node_id":null, "owned_node_ids":[], "created_at":"2026-12-12T00:00:00Z"
                 }
-            })) }))
+            })) } }))
+            .route("/im/v1/sync", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"items":[], "max_event_id":42})))
+            }))
             .route("/im/v1/company/members", get(|headers: HeaderMap| async move {
                 if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
                     return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"})));
@@ -1695,15 +1795,30 @@ mod tests {
                 (axum::http::StatusCode::OK, Json(json!({"members":[{"id":"new-request","membership_status":"pending"}],"next_cursor":null})))
             }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = DesktopPaths::resolve(&DesktopCliOptions {isolated_root:Some(tmp.path().to_owned()),..Default::default()}).unwrap();
-        let host = crate::host_server::start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
-        let session = StoredSessionEntry {user_id:"owner".into(),owner_id:"owner".into(),username:"owner".into(),refresh_token:"valid-refresh".into(),updated_at:0,cached_user:None};
-        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(),session.clone());
-        let active = ActiveDaemonSession {storage_key:origin.clone(),im_origin:origin,session};
+        let (_tmp, host, active) = isolated_session(origin).await;
         let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
-        sync_join_requests(&host.state,&active,&mut tracker).await;
+        let mut token = "expired".to_string();
+        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, Some(42));
+        assert_eq!(token, "fresh");
+        sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
         assert!(tracker.join_requests.seen_ids.contains("new-request"));
+        let (_, user) = stream_credentials(&host.state, &active, Some(token)).await.unwrap();
+        assert_eq!(user["team_role"], "admin");
+        assert_eq!(rotations.load(Ordering::SeqCst), 1);
+        let mut expired = "expired".to_owned();
+        sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
+        assert_eq!(expired, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
+        assert_eq!(renewed, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 3);
+        let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
+        for _ in 0..2 {
+            tracker.cursor = None;
+            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+            assert_eq!(tracker.cursor, Some(42));
+        }
+        assert_eq!(tickets.load(Ordering::SeqCst), 1);
         assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
         server.abort();
     }
@@ -1740,10 +1855,10 @@ mod tests {
             (axum::http::StatusCode::OK, Json(json!({"members":[{"id":id,"membership_status":"pending"}],"next_cursor":next})))
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        let client = reqwest::Client::new();
-        let members = pending_join_requests(&client, &origin, "admin").await.unwrap();
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let members = pending_join_requests(&host.state, &active, &mut "admin".to_string()).await.unwrap();
         assert_eq!(members.iter().map(|member| member["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["first","second"]);
-        assert!(pending_join_requests(&client, &origin, "ordinary-member").await.is_none());
+        assert!(pending_join_requests(&host.state, &active, &mut "ordinary-member".to_string()).await.is_none());
         server.abort();
     }
 
