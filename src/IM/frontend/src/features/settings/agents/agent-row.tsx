@@ -97,7 +97,7 @@ export function AgentRow({ agent, nodes, nodesPending = false, team = false, sta
         ) : !isMobile && agent.role !== "personal" && (
           <p className="m-0 mt-[2px] truncate font-mono text-[11px] text-im-text-muted">
             <span className="text-im-text-muted">{agent.agent_id}</span>
-            {deviceLabel && <> · <span className="im-agent-row-device" title={deviceLabel}>{deviceLabel}</span></>}
+            {deviceLabel && <> · <span className="im-agent-row-device text-im-text-muted" title={deviceLabel}>{deviceLabel}</span></>}
           </p>
         )}
       </div>
