@@ -45,7 +45,7 @@ function useChoice(enabled=true){
   const consent=query.data;
   const preference=installation.preference;
   const local=desktop&&!!preference?.available;
-  const owner=user?.team_role==='owner'&&consent?.team_enabled!==undefined;
+  const owner=consent?.team_enabled!==undefined&&user?.team_role==='owner';
   const mismatch=local&&!!consent?.available&&preference.receiver!==consent.receiver;
   const includeTeam=owner&&!mismatch;
   const receiver=local?preference.receiver:consent?.receiver;
@@ -124,8 +124,9 @@ function Choice({state,checked,disabled,onChange,onboarding=false}:{
       {open?text('收起','Close'):text('了解详情','Learn more')}
     </button>}
     {includeTeam&&<div className="usage-notice">
-      {personalOnly&&text('当前尚未包含团队汇总。关闭后重新开启才会包含。','Crew totals are currently off. Turn this off and back on to include them. ')}
-      {text('还会分享你创建的团队的成员人数等匿名汇总，不含名单，也不会替成员开启个人统计。','Includes anonymous totals such as member counts for your own crew. No member list or opt-in on anyone else’s behalf.')}
+      {personalOnly
+        ?text('尚未包含团队汇总。重新开启会分享成员人数等匿名汇总，不含名单，也不会替成员开启个人统计。','Crew totals are off. Turning this off and back on will include anonymous member counts, without names or opting anyone else in.')
+        :text('也会分享你创建的团队的成员人数等匿名汇总，不含名单，也不会替成员开启个人统计。','Includes anonymous totals such as member counts for your own crew. No member list or opt-in on anyone else’s behalf.')}
     </div>}
     {mismatch&&(owner||hasAccount)&&<div className="usage-notice">
       {text('接收方不同，开启时只分享这台电脑的使用情况。','Recipients differ. Turning this on only covers this computer.')}

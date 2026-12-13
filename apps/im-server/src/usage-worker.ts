@@ -49,12 +49,13 @@ function choose(owner:string,enabled:boolean,meta:Parameters<UsageStore['consent
 
 // A stopped child learns about withdrawal on its next startup. No linked row is
 // released for delivery until the host confirms the exact same grant.
-function setDesktop(id:string|undefined){
+function setDesktop(id:string|undefined,owner:string|undefined){
  const next=id?desktopPrefix+id:undefined;
  if(desktop&&desktop!==next)suspend(desktop);
  desktop=undefined;
  const linked=team.linked;
- if(linked&&linked.installation!==next)choose(linked.owner,false,{},true,false);
+ const resume=linked&&linked.installation===next&&linked.owner===owner;
+ if(linked&&!resume)choose(linked.owner,false,{},true,false);
  for(const s of store.states()){
   if(!s.owner.startsWith(desktopPrefix)||s.owner===next)continue;
   suspend(s.owner);
@@ -64,7 +65,7 @@ function setDesktop(id:string|undefined){
  const grant=store.consent(next,true);
  desktop=next;
  suspended.delete(grant.generation);
- if(linked?.installation===next){
+ if(resume){
   const account=store.state(linked.owner);
   suspended.delete(account.generation);
   team.resume();
@@ -115,7 +116,7 @@ port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
  try {
   let value:unknown;
   switch(op){
-   case 'desktop':value=setDesktop(args[0]);break;
+   case 'desktop':value=setDesktop(args[0],args[1]);break;
    case 'teamState':value=team.state(args[0]);break;
    case 'suspend':pauseOwner(args[0],args[1]);team.forget(args[0]);break;
    case 'revoke':{

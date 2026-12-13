@@ -58,7 +58,7 @@ export const usageSummary = z.object({
 const ok=z.object({status:z.literal('ok')}).strict();
 export const usageHttp = {
   consent:imJsonOperation('/im/v1/usage/consent','GET',usageConsent),
-  setConsent:imJsonOperation('/im/v1/usage/consent','PATCH',usageConsent,z.object({scope:z.literal('team').optional(),enabled:z.boolean(),receiver:z.string().max(2048),policy_version:z.literal(usagePolicyVersion)}).strict()),
+  setConsent:imJsonOperation('/im/v1/usage/consent','PATCH',usageConsent,z.object({enabled:z.boolean(),receiver:z.string().max(2048),policy_version:z.literal(usagePolicyVersion)}).strict()),
   activity:imJsonOperation('/im/v1/usage/activity','POST',ok,usageActivity),
   ingest:imJsonOperation('/im/v1/usage/ingest','POST',ok,z.discriminatedUnion('schema_version',[
     z.object({schema_version:z.literal(1),records:z.array(usageDaily).min(1).max(50)}).strict(),

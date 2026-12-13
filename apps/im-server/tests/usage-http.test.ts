@@ -381,3 +381,11 @@ it('freezes installation-linked owner grants until the same desktop resumes and 
  await app.im.usage!.setDesktop();
  expect(app.im.usage!.state(owner).enabled).toBe(false);
 });
+
+it('rejects an enabled draft for a different receiver without recording a grant',async()=>{
+ const {app,headers,owner}=await fixture();
+ const res=await app.inject({method:'PATCH',url:'/im/v1/usage/consent',headers,
+  payload:{enabled:true,receiver:'https://other.example.test/im/v1/usage/ingest',policy_version:'1'}});
+ expect(res.statusCode).toBe(409);
+ expect(await app.im.usage!.preference(owner,true)).toMatchObject({enabled:false,team_enabled:false,generation:''});
+});

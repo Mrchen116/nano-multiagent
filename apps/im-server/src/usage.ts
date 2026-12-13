@@ -29,7 +29,8 @@ export class Usage {
  constructor(readonly options:UsageOptions,path:string,private activeOwner:(owner:string)=>boolean=()=>true,private soloOwner:()=>string|undefined=()=>undefined,source?:string){
   this.receiver=options.token?.trim() ? normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp) : '';
   this.channel=/^[a-zA-Z0-9._-]{1,80}$/.test(options.channel??'')?options.channel!:'unknown';
-  if(!this.receiver&&!options.acceptToken)return;
+  // Reopening an existing store without a receiver must invalidate the previous grants.
+  if(!this.receiver&&!options.acceptToken&&!existsSync(options.path??path))return;
   try {
    const workerUrl=new URL('./usage-worker.js',import.meta.url);
    this.worker=new Worker(existsSync(workerUrl)?workerUrl:new URL('../lib/usage-worker.js',import.meta.url),{workerData:{source,path:options.path??path,receiver:this.receiver,channel:this.channel,token:options.token??'',mode:options.mode??'personal'},execArgv:[]});
@@ -68,7 +69,7 @@ export class Usage {
   if(this.linked)this.states.delete(this.linked);
   this.desktop=this.linked=undefined;
   type Grant=UsageConsent & {since:string};
-  const {grant,account}=await this.request<{grant?:Grant;account?:Grant & {owner:string}}>('desktop',[id]);
+  const {grant,account}=await this.request<{grant?:Grant;account?:Grant & {owner:string}}>('desktop',[id,this.soloOwner()]);
   if(change!==this.change||!grant?.enabled)return;
   this.desktop='desktop:'+id;
   this.states.set(this.desktop,grant);
@@ -135,7 +136,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
   const user=ctx.identity.authenticateRequest(req);const parsed=usageHttp.setConsent.bodySchema!.safeParse(req.body);if(!parsed.success)fail(422,'invalid_usage_consent');const p=parsed.data;
   if(p.enabled&&p.receiver!==usage.receiver)fail(409,'usage_receiver_changed');
   const teamOwner=ctx.identity.teamRole(user)==='owner';
-  if(p.scope!==undefined||user.membership_status!=='active')fail(422,'invalid_usage_consent');
+  if(user.membership_status!=='active')fail(422,'invalid_usage_consent');
   const link=p.enabled&&teamOwner&&usage.options.mode==='personal'&&req.headers['x-crewden-usage-installation']==='1';
   try{
    const nodes=all(ctx.db,'SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL LIMIT 2',user.owner_id);
