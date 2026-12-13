@@ -124,9 +124,12 @@ export class Work {
   revision(root: string) { return this.records.revision(root); }
   executionFocus(root: string, session: string, turn: string) { return this.records.executionFocus(root, session, turn); }
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
-  append(node: string, input: unknown, historical = false): WorkAppendAck {
+  append(node: string, input: unknown, historical = false, connection?: Connection): WorkAppendAck {
     const batch = readWorkBatch(input);
-    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical);
+    // HTTP also carries the live journal. Only the same authenticated
+    // registration can establish a lower bound for live observations.
+    const liveSince = connection && this.ctx.gateway.nodes.get(node) === connection ? connection.connectedAt : undefined;
+    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince);
     for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
     for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
     for (const root of appliedRoots) this.notifyUpdated(root, node);

@@ -220,7 +220,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       const receipt = one(db, 'SELECT event_id,sha256 FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND seq=? LIMIT 1', identity.node_id, journal, event.seq);
       if (receipt && (receipt.event_id !== event.event_id || receipt.sha256 !== hash(JSON.stringify(event)))) fail(409, 'event_identity_conflict');
     }
-    const result = ctx.gateway.work.append(identity.node_id, { ...payload, journal_id: journal }, true);
+    const result = ctx.gateway.work.append(identity.node_id, { ...payload, journal_id: journal }, true, connections.get(request));
     // Hash receipts keep chunk and batch retries on the same immutable event identity.
     transaction(db, () => {
       for (const event of payload.events.filter((event) => event.seq <= result.through_seq)) {
@@ -333,7 +333,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
         try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { fail(400, 'invalid_event'); }
         if (!workObject(event) || event.seq !== seq || event.event_id !== payload.event_id) fail(409, 'event_identity_conflict');
         currentBinding();
-        ctx.gateway.work.append(identity.node_id, { journal_id: journal, from_seq: seq, events: [event] }, true);
+        ctx.gateway.work.append(identity.node_id, { journal_id: journal, from_seq: seq, events: [event] }, true, connections.get(request));
         cleanup();
       }
       return cursor(identity, journal);

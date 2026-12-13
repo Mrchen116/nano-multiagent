@@ -31,6 +31,7 @@ interface Options {
   uploadAttachment?: AttachmentUploader;
   flushConversation?: (config: AgentConfiguration, binding: SessionBinding, conversationId?: string) => Promise<void>;
   clockNow?: () => number;
+  onWork?(): void;
 }
 
 const MAX_REVIEW_BATCH = 20;
@@ -728,7 +729,18 @@ export class PersonalAssistant {
           ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
         if(typeof response.payload.message_id !== 'string') throw new Error('Missing actual delivery receipt');
         const result={status:'sent',target,message_id:response.payload.message_id,conversation_id:response.payload.conversation_id};
-        inbox.settlePublication(operationId,'confirmed',result);
+        // Only an acknowledged owner reply with a durable call position can
+        // settle the corresponding Inbox turn. Work needs the receipt, not the text.
+        const source = !incident && call.sessionId === binding.sessionId && this.options.store.toolCall(call.sessionId,call.callId);
+        if (source && typeof source.data.turn === 'number') {
+          const receipt={call_id:call.callId,message_id:response.payload.message_id};
+          inbox.settlePublicationWithWork(operationId,'confirmed',result,{
+            event_id:binding.sessionId+':publication:'+operationId,root_agent_id:binding.agentId,
+            session_id:binding.sessionId,turn_id:String(source.data.turn),observed_at:new Date(this.now()).toISOString(),
+            type:'message_sent',payload:receipt,
+          },source.seq);
+          this.options.onWork?.();
+        } else inbox.settlePublication(operationId,'confirmed',result);
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {

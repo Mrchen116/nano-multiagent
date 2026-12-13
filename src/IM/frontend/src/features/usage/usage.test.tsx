@@ -271,3 +271,21 @@ it('keeps installation events paused across a failed host withdrawal, refetch an
   fireEvent.click(screen.getByRole('checkbox'));
   await waitFor(()=>expect(events()).toHaveLength(2));
 });
+
+it.each([true,false])('reports the installation milestone only after the same action confirms consent (%s)',async enabled=>{
+  desktop(true);
+  Object.assign(consent,{receiver:installation.receiver,team_enabled:false,team_suspended:false});
+  function Connect(){
+    const usage=useOnboardingUsage(false,true);
+    return <>{usage.choice}<button onClick={()=>usage.milestone('model_ready')()}>验证并继续</button></>;
+  }
+  const cache=createTestQueryClient();
+  render(withMemoryRouter(cache,<Connect/>));
+  const checkbox=await screen.findByRole('checkbox');
+  if(!enabled)fireEvent.click(checkbox);
+  const events=()=>fetchMock.mock.calls.filter(([url])=>url==='/desktop/v1/usage/event').map(([,init])=>JSON.parse(init.body));
+  expect(events()).toEqual([]);
+  fireEvent.click(screen.getByText('验证并继续'));
+  await waitFor(()=>expect(cache.isMutating()).toBe(0));
+  expect(events()).toEqual(enabled?[{kind:'model_ready',context_epoch:7}]:[]);
+});

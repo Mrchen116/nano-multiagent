@@ -248,10 +248,11 @@ export class WorkRecords {
    *   node: Authenticated producer node, supplied by the transport adapter.
    *   p: Decoded batch retaining original payload objects.
    *   historical: HTTP recovery may register an old main execution as history.
+   *   liveSince: HTTP events observed before this registration stay history-only.
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
+  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -309,6 +310,7 @@ export class WorkRecords {
         const available = agentAvailable(this.db, profile);
         const fact = decodeWorkEvent(e).fact;
         const observedAt = e.observed_at ?? now();
+        let live = !historical || (typeof e.observed_at === 'string' && Date.parse(e.observed_at) >= liveSince);
         let firstWorkerRecord = false;
         if (fact?.type === 'worker_state') {
           const {runtime, runtime_display_name, call_id, parent_session_id, title, status} = fact.payload;
@@ -347,6 +349,7 @@ export class WorkRecords {
         }
         else if (available || e.type === "session_linked") {
           const session = this.registeredSession(e.root_agent_id, e.session_id);
+          if (session.retired || session.historical_only) live = false;
           if (session.scope === 'worker') {
             const nativeControl = session.runtime === 'dsh' && e.type === 'control_result';
             const nativeDetail = session.runtime === 'dsh' && (e.type === 'model_selected' || e.type === 'injection_consumed');
@@ -423,7 +426,7 @@ export class WorkRecords {
             changedChats.add(row.conversation_id);
         }
         appliedRoots.add(e.root_agent_id);
-        if (!historical) appliedEvents.push(e);
+        if (live) appliedEvents.push(e);
         through = e.seq;
       }
       this.db

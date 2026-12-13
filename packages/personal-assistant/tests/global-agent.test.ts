@@ -902,3 +902,21 @@ it('adds the non-owner principal boundary reminder to Inbox wake notices only fo
     await product.stop(); inbox.close(); store.close();
   }
 });
+
+it('links a confirmed PA owner reply to its Work turn once, without copying private text',async()=>{
+  const { store, inbox, binding } = agentSessionStores();
+  const config = {...testAgent('global'), personal:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}};
+  store.recordEvents(binding.sessionId,[{seq:1,time:1,type:'tool/call',data:{turn:9,callId:'reply',name:'send_message',arguments:'{}'}}]);
+  inbox.commitWork(binding.sessionId,{rootSessionId:binding.sessionId,throughSeq:1,replayFrom:2,modelVersion:'none'},[]);
+  const request=vi.fn(async()=>({type:'ack',payload:{message_id:'sent',conversation_id:'c_owner'}}));
+  const product=createGlobalAgent({store,inbox,agents:[config],runtime:{request:async()=>({})},relay:{request}});
+  const call:ProductCall={method:'send_message',args:{target:'c_owner',text:'Private reply'},operationId:'main:reply',callId:'reply',
+    sessionId:binding.sessionId,rootSessionId:binding.sessionId,agentId:'a',ownerId:'owner'};
+  try {
+    for(let i=0;i<2;i++)expect(await product.call(call)).toMatchObject({status:'sent',message_id:'sent'});
+    const sent=inbox.journal(0).filter(row=>row.type==='message_sent');
+    expect(sent).toMatchObject([{turn_id:'9',payload:{call_id:'reply',message_id:'sent'}}]);
+    expect(JSON.stringify(sent)).not.toContain('Private reply');
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {await product.stop();inbox.close();store.close();}
+});
