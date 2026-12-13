@@ -47,7 +47,7 @@
 ## 审查结果（M2 单一选择）
 
 - 结论 Approved。独立审查者 /root/delivery_review。executed_base 为 M1 的 d2494b2ca。effective_base 为 origin/develop 的 7e7d038fedca6daa30d8825d65e561af7e25f112。
-- validated_at: 6b7df0ef751d58a30aef05f41bbbbd710b60f1e5。同步 develop 后核对组合树 d7f86a563，增量复核至 effective_through: e4760ba5666e852de14ac78e81f319d935e5d37e。补丁实包在提交前构建，清单指向父提交，独立审查核对运行前端与补丁构建产物摘要一致。其后只归并规范与操作说明、归档。
+- validated_at: 6b7df0ef751d58a30aef05f41bbbbd710b60f1e5。同步 develop 后核对组合树 d7f86a563，增量复核产品补丁 e4760ba5666e852de14ac78e81f319d935e5d37e，之后独立复核 CI 的测试补丁至 effective_through: 4cd3926dd9b4d63a77c24daa8ab25a9d8457f037。补丁实包在提交前构建，清单指向父提交，独立审查核对运行前端与补丁构建产物摘要一致。其后只归并规范与操作说明、归档。
 - 用户确认自己创建的 IM 包含人数等汇总，不含名单，不代成员授权。不再提供单独团队入口。个人授权既存时不扩大范围，关闭再明确开启才包含汇总。
 
 | 问题 / 要求 | 能力与执行者 | 判断 | 决定性证据 / 限制 |
@@ -57,12 +57,13 @@
 | 所有者汇总及普通成员 | product-journey-review，独立复核 | pass | 独立 IM 两人，接收快照 members 为 2，无名单及成员标识。未同意成员登录并使用受邀团队后 consent、outgoing、team_activity 各为 0 行。受邀未触发对方 IM 授权，已有安装选择不再询问 |
 | 桌面撤回与弱网 | product-journey-review，独立实测 | pass | 保活时撤回清空，未保活重启前冻结，启动时旧关联授权及 3 条待发清零。独立审查复测宿主请求被中断，切换团队、刷新并交互超过 16 秒没有安装事件，重试后宿主 declined 且受管 IM 相关授权、团队与待发均为零 |
 | 目标契约与最终归并 | change-code-review，独立 delta | aligned | 以一次知情选择替换旧的独立授权要求，保留分项指标、匿名性、无配置关闭和 M1 发行保证。现有本人接口同时返回有效所有者的团队状态。共享原生校验重新生成，Swift 和 955 UI 不在本次范围 |
-| 回归与发行检查 | 作者自检 | pass | IM 等 7 文件 62 项、Web 统计引导账号 5 文件 70 项、Rust 统计 4 项、Python 工具 320 项。类型、生成契约、库存、iOS runtime、前端生产构建、三个工作流 actionlint 通过。两个 Compose 的 smoke 改为一次本人提交，远端 CI 核验 |
+| 回归与发行检查 | 作者自检 | pass | IM 等 7 文件 62 项、Web 统计引导账号 5 文件 70 项、Rust 统计 4 项、Python 工具 320 项。类型、生成契约、库存、iOS runtime、前端生产构建、三个工作流 actionlint 通过。[两个 Compose 的 CI](https://github.com/Mrchen116/nano-multiagent/actions/runs/49125313636) 用一次本人提交分别收到 1 人和 2 人的团队快照 |
 
 ### M2 问题与处理
 
 - M2-C1，已关闭。复审在真实 DMG 仅拦截桌面偏好写入，IM 成功撤回，页面错误宣称暂停，仍发出 entered 与 active。按安装接收方暂停页面采集，读取旧同意或刷新不恢复，明确主机未确认。补回归和真实弱网验证。请求未到达时页面无法代替宿主清除其队列。
 - 账号资料的两项错误测试未提供合法统计读取响应，出现额外错误提示与重试控件。补未配置统计的响应，保留原断言，重跑通过。
+- 首次 M2 CI 的两项受邀桌面引导用例错误地给授权读取返回了节点状态。修复测试应答并新增两条路径均不替对方 IM 写授权的断言。独立补丁复核 Approved。桌面 16 项和前端全量 194 文件 1860 项通过，产品与契约不变。
 
 ## 流程收口
 
