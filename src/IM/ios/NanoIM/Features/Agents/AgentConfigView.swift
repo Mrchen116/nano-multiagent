@@ -133,6 +133,7 @@ struct AgentConfigView: View {
     var onOpenChat: (@MainActor (String) -> Void)? = nil
     var onArrange: (@MainActor () async -> Void)? = nil
     @State private var leavingForChat = false
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -156,6 +157,7 @@ struct AgentConfigView: View {
     @State private var saved = false
     @State private var lifecycleUserID: String?
     @State private var lifecycleContact: Contact?
+    @State private var personalComputerName: String?
     @State private var deleting = false
     @State private var roleHasUnsavedChanges = false
     @State private var showFallbacks = false
@@ -176,31 +178,15 @@ struct AgentConfigView: View {
     }
 
     private var canSave: Bool {
+        if draft.main_runtime != (config?.main_runtime ?? "dsh"), !catalog.allows(draft.main_runtime) { return false }
         let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
         return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
-    private var mainRuntimes: [WorkerRuntimeCatalogItem] {
-        (capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? []).filter { $0.runtime != "dsh" }
-    }
-    private var activeCliEntry: WorkerRuntimeCatalogItem? {
-        isExternalCli ? mainRuntimes.first(where: { $0.runtime == draft.main_runtime }) : nil
-    }
-    private var models: [AgentModelOption] {
-        if isExternalCli {
-            return (activeCliEntry?.models ?? []).map { opt in
-                let reasoning: AgentModelOption.Reasoning? = (opt.reasoning_efforts?.isEmpty == false)
-                    ? AgentModelOption.Reasoning(kind: "selectable", default: opt.default_reasoning_effort ?? opt.reasoning_efforts?.first, levels: opt.reasoning_efforts)
-                    : nil
-                return AgentModelOption(name: opt.id, provider: nil, reasoning: reasoning, display_name: opt.display_name, provider_display_name: nil)
-            }
-        }
-        return capabilities?.models ?? []
-    }
-    private var activeDefaultModel: String? {
-        isExternalCli ? activeCliEntry?.default_model : capabilities?.platform_default_model
-    }
+    private var catalog: MainRuntimeCatalog { capabilities?.runtimeCatalog ?? .init(hasAPI: false, entries: nil) }
+    private var models: [AgentModelOption] { capabilities?.models(for: draft.main_runtime) ?? [] }
+    private var activeDefaultModel: String? { capabilities?.defaultModel(for: draft.main_runtime) }
     private var reasoning: AgentModelOption.Reasoning? {
         models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
@@ -232,7 +218,7 @@ struct AgentConfigView: View {
                     }
                     switch entry {
                     case .settings:
-                        scopeSection
+                        if teamDiscoveryEnabled || (personal && isExternalCli) { scopeSection }
                         AgentRoleEditor(
                             client: client,
                             agentID: agentID,
@@ -274,6 +260,9 @@ struct AgentConfigView: View {
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
+        }
+        .onChange(of: teamDiscoveryEnabled) { _, enabled in
+            if !enabled, let config { draft.collaboration_scope = config.collaboration_scope }
         }
         .capabilityToast($capabilityToast)
         .onChange(of: dirty) { _, changed in if changed { saved = false } }
@@ -494,18 +483,15 @@ struct AgentConfigView: View {
 
         return CrewdenSection(
             L("协作范围", "Collaboration scope"),
-            footer: explanation,
+            footer: teamDiscoveryEnabled ? explanation : nil,
             contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+                if teamDiscoveryEnabled {
+                    CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+                }
                 if personal && isExternalCli {
-                    Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
-                        .font(.caption)
-                        .foregroundStyle(Color.orange)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    PersonalAssistantPrivacyNote(notice: draft.collaboration_scope == "team" ? .team : .privateForwarding)
                 }
             }
         }
@@ -527,34 +513,19 @@ struct AgentConfigView: View {
         return CrewdenSection(L("模型与执行", "Model & execution"), footer: draft.work_mode == "global" || personal
             ? L("主引擎负责对话和决策。遇到耗时的任务，助手可交给后台引擎处理。", "The main engine handles conversations and decisions. Background engines can take on longer tasks.")
             : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
-            // Main runtime selector (owned node ready external CLIs + built-in DSH; no local CLI install/login UI on iOS)
-            if !mainRuntimes.isEmpty || isExternalCli {
-                let dshAvailable = !(capabilities?.models.isEmpty ?? true) || capabilities?.platform_default_model != nil
-                let selectableCliRuntimes = mainRuntimes.filter { $0.ready_for_main == true || $0.runtime == draft.main_runtime }
-                Menu {
-                    Picker(L("主运行引擎", "Main runtime"), selection: Binding(
-                        get: { draft.main_runtime },
-                        set: { next in draft.switchMainRuntime(to: next) }
-                    )) {
-                        if dshAvailable || draft.main_runtime == "dsh" {
-                            Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
-                        }
-                        ForEach(selectableCliRuntimes) { item in
-                            Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: mainRuntimes)).tag(item.runtime)
-                        }
-                    }
-                } label: {
-                    CrewdenRow(
-                        L("主运行引擎", "Main runtime"),
-                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: mainRuntimes),
-                        symbol: "terminal",
-                        tone: .brand
-                    ) {
-                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
-                    }
+            if capabilities != nil {
+                RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
+                              computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
+                    draft.switchMainRuntime(to: $0)
                 }
-                .buttonStyle(.plain)
-                .disabled(capabilities == nil || configurationDisabled)
+                .disabled(configurationDisabled)
+                .task(id: config.node_id) {
+                    // PA contacts omit computer names even for their owner.
+                    personalComputerName = nil
+                    guard personal, let id = config.node_id else { return }
+                    let computers = try? await client.settingsNodes()
+                    if !Task.isCancelled { personalComputerName = computers?.first { $0.id == id }?.name }
+                }
 
                 if isExternalCli && !personal {
                     Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
@@ -565,6 +536,8 @@ struct AgentConfigView: View {
                 }
 
                 CrewdenDivider()
+            } else if isExternalCli {
+                CrewdenKeyValueRow(label: L("主运行引擎", "Main runtime"), value: WorkerRuntimeOrder.displayName(draft.main_runtime))
             }
 
             // Primary model
@@ -575,7 +548,7 @@ struct AgentConfigView: View {
                         guard next != draft.default_model else { return }
                         draft.default_model = next
                         draft.reasoning_effort = ""
-                        let effective = next.isEmpty ? capabilities?.platform_default_model : next
+                        let effective = next.isEmpty ? activeDefaultModel : next
                         draft.model_fallbacks.removeAll { $0 == effective }
                     }
                 )) {
@@ -1014,6 +987,9 @@ struct AgentConfigView: View {
                                 if let config {
                                     draft.rebaseUneditedFields(from: config.draft, onto: currentConfig.draft)
                                 }
+                                if let capabilities, ready {
+                                    draft.revalidateModel(in: capabilities, saved: currentConfig.draft)
+                                }
                                 self.config = currentConfig; conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenOutlineFull)
@@ -1102,6 +1078,7 @@ struct AgentConfigView: View {
                 currentConfig = value.config
                 conflicted = true
             } else {
+                if let capabilities, value.ready { draft.revalidateModel(in: capabilities, saved: value.config.draft) }
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             }
             draft.fixed_tools = capabilities?.fixed_tools ?? []
@@ -1176,6 +1153,7 @@ struct AgentConfigView: View {
                 currentConfig = value; conflicted = true; saved = false
                 error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
             } else {
+                if let capabilities, snapshot.ready { draft.revalidateModel(in: capabilities, saved: current) }
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
             }
         } catch { self.error = agentError(error) }
@@ -1644,4 +1622,84 @@ func agentFeatureSubtitle(_ key: String, personal: Bool = false, workMode: Strin
 
 func agentSkillGroupName(_ group: String) -> String {
     switch group { case "workspace": return L("工作区", "Workspace"); case "global": return L("全局", "Global"); case "compatibility": return L("兼容来源", "Compatibility"); default: return L("其他来源", "Other sources") }
+}
+
+struct RuntimePicker: View {
+    let catalog: MainRuntimeCatalog
+    let runtime: String
+    let computer: String
+    let select: (String) -> Void
+
+    var body: some View {
+        if catalog.hasReadyRuntime {
+            Menu {
+                option("dsh", title: L("内置引擎 (LLM API)", "Built-in engine (LLM API)"))
+                ForEach(catalog.external) { item in
+                    option(item.runtime, title: WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external))
+                }
+            } label: {
+                CrewdenRow(L("主运行引擎", "Main runtime"),
+                           subtitle: runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(runtime, catalog: catalog.external),
+                           symbol: "terminal", tone: .brand) {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            RuntimeRecovery(catalog: catalog, computer: computer).padding(.horizontal, 14)
+        }
+    }
+
+    @ViewBuilder private func option(_ id: String, title: String) -> some View {
+        if let reason = catalog.unavailableReason(id) {
+            Button {} label: {
+                Text(title)
+                Text(reasonLabel(reason))
+            }
+            .disabled(true)
+        } else {
+            Button { select(id) } label: {
+                if id == runtime { Label(title, systemImage: "checkmark") }
+                else { Text(title) }
+            }
+        }
+    }
+
+    private func reasonLabel(_ reason: String) -> String {
+        switch reason {
+        case "no_llm_api": return L("未配置 API", "No API configured")
+        case "not_installed": return L("未安装", "Not installed")
+        case "not_logged_in": return L("未登录", "Not signed in")
+        case "acp_handshake_failed": return L("ACP 连接失败", "ACP connection failed")
+        case "auth_probe_failed": return L("无法确认登录状态", "Couldn’t verify sign-in")
+        default: return L("暂不可用", "Unavailable")
+        }
+    }
+}
+
+private struct RuntimeRecovery: View {
+    let catalog: MainRuntimeCatalog
+    let computer: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L("「\(computer)」暂无可用引擎", "No engines available on \(computer)")).fontWeight(.medium)
+            Text(L("内置引擎 · 请先在模型服务中添加 API", "Built-in engine · Add an API in Model services"))
+            ForEach(catalog.external) { item in
+                Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external) + " · " + action(item))
+            }
+        }
+        .font(.caption).foregroundStyle(NanoTheme.muted)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
+    }
+
+    private func action(_ item: WorkerRuntimeCatalogItem) -> String {
+        switch item.unready_reason {
+        case "not_installed": return L("未安装，请在电脑上安装", "Install the missing tool")
+        case "not_logged_in": return L("未登录，请在电脑上登录", "Sign in to continue")
+        case "acp_handshake_failed": return L("握手失败，请检查 ACP 启动命令", "Handshake failed. Check the ACP command")
+        case "auth_probe_failed": return L("无法确认登录状态，请检查登录后重试", "Could not verify sign-in. Check it and retry")
+        default: return L("暂不可用，请在电脑上检查引擎设置", "Check the engine settings on your computer")
+        }
+    }
 }

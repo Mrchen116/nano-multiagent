@@ -406,6 +406,7 @@ extension IMClient {
 @MainActor @Observable final class ModelServicesState {
     let client: IMClient
     let nodeID: String
+    let nodeName: String
     var status: ModelServiceSetupStatus?
     var draft: ModelServiceDraft?
     var originalDraft: ModelServiceDraft?
@@ -425,7 +426,9 @@ extension IMClient {
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
 
-    init(client: IMClient, nodeID: String) { self.client = client; self.nodeID = nodeID }
+    init(client: IMClient, nodeID: String, nodeName: String? = nil) {
+        self.client = client; self.nodeID = nodeID; self.nodeName = nodeName ?? nodeID
+    }
     var dirty: Bool { draft != originalDraft }
     var pending: Bool { trackedID != nil || uncertainSubmission || status?.operation?.running == true }
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
@@ -500,7 +503,7 @@ extension IMClient {
             )
             try Task.checkCancellation()
             if let issue = result.error {
-                discoverError = formatModelServiceError(issue)
+                discoverError = formatModelServiceError(issue, computer: nodeName)
                 return
             }
             let models = result.discovered_models ?? []
@@ -594,7 +597,7 @@ extension IMClient {
     }
 }
 
-func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
+func formatModelServiceError(_ error: ModelServiceSetupError, computer: String = L("运行助手的电脑", "the host computer")) -> String {
     let statusTag = error.http_status.map { " (HTTP \($0))" } ?? ""
     let modelZh = error.failed_model.map { "「\($0)」" } ?? ""
     let modelEn = error.failed_model.map { " \"\($0)\"" } ?? ""
@@ -614,7 +617,7 @@ func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
     case "upstream_server_error":
         return L("上游模型服务暂时异常\(statusTag)。请稍后重试，草稿与原配置保留。", "The upstream model service returned a server error\(statusTag). Retry shortly.")
     case "network_unreachable":
-        return L("此节点无法连接到模型服务地址。请检查域名、网络或代理设置后重试，草稿与原配置保留。", "Could not reach the model service from this node. Check the URL, network, or proxy settings and retry.")
+        return L("「\(computer)」无法连接模型服务。请检查 API 地址，或在这台电脑的 Crewden 桌面端打开「模型服务 → 配置网络代理」后重试。草稿和原配置已保留。", "Cannot reach the model service from \(computer). Check the API URL or open Model services → Configure network proxy in Crewden Desktop on that computer, then retry. Your draft and settings are preserved.")
     case "empty_response":
         return L("模型\(modelZh)未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model\(modelEn) returned no text response. Check that it supports text replies and retry.")
     case "discovery_unsupported":

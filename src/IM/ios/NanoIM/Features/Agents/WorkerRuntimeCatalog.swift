@@ -22,6 +22,7 @@ struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
     var installed: Bool? = nil
     var authenticated: Bool? = nil
     var auth_status: String? = nil
+    var unready_reason: String? = nil
     var ready_for_main: Bool? = nil
     var resolved_path: String? = nil
     var detail: String = ""

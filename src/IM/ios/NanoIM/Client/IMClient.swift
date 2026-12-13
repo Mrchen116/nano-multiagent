@@ -68,33 +68,39 @@ actor IMClient {
         do {
             let (data, response) = try await session.usageRequest(operation: .usageConsent, expectedUserID: userID)
             try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "GET", operations: [.usageConsent], status: response.statusCode)
-            let consent = try JSONDecoder().decode(UsageConsent.self, from: data)
-            guard let userID, await session.currentUser()?.id == userID else { return nil }
+            var consent = try JSONDecoder().decode(UsageConsent.self, from: data)
+            guard let userID, await session.currentUser()?.id == userID,
+                  revision == usageGate.revision else { return nil }
             usageUserID = userID
-            usageGate.update(enabled: consent.enabled && !consent.suspended, generation: consent.generation, expectedRevision: revision)
-            return UsageConsent(enabled: consent.enabled, available: consent.available, receiver: consent.receiver,
-                                policy_version: consent.policy_version, retention_days: consent.retention_days,
-                                scope: consent.scope, generation: consent.generation,
-                                suspended: consent.suspended || usageGate.suspended)
+            if let pending = usageGate.pendingChoice {
+                if pending.receiver != consent.receiver || pending.policy_version != consent.policy_version {
+                    usageGate.resetAccount()
+                } else {
+                    consent.pendingChoice = pending.enabled
+                }
+            }
+            usageGate.update(enabled: consent.canSendActivity, generation: consent.generation)
+            return consent
         } catch {
             usageGate.update(enabled: false, generation: "", expectedRevision: revision)
             return nil
         }
     }
-    func setUsageConsent(_ input: UsageConsentInput) async throws -> UsageConsent {
-        let userID = await session.currentUser()?.id
-        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
-        usageGate.beginChange(enabled: input.enabled)
+    func setUsageConsent(_ input: UsageConsentInput, for viewer: AuthUser) async throws -> UsageConsent {
+        guard let user = await session.currentUser(), user.accountEnabled, user.id == viewer.id,
+              user.team_role == viewer.team_role else { throw CancellationError() }
+        if usageUserID != user.id { usageGate.resetAccount(); usageUserID = user.id }
+        usageGate.beginChange(input)
+        let revision = usageGate.revision
         let encoded = try JSONEncoder().encode(input)
-        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: userID)
+        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: user.id)
         try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "PATCH", operations: [.usageSetConsent], status: response.statusCode)
         let result = try JSONDecoder().decode(UsageConsent.self, from: data)
-        guard let userID, await session.currentUser()?.id == userID else { throw CancellationError() }
-        usageUserID = userID
-        usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
-        if !result.enabled, let user = await session.currentUser() {
-            UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id))
-        }
+        guard let current = await session.currentUser(), current.id == user.id, current.accountEnabled,
+              current.team_role == user.team_role, revision == usageGate.revision,
+              result.confirms(input, owner: user.team_role == "owner") else { throw CancellationError() }
+        usageGate.update(enabled: result.enabled, generation: result.generation, allowResume: true)
+        if !result.enabled { UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id)) }
         return result
     }
     private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + baseURL.absoluteString + "." + userID }

@@ -158,9 +158,7 @@ struct AgentDraft: Equatable, Sendable {
     // A legacy description is private until the owner explicitly publishes a signature.
     enum SignatureIntent: Equatable, Sendable { case manual(String), auto }
     var signatureIntent: SignatureIntent?
-    var supportsAutomaticSignature: Bool {
-        work_mode == "global" && ["dsh", "claude"].contains(main_runtime)
-    }
+    var supportsAutomaticSignature: Bool { work_mode == "global" }
     var signatureIsValid: Bool {
         guard case .manual(let text) = signatureIntent else { return true }
         return text.unicodeScalars.count <= 80 && text.rangeOfCharacter(from: CharacterSet(charactersIn: "\r\n\u{2028}\u{2029}")) == nil
@@ -211,7 +209,6 @@ struct AgentDraft: Equatable, Sendable {
         for key in Set(previous.features.keys).union(latest.features.keys) where features[key] == previous.features[key] {
             features[key] = latest.features[key]
         }
-        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
     }
 
     func enabledSkills(candidates: [String]) -> [String] {
@@ -242,7 +239,6 @@ struct AgentDraft: Equatable, Sendable {
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
         main_runtime = next
-        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
         default_model = ""
         reasoning_effort = ""
         if next != "dsh" {
@@ -307,7 +303,7 @@ struct AgentDraft: Equatable, Sendable {
             case .manual(let text):
                 body["signature_mode"] = .string("manual")
                 body["description"] = .string(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            case .auto where supportsAutomaticSignature:
+            case .auto where supportsAutomaticSignature, nil where creating && supportsAutomaticSignature:
                 body["signature_mode"] = .string("auto")
             default: break
             }
@@ -507,4 +503,75 @@ extension JSONValue {
     var agentObject: [String: JSONValue] { if case .object(let value) = self { return value }; return [:] }
     var agentArray: [JSONValue] { if case .array(let value) = self { return value }; return [] }
     var agentString: String { if case .string(let value) = self { return value }; return "" }
+}
+
+/// Only the selected computer's main-runtime catalog can authorize a new choice.
+struct MainRuntimeCatalog {
+    let hasAPI: Bool
+    let external: [WorkerRuntimeCatalogItem]
+
+    init(hasAPI: Bool, entries: [WorkerRuntimeCatalogItem]?) {
+        self.hasAPI = hasAPI
+        external = (entries ?? []).filter { $0.runtime != "dsh" }
+    }
+
+    var ready: [WorkerRuntimeCatalogItem] { external.filter { $0.ready_for_main == true } }
+    var hasReadyRuntime: Bool { hasAPI || !ready.isEmpty }
+
+    func unavailableReason(_ runtime: String) -> String? {
+        if allows(runtime) { return nil }
+        if runtime == "dsh" { return "no_llm_api" }
+        return entry(runtime)?.unready_reason ?? "unknown"
+    }
+
+    func allows(_ runtime: String) -> Bool {
+        runtime == "dsh" ? hasAPI : ready.contains { $0.runtime == runtime }
+    }
+
+    func resolve(_ runtime: String) -> String {
+        if allows(runtime) { return runtime }
+        return hasAPI ? "dsh" : ready.first?.runtime ?? "dsh"
+    }
+
+    func entry(_ runtime: String) -> WorkerRuntimeCatalogItem? {
+        external.first { $0.runtime == runtime }
+    }
+}
+
+extension AgentCapabilities {
+    var runtimeCatalog: MainRuntimeCatalog {
+        .init(hasAPI: !models.isEmpty, entries: main_runtimes ?? worker_runtimes)
+    }
+
+    func models(for runtime: String) -> [AgentModelOption] {
+        if runtime == "dsh" { return models }
+        return (runtimeCatalog.entry(runtime)?.models ?? []).map { option in
+            let reasoning: AgentModelOption.Reasoning? = option.reasoning_efforts?.isEmpty == false
+                ? .init(kind: "selectable", default: option.default_reasoning_effort ?? option.reasoning_efforts?.first, levels: option.reasoning_efforts)
+                : nil
+            return AgentModelOption(name: option.id, reasoning: reasoning, display_name: option.display_name)
+        }
+    }
+
+    func defaultModel(for runtime: String) -> String? {
+        runtime == "dsh" ? platform_default_model : runtimeCatalog.entry(runtime)?.default_model
+    }
+}
+
+extension AgentDraft {
+    /// Refresh only unsaved choices. A temporarily missing catalog item must not rewrite stored settings.
+    mutating func revalidateModel(in value: AgentCapabilities, saved: AgentDraft? = nil) {
+        if let saved, saved.main_runtime == main_runtime, saved.default_model == default_model,
+           saved.reasoning_effort == reasoning_effort { return }
+        let options = value.models(for: main_runtime)
+        if !default_model.isEmpty, !options.contains(where: { $0.name == default_model }) {
+            default_model = ""
+            reasoning_effort = ""
+        }
+        let effective = default_model.isEmpty ? value.defaultModel(for: main_runtime) : default_model
+        let reasoning = options.first { $0.name == effective }?.reasoning
+        if reasoning?.kind != "selectable" || reasoning?.levels?.contains(reasoning_effort) != true {
+            reasoning_effort = ""
+        }
+    }
 }

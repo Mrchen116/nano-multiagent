@@ -56,7 +56,9 @@ struct ChatListView: View {
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }.foregroundStyle(NanoTheme.accent).padding(.vertical, 8)
-                }.listRowSeparator(.hidden)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
                     .accessibilityIdentifier("team.join-requests")
             }
             if let reason = store.storageDegradedReason {
@@ -126,17 +128,17 @@ struct ChatListView: View {
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
             .task { await readPersonal() }
-            .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
-                NavigationStack {
-                    PersonalAssistantSetup(client: store.client, user: store.user) { id in
-                        setupAssistant = false
-                        open(id)
-                        Task { await store.loadConversations() }
-                    }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) {
-                        Button(L("稍后", "Later")) { setupAssistant = false }
-                    } }
+            // Pushing setup keeps its draft alive when iOS presents a node or engine menu.
+            .navigationDestination(isPresented: $setupAssistant) {
+                PersonalAssistantSetup(client: store.client, user: store.user) { id in
+                    setupAssistant = false
+                    open(id)
+                    Task { await store.loadConversations() }
                 }
+                .navigationBarBackButtonHidden()
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button(L("稍后", "Later")) { setupAssistant = false }
+                } }
             }
             .refreshable {
                 await store.loadConversations()

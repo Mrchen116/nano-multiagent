@@ -42,7 +42,7 @@ struct ModelServicesNodesView: View {
                     ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
-                            ModelServicesView(client: client, nodeID: node.node_id)
+                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
                         } label: {
                             CrewdenNavRow(
                                 title: node.name,
@@ -83,9 +83,9 @@ struct ModelServicesView: View {
     @State private var confirmLeave = false
     @Environment(\.scenePhase) private var scenePhase
 
-    init(client: IMClient, nodeID: String) {
+    init(client: IMClient, nodeID: String, nodeName: String? = nil) {
         self.client = client; self.nodeID = nodeID
-        _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID))
+        _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
 
     var body: some View {
@@ -283,7 +283,7 @@ struct ModelServicesView: View {
         if let error = state.error {
             CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    CrewdenFeedbackBanner(error: modelServiceError(error))
+                    CrewdenFeedbackBanner(error: formatModelServiceError(error, computer: state.nodeName))
                     if let dependencies = error.dependencies, !dependencies.isEmpty {
                         Text(L("请先为以下助手更换模型：", "Choose another model for these assistants first:"))
                             .font(.caption.weight(.semibold))
@@ -840,8 +840,4 @@ private func modelServiceProtocolName(_ value: String?) -> String {
     case "google-generative-ai": return "Gemini API"
     default: return value ?? L("服务商默认协议", "Provider default protocol")
     }
-}
-
-private func modelServiceError(_ error: ModelServiceSetupError) -> String {
-    formatModelServiceError(error)
 }
