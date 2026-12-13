@@ -27,7 +27,7 @@ export const runtimeNotifications = {
   'session.stream': z.object({...session,frame:stream}),
   'workflow.completed': z.object({id, parentSessionId:id}),
   'knowledge.changed': z.object({}),
-  'model.setup.notice': z.object({id,state:z.enum(['waiting','testing']),message:text.optional(),url:text.optional(),code:text.optional()}),
+  'model.setup.notice': z.object({id,state:z.enum(['waiting','testing']),model:id.optional(),message:text.optional(),url:text.optional(),code:text.optional()}),
   'product.cancel': z.object({operationId:id}),
   'runtime.health.started': z.object({probe_id:id}),
   'runtime.workers.models.observed': z.object({runtime:externalCliWorkerRuntimeSchema,models:z.array(workerModelOptionSchema),

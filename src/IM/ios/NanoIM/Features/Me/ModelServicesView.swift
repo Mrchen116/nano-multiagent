@@ -88,6 +88,10 @@ struct ModelServicesView: View {
         _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
 
+    private var saveTitle: String {
+        state.draft?.provider == nil ? L("测试并保存", "Test and save") : L("保存修改", "Save changes")
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             CrewdenFormPage {
@@ -105,8 +109,8 @@ struct ModelServicesView: View {
                         dirty: true,
                         canSave: state.canWrite,
                         busy: state.busy || state.pending,
-                        saveTitle: L("测试并保存", "Test and save"),
-                        busyTitle: L("验证中…", "Verifying…"),
+                        saveTitle: saveTitle,
+                        busyTitle: L("保存中…", "Saving…"),
                         onDiscard: { confirmLeave = true },
                         onSave: { Task { await state.save() } }
                     )
@@ -127,7 +131,7 @@ struct ModelServicesView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(state.busy || state.pending ? L("验证中…", "Verifying…") : L("测试并保存", "Test and save")) {
+                    Button(state.busy || state.pending ? L("保存中…", "Saving…") : saveTitle) {
                         Task { await state.save() }
                     }.fontWeight(.semibold).disabled(!state.canWrite || state.conflict || !state.dirty)
                 }
@@ -324,10 +328,10 @@ struct ModelServicesView: View {
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(NanoTheme.accent)
-                            Text(state.trackedID == nil ? L("节点正在处理模型修改", "The node is processing a model change") : L("正在验证模型连接", "Verifying model connections"))
+                            Text(state.trackedID == nil ? L("节点正在处理模型修改", "The node is processing a model change") : L("正在保存模型服务", "Saving model service"))
                                 .font(.subheadline.weight(.medium))
                         }
-                        Text(L("验证成功后才保存，原有服务继续可用。", "Changes save after verification succeeds. Existing services remain available."))
+                        Text(L("保存完成前，原有服务继续可用。", "Existing services remain available until changes are saved."))
                             .font(.caption).foregroundStyle(NanoTheme.muted)
                     }
                     if !state.busy {
@@ -412,7 +416,9 @@ private struct ModelServiceEditorFields: View {
     var body: some View {
         CrewdenSection(
             L("服务连接", "Service connection"),
-            footer: L("先测试连接，验证成功后才保存。密钥只保存在所选节点，不会回显。", "Connections are tested before saving. Keys stay on the selected node and are never shown again.")
+            footer: draft.provider == nil
+                ? L("先测试连接，验证成功后才保存。密钥只保存在所选节点，不会回显。", "Connections are tested before saving. Keys stay on the selected node and are never shown again.")
+                : L("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。密钥只保存在所选节点，不会回显。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models. Keys stay on the selected node and are never shown again.")
         ) {
             if draft.provider == nil {
                 Menu {

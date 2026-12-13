@@ -4,6 +4,7 @@ import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import { BUILTIN_MODEL_CATALOG } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
 import { projectReasoningEfforts, providerProfiles } from './providers.js';
@@ -107,6 +108,24 @@ function sameReasoningEfforts(a: ReasoningEffortsMap | undefined, b: ReasoningEf
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
+function serviceProtocol(provider: ModelProvider) {
+  return provider.protocol ?? (!provider.native ? (provider.name === 'anthropic' ? 'anthropic-messages' : 'openai-completions') : undefined);
+}
+
+function verificationTargets(provider: ModelProvider, previous: ModelProvider | undefined, keyChanged: boolean) {
+  if (!previous || keyChanged || provider.base_url !== previous.base_url || provider.protocol !== serviceProtocol(previous)) {
+    return provider.models;
+  }
+  // Match within this service by upstream ID. Labels, order and removals do not change a model request.
+  const existing = new Map(previous.models.map(model => [model.id ?? model.name, model]));
+  return provider.models.filter(model => {
+    const old = existing.get(model.id ?? model.name);
+    return !old || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
+      || !isDeepStrictEqual(old.input, model.input)
+      || !isDeepStrictEqual(projectReasoningEfforts(old), projectReasoningEfforts(model));
+  });
+}
+
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
@@ -175,7 +194,7 @@ export class ModelSetup {
         display_name: provider.display_name ?? provider.name,
         native: Boolean(provider.native),
         source: provider.native ? provider.name : 'custom',
-        protocol: provider.protocol ?? (!provider.native ? (provider.name === 'anthropic' ? 'anthropic-messages' : 'openai-completions') : undefined),
+        protocol: serviceProtocol(provider),
         base_url: provider.base_url,
         credential_stored: Boolean(provider.credential_stored || provider.api_key),
         models: provider.models.map(model => {
@@ -362,7 +381,8 @@ export class ModelSetup {
         const credential = await this.runtime.request('model.setup.credential', { provider: provider.name }) as Credential;
         const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
-        const realKey = input.api_key?.trim() || previous?.api_key || storedKey || undefined;
+        const previousKey = previous?.api_key || storedKey;
+        const realKey = input.api_key?.trim() || previousKey;
         if (input.action === 'save' && provider.protocol === 'google-generative-ai' && !realKey) {
           invalid('Enter an API key for Gemini API');
         }
@@ -374,17 +394,19 @@ export class ModelSetup {
         }
         if (input.action === 'save') {
           if (credential.preserve) invalid('This service uses subscription authorization');
-          // A blank key keeps the existing local record or the provider's native environment credential.
-          const profile = { ...profiles[provider.name] as Record<string, unknown> };
-          delete profile.apiKeyEnv;
-          const probeResult = await this.probe({
-            provider: provider.name,
-            providers: { [provider.name]: profile },
-            models: provider.models.map(model => model.id ?? model.name),
-            api_key: key,
-          }, signal);
-          if (probeResult && typeof probeResult === 'object' && 'resolved_models' in probeResult) {
-            this.applyResolvedNativeReasoning(provider, probeResult.resolved_models);
+          const targets = verificationTargets(provider, previous, realKey !== previousKey);
+          if (targets.length) {
+            const profile = { ...profiles[provider.name] as Record<string, unknown> };
+            delete profile.apiKeyEnv;
+            const probeResult = await this.probe({
+              provider: provider.name,
+              providers: { [provider.name]: profile },
+              models: targets.map(model => model.id ?? model.name),
+              api_key: key,
+            }, signal);
+            if (probeResult?.resolved_models) {
+              this.applyResolvedNativeReasoning({ ...provider, models: targets }, probeResult.resolved_models);
+            }
           }
         }
         signal.throwIfAborted();
