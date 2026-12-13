@@ -57,7 +57,7 @@ it('uses isolated real DSH for all candidate models and removes its private home
     hanging = true;
     const abort = new AbortController();
     const cancelled = probeModels(candidate, abort.signal).then(() => undefined, error => error);
-    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(4);}
+    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(5);}
     finally {abort.abort();}
     expect(await cancelled).toBeInstanceOf(Error);
     expect(await homes()).toEqual(before);

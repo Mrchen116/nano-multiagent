@@ -156,6 +156,7 @@ it('opens legacy protocol defaults correctly and migrates an inline key without 
   expect(status.services[0]).toMatchObject({protocol: 'anthropic-messages', credential_stored: true, models: [{name: 'legacy-model', id: 'legacy-model'}]});
   await f.save({provider: 'anthropic', api_key: '', protocol: 'anthropic-messages', models: [{id: 'legacy-model'}]}); await f.done();
   expect(f.probe.mock.calls[0]?.[0].api_key).toBe('legacy-key');
+  expect(f.probe.mock.calls[0]?.[0].reasoning_efforts).toEqual({'legacy-model':'high'});
   expect(f.config.value.llm.providers[0]).not.toHaveProperty('api_key');
   expect(f.config.value.llm.providers[0]?.models[0]).toMatchObject({name: 'legacy-model', id: 'legacy-model', reasoning: {default: 'high', levels: ['high']}});
   expect(f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')?.[1].providers.anthropic).not.toHaveProperty('apiKeyEnv');

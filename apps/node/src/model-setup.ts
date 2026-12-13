@@ -156,7 +156,7 @@ export class ModelSetup {
     private readonly configuration: NodeConfiguration,
     private readonly runtime: Runtime,
     private readonly probe: (
-      candidate: { provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string },
+      candidate: { provider: string; providers: Record<string, unknown>; models: string[]; reasoning_efforts?: Record<string,string>; api_key?: string },
       signal: AbortSignal,
     ) => Promise<ProbeResult | void> = probeModels,
     private readonly mainRuntimes?: {
@@ -413,10 +413,14 @@ export class ModelSetup {
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     let tested: string[] = [];
+    const efforts = (models: ModelDefinition[]) => Object.fromEntries(models.flatMap(model => {
+      const effort = defaultReasoning(model);
+      return effort ? [[model.id ?? model.name, effort === 'none' ? 'off' : effort]] : [];
+    }));
     try {
       const profiles = providerProfiles(next).providers;
       if (input.action === 'login') {
-        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
+        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
         tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
@@ -452,6 +456,7 @@ export class ModelSetup {
               provider: provider.name,
               providers: { [provider.name]: profile },
               models: targets.map(model => model.id ?? model.name),
+              reasoning_efforts: efforts(targets),
               api_key: key,
             }, signal).catch(error => {
               if (previous || input.action !== 'verify_save' || !(error instanceof ModelSetupError) ||

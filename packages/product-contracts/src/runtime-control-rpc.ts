@@ -50,7 +50,7 @@ const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.
 const record = z.looseObject({kind:id});
 const providerSnapshot = z.object({providers,records:z.record(id,record.nullable())});
-const setupCandidate = z.object({id,providers,provider:id,model:id.optional(),models:ids.optional(),login:bool.optional(),api_key:text.optional()});
+const setupCandidate = z.object({id,providers,provider:id,model:id.optional(),models:ids.optional(),reasoning_efforts:z.record(id,id).optional(),login:bool.optional(),api_key:text.optional()});
 const changed = z.object({kind:id,name:id});
 const prepareResult = z.object({ready:bool,error_code:text.optional(),message:text.optional(),blocks:z.array(capabilityBlock).optional()});
 const withdrawn = z.object({withdrawn:z.array(z.object({sessionId:id,inputId:id.optional(),toolCallId:id.optional()}))});

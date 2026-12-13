@@ -8,7 +8,7 @@ import { BlockAssembler, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { RpcError, type RpcDiagnosticData, type RpcPeer } from './rpc.js';
 
 type Profiles = Record<string, PiAiProviderProfile>;
-interface Candidate { id: string; providers: Profiles; provider: string; model?: string; models?: string[]; login?: boolean; api_key?: string }
+interface Candidate { id: string; providers: Profiles; provider: string; model?: string; models?: string[]; reasoning_efforts?: Record<string,string>; login?: boolean; api_key?: string }
 interface DiscoverInput { base_url: string; protocol: 'openai-completions' | 'anthropic-messages' | 'openai-responses' | 'google-generative-ai'; api_key?: string }
 interface Transaction { abort: AbortController; previous: Profiles; candidate: Candidate; tested: boolean; keyWritten: boolean; record?: CredentialRecord }
 
@@ -329,11 +329,13 @@ export class NativeModelSetup {
       const models = candidate.models ?? [candidate.model!];
       for (const model of models) {
         currentModel = model;
+        const effort = candidate.reasoning_efforts?.[model];
         this.notice(candidate, 'testing', candidate.login ? {} : { model });
         const assembly = new BlockAssembler();
         await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification', singleAttempt: !!candidate.models || !!candidate.login }, async () => {
           for await (const chunk of this.ctx.llm.stream({
             provider: candidate.provider, model, maxTokens: 128,
+            ...(effort && {reasoningEffort: ReasoningEffortId(effort)}),
             messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word READY.' }] }],
             signal: transaction.abort.signal,
           })) assembly.push(chunk);
