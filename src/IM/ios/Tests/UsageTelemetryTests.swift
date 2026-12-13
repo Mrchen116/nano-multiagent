@@ -14,6 +14,17 @@ final class UsageTelemetryTests: XCTestCase {
         gate.update(enabled: true, generation: "second", allowResume: true)
         XCTAssertTrue(gate.interaction(at: 240))
     }
+    func testRefreshStartedDuringWithdrawalCannotRestoreConsentAfterConfirmation() {
+        var gate = UsageActivityGate()
+        gate.update(enabled: true, generation: "old")
+        gate.beginChange(.init(enabled: false, receiver: "stats", policy_version: "1"))
+        let duringWrite = gate.revision
+        gate.update(enabled: false, generation: "", allowResume: true)
+        gate.update(enabled: true, generation: "old", expectedRevision: duringWrite)
+        XCTAssertFalse(gate.interaction(at: 120))
+        XCTAssertEqual(gate.generation, "")
+    }
+
     func testPausedStateCannotBeUndoneByStaleConsentRefresh() {
         var gate = UsageActivityGate()
         gate.update(enabled: true, generation: "first")

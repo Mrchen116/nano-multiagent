@@ -11,7 +11,11 @@ struct UsageActivityGate {
     mutating func update(enabled: Bool, generation: String, expectedRevision: Int? = nil, allowResume: Bool = false) {
         if let expectedRevision, expectedRevision != revision { return }
         if self.generation != generation { lastMinute = nil }
-        if allowResume { pendingChoice = nil }
+        if allowResume {
+            // A GET issued during the write can still carry the previous grant.
+            revision += 1
+            pendingChoice = nil
+        }
         self.enabled = enabled && pendingChoice == nil
         self.generation = generation
     }
