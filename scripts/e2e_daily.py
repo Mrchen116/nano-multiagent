@@ -147,7 +147,7 @@ def seed(client: httpx.Client, config_path: Path, user: dict) -> dict:
         "POST",
         "/im/v1/personal-agent",
         json={
-            "request_key": "daily-template-v1",
+            "request_key": f"daily-template-v{team['version']}",
             "display_name": team["personal"]["title"],
             "node_id": config["node"]["node_id"],
         },
@@ -206,6 +206,7 @@ def seed(client: httpx.Client, config_path: Path, user: dict) -> dict:
                     "reasoning_effort",
                     "approval_mode",
                     "work_mode",
+                    "collaboration_scope",
                 )
             }
         )

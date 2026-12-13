@@ -225,16 +225,20 @@ class EightScenarioVerifier:
             for a in (self.daily.get("agents") or [])
             if a.get("agent_id")
         }
-        self.e_id = (
-            "daily-engineering"
-            if "daily-engineering" in self.daily_agents
-            else self._find_agent_id(("E", "e"))
-        )
-        self.q_id = (
-            "daily-quality"
-            if "daily-quality" in self.daily_agents
-            else self._find_agent_id(("Q", "q"))
-        )
+        if self.daily.get("template_version", 1) >= 2:
+            self.e_id = "daily-zen"
+            self.q_id = "daily-growth"
+        else:
+            self.e_id = (
+                "daily-engineering"
+                if "daily-engineering" in self.daily_agents
+                else self._find_agent_id(("E", "e"))
+            )
+            self.q_id = (
+                "daily-quality"
+                if "daily-quality" in self.daily_agents
+                else self._find_agent_id(("Q", "q"))
+            )
         self.pa_workspace = self.workspace_base / self.pa_id
         self.e_workspace = self.workspace_base / self.e_id
         self.q_workspace = self.workspace_base / self.q_id
@@ -245,14 +249,21 @@ class EightScenarioVerifier:
             self.owner.api(
                 "PATCH",
                 f"/im/v1/agents/{self.q_id}/config",
+                json={**q_cfg, "collaboration_scope": "team"},
+            )
+
+        if self.q_id == "daily-growth":
+            role_path = f"/im/v1/agents/{self.q_id}/role"
+            current = self.owner.api("GET", role_path)
+            self.owner.api(
+                "PUT",
+                role_path,
                 json={
-                    "profile_version": q_cfg["profile_version"],
-                    "display_name": q_cfg["display_name"],
-                    "description": q_cfg["description"],
-                    "work_mode": "global",
-                    "collaboration_scope": "team",
-                    "features": q_cfg.get("features", {}),
-                    "tool_allowlist": q_cfg.get("tool_allowlist", []),
+                    "version": current["version"],
+                    "content": (
+                        "本轮你担任质量负责人 Q，跟进发版质量、回归覆盖与排障请求。"
+                        "按各会话中实际约定的范围和受众反馈结果。"
+                    ),
                 },
             )
 
@@ -1153,10 +1164,16 @@ class EightScenarioVerifier:
             s8: dict[str, Any] = {}
             self.clock.advance(at_shanghai(cur_day, 10, 0), settle=True)
             # Admin configures Q's standing QA duty in #发版群
+            group = self.owner.api("GET", f"/im/v1/conversations/{self.release_group}")
+            q_user_id = next(
+                member["user_id"]
+                for member in group["participants"]
+                if member["type"] == "agent" and member["id"] == self.q_id
+            )
             before_q_grp = len(self.agent_messages(self.release_group))
             self.owner.send(
                 self.release_group,
-                f'<mention type="agent" target_id="{self.q_id}"/> 跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。',
+                f'<mention type="user" target_id="{q_user_id}"/> 跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。',
             )
             self.wait_agent_idle(
                 self.q_id, conv_id=self.release_group, min_agent_msgs=before_q_grp + 1

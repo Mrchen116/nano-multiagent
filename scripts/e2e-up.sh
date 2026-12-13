@@ -11,7 +11,7 @@
 #
 # Usage:
 #   ./scripts/e2e-up.sh                                  # repository default profile
-#   ./scripts/e2e-up.sh --profile daily                 # fixed P/E/Q + real PA
+#   ./scripts/e2e-up.sh --profile daily                 # Personal Agent, 家庭健康助手, 禅, Nano Growth
 #   ./scripts/e2e-up.sh --vite                           # optional frontend HMR
 #   ./scripts/e2e-up.sh --feishu                         # dedicated test Bot profile
 #   ./scripts/e2e-up.sh --main-config /path/to/cfg.yaml  # alt source config

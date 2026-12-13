@@ -56,7 +56,17 @@ def test_daily_template_creates_real_pa_and_resets_same_root(tmp_path: Path) -> 
             assert not (owner / "skills/previous-run/SKILL.md").exists()
             assert handoff["approval_model"] == "codexOAuth:gpt-6-luna"
             assert handoff["approval_rules"] == "codex"
+            assert handoff["template_version"] == 2
             assert len(handoff["agents"]) == 4
+            assert {
+                a["agent_id"]: (a["display_name"], a["collaboration_scope"])
+                for a in handoff["agents"]
+            } == {
+                handoff["personal"]["agent_id"]: ("Personal Agent", "team"),
+                "daily-family": ("家庭健康助手", "project"),
+                "daily-zen": ("禅", "team"),
+                "daily-growth": ("Nano Growth", "project"),
+            }
             for agent in handoff["agents"]:
                 assert agent["approval_mode"] == "codex"
                 assert agent["work_mode"] == "global"
@@ -76,15 +86,15 @@ def test_daily_template_creates_real_pa_and_resets_same_root(tmp_path: Path) -> 
                 group = client._http.get(
                     f"/im/v1/conversations/{handoff['group']['id']}", headers=headers
                 ).json()
-                assert group["title"] == "研发日常" and group["visibility"] == "private"
+                assert group["title"] == "日常协作" and group["visibility"] == "private"
                 members = group["participants"]
                 assert len(members) == 4
                 assert {
                     member["id"] for member in members if member["type"] == "agent"
                 } == {
-                    "daily-product",
-                    "daily-engineering",
-                    "daily-quality",
+                    "daily-family",
+                    "daily-zen",
+                    "daily-growth",
                 }
                 sources = client._http.get(
                     "/im/v1/personal-agent/sources", headers=headers
