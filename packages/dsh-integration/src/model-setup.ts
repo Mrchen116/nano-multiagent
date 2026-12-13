@@ -150,7 +150,7 @@ export class NativeModelSetup {
       try {
         // Use the live provider credentials, without a session, route mutation, tools or fallback.
         const assembly = new BlockAssembler();
-        await withStandaloneRetry({purpose:'model-verification', timeoutMs:remaining}, async () => {
+        await withStandaloneRetry({purpose:'model-verification', timeoutMs:remaining, singleAttempt:true}, async () => {
           for await (const chunk of this.ctx.llm.stream({
             provider,model,signal,maxTokens:128,
             ...(reasoningEffort && {reasoningEffort:ReasoningEffortId(reasoningEffort)}),
@@ -331,7 +331,7 @@ export class NativeModelSetup {
         currentModel = model;
         this.notice(candidate, 'testing', candidate.login ? {} : { model });
         const assembly = new BlockAssembler();
-        await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification' }, async () => {
+        await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification', singleAttempt: !!candidate.models || !!candidate.login }, async () => {
           for await (const chunk of this.ctx.llm.stream({
             provider: candidate.provider, model, maxTokens: 128,
             messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word READY.' }] }],

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
-import { projectReasoningEfforts, providerProfiles } from './providers.js';
+import { defaultReasoning, projectReasoningEfforts, providerProfiles } from './providers.js';
 import { diagnosticToSetupError, probeModels, type ProbeResult } from './model-probe.js';
 import {
   GEMINI_REASONING_EFFORT_LEVELS,
@@ -139,10 +139,15 @@ export class ModelSetup {
   private confirmation?: () => void;
   private verified?: {id:string; revision:string; models:string[]; expires:number};
   /** Consume the matching setup check once during the same onboarding flow. */
-  consumeVerification(id:string, model:string): boolean {
+  consumeVerification(id:string, model:string, effort?:string): boolean {
     const checked = this.verified;
     if (!checked || checked.id !== id || checked.revision !== this.configuration.modelRevision ||
         checked.expires <= Date.now() || !checked.models.includes(model)) return false;
+    // Setup probes use the registered model's default effort. An explicit override needs its own reply.
+    const selected = this.configuration.value.llm.providers.flatMap(p => p.models).find(m => m.name === model);
+    if (!selected) return false;
+    const expected = defaultReasoning(selected);
+    if (effort !== (expected === 'none' ? 'off' : expected)) return false;
     this.verified = undefined;
     return true;
   }

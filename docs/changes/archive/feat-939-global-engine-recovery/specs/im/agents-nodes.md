@@ -124,9 +124,9 @@
 - **WHEN** 前端读取某 Agent 的 heartbeat cadence
 - **THEN** 返回该 Agent 的真实 `heartbeat.every` 配置值；未配置时体现为默认 `30m`
 
-### Requirement: Agent 创建与编辑支持选择及随时热切换主运行引擎，并按引擎收敛能力项、弹窗确认切换与展示风险提示
+### Requirement: Agent 创建与编辑支持选择及随时热切换主运行引擎，并按引擎收敛能力项、展示切换风险提示
 
-Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与 SingleThread）提供「主运行引擎」选择（`内置引擎 (LLM API)`、所属节点支持的本机外部 CLI `Codex` / `Claude Code` / `Antigravity` 以及节点已配置的本地自定义 ACP v1 引擎 `acp:<slug>`），支持随时热切换；选用外部 CLI 或自定义 ACP 时，按引擎目录显示名称与已探测模型目录呈现模型与推理强度选择（未上报模型列表的自定义 ACP 仍支持「跟随引擎默认」）、隐藏不适用项，保持精简单条风险提示层级（PA 清晰覆盖 `team` 档及 `owner_only` 向同主人 `project`/`team` 助手转发的无独立披露审核风险），编辑已有 Agent 变更主运行引擎保存前统一通过确认弹窗（`confirmRuntimeSwitch`）提示开启新上下文并保护活跃 DSH 任务；当节点尝试删除正被任意助手用作 `main_runtime` 的自定义 ACP 引擎时明确拦截并展示受影响助手提示。
+Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与 SingleThread）提供「主运行引擎」选择（`内置引擎 (LLM API)`、所属节点支持的本机外部 CLI `Codex` / `Claude Code` / `Antigravity` 以及节点已配置的本地自定义 ACP v1 引擎 `acp:<slug>`），支持随时热切换；选用外部 CLI 或自定义 ACP 时，按引擎目录显示名称与已探测模型目录呈现模型与推理强度选择（未上报模型列表的自定义 ACP 仍支持「跟随引擎默认」）、隐藏不适用项，保持精简单条风险提示层级（PA 清晰覆盖 `team` 档及 `owner_only` 向同主人 `project`/`team` 助手转发的无独立披露审核风险），编辑已有 Agent 变更主运行引擎时在保存区提示开启新上下文并保护活跃 DSH 任务；当节点尝试删除正被任意助手用作 `main_runtime` 的自定义 ACP 引擎时明确拦截并展示受影响助手提示。
 
 #### Scenario: 在 Global、PA 与 SingleThread 创建与编辑页选择主运行引擎及 CLI 专属模型与推理强度
 - **GIVEN** 所属节点在线且配置了 LLM API 与/或检测到本机已就绪外部 CLI
@@ -140,11 +140,11 @@ Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与 SingleT
 - **THEN** 表单自动隐藏不适用于外部 CLI 的 DSH 专属配置（备用模型链、Nano 工具审批策略与审核模型、工作区 DSH 插件、DSH Workflow 等），不再要求配置这些字段即可保存；显式通过 API 提交这些非法字段时服务端返回 `422 unsupported_for_main_runtime`
 - **AND** 普通 Global / SingleThread 仅在引擎选择器下方展示 1 行静默说明（常规工具遵循该 CLI 自身权限机制、高危宿主动作走人工确认卡）；PA 在协作范围区展示 **1 条紧凑琥珀色风险提示**，明确说明外部 CLI PA 不含 Nano 侧独立入站与外发披露审核器（覆盖 PA `team` 档及 `owner_only` PA 向同主人 `project`/`team` 助手转发场景），严禁堆叠多条冗余横幅
 
-#### Scenario: 随时热切换主运行引擎前通过确认弹窗明示开启新上下文，遇活跃 DSH 专属任务时友好阻断
+#### Scenario: 随时热切换主运行引擎前明示开启新上下文，遇活跃 DSH 专属任务时友好阻断
 - **GIVEN** 一个已存在的 Agent 当前正在使用内置引擎（`dsh`）或某个外部 CLI 主运行引擎
 - **WHEN** 管理者在编辑页将其主运行引擎切换至另一个已就绪引擎并点击保存
-- **THEN** 保存前弹出确认弹窗（`confirmRuntimeSwitch`），清晰告知本次切换会保留身份、聊天记录、未读消息、职责、正式记忆、任务图、定时任务、已授权凭据、动态 MCP 与历史工作记录，但新引擎将开启全新对话上下文（仅按会话独立附带近期关键背景交接）
-- **AND** 用户确认后 Global 与个人助手按真实回复验证约定检查候选并保护后台任务，SingleThread 保持原有等待策略。节点确认后展示生效的引擎配置；若从内置 DSH 切出时节点返回存在运行中的 DSH 专属后台子 Agent 或 Workflow，页面保留草稿并清晰提示待结束的活跃任务，不破坏原配置
+- **THEN** Global 和 PA 在保存区预告额度和可能中断当前处理，点击保存直接验证。仅存量 SingleThread 切换主引擎保留确认弹窗。切换前告知本次切换会保留身份、聊天记录、未读消息、职责、正式记忆、任务图、定时任务、已授权凭据、动态 MCP 与历史工作记录，但新引擎将开启全新对话上下文（仅按会话独立附带近期关键背景交接）
+- **AND** 提交时 Global 与个人助手按真实回复验证约定检查候选并保护后台任务，SingleThread 保持原有等待策略。节点确认后展示生效的引擎配置；若从内置 DSH 切出时节点返回存在运行中的 DSH 专属后台子 Agent 或 Workflow，页面保留草稿并清晰提示待结束的活跃任务，不破坏原配置
 
 ### Requirement: Agent 配置保存与聊天实际采用状态分离
 

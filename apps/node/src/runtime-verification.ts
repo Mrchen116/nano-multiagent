@@ -66,7 +66,7 @@ export class RuntimeVerification {
     let code:string|undefined;
     const operationId = input.verification_id;
     if (engine === 'dsh') {
-      if (!input.setup_operation_id || !this.setup.consumeVerification(input.setup_operation_id,input.default_model || this.config.value.llm.default_model)) {
+      if (!input.setup_operation_id || !this.setup.consumeVerification(input.setup_operation_id,input.default_model || this.config.value.llm.default_model,route.reasoningEffort)) {
         const cancel = () => { void this.runtime.request('model.setup.cancelVerify',{operationId}).catch(()=>{}); };
         limit.addEventListener('abort',cancel,{once:true});
         try {

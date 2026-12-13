@@ -455,6 +455,10 @@ it('reuses a setup reply exactly once and binds short-lived proof to the live mo
   await f.done();
   const probe = {action:'verify',verification_id:'next',main_runtime:'dsh',setup_operation_id:'setup'} as const;
   const route = f.config.runtime({agent_id:'sample',workspace_root:f.home,work_mode:'global'});
+  const different=await checks.handle({...probe, verification_id:'effort', reasoning_effort:'high'});
+  expect(different.status).toBe('verified');
+  expect(f.runtime.request.mock.calls.filter(([m])=>m==='model.setup.verify')).toHaveLength(1);
+  f.runtime.request.mockClear();
   const checked=await checks.handle(probe);
   expect(checked.status).toBe('verified');
   expect(f.runtime.request.mock.calls.filter(([m])=>m==='model.setup.verify')).toHaveLength(0);

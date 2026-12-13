@@ -44,3 +44,10 @@
 - 关键旅程录屏为 01 自定义 ACP 切换、02 设置重连与旧卡结算（914be3400）、03 并发编辑应用被拒（Web e085b5e65）。M2 更新为 01 轻量重试与重连（0a1cd0515）、02 设置核对（d229c4b58）。其后默认标注和占用拒绝文案不影响两段已录操作。
 - 测试资源已回收，M1 三个隔离栈、M2 独立 daily 栈和受控 API 监听已关闭，独立模拟器已删除。保留仓外验收证据及未合入的开发 worktree。
 - 交付范围为指向 preview/desktop-solo-all-phases 的草稿 PR，无合并与部署。
+
+## M3 关键场景复核
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | im-chat-http 仅给失败提示增加可选的 retry_interrupted，不改变同事搜索、名片与入口。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | testTeamSearchCreationAndPreferences 覆盖通讯录与创建。原生仅在聊天故障提示消费中断字段，同事目录与资料读取协议未变。 |
