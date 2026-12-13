@@ -1,4 +1,4 @@
-import { contactMatcher } from '@nano/product-contracts';
+import { contactMatcher } from '@nano/product-contracts/im-chat-http';
 import { directoryAccess, directoryAgents } from './agent-directory.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { projectAgentHealthForViewer, readContactHealth } from './agent-health.js';

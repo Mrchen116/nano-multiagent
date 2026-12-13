@@ -1,4 +1,4 @@
-import { contactMatcher } from "@nano/product-contracts";
+import { contactMatcher } from "@nano/product-contracts/im-chat-http";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "../../../i18n";
