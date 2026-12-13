@@ -67,7 +67,7 @@ struct AgentSignatureField: View {
                 }
             }
             HStack {
-                TextField(L("比如，帮你把灵感整理成读书笔记", "I turn your ideas into reading notes"), text: Binding(get: { value }, set: edit))
+                TextField(L("比如，帮你把灵感整理成读书笔记", "I turn your ideas into reading notes"), text: Binding(get: { value }, set: { edit($0) }))
                     .font(.subheadline)
                     .foregroundStyle(NanoTheme.ink)
                     .accessibilityLabel(L("个性签名", "Signature"))
