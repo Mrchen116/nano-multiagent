@@ -4489,6 +4489,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         "soloStartupError": solo_err,
         "soloErrorGuidance": solo_guidance,
         "lastRemoteImOrigin": cfg.last_remote_im_origin,
+        "officialImOrigin": crate::config::OFFICIAL_IM_ORIGIN,
         "savedRemoteWorkspaces": saved_remote_workspaces,
         "imOrigin": cfg.im_origin,
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
@@ -4619,7 +4620,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       <form class="team-form" id="team-form" data-testid="prep-connect-team-form">
         <label for="team-origin-input">团队地址</label>
         <div class="team-input-row">
-          <input id="team-origin-input" type="url" placeholder="https://im.crewden.work" autocomplete="url" />
+          <input id="team-origin-input" type="url" autocomplete="url" />
           <button type="submit" id="team-submit-btn">前往登录</button>
         </div>
         <div class="team-err" id="team-err"></div>
@@ -4705,7 +4706,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
 
   applyState(INIT);
   const teamInput = document.getElementById("team-origin-input");
-  teamInput.value = INIT.lastRemoteImOrigin || "https://im.crewden.work";
+  teamInput.placeholder = INIT.officialImOrigin;
+  teamInput.value = INIT.lastRemoteImOrigin || INIT.officialImOrigin;
 
   async function switchToRemoteOrigin(url) {
     const errEl = document.getElementById("team-err");
@@ -6080,6 +6082,7 @@ mod tests {
             .text()
             .await
             .unwrap();
+        assert!(disk_html.contains(r#""officialImOrigin":"https://im.nanoim.win""#));
         assert!(!disk_html.contains("防病毒"), "Disk-full error page must not blame antivirus: {disk_html}");
 
         // Permission error (os error 5) must NOT blame disk space.

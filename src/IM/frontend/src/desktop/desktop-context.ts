@@ -6,6 +6,8 @@ import {
   type DesktopWorkspaceMode,
 } from "@nano/product-contracts/desktop-local-wire";
 
+export const OFFICIAL_IM_ORIGIN = "https://im.nanoim.win";
+
 export type { DesktopSoloStartupState, DesktopWorkspaceMode };
 export type DesktopPlatformId = DesktopBootPayload["platform"];
 export type PendingServerSwitch = NonNullable<DesktopBootPayload["pendingServerSwitch"]>;

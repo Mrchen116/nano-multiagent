@@ -47,6 +47,7 @@ jobs:
   source:
     runs-on: ubuntu-latest
     outputs:
+      im_image: ${{ steps.image.outputs.ref }}
       windows: ${{ steps.platform.outputs.windows }}
       desktop: ${{ steps.platform.outputs.desktop }}
     steps:
@@ -63,6 +64,21 @@ jobs:
             echo "::error::Choose disabled or configure CREWDEN_USAGE_RECEIVER_URL and CREWDEN_USAGE_WRITE_TOKEN and choose enabled."
             exit 1
           fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify public IM image before building installers
+        id: image
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { verifyImage } from './scripts/release-im-image.mjs';
+          console.log('ref=' + verifyImage(process.env.RELEASE_VERSION, process.env.RELEASE_COMMIT));
+          JS
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
@@ -105,6 +121,7 @@ jobs:
     if: needs.source.outputs.desktop == 'true'
     uses: ./.github/workflows/desktop-candidate.yml
     with:
+      im_image: ${{ needs.source.outputs.im_image }}
       usage_distribution: ${{ inputs.usage_distribution }}
       commit: ${{ inputs.commit }}
       version: ${{ inputs.version }}
@@ -180,7 +197,7 @@ jobs:
       # Keep publishing policy from this workflow revision, even for older source commits.
       - uses: actions/checkout@v4
       - name: Preserve the versioned publisher
-        run: cp scripts/publish-node-release.mjs "$RUNNER_TEMP/nano-publish-node-release.mjs"
+        run: cp scripts/publish-node-release.mjs scripts/release-im-image.mjs "$RUNNER_TEMP/"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
@@ -216,10 +233,11 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           MACOS_DISTRIBUTION: ${{ inputs.macos_distribution }}
+          CREWDEN_RELEASE_IM_IMAGE: ${{ needs.source.outputs.im_image }}
           RELEASE_CHANGES: ${{ inputs.changes }}
           RELEASE_UPGRADE_NOTES: ${{ inputs.upgrade_notes }}
           GH_TOKEN: ${{ github.token }}
-        run: node "$RUNNER_TEMP/nano-publish-node-release.mjs"
+        run: node "$RUNNER_TEMP/publish-node-release.mjs"
       - name: Preserve verified manifest for the matching IM deployment
         uses: actions/upload-artifact@v4
         with:

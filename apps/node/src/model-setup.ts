@@ -368,8 +368,9 @@ export class ModelSetup {
         }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         if (input.action === 'save') {
-          if (realKey) { provider.credential_stored = true; delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv; }
-          else if (!provider.native) { provider.credential_stored = false; }
+          if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
+          // stage writes the same key as the probe. A running child cannot inherit a newly named env var.
+          if (key) delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv;
         }
         if (input.action === 'save') {
           if (credential.preserve) invalid('This service uses subscription authorization');

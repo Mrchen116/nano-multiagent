@@ -342,7 +342,8 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     // Public/official HTTP is blocked inline without calling switch
     const input = screen.getByLabelText("IM 服务地址");
     await user.clear(input);
-    await user.type(input, "http://im.crewden.work");
+    expect(input).toHaveAttribute("placeholder", "https://im.nanoim.win");
+    await user.type(input, "http://im.nanoim.win");
     await user.click(screen.getByRole("button", { name: "保存切换" }));
     expect(screen.getByRole("alert")).toHaveTextContent("https://");
 
