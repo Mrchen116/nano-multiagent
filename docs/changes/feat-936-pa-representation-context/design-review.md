@@ -154,3 +154,43 @@ R4-R1 · 接续节已要求覆盖外部工具。实施时可把 `packages/cli-ru
 ### Author Resolutions
 
 接受 Round 4 结论。外部主引擎独立 MCP 工具描述与来源说明同步，保留其主人授权条件。
+
+## Round 5
+
+### Metadata
+
+- reviewer: Codex `/root/gate2`，接续线程同一独立 reviewer
+- target: `9f53f2e8a`，附核 `bf885d5bb`、`c228180c8`、`c408dcdda`
+- review_mode: delta
+- mode_reason: S9 暴露 PA 会话查询把观察者误示为参与者，变化限于既有 list/info 字段、说明与 M1 复测，核查同时涉及的受众选择和出站审核。
+- retained_from: Round 4。接收方代表关系、引用与线程、入站、S1–S8 及 S9 原始输入和交付判据未变。
+- started_at: 2026-12-14T03:44:01+09:00
+- completed_at: 2026-12-14T03:45:10+09:00
+- duration: 69s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- agent-context-review 设计模式，CONFIRMED。亲读 `/private/tmp/pa936-719` 下 final1 PA 会话 `7b7cd499…` 的 session.v4.jsonl.zstd 及 `wire/1797187374808-7ebusu.json`。Sol 收到 S9 第一句，工具已说明主动私聊。第 5、7 项返回同一私群，仅列主人和三名专业助手，均给出 is_member=true、can_write=true，详情另有 owner_can_read=true。随后 PA 读群、向群提及禅，第 11 项报 destination_not_accessible。可确认权限信息错误及误投尝试，尚未证明校正后必然选对人。
+- `personal-agent.ts:87–99`、`work.ts:255–268,404–422,516–536` 会按主人视角取得观察来源；`messaging.ts:255–260` 已从参与表给出实际成员。复用当前页成员账号判别 PA，参与时保留其真实写状态，观察时两标志为假。查询层负责模型投影，原来源可读判定、主人链接、代发、目标访问控制继续独立。Gateway delta 与既有 owner_can_read 条款相容，未规定额外查询或新协议。
+- `personal-assistant.ts:567,853–867` 的自身发送走 create，`work.ts:275–288` 和 `messaging.ts:1417–1449` 对明确 user 地址按账号取人，保留范围拒绝；代发仍走原路径。`personal-security.ts:350–357,404–410` 区分 PA 当前转达对象和后续行动对象，保留主人选定对象、群受众、下游可见性与材料限制。两项修订符合原设计。
+- M1 双向回归及 G1 真实 Web 复测可对照上述输入、实际审核与收件人。保留误投失败，核对未加入群、已参与会话，以及发至专业助手后由其联系正确主人。沿用原录屏和独立产品旅程审查，未改模板或界面。本轮未验收修后行为。
+
+### 历史问题闭环
+
+R4-R1 · accepted → closed。核对 `packages/cli-runtime/src/mcp/host-gateway.ts:214` 已同步无需已有会话的 user 寻址说明，保持外部引擎独立注册。实际请求由 G1 核实。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+接受 Round 5。用已加载成员区分观察与参与，保持读和代发权限，逐轮确认带回观点后再发送第二句。
