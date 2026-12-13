@@ -399,6 +399,7 @@ it.each(['user:person', 'agent:helper'])('returns the delivered chat as a reusab
     const receipt = refs.result('alice', 'send_message', {
       status: 'sent', target, conversation_id: 'c_actual_direct_conversation', message_id: 'sent-message',
     }) as {target: string};
+    expect(receipt).toMatchObject({ conversation_id: receipt.target });
     expect(refs.resolveTarget('alice', receipt.target)).toBe('c_actual_direct_conversation');
   } finally { store.close(); }
 });
