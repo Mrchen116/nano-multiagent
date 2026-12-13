@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { selectMainRuntime } from '@nano/product-contracts/worker-runtimes';
 import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
 import { ModelSetupError } from '../src/model-types.js';
@@ -111,6 +112,28 @@ it('preserves existing routes on failed probes, cancellation, busy operations an
   await f.setup.handle({action: 'cancel'}); await f.done('cancelled');
   expect(JSON.stringify(f.config.value.llm)).toBe(original);
   expect((await f.save({revision: 'outdated'})).error?.code).toBe('conflict');
+}));
+
+it('protects a saved concrete model until its assistant moves, then retires the old ID', async () => fixture(async f => {
+  await f.save({models: [{id: 'other'}, {id: 'gpt-6-astra'}]}); await f.done();
+  const status = await f.setup.handle({action: 'status'});
+  const references = status.models.map(m => m.model);
+  const selected = selectMainRuntime(references, status.default_model, [], 'dsh', references[1]);
+  expect(selected?.default_model).toBe(references[1]);
+  f.config.value.agents.push({agent_id: 'pinned', title: 'Research', default_model: selected!.default_model!,
+    workspace_root: f.home, skills_selection_mode: 'explicit_denylist'});
+  const edit = {provider: status.services[0]!.provider, api_key: '', models: [{id: 'other'}, {id: 'gpt-6.3-astra'}]};
+  f.probe.mockClear();
+  expect((await f.save(edit)).error).toMatchObject({code: 'in_use', dependencies: [{agent_id: 'pinned', display_name: 'Research'}]});
+  expect(f.probe).not.toHaveBeenCalled();
+  expect(f.config.modelRevision).toBe(status.revision);
+  f.config.value.agents[0]!.default_model = references[0]!;
+  await f.save(edit); await f.done();
+  expect(f.probe.mock.calls[0]?.[0].models).toEqual(['gpt-6.3-astra']);
+  const updated = await f.setup.handle({action: 'status'});
+  expect(updated.models.map(m => m.model)).toEqual([references[0], edit.provider + '/gpt-6.3-astra']);
+  expect(selectMainRuntime(updated.models.map(m => m.model), updated.default_model, [], 'dsh', references[1])).toBeNull();
+  expect((await NodeConfiguration.read(f.path)).value.agents[0]?.default_model).toBe(references[0]);
 }));
 
 it('blocks used model removal and rolls back live credentials if YAML publication fails', async () => fixture(async f => {
