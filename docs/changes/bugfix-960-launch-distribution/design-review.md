@@ -37,3 +37,26 @@ Issues Found，0 CRITICAL / 2 WARNING。
 - R1-W1 accepted。补齐 specs/im 下两份 MODIFIED 全文，修正追溯与发行门禁的关系，保留私有发布。
 - R1-W2 accepted。design 关键决策明确在复制入口和指南同时写出条件，保留官方一键命令。
 - R1-R1 accepted。Runbook 增加默认解析与覆盖运行两层验证。
+
+## Round 2
+
+### Metadata
+
+- reviewer target 为独立 Codex Agent `/root/design`，受审 `bdf4cb195`。
+- review_mode 为 delta，mode_reason 为两份完整契约增量、复制入口的条件说明及隔离验收方法有局部变化。
+- started_at 2026-12-14T00:59:37+09:00，completed_at 2026-12-14T00:59:57+09:00，duration 0:00:20。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与历史问题闭环
+
+- retained_from: Round 1。核对 b9181de2b 至 bdf4cb195 的 diff，需求、分发链路、职责、平台与 M1 未变，沿用首轮对应判断。以下核查仅涉及设计和验收计划。
+- R1-W1 closed。Author Resolution 补充两份 MODIFIED。逐条比对 unit specs/im 与 docs/specs/im 的同名 Requirement，desktop-client.md 的 4+1 个场景、agents-nodes.md 的 7 个场景均保留。新增官方远端与导出保证，发布条件要求两架构对应同版同提交、发行前拒绝缺失或不符，原私有发布与离线行为未改。
+- R1-W2 closed。Author Resolution 将中英文说明同时放在指南和复制入口。design.md:29 和导出 delta 明确未绑定时先在目标服务器设置 CREWDEN_IM_IMAGE。此提示可直接落在现有命令区，官方包默认使用固定摘要，保持直接复制启动。
+- R1-R1 closed。Author Resolution 补充两层验证。design.md:72 要求对两种 Compose 先解析测试摘要默认值，后用本地镜像运行，避免显式覆盖掩盖缺省值错误。
+
+### Issues 与 Recommendations
+
+无新增项。
