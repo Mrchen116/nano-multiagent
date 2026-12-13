@@ -54,6 +54,15 @@
 - 出站区分当次转达和后续行动。群观察投影改取 PA 当前权限，独立验证已撤权但仍保留成员记录的渠道也不可写。成功私聊回执可查询真实会话，未知状态和话题后缀不变。
 - 本地构建、类型检查、客户端契约和运行时边界验证，针对寻址/权限、引用和回执的定向回归通过。重负载下两组 DSH 原生进程测试存在启动及轮询超时，串行亦有超时，完整分片以本 PR 远端 CI 为准。
 
+### 多端旅程复核
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | 新增归属仅在有权接收消息的节点投影。通讯录条目和从人员页打开助手的既有入口沿用，仍按选中人的 ID 展示。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 保留 testTeamSearchCreationAndPreferences 的团队搜索与人员入口，主动寻址只影响 Agent 消息工具，不改原生选人。 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 写权限由 IM 在查询会话时给出，不增加可编辑配置。已保存设置与草稿、确认和取消行为仍由原测试覆盖。 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | 无新增配置选项，保留原生设置的选项统计及冲突时保留未编辑字段的测试；生成校验文件跟随协议更新。 |
+
 ## 流程收口
 
 - 总评：Approved
