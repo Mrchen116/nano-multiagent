@@ -212,9 +212,13 @@ def test_usage_distribution_defaults_require_explicit_safe_receiver() -> None:
         defaults(url, "private team name", False, "write-only")
 
 
-def test_official_usage_metadata_cannot_include_a_private_policy(tmp_path: Path) -> None:
+def test_official_usage_metadata_cannot_include_a_private_policy(
+    tmp_path: Path,
+) -> None:
     candidate = _load_module("verify_usage", "packaging/desktop/verify-usage.py")
-    builder = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    builder = _load_module(
+        "build_desktop_archives", "scripts/build-desktop-archives.py"
+    )
     url = "https://stats.example.test/im/v1/usage/ingest"
     verify = candidate.verify
     verify(tmp_path, "", "")
@@ -226,7 +230,11 @@ def test_official_usage_metadata_cannot_include_a_private_policy(tmp_path: Path)
     verify(tmp_path, url, "fixture")
     with pytest.raises(ValueError):
         verify(tmp_path, "", "")
-    for key in ("default_im_origin", "trusted_release_base_url", "allow_private_http_release_base"):
+    for key in (
+        "default_im_origin",
+        "trusted_release_base_url",
+        "allow_private_http_release_base",
+    ):
         policy.write_text(json.dumps({**defaults, key: "private"}))
         with pytest.raises(ValueError):
             verify(tmp_path, url, "fixture")

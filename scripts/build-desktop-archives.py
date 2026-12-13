@@ -506,7 +506,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     usage_defaults = usage_distribution_defaults(
-        args.usage_receiver_url, args.usage_channel, args.usage_allow_private_http,
+        args.usage_receiver_url,
+        args.usage_channel,
+        args.usage_allow_private_http,
         args.usage_write_token,
     )
 
