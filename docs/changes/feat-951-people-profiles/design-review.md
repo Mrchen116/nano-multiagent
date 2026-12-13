@@ -39,3 +39,18 @@ Recommendations：无。
 - R1-W2 — Author Resolution 见 design.md:55–69。独立查看 feat951/before/people-1280.png 和 search-390.png。前者一个成员下列出七个助手，后者搜「工程」仍须从整组挑选。新示意区分桌面默认选中首人与窄屏进退，明确本人编辑、别人发消息，以及跨组搜索时按归属标识、清空恢复原选择。足以指导实施，实际操作与新 Compare 留待验收。closed。
 
 Issues：无。Recommendations：无。
+
+## Round 3
+
+- reviewer: Codex /root/m11design，target: bf6e8e5d7
+- review_mode: delta，mode_reason: M2 仅调整访客助手资料，retained_from: Round 2，通讯录、签名同步与权限不变。
+- started_at: 2026-12-13T16:17:49+09:00，completed_at: 2026-12-13T16:18:07+09:00，duration: 18s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 独立查看 feat951/after/agent-390.png、agent-1280.png。访客页身份栏下重复头像，窄屏插画区约 290px，管理人入口与签名都占在插画内。保留页头签名，把管理人资料与给本人发消息放在独立一行，能让两种私聊对象可辨认。现有主人页头与访客原图足以评审取舍。
+- agent-profile-page.tsx:103–153 分流主人、访客和工作视图。访客独立挂载 AgentCover，原修改只覆盖 agent-detail-page.tsx:1666 的主人概览。复用 agent-detail-navigation.tsx:85 的 OverviewSignature，限非 PA、非工作视图且公开签名非空。保留 ownerContact 对用户 ID 的校验及私聊权限，无需修改创建页 :653 的封面实例或数据协议。
+- specs/im/web-chat-ux.md:41–43 与用户要求一致。沿用宽窄屏真实同事视角与操作复核，检查签名展开、空值、资料和私聊目标及工作页切换，更新 Compare 第 15–16 页。无迁移或模型输入变化。
+
+历史问题均已关闭。Issues：无。Recommendations：无。
