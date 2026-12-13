@@ -44,7 +44,7 @@ import {
   forkConversation,
   listConversations,
   listMessages,
-  listUnreadThreads,
+  type ListMessagesResult,
   searchMessages,
   markConversationRead,
   getConversationCommands,
@@ -60,6 +60,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
+import { createThreadRefresh, patchPendingChatReads, refreshChatQueries, scheduleChatList, updateUnreadThreads } from "./chat-event-refresh";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
@@ -420,7 +421,6 @@ export function ChatWorkspacePage() {
   const locatedRef = useRef("");
   const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
   const jumpAbortRef = useRef<AbortController | null>(null);
-  const threadRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
@@ -671,15 +671,6 @@ export function ChatWorkspacePage() {
   // Keep tombstones from the visible visit until its reducer has relinquished the page.
   const visitDiscards = useRef(new Set<string>());
   const pendingDiscardedMessageIdsRef = useRef(new Set<string>());
-
-  // bugfix-442: 实时消息流驱动侧边栏会话列表刷新时去抖，避免群聊多 agent 同回合
-  // 连续重拉。timer 跨渲染稳定，组件卸载时清理。
-  const conversationsRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    return () => {
-      if (conversationsRefreshTimer.current) clearTimeout(conversationsRefreshTimer.current);
-    };
-  }, []);
 
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
@@ -933,6 +924,10 @@ export function ChatWorkspacePage() {
   }, [conversationId]);
 
   const [streamState, dispatch] = useReducer(streamReducer, emptyConversationState);
+  const [threadRefresh] = useState(() => createThreadRefresh(
+    message => dispatch({ type: "patch_thread_root", message }),
+    setUnreadThreads,
+  ));
   const savedReadingPos = conversationId ? readingPositions.get(conversationId) : undefined;
   const canUseSavedReadingPos = Boolean(
     savedReadingPos &&
@@ -1014,6 +1009,7 @@ export function ChatWorkspacePage() {
     // Old query generations can never seed the active stream again.
     retireChatReadCache(queryClient, id, revision);
     if (conversationIdRef.current === id) {
+      threadRefresh.reset();
       const messageId = priorAnchor ?? visibleReadingAnchor();
       setCleanupAnchor(messageId ? { conversationId: id, messageId } : null);
       pendingLiveMessageIdsRef.current.clear();
@@ -1100,10 +1096,6 @@ export function ChatWorkspacePage() {
     jumpAbortRef.current?.abort();
     jumpAbortRef.current = null;
     clearMessageTargetHighlight(chatRootRef.current);
-    for (const timer of threadRefreshTimersRef.current.values()) {
-      window.clearTimeout(timer);
-    }
-    threadRefreshTimersRef.current.clear();
     if (deniedConversation.current !== conversationId) deniedConversation.current = undefined;
     conversationIdRef.current = conversationId;
     olderMessageIdsRef.current = null;
@@ -1121,14 +1113,11 @@ export function ChatWorkspacePage() {
       jumpAbortRef.current?.abort();
       jumpAbortRef.current = null;
       clearMessageTargetHighlight(chatRootRef.current);
-      for (const timer of threadRefreshTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      threadRefreshTimersRef.current.clear();
+      threadRefresh.reset();
       if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
       visitDiscards.current.clear();
     };
-  }, [conversationId, queryClient]);
+  }, [conversationId, queryClient, selfUserId, threadRefresh]);
 
   // Seed the reducer with REST history whenever the active conversation or its
   // historical fetch changes.  Prefer the persistent cache, then fallback to
@@ -1336,7 +1325,10 @@ export function ChatWorkspacePage() {
   sendersByIdRef.current = sendersById;
 
   function retireConversationReads(id: string) {
-    if (conversationIdRef.current === id) mountedVisitKeyRef.current = null;
+    if (conversationIdRef.current === id) {
+      threadRefresh.reset();
+      mountedVisitKeyRef.current = null;
+    }
     queryClient.removeQueries({queryKey: ["chat", "thread", id]});
     readingPositions.delete(id);
     retireChatReadCache(queryClient, id);
@@ -1444,6 +1436,7 @@ export function ChatWorkspacePage() {
   useEffect(() => {
     const dispose = subscribeUserStream({
       onRecovery: async snapshot => {
+        threadRefresh.reset();
         const priorAnchor = visibleReadingAnchor();
         // Recovery can skip discards, so only an ordinary refresh retains older pages.
         olderMessageIdsRef.current = null;
@@ -1494,8 +1487,8 @@ export function ChatWorkspacePage() {
         }
         if (event.eventType === 'node.update_changed') void queryClient.invalidateQueries({queryKey:['chat','nodes']});
         if ((['node.update_wait_changed', 'relay.delivery_receipt', 'message.receipts_changed'].includes(event.eventType)) && event.payload.conversation_id === conversationIdRef.current) {
-          void queryClient.invalidateQueries({queryKey:['chat','messages',conversationIdRef.current]});
-          void queryClient.invalidateQueries({queryKey:['chat','thread',conversationIdRef.current]});
+          refreshChatQueries(queryClient, {queryKey:['chat','messages',conversationIdRef.current]});
+          refreshChatQueries(queryClient, {queryKey:['chat','thread',conversationIdRef.current]});
         }
         if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
           const readRoot = event.payload.thread_root_message_id;
@@ -1504,47 +1497,30 @@ export function ChatWorkspacePage() {
               ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
               : 0;
             dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
-            setUnreadThreads((prev) =>
-              remaining === 0
-                ? prev.filter((item) => item.root_message_id !== readRoot)
-                : prev.map((item) =>
-                    item.root_message_id === readRoot ? { ...item, unread_count: remaining } : item
-                  )
-            );
+            const counts = new Map([[readRoot, remaining]]);
+            threadRefresh.read(readRoot, remaining);
+            setUnreadThreads(rows => updateUnreadThreads(rows, counts));
+            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", conversationIdRef.current] }, page => ({
+              ...page,
+              unread_threads: page.unread_threads && updateUnreadThreads(page.unread_threads, counts),
+              items: page.items.map(item => item.type === "message" && item.message.id === readRoot && item.message.thread
+                ? { ...item, message: { ...item.message, thread: { ...item.message.thread, unread_count: remaining } } }
+                : item),
+            }));
           }
         }
         const threadRoot = event.payload.thread_root_message_id;
         if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
             ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
           const changedId = event.payload.message_id;
-          void queryClient.invalidateQueries({
+          refreshChatQueries(queryClient, {
             queryKey:["chat","thread",conversationIdRef.current,threadRoot],
             predicate:query => query.queryKey.length === 5 || (query.state.data as {items?: {message:Message}[]}|undefined)?.items?.some(item => item.message.id === changedId) === true,
           });
           const activeCid = conversationIdRef.current;
           if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
-            const refreshKey = `${activeCid}:${threadRoot}`;
-            const existingTimer = threadRefreshTimersRef.current.get(refreshKey);
-            if (existingTimer !== undefined) window.clearTimeout(existingTimer);
-            const timerId = window.setTimeout(() => {
-              threadRefreshTimersRef.current.delete(refreshKey);
-              if (conversationIdRef.current !== activeCid) return;
-              const controller = new AbortController();
-              void listUnreadThreads(activeCid, controller.signal)
-                .then((res) => {
-                  if (conversationIdRef.current === activeCid) setUnreadThreads(res.unread_threads);
-                })
-                .catch(() => undefined);
-              void getMessageDetail(activeCid, threadRoot, controller.signal)
-                .then((detail) => {
-                  if (conversationIdRef.current === activeCid) {
-                    dispatch({ type: "patch_thread_root", message: detail.message });
-                  }
-                })
-                .catch(() => undefined);
-              void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-            }, 120);
-            threadRefreshTimersRef.current.set(refreshKey, timerId);
+            threadRefresh.schedule(activeCid, threadRoot);
+            scheduleChatList(queryClient);
           }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
@@ -1642,14 +1618,12 @@ export function ChatWorkspacePage() {
           // 这条用户维流覆盖所有会话，同时驱动当前气泡和侧边栏权威缓存。
           const payload = event.payload as { conversation_id?: unknown };
           if (payload.conversation_id === conversationIdRef.current) {
-            void queryClient.invalidateQueries({
-              queryKey: ["chat", "messages", conversationIdRef.current]
-            });
+            const messages = { queryKey: ["chat", "messages", conversationIdRef.current] };
+            // A main-timeline message.sent can carry only an ID. It must preempt a slow prior page.
+            if (typeof threadRoot === "string") refreshChatQueries(queryClient, messages);
+            else void queryClient.invalidateQueries(messages);
           }
-          if (conversationsRefreshTimer.current) clearTimeout(conversationsRefreshTimer.current);
-          conversationsRefreshTimer.current = setTimeout(() => {
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-          }, 250);
+          scheduleChatList(queryClient, typeof threadRoot === "string");
         }
       }
     });
