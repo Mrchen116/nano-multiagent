@@ -30,6 +30,8 @@ struct AgentContractsTests {
 
     @Test func automaticSignatureFollowsMainEngineAndMode() {
         var draft = AgentDraft()
+        #expect(draft.payload(creating: true)["signature_mode"] == .string("auto"))
+        #expect(draft.payload(creating: true, personal: true)["signature_mode"] == nil)
         draft.signatureIntent = .auto
         #expect(draft.payload(creating: true)["signature_mode"] == .string("auto"))
         draft.switchMainRuntime(to: "claude")

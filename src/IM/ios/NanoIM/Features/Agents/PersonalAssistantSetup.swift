@@ -21,6 +21,26 @@ struct AssistantCreationDraft: Equatable {
     var collaborationScope = "team"
     var mainRuntime: String = "dsh"
     var defaultModel: String = ""
+    var reasoningEffort = ""
+
+    mutating func selectRuntime(_ next: String) {
+        guard next != mainRuntime else { return }
+        mainRuntime = next
+        defaultModel = ""
+        reasoningEffort = ""
+    }
+
+    mutating func reconcile(_ catalog: MainRuntimeCatalog) {
+        selectRuntime(catalog.resolve(mainRuntime))
+        let entry = catalog.entry(mainRuntime)
+        if !defaultModel.isEmpty, entry?.models.contains(where: { $0.id == defaultModel }) != true {
+            defaultModel = ""
+            reasoningEffort = ""
+        }
+        let effective = defaultModel.isEmpty ? entry?.default_model : defaultModel
+        let model = entry?.models.first { $0.id == effective }
+        if model?.reasoning_efforts?.contains(reasoningEffort) != true { reasoningEffort = "" }
+    }
     var requestKey = UUID().uuidString
     var previousRequestKey: String?
 
@@ -30,7 +50,7 @@ struct AssistantCreationDraft: Equatable {
             ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
     }
 
-    mutating func submission(for state: NativePersonalAgentState) -> [String: JSONValue] {
+    mutating func submission(for state: NativePersonalAgentState, teamDiscoveryEnabled: Bool = true) -> [String: JSONValue] {
         let binding = state.binding
         let pendingKey = state.creation?["request_key"].stringValue
         let samePendingDraft = pendingKey == requestKey || (pendingKey != nil && pendingKey == previousRequestKey)
@@ -56,10 +76,14 @@ struct AssistantCreationDraft: Equatable {
             "display_name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "request_key": .string(key)
         ]
-        if let scope { input["collaboration_scope"] = .string(scope) }
+        // A retry must defer to the binding, even if the team became single-member since creation.
+        if key != pendingKey {
+            input["collaboration_scope"] = .string(teamDiscoveryEnabled ? (scope ?? "owner_only") : "owner_only")
+        }
         if let avatar { input["avatar_variant"] = .number(Double(avatar)) }
         if mainRuntime != "dsh" {
             input["main_runtime"] = .string(mainRuntime)
+            if !reasoningEffort.isEmpty { input["reasoning_effort"] = .string(reasoningEffort) }
             if !defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 input["default_model"] = .string(defaultModel.trimmingCharacters(in: .whitespacesAndNewlines))
             }
@@ -78,6 +102,8 @@ struct PersonalAssistantSetup: View {
     @State private var draft = AssistantCreationDraft()
     @State private var refreshID = UUID()
     @State private var modelReadID = UUID()
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
+    @State private var setupNodeID = ""
     @State private var setup: ModelState?
     @State private var error: String?
     @State private var modelError: String?
@@ -85,6 +111,7 @@ struct PersonalAssistantSetup: View {
     @State private var busy = false
     @State private var copyDone = false
     @State private var choosingAppearance = false
+    @State private var choosingRuntime = false
 
     private struct ModelState: Decodable, IMHTTPReply {
         static let imReplies: Set<IMNativeOperation> = [.onboardingSetup]
@@ -93,8 +120,8 @@ struct PersonalAssistantSetup: View {
         let models: [Choice]
         let main_runtimes: [WorkerRuntimeCatalogItem]?
         var hasApiModel: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
-        var readyCliRuntimes: [WorkerRuntimeCatalogItem] { (main_runtimes ?? []).filter { $0.runtime != "dsh" && $0.ready_for_main == true } }
-        var ready: Bool { hasApiModel || !readyCliRuntimes.isEmpty }
+        var catalog: MainRuntimeCatalog { .init(hasAPI: hasApiModel, entries: main_runtimes) }
+        var ready: Bool { hasApiModel || !catalog.ready.isEmpty }
     }
     private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
     private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == draft.nodeID } }
@@ -108,7 +135,8 @@ struct PersonalAssistantSetup: View {
     }
 
     private var canSubmit: Bool {
-        !busy && error == nil && modelError == nil && canSetIdentity
+        !busy && error == nil && modelError == nil && canSetIdentity && setupNodeID == draft.nodeID
+            && (setup?.catalog.allows(draft.mainRuntime) == true || (personal?.creation != nil && personal?.binding?.node_id == draft.nodeID))
             && !(personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -144,7 +172,7 @@ struct PersonalAssistantSetup: View {
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
                             .disabled(!canSubmit)
-                        DisclosureGroup {
+                        DisclosureGroup(isExpanded: $choosingRuntime) {
                             VStack(alignment: .leading, spacing: 14) {
                                 computerOptions(onboarding)
                                 modelOptions
@@ -206,29 +234,33 @@ struct PersonalAssistantSetup: View {
                     TextField(L("助手名称", "Assistant name"), text: $draft.name).font(.title3.bold()).submitLabel(.done)
                 }.padding(.horizontal, 14).padding(.vertical, 10)
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                    CrewdenSegmentControl(
-                        options: [
-                            CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
-                            CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
-                        ],
-                        selection: $draft.collaborationScope
-                    )
-                    Text(draft.collaborationScope == "owner_only"
-                         ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
-                         : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
-                        .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    if draft.mainRuntime != "dsh" {
-                        Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
-                            .font(.caption2)
-                            .foregroundStyle(Color.orange)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }.padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                if teamDiscoveryEnabled || draft.mainRuntime != "dsh" {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if teamDiscoveryEnabled {
+                            Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                            CrewdenSegmentControl(
+                                options: [
+                                    CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
+                                    CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
+                                ],
+                                selection: $draft.collaborationScope
+                            )
+                            Text(draft.collaborationScope == "owner_only"
+                                 ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
+                                 : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
+                                .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if draft.mainRuntime != "dsh" {
+                            Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
+                                .font(.caption2)
+                                .foregroundStyle(Color.orange)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }.padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                }
             }
         }.padding(14).frame(maxWidth: .infinity)
             .background(NanoTheme.softAccent, in: RoundedRectangle(cornerRadius: 22))
@@ -305,40 +337,47 @@ struct PersonalAssistantSetup: View {
     }
 
     @ViewBuilder private var modelOptions: some View {
-        if setup == nil && modelError == nil {
+        if (setup == nil || setupNodeID != draft.nodeID) && modelError == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(L("正在检查模型服务…", "Checking model services…"))
                     .font(.subheadline)
                     .foregroundStyle(NanoTheme.muted)
             }
-        } else if let setup, setup.ready {
-            if !setup.readyCliRuntimes.isEmpty {
-                Picker(L("主运行引擎", "Main runtime"), selection: $draft.mainRuntime) {
+        } else if let setup, setupNodeID == draft.nodeID {
+            if !setup.catalog.ready.isEmpty {
+                Picker(L("主运行引擎", "Main runtime"), selection: Binding(get: { draft.mainRuntime }, set: { draft.selectRuntime($0) })) {
                     if setup.hasApiModel {
                         Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
                     }
-                    ForEach(setup.readyCliRuntimes) { item in
+                    ForEach(setup.catalog.ready) { item in
                         Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: setup.main_runtimes)).tag(item.runtime)
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: draft.mainRuntime) { _, _ in draft.defaultModel = "" }
             }
-            if draft.mainRuntime != "dsh", let cli = setup.readyCliRuntimes.first(where: { $0.runtime == draft.mainRuntime }) {
+            if draft.mainRuntime != "dsh", let cli = setup.catalog.ready.first(where: { $0.runtime == draft.mainRuntime }) {
                 Label(WorkerRuntimeOrder.displayName(cli.runtime, catalog: setup.main_runtimes) + (cli.default_model.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle").font(.subheadline)
                 if !cli.models.isEmpty {
-                    Picker(L("模型", "Model"), selection: $draft.defaultModel) {
+                    Picker(L("模型", "Model"), selection: Binding(get: { draft.defaultModel }, set: { draft.defaultModel = $0; draft.reasoningEffort = "" })) {
                         Text(L("跟随引擎默认", "Engine default")).tag("")
                         ForEach(cli.models) { model in Text(model.displayLabel).tag(model.id) }
                     }
                     .pickerStyle(.menu)
                 }
+                let selected = draft.defaultModel.isEmpty ? cli.default_model : draft.defaultModel
+                if let levels = cli.models.first(where: { $0.id == selected })?.reasoning_efforts, !levels.isEmpty {
+                    Picker(L("推理强度", "Reasoning effort"), selection: $draft.reasoningEffort) {
+                        Text(L("推理强度 · 模型默认", "Reasoning · Model default")).tag("")
+                        ForEach(levels, id: \.self) { Text(reasoningLevelLabel($0)).tag($0) }
+                    }.pickerStyle(.menu)
+                }
             } else if setup.hasApiModel {
                 Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
             }
+            RuntimeRecovery(catalog: setup.catalog, computer: node?.name ?? draft.nodeID)
         }
-        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID) }
+        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name) }
     }
 
     private func restoreDraft() {
@@ -399,12 +438,9 @@ struct PersonalAssistantSetup: View {
         do {
             let value: ModelState = try await client.send("/im/v1/nodes/\(node.id.pathComponent)/setup", body: ModelServiceSetupInput(action: .status))
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
+            draft.reconcile(value.catalog)
+            setupNodeID = node.id
             setup = value; modelError = nil
-            if !value.hasApiModel, let firstCli = value.readyCliRuntimes.first, draft.mainRuntime == "dsh" {
-                draft.mainRuntime = firstCli.runtime
-            } else if value.hasApiModel, !value.readyCliRuntimes.contains(where: { $0.runtime == draft.mainRuntime }) {
-                draft.mainRuntime = "dsh"
-            }
         } catch {
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
             if assistantAccessLost(error) { setup = nil }
@@ -416,7 +452,10 @@ struct PersonalAssistantSetup: View {
         refreshID = UUID()
         busy = true; creationError = nil; error = nil
         defer { busy = false }
-        let payload = draft.submission(for: state)
+        var payload = draft.submission(for: state, teamDiscoveryEnabled: teamDiscoveryEnabled)
+        if setup?.ready != true, let bindingID = state.binding?.binding_id {
+            payload["confirm_binding_id"] = .string(bindingID)
+        }
         saveDraft()
         do {
             personal = try await client.send("/im/v1/personal-agent", body: payload)

@@ -727,6 +727,7 @@ private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
     let soloMode: Bool
+    private var teamDiscoveryEnabled: Bool { user.team?.isSimplified(soloMode: soloMode) != true }
     let chat: ChatStore
     let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
@@ -800,7 +801,7 @@ private struct RootTabs: View {
                     }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
-            if !soloMode {
+            if teamDiscoveryEnabled {
                 NavigationStack { PeopleView(client: client, user: user, onOpenChat: openChat) }
                     .tabItem { Label(L("同事", "People"), systemImage: "person.2") }.tag(4)
             }
@@ -811,7 +812,6 @@ private struct RootTabs: View {
             NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
-        .environment(\.teamDiscoveryEnabled, !soloMode)
         .environment(\.personAccountUpdated, accountUpdated)
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
         .onChange(of: chat.composeRequest?.id) { _, _ in
@@ -917,6 +917,10 @@ private struct RootTabs: View {
                 avatarContacts.removeAll()
             }
             avatarImages.resetFailures()
+        }
+        .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
+        .onChange(of: teamDiscoveryEnabled) { _, enabled in
+            if !enabled && selectedTab == 4 { selectedTab = 0 }
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }

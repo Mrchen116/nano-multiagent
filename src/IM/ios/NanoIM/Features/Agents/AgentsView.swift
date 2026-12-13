@@ -337,6 +337,7 @@ struct NativePersonalAgentState: Decodable, Sendable {
     var binding: Binding?
     var creation: JSONValue?
     struct Binding: Decodable, Sendable, PersonalAvatarBinding {
+        var binding_id: String? = nil
         var agent_id: String; var display_name: String; var status: String
         var node_id: String?; var conversation_id: String?; var avatar_variant: Int?; var collaboration_scope: String?
     }

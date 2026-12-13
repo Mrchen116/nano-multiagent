@@ -307,7 +307,7 @@ struct AgentDraft: Equatable, Sendable {
             case .manual(let text):
                 body["signature_mode"] = .string("manual")
                 body["description"] = .string(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            case .auto where supportsAutomaticSignature:
+            case .auto where supportsAutomaticSignature, nil where creating && supportsAutomaticSignature:
                 body["signature_mode"] = .string("auto")
             default: break
             }

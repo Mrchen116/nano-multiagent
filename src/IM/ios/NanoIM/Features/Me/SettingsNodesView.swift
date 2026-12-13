@@ -158,7 +158,7 @@ struct SettingsNodeView: View {
 
                 CrewdenSection(L("能力与服务", "Services & engines")) {
                     NavigationLink {
-                        ModelServicesView(client: client, nodeID: node.node_id)
+                        ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
                     } label: {
                         CrewdenNavRow(
                             title: L("模型服务", "Model services"),

@@ -68,14 +68,12 @@ actor IMClient {
         do {
             let (data, response) = try await session.usageRequest(operation: .usageConsent, expectedUserID: userID)
             try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "GET", operations: [.usageConsent], status: response.statusCode)
-            let consent = try JSONDecoder().decode(UsageConsent.self, from: data)
+            var consent = try JSONDecoder().decode(UsageConsent.self, from: data)
             guard let userID, await session.currentUser()?.id == userID else { return nil }
             usageUserID = userID
             usageGate.update(enabled: consent.enabled && !consent.suspended, generation: consent.generation, expectedRevision: revision)
-            return UsageConsent(enabled: consent.enabled, available: consent.available, receiver: consent.receiver,
-                                policy_version: consent.policy_version, retention_days: consent.retention_days,
-                                scope: consent.scope, generation: consent.generation,
-                                suspended: consent.suspended || usageGate.suspended)
+            consent.suspended = consent.suspended || usageGate.suspended
+            return consent
         } catch {
             usageGate.update(enabled: false, generation: "", expectedRevision: revision)
             return nil
@@ -84,17 +82,35 @@ actor IMClient {
     func setUsageConsent(_ input: UsageConsentInput) async throws -> UsageConsent {
         let userID = await session.currentUser()?.id
         if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
+        guard input.scope == nil else { throw CancellationError() }
         usageGate.beginChange(enabled: input.enabled)
+        let result = try await patchUsageConsent(input, userID: userID)
+        usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
+        if !result.enabled, let userID {
+            UserDefaults.standard.removeObject(forKey: usageIdentityKey(userID))
+        }
+        return result
+    }
+
+    // Team aggregates never authorize personal activity or resolve a pending local withdrawal.
+    func setTeamUsageConsent(_ enabled: Bool, consent: UsageConsent, ownerID: String) async throws -> UsageConsent {
+        let user = await session.currentUser()
+        guard user?.id == ownerID, consent.canSetTeamConsent(user) else { throw CancellationError() }
+        let input = UsageConsentInput(scope: .team, enabled: enabled, receiver: consent.receiver, policy_version: consent.policy_version)
+        let result = try await patchUsageConsent(input, userID: ownerID)
+        guard result.canSetTeamConsent(await session.currentUser()) else { throw CancellationError() }
+        var updated = consent
+        updated.team_enabled = result.team_enabled
+        updated.team_suspended = result.team_suspended
+        return updated
+    }
+
+    private func patchUsageConsent(_ input: UsageConsentInput, userID: String?) async throws -> UsageConsent {
         let encoded = try JSONEncoder().encode(input)
         let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: userID)
         try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "PATCH", operations: [.usageSetConsent], status: response.statusCode)
         let result = try JSONDecoder().decode(UsageConsent.self, from: data)
         guard let userID, await session.currentUser()?.id == userID else { throw CancellationError() }
-        usageUserID = userID
-        usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
-        if !result.enabled, let user = await session.currentUser() {
-            UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id))
-        }
         return result
     }
     private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + baseURL.absoluteString + "." + userID }

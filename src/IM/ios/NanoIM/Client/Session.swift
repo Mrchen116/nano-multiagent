@@ -406,6 +406,7 @@ actor Session {
         var request = try makeRequest(path: operation.template, method: operation.method, body: body,
                                       operations: [operation], timeout: 3)
         request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        if operation != .usageActivity { request.setValue("application/json; usage=2", forHTTPHeaderField: "Accept") }
         let frozenRequest = request
         return try await withRequestTimeout(3) { try await self.tracked(frozenRequest, expected: expected) }
     }

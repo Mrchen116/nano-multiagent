@@ -30,6 +30,7 @@ struct AgentCreateView: View {
     private static let singleThreadCreationEnabled = false
     let client: IMClient
     var nodeID: String? = nil
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var capabilityToast: CapabilityToastMessage?
@@ -69,35 +70,13 @@ struct AgentCreateView: View {
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
-    private var mainRuntimes: [WorkerRuntimeCatalogItem] {
-        (capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? []).filter { $0.runtime != "dsh" }
-    }
-    private var readyCliRuntimes: [WorkerRuntimeCatalogItem] { mainRuntimes.filter { $0.ready_for_main == true } }
-    private var activeCliEntry: WorkerRuntimeCatalogItem? {
-        isExternalCli ? mainRuntimes.first(where: { $0.runtime == draft.main_runtime }) : nil
-    }
-    private var hasReadyMainRuntime: Bool {
-        if isExternalCli { return activeCliEntry?.ready_for_main == true }
-        return capabilities?.models.isEmpty == false || !readyCliRuntimes.isEmpty
-    }
-    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.signatureIsValid && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var catalog: MainRuntimeCatalog { capabilities?.runtimeCatalog ?? .init(hasAPI: false, entries: nil) }
+    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.signatureIsValid && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && catalog.allows(draft.main_runtime) && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
-    private var models: [AgentModelOption] {
-        if isExternalCli {
-            return (activeCliEntry?.models ?? []).map { opt in
-                let reasoning: AgentModelOption.Reasoning? = (opt.reasoning_efforts?.isEmpty == false)
-                    ? AgentModelOption.Reasoning(kind: "selectable", default: opt.default_reasoning_effort ?? opt.reasoning_efforts?.first, levels: opt.reasoning_efforts)
-                    : nil
-                return AgentModelOption(name: opt.id, provider: nil, reasoning: reasoning, display_name: opt.display_name, provider_display_name: nil)
-            }
-        }
-        return capabilities?.models ?? []
-    }
-    private var activeDefaultModel: String? {
-        isExternalCli ? activeCliEntry?.default_model : capabilities?.platform_default_model
-    }
+    private var models: [AgentModelOption] { capabilities?.models(for: draft.main_runtime) ?? [] }
+    private var activeDefaultModel: String? { capabilities?.defaultModel(for: draft.main_runtime) }
     private var reasoning: AgentModelOption.Reasoning? {
         models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
@@ -195,31 +174,33 @@ struct AgentCreateView: View {
                                 .padding(.bottom, 8)
                         }
 
-                        CrewdenDivider()
+                        if teamDiscoveryEnabled {
+                            CrewdenDivider()
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(L("协作范围", "Collaboration scope"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(NanoTheme.muted)
-                            CrewdenSegmentControl(
-                                options: [
-                                    CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
-                                    CrewdenSegmentOption(value: "project", title: L("项目级", "Project")),
-                                    CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
-                                ],
-                                selection: $draft.collaboration_scope
-                            )
-                            Text(draft.collaboration_scope == "owner_only"
-                                 ? L("对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。", "Hidden from teammates; collaborates only with you and your own assistants.")
-                                 : draft.collaboration_scope == "project"
-                                   ? L("仅面向与该助手共处同一私密群的项目同事开放发现与私聊（全局模式下含工作记录）。", "Visible and open for direct chat (and Global Work in global mode) only to teammates sharing an active private group with this assistant.")
-                                   : L("团队同事可发现并私聊该助手，也可拉入协作群。", "Teammates can find and message this assistant or add it to groups."))
-                                .font(.caption)
-                                .foregroundStyle(NanoTheme.muted)
-                                .fixedSize(horizontal: false, vertical: true)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("协作范围", "Collaboration scope"))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(NanoTheme.muted)
+                                CrewdenSegmentControl(
+                                    options: [
+                                        CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
+                                        CrewdenSegmentOption(value: "project", title: L("项目级", "Project")),
+                                        CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
+                                    ],
+                                    selection: $draft.collaboration_scope
+                                )
+                                Text(draft.collaboration_scope == "owner_only"
+                                     ? L("对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。", "Hidden from teammates; collaborates only with you and your own assistants.")
+                                     : draft.collaboration_scope == "project"
+                                       ? L("仅面向与该助手共处同一私密群的项目同事开放发现与私聊（全局模式下含工作记录）。", "Visible and open for direct chat (and Global Work in global mode) only to teammates sharing an active private group with this assistant.")
+                                       : L("团队同事可发现并私聊该助手，也可拉入协作群。", "Teammates can find and message this assistant or add it to groups."))
+                                    .font(.caption)
+                                    .foregroundStyle(NanoTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
                     }
 
                     // Run location
@@ -248,7 +229,7 @@ struct AgentCreateView: View {
                         if !selectedNode.isEmpty {
                             CrewdenDivider()
                             NavigationLink {
-                                ModelServicesView(client: client, nodeID: selectedNode)
+                                ModelServicesView(client: client, nodeID: selectedNode, nodeName: selectedNodeObj?.name)
                             } label: {
                                 CrewdenNavRow(
                                     title: L("管理此节点的模型服务", "Manage this node's models"),
@@ -257,7 +238,7 @@ struct AgentCreateView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            if capabilities?.models.isEmpty == true && readyCliRuntimes.isEmpty {
+                            if capabilities?.models.isEmpty == true && catalog.ready.isEmpty {
                                 Text(L("还没有可用模型，请先添加模型服务或使用电脑端登录外部 CLI。", "No models are available. Add a model service or sign in to a local CLI on your computer."))
                                     .font(.caption)
                                     .foregroundStyle(.orange)
@@ -470,33 +451,11 @@ struct AgentCreateView: View {
         return CrewdenSection(L("模型与执行", "Model & execution")) {
             Text(L("主引擎与你对话，理解需求并安排工作。", "The main engine chats with you and plans the work."))
                 .font(.caption).foregroundStyle(NanoTheme.muted).padding(14)
-            if !readyCliRuntimes.isEmpty || isExternalCli {
-                let dshAvailable = !(capabilities?.models.isEmpty ?? true)
-                Menu {
-                    Picker(L("主运行引擎", "Main runtime"), selection: Binding(
-                        get: { draft.main_runtime },
-                        set: { next in draft.switchMainRuntime(to: next) }
-                    )) {
-                        if dshAvailable || draft.main_runtime == "dsh" {
-                            Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
-                        }
-                        ForEach(readyCliRuntimes) { item in
-                            Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: mainRuntimes)).tag(item.runtime)
-                        }
-                    }
-                } label: {
-                    CrewdenRow(
-                        L("主运行引擎", "Main runtime"),
-                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: mainRuntimes),
-                        symbol: "terminal",
-                        tone: .brand
-                    ) {
-                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
-                    }
+            if capabilities != nil {
+                RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
+                              computer: nodes.first { $0.id == selectedNode }?.name ?? selectedNode) {
+                    draft.switchMainRuntime(to: $0)
                 }
-                .buttonStyle(.plain)
-                .disabled(capabilities == nil)
-
                 if isExternalCli {
                     Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
                         .font(.caption)
@@ -515,7 +474,7 @@ struct AgentCreateView: View {
                         guard next != draft.default_model else { return }
                         draft.default_model = next
                         draft.reasoning_effort = ""
-                        let effective = next.isEmpty ? capabilities?.platform_default_model : next
+                        let effective = next.isEmpty ? activeDefaultModel : next
                         draft.model_fallbacks.removeAll { $0 == effective }
                     }
                 )) {
@@ -689,6 +648,7 @@ struct AgentCreateView: View {
         }
     }
     private func create(confirmed: Bool) async {
+        guard canCreate else { return }
         let trimmedID = draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedID.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil else { error = L("Agent ID 仅允许小写字母、数字、下划线和短横线。", "Agent ID accepts lowercase letters, digits, underscores, and hyphens only."); return }
         draft.agent_id = trimmedID
@@ -698,6 +658,7 @@ struct AgentCreateView: View {
         busy = true; error = nil; defer { busy = false }
         do {
             var payload = draft.payload(creating: true, customWorkspace: customWorkspace, confirmed: confirmed, capabilities: capabilities)
+            if !teamDiscoveryEnabled { payload["collaboration_scope"] = .string("owner_only") }
             payload["avatar_variant"] = .number(Double(selectedVariant))
             created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload)
         }
@@ -725,12 +686,19 @@ struct AgentCreateView: View {
 
 extension AgentDraft {
     mutating func applyCreationCapabilities(_ value: AgentCapabilities, preserveSelection: Bool) {
-        let availableModels = Set(value.models.map(\.name))
-        if !default_model.isEmpty, !availableModels.contains(default_model) {
+        switchMainRuntime(to: value.runtimeCatalog.resolve(main_runtime))
+        let options = value.models(for: main_runtime)
+        if !default_model.isEmpty, !options.contains(where: { $0.name == default_model }) {
             default_model = ""
             reasoning_effort = ""
         }
-        model_fallbacks.removeAll { !availableModels.contains($0) }
+        let effective = default_model.isEmpty ? value.defaultModel(for: main_runtime) : default_model
+        let reasoning = options.first { $0.name == effective }?.reasoning
+        if reasoning?.kind != "selectable" || reasoning?.levels?.contains(reasoning_effort) != true {
+            reasoning_effort = ""
+        }
+        let availableModels = Set(value.models.map(\.name))
+        model_fallbacks.removeAll { !availableModels.contains($0) || $0 == effective }
         if preserveSelection {
             fixed_tools = value.fixed_tools ?? []
             let availableTools = Set(value.tools.map(\.name))
