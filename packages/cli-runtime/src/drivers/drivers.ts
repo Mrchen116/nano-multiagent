@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import type {
   ResolvedAcpWorkerLaunchConfig,
   WorkerModelOption,
@@ -194,7 +194,25 @@ function actionTarget(input: Record<string, unknown> = {}) {
 }
 
 async function codex(options: CliWorkerOptions, executable: string) {
-  const proc = new CliProcess(executable, ['app-server', '--listen', 'stdio://'], options.cwd, {
+  const args = ['app-server', '--listen', 'stdio://'];
+  if (options.verification) {
+    // project_doc_max_bytes does not cover global instructions. Keep the real login
+    // and restrict only the disposable process, without copying or moving credentials.
+    const env = { ...nativeCliEnvironment(), ...options.runtimeEnv };
+    const home = env.CODEX_HOME || join(env.HOME || homedir(), '.codex');
+    const files = ['AGENTS.md', 'AGENTS.override.md'].map(name => join(home, name));
+    if (files.some(file => existsSync(file))) {
+      const sandbox = '/usr/bin/sandbox-exec';
+      if (process.platform !== 'darwin' || !existsSync(sandbox)) {
+        throw Object.assign(new Error('Cannot isolate global Codex instructions'), {code:'unsupported'});
+      }
+      const [main, override] = files.map(file => existsSync(file) ? realpathSync(file) : join(realpathSync(home), basename(file)));
+      args.unshift('-D', `MAIN=${main}`, '-D', `OVERRIDE=${override}`,
+        '-p', '(version 1)(allow default)(deny file-read* (literal (param "MAIN")) (literal (param "OVERRIDE")))', executable);
+      executable = sandbox;
+    }
+  }
+  const proc = new CliProcess(executable, args, options.cwd, {
     env: options.runtimeEnv, signal: options.signal, onActivity: options.onActivity, onSpawn: options.onSpawn,
   });
   const events = new TurnEvents(options);

@@ -197,3 +197,8 @@ Changes Requested
 独立 design closure 复核 d79915ccb，R6-W1 已关闭。已有服务首错即停，仅新增服务允许风险保存且无成功凭据。
 ### Verdict
 Approved
+
+## Round 8
+独立 design delta 复核 fd186cdbd，ChatGPT 登录与全局指令读取隔离，通过本机受限读取和真实最小回复验证设计可行。正式节点另验。
+### Verdict
+Approved

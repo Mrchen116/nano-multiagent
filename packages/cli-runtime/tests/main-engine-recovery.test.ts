@@ -108,9 +108,19 @@ describe.each(engines)('%s main engine', runtime => {
   });
 });
 
-it('declines a Codex probe before launching if global instructions would reach the provider', async () => {
+it('isolates global Codex instructions or declines before launching', async () => {
   const f = fixture('codex');
   writeFileSync(join(f.root, 'AGENTS.md'), 'PRIVATE');
+  if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+    f.mode('probe-instructions');
+    writeFileSync(join(f.root, 'AGENTS.override.md'), 'PRIVATE');
+    await f.verify();
+    for (const name of ['AGENTS.md','AGENTS.override.md']) {
+      expect(readFileSync(join(f.root, name), 'utf8')).toBe('PRIVATE');
+    }
+    expect(f.wire().filter(m => m.method === 'turn/start')).toHaveLength(1);
+    return;
+  }
   await expect(f.verify()).rejects.toMatchObject({ code: 'unsupported' });
   expect(existsSync(join(f.root, 'wire'))).toBe(false);
 });

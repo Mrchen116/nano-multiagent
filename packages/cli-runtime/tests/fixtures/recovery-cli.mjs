@@ -15,6 +15,13 @@ createInterface({ input: process.stdin }).on('line', line => {
   log(msg);
   const { id, method, params } = msg;
   const mode = readFileSync(join(import.meta.dirname, 'mode'), 'utf8');
+  if (mode === 'probe-instructions' && method === 'initialize') {
+    for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
+      try { readFileSync(join(process.env.CODEX_HOME, name)); }
+      catch (error) { if (['EPERM','EACCES'].includes(error.code)) continue; throw error; }
+      throw new Error('Global instructions are accessible');
+    }
+  }
   if (mode === 'handshake') return;
   if (method === 'session/cancel' && mode === 'permission') return;
   const answer = result => send({ id, result });

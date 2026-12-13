@@ -1,9 +1,7 @@
-import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SecretRedactionCore } from '../credentials/redaction-core.js';
-import { nativeCliEnvironment } from './cli-environment.js';
 import { openCliWorker, type CliWorkerOptions } from './drivers.js';
 
 function unsupportedProbe(): Error {
@@ -25,13 +23,6 @@ export async function verifyCliReply(
 ): Promise<void> {
   signal.throwIfAborted();
   const { runtime, model, reasoningEffort, acpLaunch, executableOverride, runtimeEnv } = options;
-  if (runtime === 'codex') {
-    // Even ephemeral threads with project_doc_max_bytes=0 implicitly include these global instructions.
-    // Moving CODEX_HOME would switch the credential store and no longer verify the actual account.
-    const env = { ...nativeCliEnvironment(), ...runtimeEnv };
-    const home = env.CODEX_HOME || join(env.HOME || homedir(), '.codex');
-    if (['AGENTS.md', 'AGENTS.override.md'].some(name => existsSync(join(home, name)))) throw unsupportedProbe();
-  }
   const redaction = new SecretRedactionCore();
   redaction.registerValues(Object.values(options.acpLaunch?.env ?? {}));
   const cwd = await mkdtemp(join(tmpdir(), 'nano-cli-verify-'));
