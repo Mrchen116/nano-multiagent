@@ -1,4 +1,4 @@
-import { agentMessageSources } from './pa-principal.js';
+import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
@@ -489,7 +489,11 @@ export class Work {
       };
       while (offset < ids.length && page.length < limit) {
         const item = byTarget.get(ids[offset++]!);
-        if (item) page.push({ ...item, parent_name: titleOf(item.parent_target) });
+        if (item) page.push({
+          ...item,
+          parent_name: titleOf(item.parent_target),
+          root_represents: paPrincipal(this.db, item.parent_target, item.root_message_id),
+        });
       }
       return {
         threads: page,
