@@ -1,5 +1,4 @@
 import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
-export {contactMatcher} from './im-contacts.js';
 export type {ContactDelta} from './im-contacts.js';
 import {encodeImQuery} from './im-http-query.js';
 import {eventProposal} from './event-sources.js';

@@ -213,3 +213,4 @@ export { definitionsForRole, effectiveFeatures } from './capabilities.js';
 export {normalizeKnowledge, DEFAULT_DREAMING_SCHEDULE, type KnowledgeConfiguration} from './knowledge.js';
 
 export type * from './memory-evaluation.js';
+export {contactMatcher} from './contact-search.js';
