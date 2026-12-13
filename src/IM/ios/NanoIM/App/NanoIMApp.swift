@@ -109,12 +109,12 @@ struct NanoIMApp: App {
                     set: { if !$0 { model.cancelPendingPairSwitch() } }
                 ),
                 presenting: model.pendingPairSwitch
-            ) { _ in
+            ) { pending in
                 Button(L("取消", "Cancel"), role: .cancel) {
                     model.cancelPendingPairSwitch()
                 }
                 Button(L("确认接入", "Switch & Pair")) {
-                    Task { await model.confirmPendingPairSwitch() }
+                    Task { await model.confirmPendingPairSwitch(pending) }
                 }
             } message: { pending in
                 Text(L(
@@ -493,8 +493,9 @@ final class AppModel {
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
-    func confirmPendingPairSwitch() async {
-        guard let pending = pendingPairSwitch else { return }
+    func confirmPendingPairSwitch(_ pending: PendingServerSwitch) async {
+        // Dismissal clears the binding before this Task runs. Never consume a newer prompt.
+        guard !busy, user != nil, pendingPairSwitch == nil || pendingPairSwitch == pending else { return }
         pendingPairSwitch = nil
         await redeemPairing(
             server: pending.origin.absoluteString,
@@ -515,9 +516,8 @@ final class AppModel {
         needsLocalRecovery = false
         defer { busy = false }
 
-        let extracted = PairDeepLink.extractFromUserInput(code)
-        let effectiveServer = extracted.server ?? server
-        let trimmedCode = extracted.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Both entry points already split the link. A code must not override the confirmed server.
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (4...128).contains(trimmedCode.count) else {
             let msg = L("请输入有效的一次性配对码。", "Enter a valid one-time pairing code.")
             if surfaceAlertOnFailure || user != nil {
@@ -529,7 +529,7 @@ final class AppModel {
         }
 
         do {
-            let origin = try parseOrigin(effectiveServer)
+            let origin = try parseOrigin(server)
             let probeClient = ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
             // Redeem FIRST against `origin` via `HTTPTransport` before mutating active origin or purging storage.
             let verifiedPair = try await probeClient.session.verifyPairCode(
