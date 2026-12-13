@@ -19,7 +19,7 @@
 
 - 9b9d789dc6 的测试在 session.submit 接纳后即用 Vitest 默认 1 秒轮询整个普通失败流程。排队、两次真实 HTTP、重试、持久化都占用这 1 秒。取消场景同样把子请求启动当作短时间内必然完成。原 CI 同 SHA 重跑通过，只能确认测试存在时间假设，无法反推线上任务丢失。
 - d92c05e1b 覆盖了 Dreaming 原步骤重连。RuntimeClient 将启动环境传给 DSH，锁定版 dsh-subprocess 0.2.2-rc.5 的 scrubbedParentEnv 按名称过滤 KEY，留下计数和值。Git 解析残缺配置退出 128，连 git add 都无法完成。直接运行完整配置的 Git 正常。这个条件在注入临时 Git 配置的启动环境中可触发，普通干净安装没有这组变量时不触发。没有证据表明用户的生产进程带有这些变量。
-- [Gateway 契约](../../specs/gateway/agent-capabilities.md#scenario-模型连接恢复后继续原轮次) 与 #755、#767 要求保留原轮次、已完成工具和取消能力，普通错误仍有界。#759 要求 Agent 自己提交、宿主验收记忆仓。保持这些语义，不动 DSH 上游、模型策略、全局 Git 或用户数据。
+- [Gateway 契约](../../../specs/gateway/agent-capabilities.md#scenario-模型连接恢复后继续原轮次) 与 #755、#767 要求保留原轮次、已完成工具和取消能力，普通错误仍有界。#759 要求 Agent 自己提交、宿主验收记忆仓。保持这些语义，不动 DSH 上游、模型策略、全局 Git 或用户数据。
 
 ## 本次审查安排
 
@@ -28,3 +28,22 @@
 | M1-fix | Git 配置组是否完整隔离，普通错误是否确实收尾，重连、取消与记忆提交是否仍不重复，契约是否一致 | change-code-review | 独立复查启动边界与真实 DSH 测试，复核延迟 502、配置对照、回退和记忆持久化 |
 
 **关键旅程录屏** 本次故障在进程环境与测试时序，界面无可复现的独立步骤。使用 RPC、工具事件和 Git 记录。
+
+## 修复
+
+- 296d06db9 在提交前订阅 root 会话，只在收到同一 inputId 的 user/message 及后续 turn/end 后才查一次 session.lookup。5 秒仅用于识别缺失的结束事件，文件及各测试总时限不变。普通错误除终态和一次 normal 重试外，另断言实际 HTTP 请求恰好两次。Dreaming 继续使用原生 Bash 和 Git，取消与普通失败均校验父轮次完成。
+- 7b9d222cf 修正首轮审查发现的原生 CLI 环境回归。RuntimeClient 在计算环境恢复数据前，将整组 Git 索引变量标为不传给 DSH 工具。原生 CLI 使用已有恢复通路获得启动进程原值。恢复数据改用 DSH 会从工具环境剔除的 DSH_ 前缀。其他 Git 环境、磁盘配置、重试、记忆验收策略不变，无迁移。
+- 扩展原有连接恢复和 local-worker-drivers 两处回归。前者注入有效临时组，实际 Bash 校验恢复变量不可见后执行提交。后者覆盖节点单独重设计数，原生环境中运行 Git 应能读到完整原值。
+
+## 验证
+
+受审代码 7b9d222cf。使用 pnpm 11.7.0 与 Node 24.22.1。工作树下 .tmp/963/ 保留本次脱敏测试记录。基线对照见 baseline-git.log、baseline-502.log。首版回归与复验见 reviewer-git-layering.log 和 reviewer-closure.log。
+
+| 场景 | 观察 |
+|---|---|
+| model-connection-retry.test.ts，普通 502 两次各延迟 575 ms | final-recovery.log，6/6。用进程级临时 HTTP 探针仅延后 upstream_http_error 的响应结束。关闭连接及挂起连接后，三层原轮次均完成，已交付工具结果各一份，未完成的工具不执行。缺结束标志与普通 502 各两次请求后 error。 |
+| Dreaming 断网、取消、服务失败 | 同次真实子进程中，首次断网前已提交。第一轮第二步退避 5、10 秒，恢复后 completed。取消为 aborted，普通服务失败为 error，父轮次均完成。每次重试时用 git log、git show 和 git status 核对 recovery.md，始终只有一次相关提交、一行内容且仓库干净。 |
+| 原生 CLI 与工具 | final-cli.log，local-worker-drivers.test.ts 9/9。独立探针覆盖宿主有组、同时有节点局部覆盖和仅节点有组。工具无残留，原生 CLI 仅恢复宿主组。 |
+| 架构 | pnpm --filter @nano/dsh-integration... run build 通过，final-contracts.log，test_runtime_dependency_contract.py 16/16。 |
+
+模型响应由本机 HTTP 桩控制，未接入真实外部模型，未实机合盖、部署、制作或发布首发包。没有改变用户可见协议或长期行为契约。
