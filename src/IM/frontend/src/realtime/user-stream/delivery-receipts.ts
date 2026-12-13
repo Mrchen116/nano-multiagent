@@ -14,11 +14,18 @@ async function flushDelivery(queue: DeliveryQueue) {
     while (delivery === queue && queue.pending.size) {
       const ids = [...queue.pending].slice(0, 100);
       const op = chatRelayHttp.receipts.request({body:{message_ids:ids}});
+      const started = Date.now();
       const response = await authFetch(op.path,op.init).then(async res => {
         if (res.ok) op.decode(await res.json());
         return res;
       }).catch(() => undefined);
       if (response && (response.ok || (response.status >= 400 && response.status < 500 && ![401, 408, 429].includes(response.status)))) {
+        // The first confirmation goes out immediately. Keep its IDs in the queue
+        // for a short burst so fast loopback responses do not split every frame.
+        const remaining = 50 - (Date.now() - started);
+        if (response.ok && remaining > 0 && ids.length < 100 && document.visibilityState === "visible") {
+          await new Promise(resolve => setTimeout(resolve, remaining));
+        }
         for (const id of ids) queue.pending.delete(id);
         delay = 1000;
       } else if (delivery === queue) {

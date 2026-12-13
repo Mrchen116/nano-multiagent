@@ -2,22 +2,30 @@ import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
 import { getMessageDetail, listUnreadThreads } from "./chat-api";
 import type { Message, UnreadThreadSummary } from "./chat-types";
 
-const trailing = new WeakSet<Promise<unknown>>();
+// Responses on localhost can finish between successive WebSocket frames.
+// Start the first read now and keep just one trailing read for the next short window.
+const bursts = new WeakMap<Query, { dirty: boolean }>();
 
-/** Start immediately, keeping one follow-up per in-flight page for later stream events. */
+/** Refresh each active page immediately, without cancelling a request that is already under way. */
 export function refreshChatQueries(client: QueryClient, filters: QueryFilters) {
   const cache = client.getQueryCache();
   for (const query of cache.findAll(filters)) {
-    const refresh = () => client.invalidateQueries({ queryKey: query.queryKey, exact: true });
-    const pending = query.state.fetchStatus === "fetching" && query.promise;
-    if (!pending) {
-      void refresh();
-    } else if (!trailing.has(pending)) {
-      trailing.add(pending);
-      void pending.catch(() => undefined).then(() => {
-        if (cache.get(query.queryHash) === query && query.promise === pending && query.isActive()) void refresh();
-      });
+    const current = bursts.get(query);
+    if (current) {
+      current.dirty = true;
+      continue;
     }
+    const batch = { dirty: false };
+    bursts.set(query, batch);
+    const flush = async () => {
+      const pending = query.state.fetchStatus === "fetching" && query.promise;
+      batch.dirty = !!pending;
+      const read = pending || client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      await Promise.allSettled([read, new Promise(resolve => window.setTimeout(resolve, 50))]);
+      if (batch.dirty && cache.get(query.queryHash) === query && query.isActive()) void flush();
+      else bursts.delete(query);
+    };
+    void flush();
   }
 }
 
