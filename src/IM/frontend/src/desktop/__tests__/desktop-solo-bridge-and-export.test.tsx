@@ -359,6 +359,7 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
       "tar -xzf crewden-im-migration-20261211.tar.gz && cd crewden-im-migration && docker compose up -d",
     );
 
+    expect(within(dialog).getByText(/CREWDEN_IM_IMAGE/)).toBeVisible();
     const revealBtn = within(dialog).getByTestId("docker-export-reveal-btn");
     expect(revealBtn).toHaveTextContent("在访达中显示");
     await user.click(revealBtn);

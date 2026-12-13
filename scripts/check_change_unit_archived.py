@@ -13,7 +13,7 @@ import sys
 
 
 UNIT_BRANCH = re.compile(
-    r"^(?:unit|codex)/(?P<unit_id>(?:feat|bugfix|refactor|perf)-\d+)(?:-.+)?$"
+    r"^(?:unit|codex)/(?P<unit_id>(?:feat|bugfix|refactor|perf|chore)-\d+)(?:-.+)?$"
 )
 SCOPES = (
     ("active", Path("docs/changes")),
@@ -79,7 +79,7 @@ VERSION_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 VERSION_TOKEN_RE = re.compile(
-    r"(?:\b[0-9a-f]{7,40}\b|\bHEAD\b|\b[vV]\d+\.\d+|\b(?:unit|codex|feat|bugfix|refactor|perf)/[A-Za-z0-9._-]+)",
+    r"(?:\b[0-9a-f]{7,40}\b|\bHEAD\b|\b[vV]\d+\.\d+|\b(?:unit|codex|feat|bugfix|refactor|perf|chore)/[A-Za-z0-9._-]+)",
 )
 VERDICT_KEY_RE = re.compile(
     r"(?:整体结论|最终结论|审查结论|final\s+verdict|overall\s+verdict|^verdict$|^结论$)",
@@ -915,7 +915,7 @@ def main(argv: list[str] | None = None) -> int:
     prefix, _, name = head_ref.partition("/")
     is_unit = prefix == "unit" or (
         prefix == "codex"
-        and name.split("-", 1)[0] in {"feat", "bugfix", "refactor", "perf"}
+        and name.split("-", 1)[0] in {"feat", "bugfix", "refactor", "perf", "chore"}
     )
 
     if not is_unit:

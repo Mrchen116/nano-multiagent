@@ -90,7 +90,7 @@ SPEC_ROOT = Path("docs/specs")
 SPEC_AREA_TABLE_COLUMNS = ("Area", "Covers", "Requirements")
 SPEC_AREA_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)$")
 UNIT_DIR_RE = re.compile(
-    r"^(?P<unit_id>(?:feat|bugfix|refactor|perf)-\d+)(?:-[a-z0-9][a-z0-9-]*)?$"
+    r"^(?P<unit_id>(?:feat|bugfix|refactor|perf|chore)-\d+)(?:-[a-z0-9][a-z0-9-]*)?$"
 )
 E2E_CRITICAL_PATH_CATALOG = Path("docs/development/e2e-critical-paths.md")
 E2E_CRITICAL_PATH_TEST_ROOT = Path("tests/e2e/critical_paths")
@@ -583,7 +583,7 @@ def check_spec_alignment(root: Path, tracked: set[Path]) -> list[Problem]:
             if line.startswith("对齐:")
         ]
         if len(declarations) != 1 or not re.fullmatch(
-            r"对齐:\s*(?:feat|bugfix|refactor|perf)-\d+\s*", declarations[0][0]
+            r"对齐:\s*(?:feat|bugfix|refactor|perf|chore)-\d+\s*", declarations[0][0]
         ):
             problems.append(
                 Problem(

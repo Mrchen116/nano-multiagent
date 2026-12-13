@@ -60,12 +60,14 @@ flowchart TD
 
 ### 方式一：单行命令本机启动
 
+在与桌面版对应的 [Release](https://github.com/Mrchen116/nano-multiagent/releases) 中，复制 **Docker IM** 完整镜像地址（含 `@sha256:…`），设为环境变量 `CREWDEN_IM_IMAGE`。请选择已列出摘要的发行版。
+
 ```bash
 docker run -d \
   --name crewden-im \
   -p 8011:8011 \
   -v crewden-data:/data \
-  ghcr.io/mrchen116/crewden-im:latest
+  "${CREWDEN_IM_IMAGE:?Copy the Docker IM reference from the release}"
 ```
 
 1. 在浏览器打开 **`http://localhost:8011`**（也自动兼容 `http://127.0.0.1:8011`）。
@@ -75,7 +77,7 @@ docker run -d \
 
 ### 方式二：Docker Compose（VPS / NAS / 团队内网）
 
-下载或复制仓库根目录的 [`docker-compose.yml`](docker-compose.yml)，按实际访问地址配置 `IM_PUBLIC_URL` 后启动：
+从同一 Release 下载已固定镜像摘要的 `docker-compose.yml`。[源码模板](docker-compose.yml) 需要显式设置 `CREWDEN_IM_IMAGE`，该变量也可覆盖发行版的默认镜像。按实际访问地址配置 `IM_PUBLIC_URL` 后启动。
 
 ```bash
 # 示例 1：配合反向代理（Caddy / Nginx / Cloudflare Tunnel）使用 HTTPS 域名

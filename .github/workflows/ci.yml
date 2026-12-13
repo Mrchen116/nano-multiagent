@@ -40,6 +40,7 @@ jobs:
       desktop: ${{ steps.scope.outputs.desktop }}
       ios_test: ${{ steps.scope.outputs.ios_test }}
       ios_archive: ${{ steps.scope.outputs.ios_archive }}
+      ios_journey: ${{ steps.scope.outputs.ios_journey }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -234,6 +235,12 @@ jobs:
 
       - name: Run iOS test
         run: ./src/IM/ios/scripts/build.sh test
+
+      - name: Verify native search, draft, settings and consent against IM
+        if: needs.changes.outputs.ios_journey == 'true'
+        env:
+          NANO_IOS_SKIP_WEB_BUILD: "1"
+        run: ./src/IM/ios/scripts/build.sh journey
 
   ios-archive:
     name: iOS archive

@@ -11,6 +11,7 @@ on:
       - 'scripts/desktop_archive_graph.py'
       - 'scripts/package-macos-desktop.py'
       - 'scripts/publish-node-release.mjs'
+      - 'scripts/release-im-image.mjs'
       - 'apps/im-server/**'
       - 'apps/node/**'
       - 'packages/channels/**'
@@ -29,6 +30,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      im_image:
+        required: true
+        type: string
       usage_distribution:
         required: true
         type: string
@@ -81,6 +85,7 @@ jobs:
         run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
       - name: Package Crewden-Desktop-arm64.dmg and split archives
         env: &usage
+          CREWDEN_RELEASE_IM_IMAGE: ${{ inputs.im_image }}
           CREWDEN_USAGE_RECEIVER_URL: ${{ github.event_name == 'pull_request' && 'https://stats.example.test/im/v1/usage/ingest' || inputs.usage_distribution == 'enabled' && vars.CREWDEN_USAGE_RECEIVER_URL || '' }}
           CREWDEN_USAGE_WRITE_TOKEN: ${{ github.event_name == 'pull_request' && 'candidate-only' || inputs.usage_distribution == 'enabled' && vars.CREWDEN_USAGE_WRITE_TOKEN || '' }}
         run: |
