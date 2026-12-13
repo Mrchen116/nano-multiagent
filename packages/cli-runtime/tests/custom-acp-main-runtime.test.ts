@@ -204,10 +204,19 @@ describe('Custom ACP v1 Main Agent runtime', () => {
     };
     const cfg = makeAgentConfig('acp-dream-agent', 'acp:dreamer', paths, 'global');
     cfg.model = '';
+    const runtime = new CliMainRuntime({ agents: [cfg] });
+    runtimes.push(runtime);
+    const { ledger } = (await runtime.dreamingContext(cfg.agentId))!;
+    ledger.ensureSession({ sessionId: 's', agentId: cfg.agentId, mainRuntime: launch.id, revision: 'rev-1',
+      cwd: paths.workspace, ownerId: 'owner-1', conversationId: 'chat' });
+    ledger.appendEvent('s', 1, 'user/message', {
+      source: { kind: 'human', actorId: 'owner-1', messageId: 'm' },
+      content: 'User prefers dark mode and concise updates.',
+    });
     const runner = new CliDreamingRunner({
-      resolveAgentHome: () => paths.agentHome,
+      getMemoryContext: id => runtime.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
       getConfig: () => cfg,
-      readRecentTranscript: () => 'User prefers dark mode and concise updates.',
       resolveAcpLaunch: rt => (rt === launch.id ? launch : undefined),
     });
     const res = await runner.run(cfg.agentId);

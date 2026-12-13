@@ -22,8 +22,9 @@ it("shows active assignments on open and links each to its available records", a
     ],
   })));
   const anchor = {agentId: "root", name: "Global", element: document.createElement("button")};
-  renderRouter({initialEntries: ["/"], routes: [{path: "/", element: <AgentActivityPopover anchor={anchor} canConfigure={false} onClose={() => {}} />}]});
+  renderRouter({initialEntries: ["/"], routes: [{path: "/", element: <AgentActivityPopover signature="整理你的日程" anchor={anchor} canConfigure={false} onClose={() => {}} />}]});
   const toggle = await screen.findByRole("button", {name: /2 个执行中/});
+  expect(screen.getByText("整理你的日程")).toBeVisible();
   expect(screen.queryByText(/个待授权/)).toBeNull();
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("link", {name: "检查登录超时原因"})).toHaveAttribute("href", "/settings/agents/root?view=work&work_session=worker%2Fone");

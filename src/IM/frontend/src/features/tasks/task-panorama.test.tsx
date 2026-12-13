@@ -197,11 +197,64 @@ describe("panorama, focus pagination, and chat return context", () => {
       await client.invalidateQueries({ queryKey: ["task-graphs"] });
     });
     expect(screen.getByRole("button", { name: "View Todo tail" })).toBeInTheDocument();
+    await act(async () => { window.dispatchEvent(new Event("im:task-access-reset")); });
+    expect(screen.queryByRole("button", { name: "View Todo tail" })).not.toBeInTheDocument();
 
     fetchMock.mockClear();
     await userEvent.type(screen.getByRole("textbox", { name: "Search goal names" }), "other{Enter}");
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes("query=other"))).toBe(true));
     expect(router.state.location.search).toContain("query=other");
+  });
+
+  it("retains active work on completed read failure and never revives a revoked row on collapse", async () => {
+    const visible = { ...scene.list.items[0], title: "Shared work", mode: "none" as const };
+    const privateItem = { ...visible, graph_id: "private", title: "Private work" };
+    let fail = true, revoked = false;
+    fetchMock.mockImplementation(async url => {
+      if (url.includes("/conversations")) return Response.json({items: [scene.home]});
+      if (url.includes("section=completed") && fail) return new Response(null, {status: 503});
+      if (!url.includes("section=completed") && revoked) return new Promise<Response>(() => {});
+      return Response.json(buildFocusFromList(revoked ? [visible] : [visible, privateItem]));
+    });
+    renderTasks("/tasks", [], 300_000);
+    await screen.findByText("Private work");
+    await userEvent.click(screen.getByRole("button", { name: /View completed records/i }));
+    await screen.findByRole("button", { name: "Refresh" });
+    expect(screen.getByText("Shared work")).toBeVisible();
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    revoked = true;
+    await act(async () => { window.dispatchEvent(new Event("im:task-access-reset")); });
+    await waitFor(() => expect(screen.queryByText("Private work")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: /Collapse/i }));
+    expect(screen.getByText("Shared work")).toBeVisible();
+    expect(screen.queryByText("Private work")).toBeNull();
+  });
+
+  it("discards a delayed focus page after access changes even when the current read succeeds", async () => {
+    const first = { ...scene.list.items[0], title: "First task", mode: "none" as const };
+    const tail = { ...first, graph_id: "private", title: "Revoked tail" };
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { finish = resolve; });
+    let removed = false;
+    fetchMock.mockImplementation(async url => {
+      if (url.includes("/conversations")) return Response.json({items: [scene.home]});
+      if (url.includes("cursor=")) return delayed;
+      return Response.json({
+        ...buildFocusFromList([first]),
+        counts: { needs_you: 0, stashed: 0, active: removed ? 1 : 2, goals: 0, completed: 0 },
+        next_cursors: { needs_you: null, stashed: null, active: removed ? null : "next", goals: null, completed: null },
+      });
+    });
+    renderTasks("/tasks");
+    await userEvent.click(await screen.findByRole("button", {name: "Next"}));
+    removed = true;
+    await act(async () => { window.dispatchEvent(new Event("im:task-access-reset")); });
+    await waitFor(() => expect(screen.queryByRole("button", {name: "Next"})).toBeNull());
+    await act(async () => { finish(Response.json(buildFocusFromList([tail]))); });
+    expect(screen.queryByText("Revoked tail")).toBeNull();
+    expect(screen.getByText("First task")).toBeVisible();
   });
 
   it("orders DAG layout columns cleanly and preserves embedded task_cards return reading context", async () => {

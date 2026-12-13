@@ -55,7 +55,7 @@ export function seedFamilyHealthMain(db: DatabaseSync, now: string) {
 /** The PA creation fixture handles node capabilities and create only. */
 export function setupPersonalAgentNode(gateway: ScopeNodeGateway) {
   vi.spyOn(gateway, 'request').mockImplementation(async (_node, method, payload: any) => {
-    if (method === 'node.capabilities.resolve') return { capabilities: { tools: [{ name: 'send_message', default_on: true }] } };
+    if (method === 'node.capabilities.resolve') return { capabilities: { models: ['model'], tools: [{ name: 'send_message', default_on: true }] } };
     if (method === 'agent.create') {
       return {
         status: 'applied',

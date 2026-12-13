@@ -9,7 +9,6 @@ import {
   type UnavailableRecipient,
 } from '@nano/product-contracts';
 import { all, now, one, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent, ownerAccount } from './identity.js';
 
 export interface AgentHealthRecord {
   agent_id: string;
@@ -27,7 +26,25 @@ export interface AgentHealthRecord {
 /** Read persisted runtime health for one Agent, or null if never degraded/recorded. */
 export function readAgentHealth(db: DatabaseSync, agentId: string): AgentHealthRecord | null {
   const row = one(db, 'SELECT * FROM agent_health WHERE agent_id=?', agentId);
-  if (!row) return null;
+  return row ? healthRecord(row) : null;
+}
+
+/** Read runtime health for one authorized directory batch.
+ *
+ * Args:
+ *   db: IM database.
+ *   agentIds: Visible agents whose contact cards need a health projection.
+ */
+export function readContactHealth(db: DatabaseSync, agentIds: string[]): Map<string, AgentHealthRecord> {
+  const records = new Map<string, AgentHealthRecord>();
+  if (agentIds.length) {
+    const rows = all(db, "SELECT * FROM agent_health WHERE state='degraded' AND agent_id IN (SELECT value FROM json_each(?))", JSON.stringify(agentIds));
+    for (const row of rows) records.set(row.agent_id, healthRecord(row));
+  }
+  return records;
+}
+
+function healthRecord(row: Row): AgentHealthRecord {
   return {
     agent_id: String(row.agent_id),
     state: row.state === 'degraded' ? 'degraded' : 'healthy',
@@ -187,30 +204,6 @@ export function projectFailureNoticeForPeerAgent(notice: Record<string, unknown>
 /** Build strictly desensitized message content safe for FTS indexing, search snippets, and previews. */
 export function desensitizedFailureNoticeContent(agentDisplayName: string, category: AgentFailureCategory): string {
   return `${agentDisplayName} 未能完成处理：${desensitizedFailureReason(category, 'zh')}`;
-}
-
-/** Return all human user IDs authorized to observe presence and health updates for one Agent. */
-export function authorizedAgentStatusRecipients(db: DatabaseSync, agentId: string): string[] {
-  const agent = one(
-    db,
-    'SELECT agent_id,owner_id,space_id,collaboration_scope,is_stale FROM agent_profiles WHERE agent_id=? AND is_stale=0',
-    agentId,
-  );
-  if (!agent) return [];
-  const owner = ownerAccount(db, String(agent.owner_id));
-  if (!owner || !canAccessSpace(owner, agent.space_id)) return [];
-  const viewers = all(
-    db,
-    `SELECT id,owner_id,membership_status FROM users
-     WHERE username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system'
-       AND membership_status='active'`,
-  );
-  return viewers
-    .filter(viewer => {
-      if (viewer.owner_id === agent.owner_id) return canAccessSpace(viewer, agent.space_id);
-      return canCollaborateWithAgent(db, viewer, agent);
-    })
-    .map(viewer => String(viewer.id));
 }
 
 /** Atomically claim one bounce slot for an unbroken degraded health_epoch to prevent retry/bounce storms. */

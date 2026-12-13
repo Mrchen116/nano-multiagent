@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 
 import { randomUuid } from "../../random-uuid";
 import { authFetch } from "../auth/auth-fetch";
@@ -151,28 +151,89 @@ const refreshOptions = {
   retry: false,
 };
 
+const subscriptions = new WeakMap<QueryClient, { count: number; dispose(): void }>();
+const trailingReads = new WeakSet<Query>();
+
+/** Refresh matching cards and details, including lists in which this graph may newly appear. */
+export async function refreshTaskQueries(client: QueryClient, graphId?: string) {
+  const userId = useAuthStore.getState().user?.id;
+  const pending: Promise<void>[] = [];
+  const immediate = client.refetchQueries({
+    queryKey: ["task-graphs", userId],
+    type: "active",
+    predicate: query => {
+      const [, , kind, id] = query.queryKey;
+      if (graphId && (kind === "nodes" || kind === "detail") && id !== graphId) return false;
+      if (query.state.fetchStatus !== "fetching") return true;
+      // A change can arrive after a read took its snapshot. Follow it once without aborting it.
+      if (!trailingReads.has(query) && query.promise) {
+        trailingReads.add(query);
+        const retry = async () => {
+          trailingReads.delete(query);
+          if (query.isActive() && userId === useAuthStore.getState().user?.id) {
+            await client.refetchQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
+          }
+        };
+        pending.push(query.promise.then(retry, retry));
+      }
+      return false;
+    },
+  }, { cancelRefetch: false });
+  await Promise.all([immediate, ...pending]);
+}
+
 function useTaskGraphStreamInvalidation() {
   const client = useQueryClient();
   useEffect(() => {
-    const onTaskChanged = () => {
-      void client.invalidateQueries({ queryKey: ["task-graphs"] });
+    let shared = subscriptions.get(client);
+    if (!shared) {
+      const changed = (event: Event) => {
+        const id = (event as CustomEvent).detail?.graph_id;
+        if (event.type === "im:task-access-reset") {
+          client.removeQueries({ queryKey: ["task-graphs", useAuthStore.getState().user?.id], type: "inactive" });
+        }
+        if (document.visibilityState === "visible") void refreshTaskQueries(client, id);
+      };
+      // Even terminal cards can reopen or lose access silently. They share one foreground check.
+      const timer = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          void client.refetchQueries({
+            queryKey: ["task-graphs", useAuthStore.getState().user?.id, "nodes"],
+            type: "active",
+          }, { cancelRefetch: false });
+        }
+      }, 3000);
+      window.addEventListener("im:task-graph-changed", changed);
+      window.addEventListener("im:task-access-reset", changed);
+      shared = { count: 0, dispose() {
+        window.clearInterval(timer);
+        window.removeEventListener("im:task-graph-changed", changed);
+        window.removeEventListener("im:task-access-reset", changed);
+      }};
+      subscriptions.set(client, shared);
+    }
+    shared.count++;
+    return () => {
+      if (--shared.count === 0) {
+        shared.dispose();
+        subscriptions.delete(client);
+      }
     };
-    window.addEventListener("im:task-graph-changed", onTaskChanged);
-    return () => window.removeEventListener("im:task-graph-changed", onTaskChanged);
   }, [client]);
 }
 
-export function useTaskFocus(options: TaskFocusOptions, extraEnabled = true) {
+export function useTaskFocus(options: TaskFocusOptions, includeCompleted = false) {
   const userId = useAuthStore(state => state.user?.id);
   const client = useQueryClient();
   useTaskGraphStreamInvalidation();
   const scope = options.scope ?? "mine";
-  const enabled = extraEnabled && (scope !== "assignee" || Boolean(options.assignee_type && options.assignee_id));
-  return useQuery({
+  const enabled = scope !== "assignee" || Boolean(options.assignee_type && options.assignee_id);
+  return useQuery<TaskFocusResponse | null>({
     queryKey: ["task-graphs", userId, "focus", options],
     enabled,
     queryFn: async ({ signal }) => {
-      const focus = await getTaskFocus(options, signal);
+      // Completed reads include every other section. Keep one authorized snapshot across toggles.
+      const focus = await getTaskFocus(includeCompleted ? { ...options, section: "completed" } : options, signal);
       if (focus === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
       return focus;
     },
@@ -180,22 +241,74 @@ export function useTaskFocus(options: TaskFocusOptions, extraEnabled = true) {
   });
 }
 
-export function useTaskCardNodes(refs: TaskCardRef[] | undefined) {
+type CardRead = {
+  userId: string | undefined;
+  ref: TaskCardRef;
+  signal: AbortSignal;
+  resolve(card: TaskGraphSummary | null): void;
+  reject(error: unknown): void;
+};
+const queuedCards = new WeakMap<QueryClient, CardRead[]>();
+
+async function readCardBatch(batch: CardRead[]) {
+  try {
+    const response = await getTaskCardNodes(batch.map(read => read.ref));
+    for (const { ref, resolve } of batch) {
+      resolve(response?.items.find(item =>
+        item.graph_id === ref.graph_id && (item.node_id ?? item.root_node_id) === ref.node_id,
+      ) ?? null);
+    }
+  } catch (error) {
+    for (const read of batch) read.reject(error);
+  }
+}
+
+function queueCard(client: QueryClient, userId: string | undefined, ref: TaskCardRef, signal: AbortSignal) {
+  return new Promise<TaskGraphSummary | null>((resolve, reject) => {
+    let queue = queuedCards.get(client);
+    if (!queue) {
+      queue = [];
+      queuedCards.set(client, queue);
+      queueMicrotask(() => {
+        queuedCards.delete(client);
+        let batch: CardRead[] = [];
+        let length = 0;
+        for (const read of queue!) {
+          if (read.signal.aborted || read.userId !== useAuthStore.getState().user?.id) {
+            read.reject(new DOMException("Cancelled", "AbortError"));
+            continue;
+          }
+          const size = read.ref.graph_id.length + read.ref.node_id.length + 1;
+          if (batch.length && (batch.length === 50 || length + size > 4096)) {
+            void readCardBatch(batch);
+            batch = [];
+            length = 0;
+          }
+          batch.push(read);
+          length += size + 1;
+        }
+        if (batch.length) void readCardBatch(batch);
+      });
+    }
+    queue.push({ ref, userId, signal, resolve, reject });
+  });
+}
+
+/** Observe each unique node independently so an event need not refresh its message siblings. */
+export function useTaskCardNodes(refs: TaskCardRef[], nearby: boolean) {
   const userId = useAuthStore(state => state.user?.id);
+  const client = useQueryClient();
   useTaskGraphStreamInvalidation();
-  const uniqueKeys = [...new Set((refs ?? []).filter(r => r.graph_id && r.node_id).map(r => `${r.graph_id}:${r.node_id}`))].slice(0, 50);
-  return useQuery({
-    queryKey: ["task-graphs", userId, "nodes", uniqueKeys],
-    enabled: uniqueKeys.length > 0,
-    queryFn: ({ signal }) =>
-      getTaskCardNodes(
-        uniqueKeys.map(entry => {
-          const sep = entry.indexOf(":");
-          return { graph_id: entry.slice(0, sep), node_id: entry.slice(sep + 1) };
-        }),
-        signal,
-      ),
-    ...refreshOptions,
+  return useQueries({
+    queries: refs.map(ref => ({
+      queryKey: ["task-graphs", userId, "nodes", ref.graph_id, ref.node_id],
+      // Resume before scrolling back into view, including completed work reopened without a notice.
+      enabled: (query: Query<TaskGraphSummary | null>) => nearby ||
+        (query.state.data?.status !== "done" && query.state.data?.status !== "closed"),
+      queryFn: ({ signal }: { signal: AbortSignal }) => queueCard(client, userId, ref, signal),
+      retry: false,
+      refetchOnWindowFocus: "always" as const,
+    })),
   });
 }
 

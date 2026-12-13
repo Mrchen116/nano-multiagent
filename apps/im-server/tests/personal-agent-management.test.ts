@@ -394,3 +394,53 @@ it('supports ROLE.md read/update/clear with length limit, version conflict, offl
     statusCode: 403, detail: { code: 'agent_management_disabled' },
   });
 });
+
+it('does not let PA override or clear the approval strategy', async () => {
+  const f = setup();
+  insertManagedAgent(f, {agentId:'managed', nodeId:'node-b'});
+  for (const approval_mode of ['cc', null]) {
+    await expect(f.call({
+      action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,
+      expected_profile_version:1,changes:{approval_mode},
+    })).rejects.toMatchObject({statusCode:422,detail:{code:'approval_mode_locked'}});
+  }
+  expect(f.db.prepare("SELECT approval_mode,profile_version FROM agent_profiles WHERE agent_id='managed'").get())
+    .toMatchObject({approval_mode:'codex',profile_version:1});
+});
+
+it('resets inherited model and effort only on runtime change and blocks an unavailable switch', async () => {
+  const f=setup();
+  insertManagedAgent(f,{agentId:'managed'});
+  const request=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>method==='node.capabilities.resolve'
+    ? {capabilities:{models:[],worker_runtimes:[{runtime:'codex',ready_for_main:true}]}}
+    : request(node,method,args);
+  const update=(expected_profile_version:number,changes:Record<string,unknown>)=>f.call({
+    action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,expected_profile_version,changes});
+  await update(1,{display_name:'Changed'});
+  expect(f.appliedIntents[0].agent).toMatchObject({default_model:'gpt-5',reasoning_effort:'medium'});
+  await update(2,{main_runtime:'codex'});
+  expect(f.appliedIntents[1].agent).toMatchObject({main_runtime:'codex',default_model:null,reasoning_effort:null});
+  await expect(update(3,{main_runtime:'dsh'})).rejects.toMatchObject({statusCode:422});
+  expect(f.appliedIntents).toHaveLength(2);
+});
+
+it('recovers an engine-only switch to DSH after losing its first receipt', async () => {
+  const f = setup();
+  insertManagedAgent(f, {agentId:'managed'});
+  f.db.prepare("UPDATE agent_profiles SET main_runtime='codex',default_model=NULL WHERE agent_id='managed'").run();
+  let receipt: any;
+  let available = false;
+  f.ctx.gateway.request = async (_node, method, args) => {
+    if (method === 'node.capabilities.resolve') return {capabilities:{models:['api'],platform_default_model:'api'}};
+    if (method === 'agent.config.apply') {
+      receipt = {status:'applied',operation_id:args.operation_id,candidate_fingerprint:args.candidate_fingerprint,agent:args.agent};
+    }
+    return available ? receipt : null;
+  };
+  const update = () => f.call({action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,
+    expected_profile_version:1,changes:{main_runtime:'dsh'}});
+  await expect(update()).rejects.toMatchObject({statusCode:503});
+  available = true;
+  await expect(update()).resolves.toMatchObject({status:'updated',agent:{main_runtime:'dsh',profile_version:2}});
+});

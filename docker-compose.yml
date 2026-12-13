@@ -1,8 +1,7 @@
 services:
   crewden-im:
-    image: ghcr.io/mrchen116/crewden-im:latest
-    # To build locally from source instead of pulling the published image, uncomment:
-    # build: .
+    image: ${CREWDEN_IM_IMAGE:?Set CREWDEN_IM_IMAGE to the matching IM image}
+    # Source build: docker build -t crewden-im:local . && CREWDEN_IM_IMAGE=crewden-im:local docker compose up -d
     container_name: crewden-im
     restart: unless-stopped
     ports:
@@ -20,6 +19,14 @@ services:
 
       # Optional: set to 0 on air-gapped networks to skip GitHub Releases manifest sync.
       IM_OFFICIAL_RELEASE_FALLBACK: ${IM_OFFICIAL_RELEASE_FALLBACK:-1}
+      # Optional statistics. Configure send and receive separately.
+      # Trust only a dedicated proxy that overwrites CF-Connecting-IP.
+      IM_USAGE_RECEIVER_URL: "${IM_USAGE_RECEIVER_URL:-}"
+      IM_USAGE_CHANNEL: "${IM_USAGE_CHANNEL:-}"
+      IM_USAGE_TOKEN: "${IM_USAGE_TOKEN:-}"
+      IM_USAGE_ALLOW_PRIVATE_HTTP: "${IM_USAGE_ALLOW_PRIVATE_HTTP:-0}"
+      IM_USAGE_ACCEPT_TOKEN: "${IM_USAGE_ACCEPT_TOKEN:-}"
+      IM_TRUSTED_PROXY: "${IM_TRUSTED_PROXY:-}"
     volumes:
       - crewden-data:/data
 

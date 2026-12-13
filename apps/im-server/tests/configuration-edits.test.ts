@@ -117,7 +117,7 @@ it.each(['current', 'legacy'])('only lets the original creation request claim it
   const operations = new Set<string>();
   ctx.gateway.request = async (_node, command, payload) => {
     if (command === 'node.capabilities.resolve') {
-      return {skills:[{name: confirmed && format === 'current' ? 'new-default' : 'original-default',default_on:true}]};
+      return {capabilities:{models:['model'],skills:[{name: confirmed && format === 'current' ? 'new-default' : 'original-default',default_on:true}]}};
     }
     operations.add(payload.operation_id);
     if (command === 'agent.create') {
@@ -145,11 +145,11 @@ it.each(['current', 'legacy'])('only lets the original creation request claim it
   } finally { await app.close(); }
 });
 
-it('defaults a created Agent to global mode and keeps an explicit single_thread request', async () => {
+it('defaults a created Agent to global mode and rejects new single_thread requests', async () => {
   const {app, ctx} = settings();
   const original = {display_name:'Charlie',workspace_root:'/charlie',collaboration_scope:'team'};
   ctx.gateway.request = async (_node, command, payload) => {
-    if (command === 'node.capabilities.resolve') return {skills:[]};
+    if (command === 'node.capabilities.resolve') return {capabilities:{models:['model'],skills:[]}};
     if (command === 'agent.create') return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:payload.agent};
     return {status:'pending'};
   };
@@ -161,8 +161,8 @@ it('defaults a created Agent to global mode and keeps an explicit single_thread 
     expect(omitted.statusCode,omitted.body).toBe(201);
     expect(omitted.json().work_mode).toBe('global');
     const explicit = await create({agent_id:'single-mode',work_mode:'single_thread'});
-    expect(explicit.statusCode,explicit.body).toBe(201);
-    expect(explicit.json().work_mode).toBe('single_thread');
+    expect(explicit.statusCode,explicit.body).toBe(422);
+    expect(ctx.db.prepare("SELECT agent_id FROM agent_config_operations WHERE agent_id='single-mode'").get()).toBeUndefined();
   } finally { await app.close(); }
 });
 

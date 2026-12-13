@@ -9,28 +9,36 @@ import {candidateFingerprint, gatewayCandidate} from '../src/control.js';
 import {registerControlRoutes} from '../src/control-routes.js';
 import { fixture, connectFixtureGateway } from './control-fixture.js';
 
-it('saves, preserves omitted mode, clears inheritance and rejects invalid approval choices through the API', async () => {
+it('locks new DSH agents to Codex and preserves existing strategies through the API', async () => {
   const {ctx, db} = fixture(); connectFixtureGateway({ctx,db});
   const app = Fastify();
   app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.message}));
   registerControlRoutes(app, ctx);
-  ctx.gateway.request = async (_node, _action, payload) => ({status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: payload.agent});
+  ctx.gateway.request = async (_node, action, payload) => action === 'node.capabilities.resolve' ? {capabilities:{models:['model']}} : ({status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: payload.agent});
   const patch = (profile_version: number, fields: Record<string, unknown>) => app.inject({method: 'PATCH', url: '/im/v1/agents/a/config', payload: {display_name: 'Agent', collaboration_scope: 'team', profile_version, ...fields}});
   try {
-    const created = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'b', display_name: 'Second', workspace_root: '/b', collaboration_scope: 'team', skills: [], approval_mode: 'cc'}});
+    const create = (approval_mode: string | null) => app.inject({method: 'POST', url: '/im/v1/nodes/n/agents',
+      payload: {agent_id:'b', display_name:'Second', workspace_root:'/b', collaboration_scope:'team', skills:[], approval_mode}});
+    expect((await create('cc')).statusCode).toBe(422);
+    const created=await create(null);
     expect(created.statusCode).toBe(201);
-    expect(created.json().approval_mode).toBe('cc');
-    for (const [version, fields, expected] of [[1, {approval_mode: 'codex'}, 'codex'], [2, {}, 'codex'], [3, {approval_mode: 'cc'}, 'cc'], [4, {approval_mode: null}, null]] as const) {
-      const response = await patch(version, fields);
-      expect(response.statusCode).toBe(200);
-      expect(response.json().approval_mode).toBe(expected);
-      expect(db.prepare("SELECT approval_mode FROM agent_profiles WHERE agent_id='a'").get()?.approval_mode).toBe(expected);
+    expect(created.json().approval_mode).toBe('codex');
+    for (const mode of ['cc', null]) {
+      const rejected=await app.inject({method:'PATCH',url:'/im/v1/agents/b/config',
+        payload:{display_name:'Updated',profile_version:1,approval_mode:mode}});
+      expect(rejected.statusCode).toBe(422);
     }
-    expect(db.prepare("SELECT approval_mode FROM agent_profiles WHERE agent_id='b'").get()?.approval_mode).toBe('cc');
-    expect((await patch(5, {approval_mode: 'nano'})).statusCode).toBe(422);
+    expect((await patch(1,{approval_mode:'cc'})).statusCode).toBe(422);
+    expect((await patch(1,{})).json().approval_mode).toBeNull();
+    db.prepare("UPDATE agent_profiles SET approval_mode='cc' WHERE agent_id='a'").run();
+    expect((await patch(2,{approval_mode:'codex'})).statusCode).toBe(422);
+    expect((await patch(2,{approval_mode:null})).statusCode).toBe(422);
+    expect((await patch(2,{approval_mode:'cc'})).json().approval_mode).toBe('cc');
+    expect((await patch(3,{})).json().approval_mode).toBe('cc');
+    expect((await patch(4,{approval_mode:'nano'})).statusCode).toBe(422);
     const before = db.prepare("SELECT * FROM agent_profiles WHERE agent_id='a'").get();
     ctx.gateway.request = async () => null as any;
-    expect((await patch(5, {approval_mode: 'codex'})).statusCode).toBe(503);
+    expect((await patch(4, {})).statusCode).toBe(503);
     expect(db.prepare("SELECT * FROM agent_profiles WHERE agent_id='a'").get()).toEqual(before);
   } finally { await app.close(); }
 });

@@ -32,6 +32,7 @@ export interface AgentProfileRecord {
   is_stale: number;
 }
 export interface ConfigOperationRecord {
+  created_at: string;
   error_code: string | null;
   error_message: string | null;
   operation_id: string;

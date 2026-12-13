@@ -1,3 +1,5 @@
+import { Camera } from "lucide-react";
+import { UsageConsentCard } from '../../usage/usage-consent';
 import { Avatar, AvatarIdentities } from "../../chat/components/avatar";
 import { evictUserAvatarBlobs } from "../../chat/components/avatar-blob-store";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,13 +40,15 @@ export function AccountPage() {
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
+  const profileKey = ["settings", "account", "profile", authUser?.id] as const;
   const query = useQuery({
-    queryKey: ["settings", "account"],
+    queryKey: profileKey,
     queryFn: getAccount,
     retry: false,
   });
   // A draft belongs to the editor, so background query refreshes cannot replace it.
   const [draft, setDraft] = useState<string | null>(null);
+  const [signatureDraft, setSignatureDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState<{
     kind: "ok" | "error";
@@ -68,7 +72,11 @@ export function AccountPage() {
   useEffect(() => () => releasePendingCropUrl(), [releasePendingCropUrl]);
 
   const profile = query.data;
-  useDesktopUnsavedForm(Boolean(draft !== null && draft !== (profile?.display_name ?? "")) || Boolean(cropState));
+  const signature = signatureDraft ?? profile?.signature ?? "";
+  const signatureChanged = signature.trim() !== (profile?.signature ?? "");
+  const signatureLength = [...signature.trim()].length;
+  const signatureValid = signatureLength <= 80 && !/[\r\n\u2028\u2029]/.test(signature);
+  useDesktopUnsavedForm((draft !== null && draft !== (profile?.display_name ?? "")) || signatureChanged || Boolean(cropState));
   useEffect(() => {
     if (!profile || profile.avatar_version === undefined) return;
     const current = useAuthStore.getState().user;
@@ -81,25 +89,24 @@ export function AccountPage() {
     }
   }, [profile]);
 
-  const applyAvatarProfileUpdate = useCallback(
-    async (updated: AccountProfile) => {
-      await client.cancelQueries({ queryKey: ["settings", "account"], exact: true });
-      client.setQueryData(["settings", "account"], updated);
-      const uid = updated.user_id || updated.id;
-      const nextVersion = updated.avatar_version ?? null;
-      evictUserAvatarBlobs(uid, nextVersion);
-      const current = useAuthStore.getState().user;
-      if (current && current.id === uid) {
-        useAuthStore.getState().replaceUser({
-          ...current,
-          avatar_version: nextVersion,
-        });
-      }
-      void client.invalidateQueries({ queryKey: ["contacts"] });
+  function applyProfileUpdate(updated: AccountProfile, source: "avatar" | "profile") {
+    // A mutation can finish after logout, even after the original query cache was cleared.
+    const current = useAuthStore.getState().user;
+    if (!current || current.id !== updated.user_id) return false;
+
+    void client.cancelQueries({ queryKey: profileKey, exact: true });
+    client.setQueryData(profileKey, updated);
+    useAuthStore.getState().replaceUser({
+      ...current,
+      ...(source === "profile" ? { display_name: updated.display_name, locale: updated.locale } : {}),
+      ...(updated.avatar_version !== undefined ? { avatar_version: updated.avatar_version } : {}),
+    });
+    if (source === "avatar") {
+      evictUserAvatarBlobs(current.id, updated.avatar_version ?? null);
       void client.invalidateQueries({ queryKey: ["company", "members"] });
-    },
-    [client],
-  );
+    }
+    return true;
+  }
 
   const formatAvatarMutationError = useCallback(
     (error: unknown) => {
@@ -118,10 +125,10 @@ export function AccountPage() {
 
   const uploadAvatarMutation = useMutation({
     mutationFn: uploadAccountAvatar,
-    async onSuccess(updated) {
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "avatar")) return;
       releasePendingCropUrl();
       setCropState(null);
-      await applyAvatarProfileUpdate(updated);
       setAvatarFeedback({
         kind: "ok",
         message: t("settings.account.avatar.updatedStatus"),
@@ -139,8 +146,8 @@ export function AccountPage() {
 
   const removeAvatarMutation = useMutation({
     mutationFn: deleteAccountAvatar,
-    async onSuccess(updated) {
-      await applyAvatarProfileUpdate(updated);
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "avatar")) return;
       setAvatarFeedback({
         kind: "ok",
         message: t("settings.account.avatar.removedStatus"),
@@ -195,28 +202,15 @@ export function AccountPage() {
   };
 
   const name = draft ?? profile?.display_name ?? "";
-  const dirty = profile !== undefined && name.trim() !== profile.display_name;
+  const dirty = profile !== undefined && (name.trim() !== profile.display_name || signatureChanged);
   const valid = name.trim().length > 0;
   const mutation = useMutation({
     mutationFn: updateAccount,
-    async onSuccess(updated) {
-      // A pre-save read must not overwrite the response accepted by this save.
-      await client.cancelQueries({
-        queryKey: ["settings", "account"],
-        exact: true,
-      });
-      client.setQueryData(["settings", "account"], updated);
-      const current = useAuthStore.getState().user;
-      if (current)
-        useAuthStore.getState().replaceUser({
-          ...current,
-          display_name: updated.display_name,
-          locale: updated.locale,
-          ...(updated.avatar_version !== undefined
-            ? { avatar_version: updated.avatar_version }
-            : {}),
-        });
+    onSuccess(updated) {
+      if (!applyProfileUpdate(updated, "profile")) return;
+      void client.invalidateQueries({ queryKey: ["person-profile", updated.user_id, updated.user_id] });
       setDraft(null);
+      setSignatureDraft(null);
       setSaved(true);
     },
   });
@@ -239,6 +233,7 @@ export function AccountPage() {
       ? profile.avatar_version
       : authUser?.avatar_version ?? null;
   const hasCustomAvatar = Boolean(effectiveAvatarVersion);
+  const avatarAction = t(hasCustomAvatar ? "settings.account.avatar.change" : "settings.account.avatar.upload");
 
   return (
     <section className="settings-surface im-account-page">
@@ -252,28 +247,27 @@ export function AccountPage() {
             ‹ {t("me.title")}
           </Link>
         )}
-        <header className="settings-heading">
+        <header className="settings-heading !mb-4">
           <h1>{t("settings.account.title")}</h1>
-          <p>{t("settings.account.subtitle")}</p>
         </header>
         {profile ? (
           <form
             aria-label="account-form"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!dirty || !valid || mutation.isPending) return;
+              if (!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending) return;
               setSaved(false);
               mutation.mutate({
                 display_name: name.trim(),
+                ...(signatureChanged ? { signature: signature.trim() } : {}),
                 default_entry_node_id: profile.default_entry_node_id,
                 locale: profile.locale,
               });
             }}
           >
-            <section className="settings-card settings-section">
+            <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
               <header>
                 <h2>{t("settings.account.identity.heading")}</h2>
-                <p>{t("settings.account.identity.subtitle")}</p>
               </header>
               <div className="settings-section-content">
                 <AvatarIdentities
@@ -291,15 +285,19 @@ export function AccountPage() {
                   <div className="settings-identity account-identity-editor">
                     <button
                       type="button"
+                      ref={uploadButtonRef}
                       className="account-avatar-trigger"
                       data-testid="account-avatar-trigger"
-                      aria-label={t("settings.account.avatar.changeTrigger")}
-                      title={t("settings.account.avatar.changeTrigger")}
-                      disabled={avatarBusy}
+                      aria-label={avatarAction}
+                      title={avatarAction}
+                      disabled={avatarBusy || mutation.isPending}
                       onClick={openFilePicker}
                     >
                       <span data-testid="account-avatar">
                         <Avatar id={profileUserId} size={56} />
+                      </span>
+                      <span className="account-avatar-camera" aria-hidden="true">
+                        <Camera size={13} />
                       </span>
                     </button>
                     <div className="account-identity-meta">
@@ -308,35 +306,21 @@ export function AccountPage() {
                         {authUser?.team?.name || `@${profile.username}`}
                       </span>
                     </div>
-                    <div className="account-avatar-actions">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        hidden
-                        data-testid="account-avatar-file-input"
-                        onChange={(event) => void handleFileChange(event)}
-                      />
-                      <button
-                        ref={uploadButtonRef}
-                        type="button"
-                        className="im-btn im-btn-muted"
-                        data-testid="account-avatar-upload-btn"
-                        disabled={avatarBusy}
-                        onClick={openFilePicker}
-                      >
-                        {t(
-                          hasCustomAvatar
-                            ? "settings.account.avatar.change"
-                            : "settings.account.avatar.upload",
-                        )}
-                      </button>
-                      {hasCustomAvatar && (
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      hidden
+                      data-testid="account-avatar-file-input"
+                      onChange={(event) => void handleFileChange(event)}
+                    />
+                    {hasCustomAvatar && (
+                      <div className="account-avatar-actions">
                         <button
                           type="button"
                           className="im-btn im-btn-danger-ghost"
                           data-testid="account-avatar-remove-btn"
-                          disabled={avatarBusy}
+                          disabled={avatarBusy || mutation.isPending}
                           onClick={() => {
                             setAvatarFeedback(null);
                             removeAvatarMutation.mutate();
@@ -344,8 +328,8 @@ export function AccountPage() {
                         >
                           {t("settings.account.avatar.remove")}
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </AvatarIdentities>
                 {avatarFeedback && (
@@ -388,6 +372,25 @@ export function AccountPage() {
                       : "settings.surface.nameRequired",
                   )}
                 </p>
+                <label className="settings-field" htmlFor="account-signature">
+                  {getCurrentLanguage() === "zh" ? "个性签名" : "Signature"}
+                </label>
+                <input
+                  id="account-signature"
+                  className="im-input"
+                  value={signature}
+                  disabled={mutation.isPending}
+                  aria-invalid={!signatureValid}
+                  aria-describedby="account-signature-hint"
+                  onChange={(event) => {
+                    setSignatureDraft(event.target.value);
+                    setSaved(false);
+                    mutation.reset();
+                  }}
+                />
+                <p id="account-signature-hint" className={`settings-field-hint ${!signatureValid ? "settings-error-text" : ""}`}>
+                  {getCurrentLanguage() === "zh" ? "选填，单行，团队可见" : "Optional, one line, visible to your team"} · {signatureLength}/80
+                </p>
                 <details className="settings-details">
                   <summary>{t("settings.account.identity.details")}</summary>
                   <dl className="settings-metadata">
@@ -409,53 +412,40 @@ export function AccountPage() {
                 </details>
               </div>
             </section>
-            <footer className="settings-save" data-testid="account-save-footer">
-              <p
-                role={mutation.isError ? "alert" : "status"}
-                className={
-                  mutation.isError
-                    ? "settings-error-text"
-                    : saved
-                      ? "settings-success-text"
-                      : ""
-                }
-              >
-                {t(
-                  mutation.isError
-                    ? "settings.surface.saveFailed"
-                    : saved
-                      ? "settings.surface.saved"
-                      : dirty
-                        ? "settings.surface.unsaved"
-                        : "settings.surface.unchanged",
-                )}
-              </p>
-              <div>
-                <button
-                  className="im-btn im-btn-muted"
-                  type="button"
-                  disabled={!dirty || mutation.isPending}
-                  onClick={() => {
-                    setDraft(null);
-                    setSaved(false);
-                    mutation.reset();
-                  }}
-                >
-                  {t("settings.account.actions.discard")}
-                </button>
-                <button
-                  className="im-btn im-btn-primary"
-                  type="submit"
-                  disabled={!dirty || !valid || mutation.isPending}
-                >
-                  {t(
-                    mutation.isPending
-                      ? "settings.account.actions.saving"
-                      : "settings.account.actions.saveAccount",
-                  )}
-                </button>
-              </div>
-            </footer>
+            {saved && !dirty && <p role="status" className="settings-success-text">{t("settings.surface.saved")}</p>}
+            {(dirty || mutation.isPending) && (
+              <footer className="settings-save" data-testid="account-save-footer">
+                <p role={mutation.isError ? "alert" : "status"} className={mutation.isError ? "settings-error-text" : ""}>
+                  {t(mutation.isError ? "settings.surface.saveFailed" : "settings.surface.unsaved")}
+                </p>
+                <div>
+                  <button
+                    className="im-btn im-btn-muted"
+                    type="button"
+                    disabled={!dirty || mutation.isPending}
+                    onClick={() => {
+                      setDraft(null);
+                      setSignatureDraft(null);
+                      setSaved(false);
+                      mutation.reset();
+                    }}
+                  >
+                    {t("settings.account.actions.discard")}
+                  </button>
+                  <button
+                    className="im-btn im-btn-primary"
+                    type="submit"
+                    disabled={!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending}
+                  >
+                    {t(
+                      mutation.isPending
+                        ? "settings.account.actions.saving"
+                        : "settings.account.actions.saveAccount",
+                    )}
+                  </button>
+                </div>
+              </footer>
+            )}
           </form>
         ) : (
           <div className="settings-card settings-state">
@@ -478,8 +468,9 @@ export function AccountPage() {
 
         {!isSoloOwnerSession && <AccountSecurityCard />}
         <DesktopHistorySettings />
+        <UsageConsentCard />
 
-        <section className="settings-card settings-section">
+        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
           <header>
             <h2>{t("settings.account.spaces.heading")}</h2>
             <p>{t("settings.account.spaces.subtitle")}</p>
@@ -533,10 +524,9 @@ export function AccountPage() {
             )}
           </div>
         </section>
-        <section className="settings-card settings-section">
+        <section className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4">
           <header>
             <h2>{t("settings.account.linked.heading")}</h2>
-            <p>{t("settings.account.linked.subtitle")}</p>
           </header>
           <div className="settings-section-content">
             <div className="settings-row">

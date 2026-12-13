@@ -86,6 +86,9 @@ describe("stale-while-error preservation across polled and settings views", () =
     vi.stubGlobal(
       "fetch",
       httpFixture(async (url) => {
+        if (url.endsWith("/people/" + TEST_AUTH_USER.id)) {
+          return jsonResponse({person:{ user_id: TEST_AUTH_USER.id, kind:"human", display_name:"Me",username:"me"},agents:[]});
+        }
         if (url.includes("/people")) {
           if (fail) return new Response(null, { status: 503 });
           return jsonResponse({
@@ -119,7 +122,7 @@ describe("stale-while-error preservation across polled and settings views", () =
     expect(screen.getByText("Lin Xia")).toBeVisible();
   });
 
-  it("keeps AgentsListPage rows visible when background public-agents poll fails", async () => {
+  it("keeps AgentsListPage rows visible when background contacts refresh fails", async () => {
     let fail = false;
     vi.stubGlobal(
       "fetch",
@@ -163,7 +166,7 @@ describe("stale-while-error preservation across polled and settings views", () =
 
     fail = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["public-agents", TEST_AUTH_USER.id] });
+      await client.invalidateQueries({ queryKey: ["contacts", TEST_AUTH_USER.id, "agents"] });
     });
 
     expect(await screen.findByText(/Could not refresh/i)).toBeVisible();

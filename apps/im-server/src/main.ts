@@ -1,3 +1,4 @@
+import { createInterface } from 'node:readline';
 import { parseArgs } from "node:util";
 import { createServer, resolveSecret } from "./server.js";
 import { openDatabase } from "./db.js";
@@ -148,7 +149,22 @@ async function main() {
     process.once(signal, gracefulShutdown);
   }
   if (process.env.IM_SOLO_MODE === "1" && process.env.IM_SOLO_WATCH_STDIN_EOF === "1") {
-    process.stdin.resume();
+    // A managed desktop can withdraw even when its preference file is read-only.
+    const {usage}=app.getDecorator<import("./context.js").ImContext>("im");
+    const input=createInterface({input:process.stdin});
+    let retry:ReturnType<typeof setTimeout>|undefined;
+    let revision=0;
+    input.on('line',line=>{
+      const id=/^usage:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(line)?.[1];
+      const current=++revision;
+      clearTimeout(retry);
+      const sync=()=>void usage?.setDesktop(id).catch(()=>{
+        if(revision===current)retry=setTimeout(sync,5000).unref();
+      });
+      sync();
+    });
+    // EOF means normal host shutdown. The next host must explicitly confirm or revoke.
+    process.stdin.once('end',()=>{revision++;clearTimeout(retry);});
     process.stdin.once("end", gracefulShutdown);
     process.stdin.once("close", gracefulShutdown);
   }

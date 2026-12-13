@@ -326,13 +326,18 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
 
     const compose = await readFile(join(migRoot, "docker-compose.yml"), "utf8");
     expect(compose).not.toContain("IM_REGISTRATION_MODE");
+    expect(compose).not.toContain(":latest");
+    expect(compose.match(/image: .*CREWDEN_IM_IMAGE:\?/g)).toHaveLength(2);
+    expect(readme).toContain("CREWDEN_IM_IMAGE");
     expect(compose).toContain("crewden-im-init:");
     expect(compose).toContain('entrypoint: ["/bin/sh", "-ec"]');
     expect(compose).toContain("chown -R 1000:1000 /data");
     expect(compose).toContain("${IM_PORT:-18088}:8011");
     expect(compose).toContain('IM_ALLOW_PRIVATE_HTTP: "${IM_ALLOW_PRIVATE_HTTP:-1}"');
 
+    expect(compose).toContain('IM_USAGE_TOKEN: "${IM_USAGE_TOKEN:-}"');
     const migratedDbPath = join(migRoot, "seed-data", "im_service.sqlite3");
+    expect(existsSync(migratedDbPath + ".usage.sqlite")).toBe(false);
     expect(existsSync(`${migratedDbPath}-wal`)).toBe(false);
     expect(existsSync(`${migratedDbPath}-shm`)).toBe(false);
     expect(await readFile(join(migRoot, "seed-data", "uploads", seeded.longAttachmentName), "utf8")).toBe("pdf-binary-content");

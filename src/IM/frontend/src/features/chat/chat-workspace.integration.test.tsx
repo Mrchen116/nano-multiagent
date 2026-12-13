@@ -6,10 +6,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes, type MemoryRouterProps } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as distillSelection from "./components/distill-selection";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import { useMembershipCache } from "./use-membership-cache";
 import { ChatWorkspacePage } from "./chat-workspace-page";
 // Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
 import "./interactive/interactive-card";
@@ -196,6 +198,7 @@ function mockFetch(opts: {
     return created;
   }
   const fn = httpFixture(async (url, init): Promise<Response> => {
+    if (url.endsWith("/im/v1/auth/me")) return jsonResponse(useAuthStore.getState().user);
     if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: FIXTURES.agents.map(a => ({ kind:"agent", user_id:a.user_id, agent_id:a.agent_id, display_name:a.display_name, owner_id:"u-self", owner_display_name:"You", node_name:"laptop-prod", status:"online", work_mode:"single_thread" })), next_cursor:null });
     if (url.endsWith("/commands")) { const state = opts.dynamicAgentState?.(); return jsonResponse({items: FIXTURES.agents.filter(a => conversations.find(c => c.id === url.split("/")[4])?.participants.some(p => p.type === "agent" && p.id === a.agent_id)).map(a => ({agent_id:a.agent_id,display_name:a.display_name,status:"available",skills:[],commands:state?.commands ?? []}))}); }
     if (url.endsWith("/read")) { const id=url.split("/")[4]; return jsonResponse(conversations.find(c => c.id===id)); }
@@ -334,7 +337,13 @@ function mockFetch(opts: {
   return fn;
 }
 
-function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient) {
+// App owns directory recovery, so include its subscriber in stream recovery scenarios.
+function RecoveringChat() {
+  useMembershipCache();
+  return <ChatWorkspacePage />;
+}
+
+function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient, Page = ChatWorkspacePage) {
   const client = queryClient ?? createTestQueryClient();
   return render(
     withMemoryRouter(
@@ -342,7 +351,7 @@ function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>
       <Routes>
         <Route path="/settings/agents/a-planner" element={<h1>Planner configuration</h1>} />
         <Route path="/chat" element={<ChatWorkspacePage />} />
-        <Route path="/chat/:conversationId" element={<ChatWorkspacePage />} />
+        <Route path="/chat/:conversationId" element={<Page />} />
       </Routes>,
       { initialEntries: [initial] },
     )
@@ -455,6 +464,99 @@ describe("ChatWorkspacePage — integration", () => {
       return fetchSpy(input, init);
     }));
   }
+
+  it("batches two roots and preserves a newer cross-device read across late detail, unread and history responses", async () => {
+    const roots = ["a", "b"].map((id, index) => ({
+      ...historyMessage(id, index + 1), thread: { reply_count: 1, unread_count: 1 },
+    }));
+    const updated = roots.map(root => ({ ...root, thread: { reply_count: 4, unread_count: 4 } }));
+    const unread_threads = updated.map(root => ({
+      root_message_id: root.id, unread_count: 4, root_created_at: root.created_at, latest_reply_at: root.created_at,
+    }));
+    const history = deferredResponse();
+    const unread = deferredResponse();
+    const details = [deferredResponse(), deferredResponse()];
+    let historyGets = 0;
+    let unreadGets = 0;
+    const detailGets: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/c1/messages?")) return ++historyGets === 1 ? historyPage(roots) : history.promise;
+      if (url.endsWith("/c1/unread-threads")) {
+        unreadGets++;
+        return unread.promise;
+      }
+      const index = roots.findIndex(root => url.endsWith("/c1/messages/" + root.id));
+      if (index >= 0) {
+        detailGets.push(roots[index].id);
+        return details[index].promise;
+      }
+      return fetchSpy(input, init);
+    });
+    const client = createTestQueryClient();
+    renderAtRoute("/chat/c1", client);
+    const rootA = await screen.findByTestId("thread-entry-a");
+    expect(rootA).toHaveAttribute("data-unread-count", "1");
+    act(() => {
+      for (const id of ["a", "a", "b"]) {
+        emitSharedChatEvent({
+          type: "message.completed", conversation_id: "c1", thread_root_message_id: id,
+          message_id: "reply-" + id, content: "done", token_usage: null,
+        });
+      }
+      emitSharedChatEvent({ type: "message.receipts_changed", conversation_id: "c1" });
+    });
+    await waitFor(() => expect(detailGets).toEqual(["a", "b"]));
+    expect(unreadGets).toBe(1);
+    expect(historyGets).toBe(2);
+    act(() => emitSharedChatEvent({
+      type: "conversation.read", conversation_id: "c1", thread_root_message_id: "a", thread_unread_count: 0,
+    }));
+    expect(rootA).not.toHaveAttribute("data-unread-count");
+    await act(async () => {
+      unread.resolve(jsonResponse({ unread_threads }));
+      details.forEach((read, i) => read.resolve(jsonResponse({ message: updated[i], execution_cleanup_revision: 0 })));
+    });
+    await waitFor(() => expect(screen.getByTestId("thread-entry-b")).toHaveAttribute("data-unread-count", "4"));
+    expect(rootA).not.toHaveAttribute("data-unread-count");
+    await act(async () => history.resolve(jsonResponse({ items: messageRows(updated), next_before_message_id: null, unread_threads })));
+    await waitFor(() => expect(client.getQueryData(["chat", "messages", "c1"])).toMatchObject({
+      unread_threads: [unread_threads[1]], items: messageRows([{ ...updated[0], thread: { unread_count: 0 } }, updated[1]]),
+    }));
+    expect(screen.getByTestId("thread-entry-a")).not.toHaveAttribute("data-unread-count");
+    expect(screen.getByTestId("thread-entry-b")).toHaveAttribute("data-unread-count", "4");
+  });
+
+  it("refreshes the open thread immediately and reads the tail once after overlapping replies", async () => {
+    mockThreads();
+    const fetchThreads = globalThis.fetch;
+    const first = deferredResponse();
+    const root = { ...historyMessage("topic-a", 1), conversation_id: "c2" };
+    const page = (id: string) => jsonResponse({ root, following: true, items: messageRows([
+      { ...root, id, content: id, thread_root_message_id: root.id },
+    ]) });
+    let pages = 0;
+    let timeline = 0;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/c2/threads/topic-a?")) return ++pages === 2 ? first.promise : page(pages === 1 ? "initial" : "last");
+      if (url.includes("/c2/messages?")) timeline++;
+      return fetchThreads(input, init);
+    });
+    renderAtRoute("/chat/c2?thread=topic-a");
+    await screen.findByText("initial");
+    const reply = (id: number) => emitSharedChatEvent({
+      type: "message.sent", conversation_id: "c2", thread_root_message_id: root.id, message_id: String(id),
+    }, id);
+    act(() => reply(1));
+    expect(pages).toBe(2);
+    act(() => { for (let id = 2; id <= 20; id++) reply(id); });
+    expect(pages).toBe(2);
+    await act(async () => first.resolve(page("first")));
+    expect(await screen.findByText("last")).toBeVisible();
+    expect(pages).toBe(3);
+    expect(timeline).toBeLessThanOrEqual(3);
+  });
 
   it.each(["Close", "Escape"])("returns to the timeline with one %s after switching threads", async action => {
     mockThreads();
@@ -972,9 +1074,28 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("prefills the distiller skill prompt for a single-source conversation", async () => {
+  it("hides skill distillation in both menus and leaves the native context menu alone", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
+    const row = await screen.findByRole("button", { name: /Planner/ });
+    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(screen.queryByRole("menuitem", { name: "Distill to skill" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "New conversation" });
+    expect(trigger.title).not.toContain("Generate skill");
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Generate skill" })).toBeNull();
+  });
+
+  function renderWithLegacyDistillation() {
+    const entry = vi.spyOn(distillSelection, "DISTILL_ENTRY_ENABLED", "get").mockReturnValue(true);
+    onTestFinished(() => entry.mockRestore());
+    renderAtRoute("/chat");
+  }
+
+  it("prefills the distiller skill prompt for a single-source conversation", async () => {
+    const user = userEvent.setup();
+    renderWithLegacyDistillation();
     const plannerRow = await screen.findByRole("button", { name: /Planner/ });
     fireEvent.contextMenu(plannerRow);
 
@@ -1002,7 +1123,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("does not preselect an ineligible source conversation from the right-click entry and shows a recoverable notice", async () => {
     const user = userEvent.setup();
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     const missingTranscriptRow = await screen.findByRole("button", { name: /Empty Group/ });
     fireEvent.contextMenu(missingTranscriptRow);
 
@@ -1019,9 +1140,10 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("keeps a second Gateway source unavailable while an execution agent can be chosen on the selected Gateway", async () => {
     const user = userEvent.setup();
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
 
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     const crossGateway = screen.getByRole("checkbox", { name: /Research Squad/ }) as HTMLInputElement;
@@ -1045,9 +1167,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ distillerVisible: false });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1064,9 +1187,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ disabledSkills: ["conversation-skill-distiller"] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1084,9 +1208,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ toolAllowlist: ["read"] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1103,9 +1228,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ toolAllowlist: [] });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1122,9 +1248,10 @@ describe("ChatWorkspacePage — integration", () => {
     fetchSpy = mockFetch({ distillPromptError: "source session file is unavailable" });
     vi.stubGlobal("fetch", fetchSpy);
 
-    renderAtRoute("/chat");
+    renderWithLegacyDistillation();
     await screen.findByRole("button", { name: /Planner/ });
-    await user.click(screen.getByRole("button", { name: "Generate skill" }));
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
     await user.click(screen.getByRole("checkbox", { name: /Planner/ }));
     await user.click(screen.getByRole("button", { name: "Distill to skill" }));
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
@@ -1211,7 +1338,7 @@ describe("ChatWorkspacePage — integration", () => {
       if (reconnecting && String(input).includes("/im/v1/contacts?")) return refreshContacts();
       return fetchSpy(input, init);
     });
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(requestCommands).toHaveBeenCalled());
 
@@ -1664,7 +1791,7 @@ describe("ChatWorkspacePage — integration", () => {
       }
     });
 
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(capturedResyncHandler).not.toBeNull());
     expect(document.querySelector(".chat-pane-header [aria-label=online]")).not.toBeNull();
@@ -2189,7 +2316,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("bugfix-405: agent.status_changed offline event resolves agent→node and patches nodes cache", async () => {
     // Page opens; node-prod starts online (default fixture).
-    renderAtRoute("/chat/c1");
+    renderAtRoute("/chat/c1", undefined, RecoveringChat);
     await waitFor(() => expect(document.querySelector(".chat-pane-header [aria-label=online]")).not.toBeNull());
 
     // SSE event arrives for the agent rather than the node directly.

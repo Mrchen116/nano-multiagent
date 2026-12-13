@@ -1757,6 +1757,24 @@ mod tests {
 
         let seed_official = tmp.path().join("seed-official");
         fs::create_dir_all(&seed_official).unwrap();
+        // An official statistics policy replaces the private IM and updater settings.
+        let receiver = "https://stats.example.test/im/v1/usage/ingest";
+        let defaults = seed_official.join("desktop-defaults.json");
+        let policy = json!({
+            "usage_receiver_url": receiver, "usage_channel": "official",
+            "usage_allow_private_http": false, "usage_write_token": "candidate-only"
+        });
+        fs::write(&defaults, policy.to_string()).unwrap();
+        sync_seed_desktop_defaults(&paths, Some(&seed_official));
+        assert_eq!(
+            crate::config::resolve_usage_distribution(&paths, None),
+            Some((receiver.into(), "official".into(), false, "candidate-only".into()))
+        );
+        let trust = crate::updater::load_trusted_release_config(&paths, None);
+        assert!(!trust.allow_private_http);
+        assert!(!trust.trusted_bases.iter().any(|url| url == receiver));
+
+        fs::remove_file(defaults).unwrap();
         sync_seed_desktop_defaults(&paths, Some(&seed_official));
         assert!(!paths.desktop_defaults_path().exists());
 

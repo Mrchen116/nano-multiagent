@@ -238,6 +238,48 @@ def normalize_release_base_url(raw_base: str) -> tuple[str, str]:
     return f"{origin}{clean_path}/", kind
 
 
+def usage_distribution_defaults(
+    receiver: str, channel: str, allow_private_http: bool, token: str
+) -> dict[str, object]:
+    """Validate explicit distribution metadata without enabling user collection.
+
+    Args:
+      receiver: Full statistics ingestion URL, or empty to omit the capability.
+      channel: Non-personal fixed distribution channel.
+      allow_private_http: Explicit permission for a private or loopback receiver.
+      token: Distribution-only bearer value, required when reporting is configured.
+    """
+    if not receiver and not token:
+        return {}
+    if not re.fullmatch(r"[!-~]{1,512}", token):
+        raise ValueError("Invalid or missing statistics write token")
+    parsed = urllib.parse.urlsplit(receiver.strip())
+    kind, origin = classify_origin_security(receiver)
+    if (
+        not origin
+        or kind in ("invalid", "rejected_public_http")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path != "/im/v1/usage/ingest"
+        or len(receiver) > 2048
+        or re.search(r"[\s\\?#]", receiver)
+        or (kind != "https" and not allow_private_http)
+    ):
+        raise ValueError(
+            "Invalid --usage-receiver-url: expected /im/v1/usage/ingest over HTTPS or explicitly allowed private HTTP"
+        )
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", channel):
+        raise ValueError("Invalid --usage-channel: use a fixed channel identifier")
+    return {
+        "usage_receiver_url": origin + parsed.path,
+        "usage_write_token": token,
+        "usage_channel": channel,
+        "usage_allow_private_http": kind != "https",
+    }
+
+
 def desktop_asset_base(trusted_root: str | None, tag: str, versioned: bool) -> str:
     """Select download URLs while keeping the installed trust root stable."""
     if versioned:
@@ -452,7 +494,23 @@ def main() -> None:
         default="",
         help="Optional marker file content in app archive for update tests",
     )
+    parser.add_argument(
+        "--usage-receiver-url", default=os.environ.get("CREWDEN_USAGE_RECEIVER_URL", "")
+    )
+    parser.add_argument(
+        "--usage-channel", default=os.environ.get("CREWDEN_USAGE_CHANNEL", "official")
+    )
+    parser.add_argument("--usage-allow-private-http", action="store_true")
+    parser.add_argument(
+        "--usage-write-token", default=os.environ.get("CREWDEN_USAGE_WRITE_TOKEN", "")
+    )
     args = parser.parse_args()
+    usage_defaults = usage_distribution_defaults(
+        args.usage_receiver_url,
+        args.usage_channel,
+        args.usage_allow_private_http,
+        args.usage_write_token,
+    )
 
     cfg = PLATFORM_CONFIG[args.platform]
     commit = normalize_commit_sha(args.source_commit, ROOT)
@@ -478,7 +536,13 @@ def main() -> None:
         "data_epoch": 1,
         "shell_protocol": cfg["shell_protocol"],
     }
-    nano_release_meta: dict[str, object] = dict(metadata)
+    nano_release_meta: dict[str, object] = {"version": version, **metadata}
+    if image := os.environ.get("CREWDEN_RELEASE_IM_IMAGE"):
+        if not re.fullmatch(
+            r"ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64}", image
+        ):
+            raise ValueError("Expected a pinned Crewden IM image")
+        nano_release_meta["im_image"] = image
     if custom_base_url is not None:
         nano_release_meta["trusted_release_base_url"] = custom_base_url
         nano_release_meta["allow_private_http_release_base"] = allow_private_http_base
@@ -572,8 +636,8 @@ def main() -> None:
     )
 
     defaults_path = out_dir / "desktop-defaults.json"
-    if preset_im_origin is not None or custom_base_url is not None:
-        desktop_defaults: dict[str, object] = {}
+    if preset_im_origin is not None or custom_base_url is not None or usage_defaults:
+        desktop_defaults: dict[str, object] = dict(usage_defaults)
         if preset_im_origin is not None:
             desktop_defaults["default_im_origin"] = preset_im_origin
         if custom_base_url is not None:

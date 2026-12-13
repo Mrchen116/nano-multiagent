@@ -12,6 +12,7 @@ import {
   type DesktopWorkspaceItem,
 } from "./desktop-api";
 import {
+  OFFICIAL_IM_ORIGIN,
   classifyDesktopImOrigin,
   getDesktopImOrigin,
   getDesktopLastRemoteImOrigin,
@@ -27,6 +28,10 @@ export interface DesktopWorkspaceSwitchDialogProps {
   onClose: () => void;
 }
 
+function selectOfficialOrigin({ currentTarget }: { currentTarget: HTMLInputElement }) {
+  if (currentTarget.value === OFFICIAL_IM_ORIGIN) currentTarget.select();
+}
+
 /** Modal dialog for managing and 1-click switching across `本机团队` and multiple Crews on Crewden Desktop. */
 export function DesktopWorkspaceSwitchDialog({
   open,
@@ -39,13 +44,11 @@ export function DesktopWorkspaceSwitchDialog({
   const soloMode = isDesktopSoloMode();
   const soloAvailable = isDesktopSoloAvailable();
   const currentOrigin = getDesktopImOrigin() ?? "";
-  const rememberedRemote = getDesktopLastRemoteImOrigin();
+  const initialOrigin = soloMode ? getDesktopLastRemoteImOrigin() ?? OFFICIAL_IM_ORIGIN : currentOrigin;
 
   const [items, setItems] = useState<DesktopWorkspaceItem[]>([]);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [draft, setDraft] = useState(() =>
-    soloMode ? rememberedRemote ?? "" : currentOrigin,
-  );
+  const [draft, setDraft] = useState(initialOrigin);
   const [options, setOptions] = useState<{ key: string; confirmRemove?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,13 +69,13 @@ export function DesktopWorkspaceSwitchDialog({
 
   useEffect(() => {
     if (!open) return;
-    setDraft(soloMode ? rememberedRemote ?? "" : currentOrigin);
+    setDraft(initialOrigin);
     setError(null);
     setBusy(false);
     setOptions(null);
     setShowAddForm(false);
     void loadWorkspaces();
-  }, [open, soloMode, rememberedRemote, currentOrigin, loadWorkspaces]);
+  }, [open, initialOrigin, loadWorkspaces]);
 
   useEffect(() => {
     if (!open) return;
@@ -149,8 +152,8 @@ export function DesktopWorkspaceSwitchDialog({
     if (check.kind === "invalid" || !check.normalizedOrigin) {
       setError(
         text(
-          "请输入完整的团队地址，例如 https://im.crewden.work",
-          "Enter a complete team address, such as https://im.crewden.work",
+          `请输入完整的团队地址，例如 ${OFFICIAL_IM_ORIGIN}`,
+          `Enter a complete team address, such as ${OFFICIAL_IM_ORIGIN}`,
         ),
       );
       return;
@@ -416,6 +419,8 @@ export function DesktopWorkspaceSwitchDialog({
               <input
                 id="desktop-workspace-remote-url"
                 autoFocus
+                onFocus={selectOfficialOrigin}
+                onClick={selectOfficialOrigin}
                 className="desktop-text-input"
                 value={draft}
                 placeholder={text("粘贴邀请链接或输入团队地址", "Paste an invite link or enter a crew address")}

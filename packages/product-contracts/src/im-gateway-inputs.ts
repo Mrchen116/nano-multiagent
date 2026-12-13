@@ -75,7 +75,7 @@ const taskCommand=z.discriminatedUnion('action',[
 export const gatewayInputs = {
   ...personalGatewayInputs,
   ...eventRequests,
-  'node.heartbeat':z.object({status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
+  'node.heartbeat':z.object({signature_roles:z.record(id,text.regex(/^(?:[0-9a-f]{64})?$/)).optional(),status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
   'node.capabilities.changed':z.object({model_revision:text.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),

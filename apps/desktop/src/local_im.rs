@@ -1624,6 +1624,14 @@ pub async fn start_and_rebootstrap_solo_im_process(
             .stdin(Stdio::piped())
             .stdout(Stdio::from(stdout_log))
             .stderr(Stdio::from(stderr_log));
+        // A parent shell's reporting configuration must not leak into a distributed app.
+        cmd.env_remove("IM_USAGE_RECEIVER_URL").env_remove("IM_USAGE_CHANNEL")
+            .env_remove("IM_USAGE_ALLOW_PRIVATE_HTTP").env_remove("IM_USAGE_TOKEN")
+            .env_remove("IM_USAGE_ACCEPT_TOKEN");
+        if let Some((receiver, channel, private_http, token)) = &state.usage.distribution {
+            cmd.env("IM_USAGE_RECEIVER_URL", receiver).env("IM_USAGE_CHANNEL", channel).env("IM_USAGE_TOKEN", token)
+                .env("IM_USAGE_ALLOW_PRIVATE_HTTP", if *private_http { "1" } else { "0" });
+        }
         if lan_enabled {
             cmd.env("IM_SOLO_ALLOW_LAN", "1");
         } else {
@@ -1791,6 +1799,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
         }
     }
     *state.solo_im.lock().unwrap() = Some(proc);
+    state.usage.sync_solo(state);
 
     // Bootstrap idempotent local personal account session under storage_key = "solo://local".
     let (session_view, _) = match rebootstrap_active_solo_session(state).await {

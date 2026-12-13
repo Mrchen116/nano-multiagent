@@ -42,7 +42,7 @@ struct ModelServicesNodesView: View {
                     ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
-                            ModelServicesView(client: client, nodeID: node.node_id)
+                            ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
                         } label: {
                             CrewdenNavRow(
                                 title: node.name,
@@ -85,10 +85,14 @@ struct ModelServicesView: View {
 
     private let onVerified: ((String) -> Void)?
 
-    init(client: IMClient, nodeID: String, onVerified: ((String) -> Void)? = nil) {
+    init(client: IMClient, nodeID: String, nodeName: String? = nil, onVerified: ((String) -> Void)? = nil) {
         self.onVerified = onVerified
         self.client = client; self.nodeID = nodeID
-        _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID))
+        _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
+    }
+
+    private var saveTitle: String {
+        state.draft?.provider == nil ? L("测试并保存", "Test and save") : L("保存修改", "Save changes")
     }
 
     var body: some View {
@@ -105,14 +109,14 @@ struct ModelServicesView: View {
             } footer: {
                 if state.draft != nil && state.dirty && !state.pending && !state.conflict {
                     VStack(spacing: 0) {
-                        Text(L("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit."))
+                        Text(state.draft?.provider == nil ? L("试答所选模型可能使用少量额度。", "Testing selected models may use a small amount of credit.") : L("改名不试答。修改模型只测改动项，改连接测试全部，试答可能使用少量额度。", "Renaming skips testing. Only changed models are tested unless connection settings change. Tests may use a small amount of credit."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).padding(.vertical, 6)
                         CrewdenSaveBar(
                             dirty: true,
                             canSave: state.canWrite,
                             busy: state.busy || state.pending,
-                            saveTitle: L("测试并保存", "Test and save"),
-                            busyTitle: L("验证中…", "Verifying…"),
+                            saveTitle: saveTitle,
+                            busyTitle: L("保存中…", "Saving…"),
                             onDiscard: { confirmLeave = true },
                             onSave: { Task { await state.save() } }
                         )
@@ -137,7 +141,7 @@ struct ModelServicesView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(state.applying ? L("保存中…","Saving…") : state.busy || state.pending ? L("验证中…", "Verifying…") : L("测试并保存", "Test and save")) {
+                    Button(state.busy || state.pending ? L("保存中…", "Saving…") : saveTitle) {
                         Task { await state.save() }
                     }.fontWeight(.semibold).disabled(!state.canWrite || state.conflict || !state.dirty)
                 }
@@ -295,7 +299,7 @@ struct ModelServicesView: View {
         if let error = state.error {
             CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    CrewdenFeedbackBanner(error: modelServiceError(error))
+                    CrewdenFeedbackBanner(error: formatModelServiceError(error, computer: state.nodeName))
                     if let dependencies = error.dependencies, !dependencies.isEmpty {
                         Text(L("请先为以下助手更换模型：", "Choose another model for these assistants first:"))
                             .font(.caption.weight(.semibold))
@@ -349,10 +353,10 @@ struct ModelServicesView: View {
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(NanoTheme.accent)
-                            Text(state.trackedID == nil ? L("节点正在处理模型修改", "The node is processing a model change") : L("正在验证模型连接", "Verifying model connections"))
+                            Text(state.trackedID == nil ? L("节点正在处理模型修改", "The node is processing a model change") : L("正在保存模型服务", "Saving model service"))
                                 .font(.subheadline.weight(.medium))
                         }
-                        Text(L("验证成功后才保存，原有服务继续可用。", "Changes save after verification succeeds. Existing services remain available."))
+                        Text(L("保存完成前，原有服务继续可用。", "Existing services remain available until changes are saved."))
                             .font(.caption).foregroundStyle(NanoTheme.muted)
                     }
                     if !state.busy && !state.verifying {
@@ -437,7 +441,9 @@ private struct ModelServiceEditorFields: View {
     var body: some View {
         CrewdenSection(
             L("服务连接", "Service connection"),
-            footer: L("先测试连接，验证成功后才保存。密钥只保存在所选节点，不会回显。", "Connections are tested before saving. Keys stay on the selected node and are never shown again.")
+            footer: draft.provider == nil
+                ? L("先测试连接，验证成功后才保存。密钥只保存在所选节点，不会回显。", "Connections are tested before saving. Keys stay on the selected node and are never shown again.")
+                : L("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。密钥只保存在所选节点，不会回显。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models. Keys stay on the selected node and are never shown again.")
         ) {
             if draft.provider == nil {
                 Menu {
@@ -540,7 +546,10 @@ private struct ModelServiceEditorFields: View {
         ForEach($draft.models, id: \.editorID) { $model in
             let number = (draft.models.firstIndex(where: { $0.editorID == model.editorID }) ?? 0) + 1
             CrewdenSection(L("模型 \(number)", "Model \(number)")) {
-                CrewdenFieldRow(label: L("模型 ID", "Model ID"), prompt: L("服务提供的模型 ID", "Upstream model ID"), text: $model.id, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
+                CrewdenFieldRow(label: L("模型 ID", "Model ID"), prompt: L("服务提供的模型 ID", "Upstream model ID"), text: Binding(
+                    get: { model.id },
+                    set: { model.editID($0, catalog: provider) }
+                ), monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
                 if let provider, !provider.models.isEmpty {
                     CrewdenDivider()
                     Menu {
@@ -862,8 +871,4 @@ private func modelServiceProtocolName(_ value: String?) -> String {
     case "google-generative-ai": return "Gemini API"
     default: return value ?? L("服务商默认协议", "Provider default protocol")
     }
-}
-
-private func modelServiceError(_ error: ModelServiceSetupError) -> String {
-    formatModelServiceError(error)
 }

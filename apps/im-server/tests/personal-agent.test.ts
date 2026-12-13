@@ -164,9 +164,10 @@ it('creates one private PA through the existing configuration operation and reco
  const {registerPersonalAgentRoutes}=await import('../src/personal-agent.js');
  const {ctx,db}=fixture();ctx.gateway.broadcast=vi.fn();ctx.messaging=new Messaging(ctx);ctx.personal=new PersonalAgents(ctx);
  db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('n','o1',1)").run();
+ ctx.gateway.browsers.add({userId:'u2',ready:true} as never);
  const candidates:any[]=[];ctx.gateway.relayMessage=vi.fn();
  ctx.gateway.request=async(_node,method,payload)=>{
-   if(method==='node.capabilities.resolve')return {capabilities:{tools:[{name:'read',default_on:true},{name:'task_graph',default_on:true},{name:'send_message',default_on:false}]}};
+   if(method==='node.capabilities.resolve')return {capabilities:{models: ['other', 'model'], platform_default_model:'model', tools:[{name:'read',default_on:true},{name:'task_graph',default_on:true},{name:'send_message',default_on:false}]}};
    expect(method).toBe('agent.create');candidates.push(payload.agent);
    return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:{...payload.agent,workspace_root:'/private/pa',workspace_is_default:true}};
  };
@@ -176,7 +177,14 @@ it('creates one private PA through the existing configuration operation and reco
   const response=await app.inject({method:'POST',url:'/im/v1/personal-agent',payload});
   expect(response.statusCode,response.body).toBe(201);
   const state=response.json();expect(state.binding.status).toBe('active');
+  expect(ctx.gateway.broadcast).toHaveBeenCalledWith(['u2'], expect.objectContaining({
+    event_type:'contacts.changed',contact_delta:{upserts:[expect.objectContaining({
+      agent_id:state.binding.agent_id,display_name:'小航',role:'personal'
+    })],removed_user_ids:[]}
+  }));
   expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?').get(state.binding.conversation_id)).toEqual({n:0});
+  expect(candidates[0].default_model).toBe('model');
+  expect(db.prepare('SELECT default_model FROM agent_profiles WHERE agent_id=?').get(state.binding.agent_id)).toEqual({default_model:'model'});
   expect(candidates[0].tool_allowlist).toEqual(expect.arrayContaining(['read','task_graph','agent_creation','agent_management','plugin_manager','cordis_inspect_list','cordis_inspect_query']));
   expect(candidates[0].tool_allowlist).not.toContain('personal_sources');
   expect(candidates[0].tool_allowlist).not.toContain('send_message');
@@ -213,7 +221,7 @@ it('reuses warmed CatalogReads without a second cold resolve and maps pre-persis
  ctx.gateway.request = async (_node, method, payload) => {
    if (method === 'node.capabilities.resolve') {
      capResolveCalls++;
-     return {capabilities: {tools: [{name: 'read', default_on: true}], skills: [{name: 'memo', default_on: true}]}};
+     return {capabilities: {models:['model'],tools: [{name: 'read', default_on: true}], skills: [{name: 'memo', default_on: true}]}};
    }
    return {status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: {...payload.agent, workspace_root: '/private/pa', workspace_is_default: true}};
  };

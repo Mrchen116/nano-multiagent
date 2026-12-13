@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { fixture } from "./control-fixture.js";
 import { Messaging, registerMessagingRoutes } from "../src/messaging.js";
@@ -23,6 +24,27 @@ it("resolves all preview mentions before truncation, including previously stored
   db.prepare("UPDATE users SET display_name='工程交付新版' WHERE id=?").run(targets[1]);
   expect(preview()).toContain("@工程交付新版");
   expect(messaging.message(message.id).content).toBe(content);
+});
+
+it("resolves a repeated non-member reference for the viewer only, without changing membership", () => {
+  const { db, ctx } = fixture();
+  ctx.gateway.broadcast = vi.fn();
+  const messaging = new Messaging(ctx);
+  db.exec("UPDATE users SET password_hash='registered' WHERE id IN ('u1', 'u2')");
+  const content = '<mention type="user" target_id="u2"/> '.repeat(100);
+  const msg = messaging.insertMessage("chat", "u1", "user", content);
+  const chat = () => messaging.conversations("u1").find(c => c.id === "chat")!;
+  const queries = vi.spyOn(StatementSync.prototype, "all");
+  try {
+    expect(chat().last_message_preview).toBe("@u2 ".repeat(30));
+    expect(queries.mock.contexts.filter(stmt => stmt.sourceSQL.includes("u.id IN (SELECT value FROM json_each"))).toHaveLength(1);
+  } finally {
+    queries.mockRestore();
+  }
+  expect(chat().participant_ids).not.toContain("u2");
+  db.exec("UPDATE users SET membership_status='none' WHERE id='u2'");
+  expect(chat().last_message_preview).toBe("@unknown ".repeat(14).slice(0,120));
+  expect(messaging.message(msg.id).content).toBe(content);
 });
 
 it("keeps empty conversations, ordinary text and attachment previews", () => {
@@ -107,7 +129,7 @@ it("returns the same authorized cursor without loading a conversation snapshot",
     const snapshots = vi.spyOn(ctx.messaging, "conversations");
     const cursor = await app.inject("/im/v1/sync?view=cursor");
     expect(cursor.statusCode).toBe(200);
-    expect(cursor.json()).toEqual({ max_event_id: full.json().max_event_id });
+    expect(cursor.json()).toEqual({ max_event_id: full.json().max_event_id, contacts_revision: full.json().contacts_revision });
     expect(snapshots).not.toHaveBeenCalled();
 
     db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u1'").run();
@@ -168,6 +190,45 @@ it("keeps heavy terminal process out of the opt-in history page and scopes full 
     expect((await app.inject("/im/v1/conversations/other/messages/" + message.id)).statusCode).toBe(404);
     expect((await app.inject({ url: path + "/" + message.id, headers: { "x-user": "u2" } })).statusCode).toBe(404);
   } finally {
+    await app.close();
+  }
+});
+
+it("reads ordinary lists and history pages in batches without sharing viewer rights", async () => {
+  const { db, ctx } = fixture();
+  ctx.messaging = new Messaging(ctx);
+  const app = Fastify();
+  registerMessagingRoutes(app,ctx);
+  for (let i = 0; i < 30; i++) {
+    const id = "c"+i;
+    db.prepare("INSERT INTO conversations(id,title,created_at,type) VALUES(?,?,?,?)").run(id,id,"now",i%2 ? "direct" : "group");
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,'u1'),(?,'a1')").run(id,id);
+    db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,content,delivery_status,created_at,sender_type) VALUES(?,'chat','u1',?,'completed','now','user')").run("m"+i,id);
+  }
+  db.exec(`INSERT INTO conversation_historical_readers VALUES('c1','u2','now');
+    INSERT INTO message_receipts SELECT id,'u2',2 FROM messages;
+    UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='a'`);
+  const chats = ctx.messaging.conversations("u1");
+  expect(chats.find(c=>c.id==="c1")).toMatchObject({is_member:true,can_write:false,write_blocked_reason:"agent_transferred"});
+  expect(chats.find(c=>c.id==="c2")).toMatchObject({can_change_visibility:false});
+  expect(ctx.messaging.conversations("u2")).toMatchObject([{id:"c1",is_observer:true,can_write:false,unread_count:0}]);
+  expect(() => ctx.messaging.conversation("c2","u2")).toThrow("conversation_id not found");
+  const gets = vi.spyOn(StatementSync.prototype,"get"), lists = vi.spyOn(StatementSync.prototype,"all");
+  try {
+    for (const url of ["/im/v1/sync", "/im/v1/conversations/chat/messages", "/im/v1/conversations/chat/messages?view=summary"]) {
+      gets.mockClear(); lists.mockClear();
+      const response = await app.inject(url);
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items;
+      if (url.endsWith("sync")) expect(items).toHaveLength(31);
+      else {
+        expect(items.map((i:any)=>i.message.id)).toEqual(Array.from({length:30},(_,i)=>"m"+i));
+        expect(items[1].message.receipts[0].status).toBe("read");
+      }
+      expect(gets.mock.calls.length + lists.mock.calls.length, url).toBeLessThan(45);
+    }
+  } finally {
+    gets.mockRestore(); lists.mockRestore();
     await app.close();
   }
 });

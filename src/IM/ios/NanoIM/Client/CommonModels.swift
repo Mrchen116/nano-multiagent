@@ -51,6 +51,12 @@ struct Contact: Codable, Identifiable, Sendable, Hashable {
     var role: String?
     var avatar_variant: Int?
     var avatar_version: String? = nil
+    var username: String? = nil
+    var signature: String? = nil
+    var visibleSignature: String? {
+        guard role != "personal", let signature, !signature.isEmpty else { return nil }
+        return signature
+    }
     var id: String { user_id }
     /// Three-state presence precedence: offline > degraded > online.
     var presenceStatus: AgentPresenceStatus {

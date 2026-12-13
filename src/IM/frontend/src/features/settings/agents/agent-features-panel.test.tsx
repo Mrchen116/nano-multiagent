@@ -1,4 +1,4 @@
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
   listNodes: vi.fn(),
   listAgents: vi.fn(),
   navigate: vi.fn(),
+  createConversation: vi.fn(),
   updateAgentConfig: vi.fn(),
 }));
 
@@ -25,7 +26,7 @@ vi.mock("react-router-dom", async () => {
 });
 
 vi.mock("../../chat/chat-api", () => ({
-  createConversation: vi.fn(),
+  createConversation: apiMocks.createConversation,
   listAgents: apiMocks.listAgents,
 }));
 
@@ -34,6 +35,10 @@ vi.mock("../../../hooks/use-is-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("./im-agent-config-api", async (importOriginal) => ({
   ...await importOriginal<typeof import("./im-agent-config-api")>(),
   getAgentDetailState: apiMocks.getAgentDetailState,
+  getAgentSettingsSection: async (_id: string, section: string) => {
+    if (section !== "cron") throw new Error("Unexpected settings section: " + section);
+    return {source: "current", captured_at: null, error: null, data: []};
+  },
   getAgentCapabilityUsage: apiMocks.getAgentCapabilityUsage,
   listAgentSummaries: apiMocks.listAgentSummaries,
   listNodes: apiMocks.listNodes,
@@ -94,9 +99,9 @@ function agentState(feature: typeof HEARTBEAT | typeof CRON): AgentDetailState {
   };
 }
 
-function renderDetail() {
+function renderDetail(view: "config" | "abilities" | "automation" = "abilities") {
   const queryClient = createTestQueryClient();
-  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
+  return render(withMemoryDataRouter(queryClient, <AgentDetailPage />, {initialEntries: [`/?view=${view}`]}));
 }
 
 beforeEach(() => {
@@ -120,6 +125,7 @@ it("keeps a busy named Skill selected before saving", async () => {
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   apiMocks.getAgentCapabilityUsage.mockResolvedValue({checked_at:"now",active_tasks:0,active_schedules:0,busy:[{kind:"skill",name:"ordinary-method"}]});
   renderDetail();
+  await userEvent.click(await screen.findByRole("button", {name:"Manage skills"}));
   const skill = await screen.findByRole("button", {name:"ordinary-method"});
   await userEvent.click(skill);
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/in use/i));
@@ -132,7 +138,7 @@ describe("agent feature settings", () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailState.mockResolvedValue(agentState(HEARTBEAT));
 
-    renderDetail();
+    renderDetail("automation");
     await screen.findByRole("heading", { name: "Settings Agent" });
     expect(screen.queryByRole("heading", { name: /Heartbeat/i })).toBeNull();
 
@@ -142,19 +148,41 @@ describe("agent feature settings", () => {
     expect(document.querySelector<HTMLInputElement>("#heartbeat-every")).toHaveValue(1);
   });
 
-  it("reveals cron jobs after the user enables scheduling", async () => {
+  it("offers scheduling in chat for an enabled empty schedule", async () => {
+    const user = userEvent.setup();
+    const state = agentState(CRON);
+    state.config.features = {cron_scheduling:true};
+    state.config.tool_allowlist = ["cron"];
+    apiMocks.getAgentDetailState.mockResolvedValue(state);
+    renderDetail("automation");
+    const schedule = await screen.findByRole("button", {name:"Schedule in chat"});
+    expect(screen.queryByRole("button", {name:"Save Agent"})).toBeNull();
+    apiMocks.createConversation.mockResolvedValueOnce({id:"calendar-chat"});
+    await user.click(schedule);
+    await waitFor(() => expect(apiMocks.navigate).toHaveBeenCalledWith("/chat/calendar-chat"));
+  });
+
+  it("keeps unsaved scheduling changes out of overview and the list out of config", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailState.mockResolvedValue(agentState(CRON));
 
-    renderDetail();
+    renderDetail("config");
     await screen.findByRole("heading", { name: "Settings Agent" });
-    expect(screen.queryByRole("heading", { name: /Current plans/i })).toBeNull();
+    expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
+    expect(document.querySelector('[data-feature-key="cron_scheduling"]')).toBeNull();
+    await user.click(screen.getByRole("button", {name: "Automation"}));
+    expect(await screen.findByText("No scheduled tasks pending")).toBeVisible();
 
     await user.click(
       document.querySelector<HTMLInputElement>('[data-feature-key="cron_scheduling"]')!,
     );
 
-    expect(await screen.findByRole("heading", { name: /Current plans/i })).toBeInTheDocument();
+    expect(screen.getByTestId("cron-jobs-list")).toBeVisible();
+    expect(screen.queryByRole("button", {name:"Schedule in chat"})).toBeNull();
+    await user.click(screen.getByRole("button", {name: "Overview"}));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
+    await user.click(screen.getByRole("button", {name: "Leave without saving"}));
+    expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
   });
 });
 
@@ -209,7 +237,7 @@ it("guides plugin-provided tools to Plugins via toast and purifies legacy fixed/
   apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({ ...state.config, ...payload }));
   renderDetail();
   await screen.findByRole("heading", { name: "Settings Agent" });
-  expect(screen.getByRole("button", { name: /^Save Agent$/i })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /^Save Agent$/i })).toBeNull();
   expect(screen.queryByText(/No longer available/i)).toBeNull();
 
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
@@ -219,7 +247,8 @@ it("guides plugin-provided tools to Plugins via toast and purifies legacy fixed/
   expect(notes).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("status")).toHaveTextContent(/Context Management.*Plugins/i);
 
-  const desc = screen.getByLabelText("Description");
+  await user.click(screen.getByRole("button", {name:"Config"}));
+  const desc = screen.getByLabelText("Signature");
   await user.type(desc, "Updated");
   await user.click(screen.getByRole("button", { name: /^Save Agent$/i }));
   await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1", expect.objectContaining({ tool_allowlist: ["read"] })));
@@ -246,25 +275,75 @@ it("keeps Task on while checking usage and when active responsibilities block cl
   expect(apiMocks.updateAgentConfig).not.toHaveBeenCalled();
 });
 
-it("restores a rejected capability and retains other draft changes", async () => {
+it("can resolve a missing model and its unavailable tool dependency on the Settings page", async () => {
+  const state = agentState({...HEARTBEAT, requires: {features:[], tools:["old-tool"], skills:[]}});
+  state.config.features = {heartbeat:true};
+  state.config.tool_allowlist = ["old-tool"];
+  state.config.default_model = "old:model";
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({...state.config, ...payload}));
+  renderDetail("config");
+  const model = await screen.findByLabelText("Default Model");
+  fireEvent.change(model, {target:{value:""}});
+  const save = screen.getByRole("button", {name:"Save Agent"});
+  expect(save).toBeDisabled();
+  await userEvent.click(document.querySelector<HTMLInputElement>('[data-feature-key="heartbeat"]')!);
+  await waitFor(() => expect(save).toBeEnabled());
+  await userEvent.click(save);
+  expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1",expect.objectContaining({
+    default_model:null, tool_allowlist:[], features:expect.objectContaining({heartbeat:false}),
+  }));
+});
+
+it("restores a rejected capability and retains other edits on the same page", async () => {
   const state = agentState(HEARTBEAT);
   state.config.features = { heartbeat: true };
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   apiMocks.updateAgentConfig.mockRejectedValue(new AgentConfigRequestError({status: 409, method: "PATCH", path: "/config", detail: "busy", blocks: [{ code: "capability_busy", target: {kind: "feature", name: "heartbeat"} }] }));
-  renderDetail();
+  renderDetail("automation");
   await screen.findByRole("heading", { name: "Settings Agent" });
-  const name = screen.getByLabelText(/Display name/i);
-  await userEvent.clear(name);
-  await userEvent.type(name, "Edited name");
+  fireEvent.change(document.getElementById("heartbeat-every")!, {target:{value:"2"}});
   const toggle = document.querySelector<HTMLInputElement>('[data-feature-key="heartbeat"]')!;
   await userEvent.click(toggle);
   await waitFor(() => expect(toggle).not.toBeChecked());
   await userEvent.click(screen.getByRole("button", { name: /^Save Agent$/i }));
   await waitFor(() => expect(toggle).toBeChecked());
-  expect(name).toHaveValue("Edited name");
   expect(screen.getByRole("status")).toBeInTheDocument();
+  expect(document.getElementById("heartbeat-every")).toHaveValue(2);
+  await userEvent.click(screen.getByRole("button", {name:"Config"}));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
 });
 
+it("does not prompt after toggling an implicit default off and back on", async () => {
+  const state = agentState({...HEARTBEAT, key:"intelligent_ui", default_on:true});
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  renderDetail();
+  await screen.findByRole("heading", {name:"Settings Agent"});
+  const toggle = document.querySelector<HTMLInputElement>('[data-feature-key="intelligent_ui"]')!;
+  await userEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
+  await userEvent.click(toggle);
+  expect(toggle).toBeChecked();
+  await userEvent.click(screen.getByRole("button", {name:"Config"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText(/Display Name/i)).toBeVisible();
+});
+
+it("ignores a late capability check after leaving and reopening the page", async () => {
+  const state = agentState({...HEARTBEAT,key:"intelligent_ui",default_on:true});
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  renderDetail();
+  await screen.findByRole("heading", {name:"Settings Agent"});
+  let finish!: (data:unknown)=>void;
+  apiMocks.getAgentCapabilityUsage.mockImplementationOnce(() => new Promise(resolve=>{finish=resolve;}));
+  const toggle = () => document.querySelector<HTMLInputElement>('[data-feature-key="intelligent_ui"]')!;
+  await userEvent.click(toggle());
+  await userEvent.click(screen.getByRole("button", {name:"Config"}));
+  await userEvent.click(screen.getByRole("button", {name:"Capabilities"}));
+  await act(async()=>finish({checked_at:"now",active_tasks:0,active_schedules:0,busy:[]}));
+  expect(toggle()).toBeChecked();
+  expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
+});
 
 it("extends one overlay on repeated attempts and fades it after two seconds", async () => {
   const state = agentState(HEARTBEAT);

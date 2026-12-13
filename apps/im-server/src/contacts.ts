@@ -1,7 +1,9 @@
+import { contactMatcher } from '@nano/product-contracts/im-chat-http';
+import { directoryAccess, directoryAgents } from './agent-directory.js';
 import type { DatabaseSync } from 'node:sqlite';
-import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
-import { all, fail, type ImContext, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
+import { projectAgentHealthForViewer, readContactHealth } from './agent-health.js';
+import { all, fail, type Row } from './context.js';
+import { allowsAgentCollaboration, canAccessSpace, humanUserSql, sharedProjectsByReader } from './identity.js';
 
 const batchSize = 100;
 
@@ -9,13 +11,14 @@ function candidates(db: DatabaseSync, where: string, args: string[], limit = bat
   return all(db, `SELECT u.id AS user_id,u.username AS username,u.membership_status AS membership_status,u.avatar_version AS user_avatar_version,
       CASE WHEN ap.agent_id IS NULL THEN 'human' ELSE 'agent' END AS kind,
       COALESCE(ap.display_name,u.display_name) AS display_name,ap.avatar_variant,ap.agent_id,ap.owner_id,ap.space_id,
-      ap.collaboration_scope,ap.is_stale,
+      ap.collaboration_scope,ap.is_stale,CASE WHEN ap.agent_id IS NULL THEN u.signature ELSE s.signature END AS signature,
       owner.display_name AS owner_display_name,COALESCE(NULLIF(n.alias,''),n.node_name) AS node_name,
       COALESCE(n.status,'offline') AS status,ap.work_mode,pb.binding_id,pb.status AS personal_status,
       l.desired='disabled' AND l.observed='disabled' AND l.applied_revision=l.revision AS lifecycle_disabled
     FROM users u
     LEFT JOIN agent_profiles ap ON ap.agent_id=CASE WHEN substr(u.username,1,6)='agent:' THEN substr(u.username,7) END
     LEFT JOIN users owner ON owner.id=ap.owner_id
+    LEFT JOIN agent_signatures s ON s.agent_id=ap.agent_id AND s.owner_id=ap.owner_id
     LEFT JOIN nodes n ON n.node_id=ap.node_id
     LEFT JOIN agent_lifecycle l ON l.agent_id=ap.agent_id
     LEFT JOIN personal_agent_bindings pb ON pb.agent_id=ap.agent_id
@@ -24,7 +27,7 @@ function candidates(db: DatabaseSync, where: string, args: string[], limit = bat
     ORDER BY u.id LIMIT ?`, ...args, limit);
 }
 
-function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
+function visible(db: DatabaseSync, viewer: Row, rows: Row[], namesOnly = false): Row[] {
   const ownerIds = [...new Set(rows.filter(row => row.kind === 'agent').map(row => row.owner_id))];
   const owners = new Map<string, Row>();
   if (ownerIds.length) {
@@ -35,25 +38,51 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
       if (!owners.has(owner.owner_id)) owners.set(owner.owner_id, owner);
     }
   }
-  return rows.filter(row => {
+  const allowed = directoryAccess(db, rows, [viewer.id]);
+  const permitted = rows.filter(row => {
     if (row.kind === 'human') return row.user_id === viewer.id || viewer.membership_status === 'active' && row.membership_status === 'active';
     const owner = owners.get(row.owner_id);
     if (!canAccessSpace(owner, row.space_id)) return false;
-    if (row.owner_id === viewer.owner_id) return canAccessSpace(viewer, row.space_id);
-    return canCollaborateWithAgent(db, viewer, row);
-  }).map(row => {
-    const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, ...contact} = row;
-    if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null};
+    return allowed(viewer, row);
+  });
+  if (namesOnly) return permitted.map(({user_id, display_name}) => ({user_id, display_name}));
+  const healthByAgent = readContactHealth(db, permitted.filter(row => row.kind === 'agent').map(row => row.agent_id));
+  return permitted.map(row => {
+    const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, signature, ...contact} = row;
+    if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null,...(signature ? {signature} : {})};
     const owner = owners.get(row.owner_id);
     const owner_display_name = row.owner_display_name ?? owner?.display_name ?? null;
     const owner_user_id = owner?.id;
     const collaboration_scope = row.collaboration_scope ?? 'team';
-    const health = projectAgentHealthForViewer(readAgentHealth(db, row.agent_id), row.owner_id === viewer.owner_id);
+    const health = projectAgentHealthForViewer(healthByAgent.get(row.agent_id), row.owner_id === viewer.owner_id);
     if (binding_id) return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,agent_id:row.agent_id,
       owner_id:row.owner_id,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,avatar_variant:row.avatar_variant,role:'personal',
       collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
-    return {...contact,collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
+    return {...contact,...(signature ? {signature} : {}),collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
   });
+}
+
+// Preview one's own page as a teammate without any shared projects.
+function inPublicPreview(viewer: Row, agent: Row) {
+  return viewer.owner_id !== agent.owner_id || allowsAgentCollaboration(agent.collaboration_scope, agent.personal_status, false);
+}
+
+/** Read one active human's profile and the contacts they manage.
+ *
+ * Args:
+ *   db: IM database.
+ *   viewer: Authenticated team member.
+ *   id: Human user ID, distinct from the account's owner ID.
+ * Returns:
+ *   The authorized profile, or a uniform 404 for absent and hidden members.
+ */
+export function personProfile(db: DatabaseSync, viewer: Row, id: string) {
+  const person = contactDetail(db, viewer, id);
+  if (!person || person.kind !== 'human' || viewer.membership_status !== 'active') fail(404, 'person not found');
+  const rows = candidates(db, 'ap.owner_id=(SELECT owner_id FROM users WHERE id=?)', [id], -1);
+  const agents = visible(db, viewer, rows.filter(row => inPublicPreview(viewer, row)))
+    .filter(agent => agent.owner_user_id === id);
+  return {person, agents};
 }
 
 const peoplePageSize = 50;
@@ -74,7 +103,7 @@ function peoplePosition(cursor: string): PeoplePosition {
  *   viewer: Current authenticated account.
  *   options: A name, username or assistant search and an optional continuation.
  * Returns:
- *   Matching people in display order, with the viewer last and a continuation when available.
+ *   Matching people in display order, with a continuation when available.
  */
 export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; cursor?: string}): Row {
   const items: {person: Row; agents: Row[]}[] = [];
@@ -83,25 +112,25 @@ export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; 
   let position = options.cursor ? peoplePosition(options.cursor) : undefined;
 
   while (items.length <= peoplePageSize) {
-    // Move the viewer behind teammates. The ID breaks name ties at page boundaries.
-    const after = position ? 'AND (u.id=?, u.display_name COLLATE NOCASE, u.id) > (?, ?, ?)' : '';
-    const afterArgs = position ? [viewer.id, Number(position.id === viewer.id), position.name, position.id] : [];
+    const after = position ? 'AND (u.display_name COLLATE NOCASE, u.id) > (?, ?)' : '';
+    const afterArgs = position ? [position.name, position.id] : [];
     const people = all(db, `SELECT u.id AS user_id, u.display_name, u.username, u.owner_id, u.avatar_version
       FROM users u WHERE ${humanUserSql('u')}
       AND (u.id=? OR (u.membership_status='active' AND ?='active')) ${after}
-      ORDER BY u.id=?, u.display_name COLLATE NOCASE, u.id LIMIT ?`,
-      viewer.id, viewer.membership_status, ...afterArgs, viewer.id, peoplePageSize + 1);
+      ORDER BY u.display_name COLLATE NOCASE, u.id LIMIT ?`,
+      viewer.id, viewer.membership_status, ...afterArgs, peoplePageSize + 1);
     if (!people.length) break;
     const ownerIds = [...new Set(people.map(person => person.owner_id))];
-    const agents = candidates(db, `u.username IN (
-      SELECT 'agent:' || agent_id FROM agent_profiles WHERE owner_id IN (SELECT value FROM json_each(?))
-    )`, [JSON.stringify(ownerIds)], -1);
+    const agents = directoryAgents(db, {kind:'people', ownerIds});
+    const allowed = directoryAccess(db, agents, [viewer.id]);
     const byOwner = new Map<string, Row[]>();
-    for (const agent of visible(db, viewer, agents)) {
-      const ownerId = agent.owner_user_id ?? agent.owner_id;
-      const siblings = byOwner.get(ownerId);
-      if (siblings) siblings.push(agent);
-      else byOwner.set(ownerId, [agent]);
+    for (const agent of agents) {
+      if (!allowed(viewer, agent) || !inPublicPreview(viewer, agent)) continue;
+      const {user_id, agent_id, display_name, avatar_variant, owner_user_id} = agent;
+      const siblings = byOwner.get(owner_user_id) ?? [];
+      siblings.push({kind:'agent', user_id, agent_id, display_name, avatar_variant,
+        ...(agent.personal_status != null ? {role:'personal'} : {})});
+      byOwner.set(owner_user_id, siblings);
     }
     for (const { owner_id: _owner, ...person } of people) {
       const linked = byOwner.get(person.user_id) ?? [];
@@ -120,6 +149,25 @@ export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; 
   items.pop();
   const last = items[items.length - 1]!.person;
   return {items, next_cursor:Buffer.from(JSON.stringify({name:last.display_name, id:last.user_id})).toString('base64url')};
+}
+
+/** Resolve a page of distinct mention IDs under the viewer's directory permissions.
+ *
+ * Args:
+ *   db: IM database.
+ *   viewer: Current human reader.
+ *   ids: Referenced identities absent from their respective conversations.
+ * Returns:
+ *   Names visible to this viewer, without querying Agent health or returning profiles.
+ */
+export function mentionContactNames(db: DatabaseSync, viewer: Row, ids: Set<string>): Map<string, string> {
+  const names = new Map<string, string>();
+  if (ids.has(viewer.id)) names.set(viewer.id, viewer.display_name);
+  const other = [...ids].filter(id => id !== viewer.id);
+  if (!other.length) return names;
+  const rows = candidates(db, 'u.id IN (SELECT value FROM json_each(?))', [JSON.stringify(other)], other.length);
+  for (const row of visible(db, viewer, rows, true)) names.set(row.user_id, row.display_name);
+  return names;
 }
 
 /** Read one contact with the same visibility and projection as the directory.
@@ -145,8 +193,8 @@ export function contactDetail(db: DatabaseSync, viewer: Row, id: string): Row | 
  *   Up to 50 visible contacts and the next cursor, if more matching contacts exist.
  */
 export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: string; kind?: string; q?: string}): Row {
-  const result: Row[] = [], search = options.q?.trim().toLowerCase();
-  const usernameSearch = search?.startsWith('@') ? search.slice(1) : search;
+  const result: Row[] = [];
+  const matches = contactMatcher(options.q ?? '');
   let cursor = options.cursor;
   while (result.length < 51) {
     const where: string[] = [], args: string[] = [];
@@ -154,13 +202,7 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     if (options.kind) where.push(options.kind === 'human' ? 'ap.agent_id IS NULL' : 'ap.agent_id IS NOT NULL');
     const batch = candidates(db, where.join(' AND ') || '1', args);
     for (const row of visible(db, viewer, batch)) {
-      // SQLite lower() is ASCII-only; retain the directory's existing Unicode matching semantics.
-      if (search) {
-        const matched = [row.display_name,row.user_id,row.agent_id,row.node_name,row.owner_display_name]
-          .some(value => typeof value === 'string' && value.toLowerCase().includes(search))
-          || (typeof row.username === 'string' && Boolean(usernameSearch) && (row.username.toLowerCase().includes(search) || row.username.toLowerCase().includes(usernameSearch!)));
-        if (!matched) continue;
-      }
+      if (!matches(row)) continue;
       result.push(row);
       if (result.length === 51) break;
     }
@@ -170,14 +212,33 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
   return {items:result.slice(0,50),next_cursor:result.length > 50 ? result[49]!.user_id : null};
 }
 
+export type ContactScope = {agentIds: string[]} | {memberId: string} | {nodeId: string};
 
-/** Ask connected team members to refresh their scoped directory after a visibility change. */
-export function broadcastContactDirectoryChange(ctx: ImContext): void {
-  const online = Array.from(ctx.gateway?.browsers ?? [], browser => browser.userId);
-  if (!online.length) return;
-  const audience = all(ctx.db, `SELECT id FROM users WHERE membership_status='active'
-    AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(online));
-  if (audience.length) ctx.gateway.broadcast(audience.map(row => row.id), {
-    op: 'event', event_type: 'contacts.changed', data: {},
-  });
+function affectedRows(db: DatabaseSync, scope: ContactScope) {
+  if ('memberId' in scope) return candidates(db,
+    '(u.id=? OR ap.owner_id=(SELECT owner_id FROM users WHERE id=?))', [scope.memberId, scope.memberId], -1);
+  if ('nodeId' in scope) return candidates(db, 'ap.node_id=?', [scope.nodeId], -1);
+  return candidates(db, "u.username IN (SELECT 'agent:'||value FROM json_each(?))", [JSON.stringify(scope.agentIds)], -1);
+}
+
+/** Project a limited set of identities for connected accounts using directory policy. */
+export function projectForReaders(db: DatabaseSync, readers: Row[], scope: ContactScope) {
+  const rows = affectedRows(db, scope);
+  // Non-owner teammates share a projection unless project membership is involved.
+  // Owners must never share privileged health data with another account.
+  const ownerIds = new Set(rows.filter(row => row.kind === 'agent').map(row => row.owner_id));
+  const projects = sharedProjectsByReader(db, rows.filter(r => r.collaboration_scope === 'project').map(r => r.user_id), readers.map(r => r.id));
+  const common = new Map<string, Map<string,Row>>();
+  const result = new Map<string, Map<string,Row>>();
+  for (const reader of readers) {
+    const key = reader.membership_status !== 'active' || ownerIds.has(reader.owner_id) || rows.some(r => r.user_id === reader.id)
+      ? 'self:' + reader.id : JSON.stringify(projects.get(reader.id) ?? []);
+    let projected = common.get(key);
+    if (!projected) {
+      projected = new Map(visible(db, reader, rows).map(row => [row.user_id, row]));
+      common.set(key, projected);
+    }
+    result.set(reader.id, projected);
+  }
+  return result;
 }

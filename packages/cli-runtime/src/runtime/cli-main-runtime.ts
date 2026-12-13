@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   isCustomAcpWorkerRuntime,
+  isExternalCliMainRuntime,
   type AgentConfiguration,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
@@ -18,6 +19,7 @@ import { createNodeDocumentFileSystem } from '../knowledge/atomic-write.js';
 import { MemoryDocuments } from '../knowledge/memory-documents.js';
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
 import { acknowledged, type CliProcess } from '../drivers/cli-process.js';
+import { cliSignature } from '../drivers/signature.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { classifyCliError, isCliSessionLostError } from '../drivers/error-classification.js';
 import { isNativeSubagentToolName } from '../drivers/auth-probe.js';
@@ -196,7 +198,7 @@ export class CliMainRuntime {
   private readonly agents = new Map<string, AgentConfiguration>();
   private readonly ledgers = new Map<string, HostEventLedger>();
   private readonly sessions = new Map<string, LiveSessionSlot>();
-  private readonly memoryDocs = new Map<string, MemoryDocuments>();
+  private readonly memoryDocs = new Map<string, Promise<MemoryDocuments>>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly preparedConfigs = new Map<string, { operationId: string; fingerprint: string; config: AgentConfiguration }>();
   private readonly recovering = new Map<string, boolean>();
@@ -288,6 +290,10 @@ export class CliMainRuntime {
   }
 
   async start(): Promise<void> {
+    // RuntimePartitions creates this adapter before assigning restored agents to the partition.
+    for (const config of this.options.agents ?? []) {
+      if (!this.agents.has(config.agentId)) this.registerAgent(config);
+    }
     this.started = true;
   }
 
@@ -337,7 +343,7 @@ export class CliMainRuntime {
     }
     const docs = this.memoryDocs.get(agentId);
     if (docs) {
-      await docs.close().catch(() => {});
+      await docs.then(owner => owner.close()).catch(() => {});
       this.memoryDocs.delete(agentId);
     }
     this.agents.delete(agentId);
@@ -365,22 +371,10 @@ export class CliMainRuntime {
     return ledger.recentConversationSummary(sessionId, 7_500);
   }
 
-  /** Read recent transcript text across all sessions of `agentId` for sandbox Dreaming extraction. */
-  readRecentTranscript(agentId: string, maxChars = 16_000): string {
-    if (!this.agents.has(agentId)) return '';
-    const ledger = this.ledgerFor(agentId);
-    const sessions = ledger.listSessionsForAgent(agentId);
-    const parts: string[] = [];
-    let used = 0;
-    for (const sess of sessions) {
-      if (used >= maxChars) break;
-      const chunk = ledger.recentConversationSummary(sess.sessionId, maxChars - used);
-      if (!chunk.trim()) continue;
-      const block = `[conversation=${sess.conversationId} session=${sess.sessionId}]\n${chunk}`;
-      parts.push(block);
-      used += block.length;
-    }
-    return parts.join('\n\n');
+  /** Share the live eligibility snapshot and durable ledger with the agent's Dreaming runner. */
+  async dreamingContext(agentId: string) {
+    if (!this.agents.has(agentId)) return undefined;
+    return { ledger: this.ledgerFor(agentId), documents: await this.memoryDocsFor(agentId) };
   }
 
   /** Return all persisted ledger session headers belonging to `agentId`. */
@@ -455,7 +449,7 @@ export class CliMainRuntime {
     this.sessions.clear();
     for (const ledger of this.ledgers.values()) ledger.close();
     this.ledgers.clear();
-    for (const docs of this.memoryDocs.values()) await docs.close().catch(() => {});
+    for (const docs of this.memoryDocs.values()) await docs.then(owner => owner.close()).catch(() => {});
     this.memoryDocs.clear();
   }
 
@@ -484,7 +478,14 @@ export class CliMainRuntime {
         : cfg?.mode === 'global'
           ? 'global_expert'
           : 'single_thread_expert';
-      docs = await MemoryDocuments.open(this.agentHomeFor(agentId), role, this.docFs);
+      // Cache the opening promise so concurrent policy sync and Dreaming cannot create separate owners.
+      docs = MemoryDocuments.open(this.agentHomeFor(agentId), role, this.docFs).then(owner => {
+        if (cfg?.personal) owner.markSourcesPending();
+        return owner;
+      }).catch(error => {
+        this.memoryDocs.delete(agentId);
+        throw error;
+      });
       this.memoryDocs.set(agentId, docs);
     }
     return docs;
@@ -781,6 +782,14 @@ export class CliMainRuntime {
         return this.inspector.selection(cfg);
       }
 
+      case 'configuration.signature': {
+        const cfg = this.agents.get(String(params.agentId));
+        if (!cfg || cfg.personal || cfg.mode !== 'global' || cfg.revision !== params.revision ||
+            this.disabledAgents.has(cfg.agentId) || !isExternalCliMainRuntime(cfg.mainRuntime)) throw new Error('Signature unavailable');
+        return cliSignature(cfg.mainRuntime, cfg.model === cfg.mainRuntime ? '' : cfg.model, String(params.system),
+          String(params.data), this.resolveAcpLaunch(cfg.mainRuntime), this.options.executableOverrides?.[cfg.mainRuntime]);
+      }
+
       case 'configuration.role': {
         const agentId = String(params.agentId);
         const agentHome = typeof params.agentHome === 'string' && params.agentHome
@@ -863,7 +872,8 @@ export class CliMainRuntime {
         const agentId = String(params.agentId);
         const ledger = this.ledgerFor(agentId);
         const withdrawn: Array<{ sessionId: string; inputId?: string }> = [];
-        for (const change of (Array.isArray(params.changes) ? params.changes : []) as Array<{ sessionId: string; inputId?: string }>) {
+        for (const change of (Array.isArray(params.changes) ? params.changes : []) as Array<{ sessionId: string; inputId?: string; toolCallId?: string }>) {
+          ledger.restrictDreamingSource(change);
           if (change.inputId) {
             ledger.removePendingContext([change.inputId]);
             withdrawn.push({ sessionId: change.sessionId, inputId: change.inputId });
@@ -1427,7 +1437,7 @@ export class CliMainRuntime {
       if (slot.rehydrated) {
         const recent = ledger.recentConversationSummary(slot.sessionId, 4_000, turnInput.turnNumber);
         const reason = slot.rehydrated === 'reset' ? 'to restore engine defaults' : 'after an unexpected loss';
-        extraNotes.push(`Your underlying ${runtime} CLI session was reconstructed ${reason}. Recent history:\n${recent}`);
+        extraNotes.push(`Your underlying ${runtime} CLI session was reconstructed ${reason}. Partial history for continuity only; recheck current facts and authority:\n${recent}`);
         ledger.appendEvent(slot.sessionId, turnInput.turnNumber, 'system/notice', {
           kind: 'session_rehydrated',
           message: '已新建引擎会话，沿用助手身份、记忆和近期工作记录。',
@@ -1768,11 +1778,18 @@ export class CliMainRuntime {
         credentials: this.options.credentials,
         dynamicMcp: this.options.dynamicMcp,
         onMemoryMaintenance: this.options.dreamingRunner
-          ? async action => {
-              if (action === 'run') {
-                return this.options.dreamingRunner!.tick(slot.agentId, this.nowMs());
+          ? async (action, signal, requestRef) => {
+              const runner = this.options.dreamingRunner!;
+              if (action === 'status') {
+                return { status: runner.busy(slot.agentId) ? 'busy' : 'ready', agent_id: slot.agentId,
+                  automatic: this.agents.get(slot.agentId)?.features?.dreaming !== false };
               }
-              return { status: 'ready', agent_id: slot.agentId };
+              if (!requestRef || !slot.activeTurn || slot.activeTurn.isExternalEvent) {
+                throw new Error('memory_maintenance run requires a current human request.');
+              }
+              return runner.run(slot.agentId, {
+                sessionId: slot.sessionId, turn: slot.activeTurnNumber, requestRef, signal,
+              });
             }
           : undefined,
         redaction: this.redaction,
@@ -1878,7 +1895,7 @@ export class CliMainRuntime {
               slot.sessionId,
               turnNum,
               'tool/call',
-              { turn: turnNum, callId, name: toolName, arguments: this.redaction.redactText(serializedArgs) },
+              { turn: turnNum, callId, name: toolName, native: true, arguments: this.redaction.redactText(serializedArgs) },
               this.nowMs(),
             );
             this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });

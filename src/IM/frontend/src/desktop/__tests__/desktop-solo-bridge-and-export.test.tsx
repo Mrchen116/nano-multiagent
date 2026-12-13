@@ -93,7 +93,7 @@ function makeBridgeAssets(
         display_name: "技术写稿官",
         description: "撰写清晰的技术博文",
         avatar_variant: 3,
-        work_mode: "single_thread",
+        work_mode: "global",
         default_model: "deepseek-chat",
         workspace_root: "/Users/czj/writer-ws",
         workspace_is_default: false,
@@ -359,6 +359,7 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
       "tar -xzf crewden-im-migration-20261211.tar.gz && cd crewden-im-migration && docker compose up -d",
     );
 
+    expect(within(dialog).getByText(/CREWDEN_IM_IMAGE/)).toBeVisible();
     const revealBtn = within(dialog).getByTestId("docker-export-reveal-btn");
     expect(revealBtn).toHaveTextContent("在访达中显示");
     await user.click(revealBtn);

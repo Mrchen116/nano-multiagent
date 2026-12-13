@@ -23,6 +23,8 @@ const summary = z.looseObject({
   health:agentHealthSummarySchema.nullish(),
 });
 export const profile = summary.extend({
+  signature:text.optional(), signature_source:z.enum(['manual','auto','legacy']).optional(),
+  signature_status:z.enum(['empty','pending','ready','failed']).optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   skills:strings.nullable(), tool_allowlist:strings, collaboration_scope:scope, reasoning_effort:text.nullable(),
   model_fallbacks:strings.optional(), skills_selection_mode:selection.nullish(), approval_mode:approval.nullish(),
@@ -35,6 +37,7 @@ export const nodeInfo = z.looseObject({
 });
 const write = z.object({
   runtime_verification:runtimeVerification.optional(),
+  signature_mode:z.enum(['manual','auto']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),

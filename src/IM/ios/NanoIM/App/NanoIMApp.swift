@@ -727,6 +727,7 @@ private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
     let soloMode: Bool
+    private var teamDiscoveryEnabled: Bool { user.team?.isSimplified(soloMode: soloMode) != true }
     let chat: ChatStore
     let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
@@ -800,13 +801,18 @@ private struct RootTabs: View {
                     }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
+            if teamDiscoveryEnabled {
+                NavigationStack { PeopleView(client: client, user: user, onOpenChat: openChat) }
+                    .tabItem { Label(L("同事", "People"), systemImage: "person.2") }.tag(4)
+            }
             NavigationStack { TasksView(client: client, onReference: reference) }.id(taskNavigationID)
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
-                .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
+                .tabItem { Label(L("智能体", "Agents"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
             NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
+        .environment(\.personAccountUpdated, accountUpdated)
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
         .onChange(of: chat.composeRequest?.id) { _, _ in
             if let request = chat.composeRequest { openChat(request.target) }
@@ -899,20 +905,38 @@ private struct RootTabs: View {
             guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? UserProfileUpdate,
                   update.viewerUserID == user.id else { return }
             avatarImages.evict(userID: update.userID, keepingVersion: update.hasAvatarVersion ? update.avatarVersion : nil)
-            if var existing = avatarContacts[update.userID] {
-                if let nextName = update.displayName { existing.display_name = nextName }
-                if update.hasAvatarVersion { existing.avatar_version = update.avatarVersion }
-                avatarContacts[update.userID] = existing
-            }
+            for id in avatarContacts.keys { update.apply(to: &avatarContacts[id]!) }
             if update.userID == user.id { accountUpdated() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { event in
             guard event.object as? IMClient === client else { return }
-            avatarContacts.removeAll()
+            if let delta = event.contactDelta {
+                delta.apply(to: &avatarContacts)
+                for id in delta.removed_user_ids { avatarImages.evict(userID: id, keepingVersion: nil) }
+            } else {
+                avatarContacts.removeAll()
+            }
             avatarImages.resetFailures()
+        }
+        .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
+        .onChange(of: teamDiscoveryEnabled) { _, enabled in
+            if !enabled && selectedTab == 4 { selectedTab = 0 }
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
+        .task(id: scenePhase) { if scenePhase == .active { _ = await client.refreshUsageConsent() } }
+        .simultaneousGesture(TapGesture().onEnded {
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
         .onChange(of: scenePhase) { _, value in
             guard value != .active else { return }
             // Backgrounding is a draft flush point: the process may not get another turn.

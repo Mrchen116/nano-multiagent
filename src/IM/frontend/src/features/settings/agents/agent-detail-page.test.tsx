@@ -1,5 +1,6 @@
+import { createMemoryRouter } from "react-router-dom";
 import {lifecycleFixture} from "../../../test/lifecycle-fixture";
-import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { createTestQueryClient, withDataRouter, withMemoryDataRouter } from "../../../test/query-providers";
 import { useAuthStore } from '../../auth/auth-store';
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 import { QueryClient } from "@tanstack/react-query";
@@ -19,7 +20,6 @@ const apiMocks = vi.hoisted(() => ({
   listAgentsMock: vi.fn(),
   listAgentSummariesMock: vi.fn(),
   listNodesMock: vi.fn(),
-  navigateMock: vi.fn(),
   promptPreviewMock: vi.fn(),
   listAgentCronJobsMock: vi.fn(),
   deleteAgentCronJobMock: vi.fn(),
@@ -35,7 +35,6 @@ vi.mock("react-router-dom", async () => {
   return {
     ...actual,
     useParams: () => ({ agentId: "agent-core-1" }),
-    useNavigate: () => apiMocks.navigateMock
   };
 });
 
@@ -86,7 +85,8 @@ function renderDetailPage(queryClient?: QueryClient, personal = false) {
     queryClient ??
     createTestQueryClient();
 
-  return render(withMemoryRouter(client, <AgentDetailPage personal={personal} />));
+  const router = createMemoryRouter([{path: "*", element: <AgentDetailPage personal={personal} />}]);
+  return {...render(withDataRouter(client, router)), router};
 }
 
 afterEach(() => {
@@ -99,7 +99,6 @@ afterEach(() => {
   apiMocks.listAgentsMock.mockReset();
   apiMocks.listAgentSummariesMock.mockReset();
   apiMocks.listNodesMock.mockReset();
-  apiMocks.navigateMock.mockReset();
   apiMocks.promptPreviewMock.mockReset();
   apiMocks.listAgentCronJobsMock.mockReset();
   apiMocks.deleteAgentCronJobMock.mockReset();
@@ -137,6 +136,25 @@ describe("agent detail page", () => {
       })
     };
   }
+
+  it.each([
+    [null, "gpt-5.5", "Engine default (gpt-5.5)"],
+    [null, null, "Engine default"],
+    ["chosen-model", "gpt-5.5", "chosen-model"],
+  ])("shows the saved model selection for an external engine (%s / %s)", async (chosen, fallback, expected) => {
+    const detail = makeDashboardDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({
+      ...detail,
+      config: {...detail.config, main_runtime:"codex", default_model:chosen},
+      capabilities: {...detail.capabilities, main_runtimes: fallback ? [
+        {runtime:"codex", default_model:fallback, ready_for_main:true, models:[{id:fallback}]}
+      ] : []},
+    });
+    renderDetailPage();
+    await userEvent.click(await screen.findByRole("button",{name:"Overview"}));
+    await userEvent.click(screen.getByText("Technical details"));
+    expect(screen.getByText(expected!)).toBeVisible();
+  });
 
   function makeSkillsUsage() {
     return {
@@ -190,11 +208,11 @@ describe("agent detail page", () => {
     const view = renderDetailPage(client);
     await screen.findByDisplayValue("Core Planner");
     await user.click(screen.getByRole("button", {name: "Channels"}));
-    await user.click(await screen.findByRole("button", {name: "Connect channel"}));
+    await user.click(await screen.findByRole("button", {name: "Add connection"}));
     await user.click(screen.getByRole("button", {name: /Feishu/}));
     await user.type(screen.getByLabelText("App ID"), "draft-app-id");
     apiMocks.isMobileMock.mockReturnValue(true);
-    view.rerender(withMemoryRouter(client, <AgentDetailPage />));
+    view.rerender(withMemoryDataRouter(client, <AgentDetailPage />));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("App ID")).toHaveValue("draft-app-id");
   });
@@ -251,18 +269,18 @@ describe("agent detail page", () => {
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
     const client = createTestQueryClient();
     client.setQueryData(["personal-agent", undefined], {binding:{agent_id:"my-pa",display_name:"My assistant",status:"active"},creation:null});
-    renderDetailPage(client);
+    const view = renderDetailPage(client);
     const name = await screen.findByDisplayValue("Core Planner");
     await user.clear(name);
     await user.type(name, "Unsaved name");
     await user.click(screen.getByRole("button", {name:"My assistant"}));
-    expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+    expect(view.router.state.location.pathname).toBe("/");
     const dialog = screen.getByRole("dialog");
     await user.click(within(dialog).getByRole("button", {name:/Keep editing/i}));
     expect(name).toHaveValue("Unsaved name");
     await user.click(screen.getByRole("button", {name:"My assistant"}));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:/Leave without saving/i}));
-    expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa");
+    expect(view.router.state.location).toMatchObject({pathname: "/settings/agents/my-pa", search: "?view=overview"});
     expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
   });
 
@@ -292,17 +310,19 @@ describe("agent detail page", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
     expect(screen.getByRole("button", { name: "概览" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "配置" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "通道" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "会话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "设置" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "外部连接" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "对话" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "概览" }));
     expect(screen.getByRole("region", { name: "概览" })).toHaveTextContent("agent-core-1");
-    expect(screen.getByRole("button", { name: "编辑设置" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "通道" }));
-    expect(screen.getByRole("heading", { name: "外部通道" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "会话" }));
+    expect(screen.queryByRole("button", { name: "编辑设置" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("button", { name: "外部连接" }));
+    expect(screen.getByRole("heading", { name: "外部连接" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "对话" }));
     expect(screen.getByRole("heading", { name: /相关聊天/ })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "技能" }));
+    await user.click(screen.getByRole("button", { name: "能力" }));
+    await user.click(screen.getByRole("button", { name: "使用统计" }));
 
     expect(apiMocks.getAgentSkillsUsageMock).toHaveBeenCalledWith("agent-core-1");
     expect(await screen.findByRole("heading", { name: "全部 Skill" })).toBeInTheDocument();
@@ -329,7 +349,7 @@ describe("agent detail page", () => {
     expect(screen.getByText("批量复盘")).toBeInTheDocument();
   });
 
-  it("opens skill statistics from the Access card entry in the real config flow", async () => {
+  it("opens skill statistics from the Access card in Capabilities", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
       ...makeDashboardDetailState(),
@@ -344,13 +364,15 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Manage skills" }));
     await user.click(screen.getByRole("button", { name: /View skill activity/i }));
 
     expect(apiMocks.getAgentSkillsUsageMock).toHaveBeenCalledWith("agent-core-1");
     expect(await screen.findByTestId("agent-skills-usage-panel")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Skill activity" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("shows agent heatmap, health funnel, and lifecycle timeline views", async () => {
@@ -363,7 +385,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     await screen.findByText("deploy-check");
 
     await user.click(screen.getByRole("button", { name: "Agent activity" }));
@@ -414,7 +437,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     expect(await screen.findByText("No skill usage yet")).toBeInTheDocument();
   });
 
@@ -428,7 +452,8 @@ describe("agent detail page", () => {
 
     renderDetailPage();
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button", { name: "Skill activity" }));
     expect(await screen.findByText(/Refresh failed/i)).toBeInTheDocument();
     expect(screen.queryByText(/Gateway offline/i)).not.toBeInTheDocument();
   });
@@ -473,16 +498,16 @@ describe("agent detail page", () => {
     ]);
     apiMocks.createConversationMock.mockResolvedValue({ id: "conv-agent-core-1" });
 
-    renderDetailPage();
+    const view = renderDetailPage();
 
     expect(await screen.findByRole("heading", { name: "Core Planner" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Identity" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Instructions & behavior" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Capabilities" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", {name:"Capabilities"})).toBeNull();
     expect(screen.getByRole("heading", { name: "Workspace & Runtime" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Open chat/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Message$/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     await waitFor(() => {
       expect(apiMocks.createConversationMock).toHaveBeenCalledWith({
@@ -491,7 +516,7 @@ describe("agent detail page", () => {
       });
     });
     await waitFor(() => {
-      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/chat/conv-agent-core-1");
+      expect(view.router.state.location.pathname).toBe("/chat/conv-agent-core-1");
     });
   });
 
@@ -526,7 +551,7 @@ describe("agent detail page", () => {
 
     const select = (await screen.findByLabelText(/model/i)) as HTMLSelectElement;
     const optionText = Array.from(select.querySelectorAll("option")).map((o) => o.textContent ?? "");
-    // gpt model labelled openai_compat; kimi (also platform default) labelled anthropic.
+    expect(Array.from(select.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "kimiCoding:K2.6"]);
     expect(optionText.some((txt) => txt.includes("codex_oauth:gpt-5.5") && txt.includes("openai_compat"))).toBe(true);
     expect(optionText.some((txt) => txt.includes("kimiCoding:K2.6") && txt.includes("anthropic"))).toBe(true);
   });
@@ -546,10 +571,10 @@ describe("agent detail page", () => {
 
     const queryClient = createTestQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    render(withMemoryRouter(queryClient, <AgentDetailPage />));
+    render(withMemoryDataRouter(queryClient, <AgentDetailPage />));
 
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     await waitFor(() => {
       const calls = invalidateSpy.mock.calls.map((c) => JSON.stringify(c[0]));
@@ -573,14 +598,14 @@ describe("agent detail page", () => {
       new Error("POST /im/v1/conversations failed: participant_ids contains unknown users")
     );
 
-    renderDetailPage();
+    const view = renderDetailPage();
 
     await screen.findByRole("heading", { name: "Core Planner" });
-    await user.click(screen.getByRole("button", { name: /Open chat/i }));
+    await user.click(screen.getByRole("button", { name: /^Message$/i }));
 
     const errorBanner = await screen.findByTestId("open-chat-error");
     expect(errorBanner.textContent).toContain("participant_ids contains unknown users");
-    expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+    expect(view.router.state.location.pathname).toBe("/");
   });
 
   it("keeps fallbacks collapsed on the default model label row", async () => {
@@ -702,10 +727,13 @@ describe("agent behavior settings", () => {
     });
 
     renderDetailPage(undefined, true);
+    await userEvent.click(await screen.findByRole("button",{name:"Capabilities"}));
     const toggle = await screen.findByRole("checkbox", { name: /Dreaming/i });
     expect(toggle).toBeDisabled();
     expect(toggle).toBePartiallyChecked();
     expect(toggle).toHaveAccessibleDescription(/State unconfirmed/);
+    await userEvent.click(screen.getByRole("button",{name:"Config"}));
+    expect(screen.queryByLabelText("Signature")).toBeNull();
     const scope = screen.getByRole("combobox", { name: "Collaboration scope" });
     expect(scope).toBeDisabled();
     expect(scope).toHaveValue("owner_only");
@@ -795,6 +823,7 @@ describe("agent behavior settings", () => {
       return config;
     });
     renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const toggle = await screen.findByRole("checkbox", {name: /Intelligent UI/i});
     expect(toggle).toBeChecked();
     await user.click(toggle);
@@ -816,9 +845,10 @@ describe("agent behavior settings", () => {
       return config;
     });
     renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     const toggle = await screen.findByRole("checkbox",{name:/Dreaming/i});
     expect(toggle).toBeChecked();
-    expect(screen.getByText(/When off, existing memories remain readable/i)).toBeInTheDocument();
+    expect(toggle).toHaveAccessibleDescription(/still use and organize saved memories when this is off/i);
     expect(screen.queryByRole("checkbox",{name:/Memory Curation|Skill Creation/i})).not.toBeInTheDocument();
     await user.click(toggle);
     await user.click(screen.getByRole("button",{name:/Save Agent/i}));
@@ -839,8 +869,8 @@ describe("agent behavior settings", () => {
     expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
     await user.clear(role);
     await user.type(role, "Edited role");
-    await user.clear(screen.getByLabelText("Description"));
-    await user.type(screen.getByLabelText("Description"), "New description");
+    await user.clear(screen.getByLabelText("Signature"));
+    await user.type(screen.getByLabelText("Signature"), "New description");
     await user.click(screen.getByRole("button", {name: /Save Agent/i}));
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
     const config = apiMocks.updateAgentConfigMock.mock.calls.at(-1)![1];
@@ -874,19 +904,19 @@ describe("agent behavior settings", () => {
     const view = renderDetailPage(client);
     try {
       await user.type(await screen.findByLabelText("Role agreement"), "Edited role");
-      await user.clear(screen.getByLabelText("Description"));
-      await user.type(screen.getByLabelText("Description"), "Edited description");
+      await user.clear(screen.getByLabelText("Signature"));
+      await user.type(screen.getByLabelText("Signature"), "Edited description");
       await user.click(screen.getByRole("button", {name: "Save Agent"}));
       await waitFor(() => expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledTimes(1));
       await user.click(screen.getByRole("button", {name: "My assistant"}));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+      expect(view.router.state.location.pathname).toBe("/");
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       await act(async () => finishRole({content: "Edited role", version: "v2"}));
       await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(screen.getByRole("button", {name: "Save Agent"})).toBeDisabled());
+      await waitFor(() => expect(screen.queryByRole("button", {name: "Save Agent"})).toBeNull());
       await user.click(screen.getByRole("button", {name: "My assistant"}));
-      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa");
+      expect(view.router.state.location).toMatchObject({pathname: "/settings/agents/my-pa", search: "?view=overview"});
     } finally { view.unmount(); useAuthStore.setState({user: originalUser}); }
   });
 
@@ -971,9 +1001,10 @@ describe("agent prompt preview", () => {
       return config;
     });
     const page = renderDetailPage();
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button",{name:"Manage skills"}));
     const shared = await screen.findByRole("button", { name: "shared-skill" });
     expect(shared).toHaveAttribute("aria-pressed", "false");
-    expect(shared).toHaveClass("bg-[oklch(0.96_0.005_240)]");
     await user.click(screen.getByRole("button", { name: "workspace-skill" }));
     await user.click(screen.getByRole("button", { name: /Save Agent/i }));
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
@@ -984,7 +1015,9 @@ describe("agent prompt preview", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "workspace-skill" })).toHaveAttribute("aria-pressed", "false"));
     page.unmount();
     renderDetailPage();
-    expect(await screen.findByRole("button", { name: "shared-skill" })).toHaveClass("bg-[oklch(0.96_0.005_240)]");
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
+    await user.click(screen.getByRole("button",{name:"Manage skills"}));
+    expect(await screen.findByRole("button", { name: "shared-skill" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "workspace-skill" })).toHaveAttribute("aria-pressed", "false");
   });
 
@@ -1084,6 +1117,7 @@ describe("feature tool linkage with an empty allowlist", () => {
     renderDetailPage(queryClient);
     await screen.findByRole("heading", { name: "Cron Agent" });
 
+    await user.click(screen.getByRole("button", { name: "Automation" }));
     const cronCheckbox = document.querySelector<HTMLInputElement>(
       '[data-feature-key="cron_scheduling"]'
     );
@@ -1145,6 +1179,7 @@ describe("feature tool linkage with an empty allowlist", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "HB Agent" });
 
+    await user.click(screen.getByRole("button", { name: "Automation" }));
     const hbCheckbox = document.querySelector<HTMLInputElement>(
       '[data-feature-key="heartbeat"]'
     );
@@ -1214,6 +1249,7 @@ describe("explicit empty tool allowlist", () => {
 
     renderDetailPage(queryClient);
     await screen.findByRole("heading", { name: "Core Planner" });
+    await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
 
     await waitFor(() => {

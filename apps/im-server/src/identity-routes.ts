@@ -1,4 +1,4 @@
-import { broadcastContactDirectoryChange } from './contacts.js';
+import { broadcastContactDirectoryChange, captureContactChanges } from './contact-changes.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
@@ -14,10 +14,9 @@ import {
 import { generateCodeVerifier } from 'arctic';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { isIP } from "node:net";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
-import { body, params, query } from "./context.js";
+import { body, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
 import {
   IdentityError,
@@ -67,6 +66,7 @@ export function formatAccountProfile(user: User) {
       "id",
       "username",
       "display_name",
+      ...(user.signature ? ["signature"] : []),
       "owner_id",
       "owned_node_ids",
       "default_entry_node_id",
@@ -144,14 +144,6 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     requireCompanyAdmin(user);
     identity.requireSpace(user, "company:default");
     return user;
-  };
-
-  const source = (request: FastifyRequest) => {
-    const peer = request.raw.socket.remoteAddress ?? request.ip;
-    const forwarded = request.headers["cf-connecting-ip"];
-    return process.env.IM_TRUSTED_PROXY === peer && typeof forwarded === "string" && isIP(forwarded)
-      ? forwarded
-      : peer;
   };
 
   const authConfig = ctx.authConfig ?? {
@@ -901,13 +893,15 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         throw new IdentityError(400, "default_entry_node_id not owned by user");
       const locale =
         payload.locale == null ? user.locale : string(payload, "locale", 0, 8).trim() || user.locale;
+      const signature = payload.signature === undefined ? user.signature : payload.signature || null;
+      const publishContacts = signature !== user.signature
+        ? captureContactChanges(ctx, {memberId:user.id}) : undefined;
       identity.run(
-        "UPDATE users SET display_name=?,default_entry_node_id=?,locale=? WHERE id=?",
-        displayName,
-        defaultNode,
-        locale,
-        user.id,
+        `UPDATE users SET display_name=?,default_entry_node_id=CASE WHEN ? THEN default_entry_node_id ELSE ? END,
+          locale=?,signature=? WHERE id=?`,
+        displayName, Number(payload.default_entry_node_id === undefined), defaultNode, locale, signature, user.id,
       );
+      publishContacts?.();
       const updated = identity.user(user.id)!;
       if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
       return formatAccountProfile(updated);
@@ -975,9 +969,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const user=identity.authenticateRequest(request,false);
       identity.rateLimit('redeem-invite:'+user.id,10,60);
       const input=decodeInput(identityHttp.redeemInvite.body,body(request));
+      const publishContacts = captureContactChanges(ctx, {memberId: user.id});
       const updated=identity.redeemInvite(user.id,input.code);
+      publishContacts();
       broadcastApplications();
-      broadcastContactDirectoryChange(ctx);
       return identityHttp.redeemInvite.response.parse(updated);
     },
   });
@@ -1020,12 +1015,14 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...identityHttp.changeMember.route,
     handler: async (request) => {
       const actor = admin(request), { user_id, action } = params(request);
+      const publishContacts = captureContactChanges(ctx, {memberId: user_id});
       const user = identity.transition(actor.id, user_id, action);
+      publishContacts();
       if (action === "suspend") {
+        ctx.usage?.revoke(user.owner_id);
         await ctx.gateway.closeUser(user_id);
         await ctx.gateway.revokeOwner(user_id);
       }
-      broadcastContactDirectoryChange(ctx);
       broadcastApplications();
       return identityHttp.changeMember.response.parse(user);
     },

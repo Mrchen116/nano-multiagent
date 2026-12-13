@@ -11,8 +11,9 @@ export {nodeUpdateHttp, nodeUpdateView, type NodeUpdateEvent} from './im-node-up
 const text = z.string();
 export const accountProfile = identityUser.pick({
   id:true,username:true,display_name:true,owner_id:true,locale:true,default_entry_node_id:true,owned_node_ids:true,created_at:true,avatar_version:true,
-}).extend({user_id:text});
-const accountPatch = z.object({display_name:text, default_entry_node_id:text.nullish(),locale:text.nullish()});
+}).extend({user_id:text,signature:text.optional()});
+const signature = text.regex(/^[^\r\n\u2028\u2029]*$/).trim().refine(value => [...value].length <= 80);
+const accountPatch = z.object({display_name:text,signature:signature.optional(), default_entry_node_id:text.nullish(),locale:text.nullish()});
 const timezone = z.object({timezone:text});
 const policy = z.object({default_model:text,max_turn_per_run:z.int().positive(),max_attachment_size_mb:z.int().positive(),retention_days:z.int().positive(),
   audit_level:z.enum(['off','basic','strict']),rate_limit_per_min:z.int().positive()});

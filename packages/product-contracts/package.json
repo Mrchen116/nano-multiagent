@@ -163,6 +163,10 @@
     "./im-http-error": {
       "types": "./lib/im-http-error.d.ts",
       "default": "./lib/im-http-error.js"
+    },
+    "./im-usage-http": {
+      "types": "./lib/im-usage-http.d.ts",
+      "default": "./lib/im-usage-http.js"
     }
   },
   "scripts": {

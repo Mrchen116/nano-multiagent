@@ -6,7 +6,7 @@ import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
-import { useTranslation } from "../../../i18n";
+import { i18n, useTranslation } from "../../../i18n";
 import type { MainAgentRuntime, ModelOption, NodeAgentCreateRequest, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
 
@@ -20,6 +20,14 @@ function modelLabel(model: ModelOption): string {
   const provider = model.provider_display_name || model.provider;
   const name = model.display_name || model.name;
   return provider ? `${name} · ${provider}` : name;
+}
+
+/** Use the same fallback wording in the saved overview and in the model picker. */
+export function defaultModelLabel(external: boolean, model: string | null) {
+  if (external) return model
+    ? i18n.t("agents.form.access.mainRuntimeFollowEngineDefault", { model })
+    : i18n.t("agents.form.access.mainRuntimeFollowEngineDefaultPlain");
+  return model || "—";
 }
 
 export function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
@@ -123,7 +131,7 @@ export function AgentModelField({
   const value = isExternalCli ? [] : (draft.model_fallbacks ?? []);
   const remaining = isExternalCli ? [] : availableFallbacks(models, primary, value);
 
-  const hasDshModels = models.length > 0 || Boolean(platformDefaultModel);
+  const hasDshModels = reasoningModels.length > 0;
   const showMainRuntimeSelector = Boolean(onMainRuntimeChange) && (cliEntries.size > 0 || isExternalCli);
 
   function updateAt(index: number, nextId: string) {
@@ -148,6 +156,7 @@ export function AgentModelField({
       <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
       <select
         id="main-runtime"
+        aria-describedby="main-runtime-help"
         data-testid="main-runtime-select"
         className="im-input"
         value={mainRuntime}
@@ -183,11 +192,12 @@ export function AgentModelField({
           );
         })}
       </select>
-      {isExternalCli && !personal && (
-        <p className="im-agent-field-help" data-testid="external-cli-runtime-note">
-          {t("agents.form.access.mainRuntimeNotice")}
-        </p>
-      )}
+      <p id="main-runtime-help" className="im-agent-field-help">
+        {t("agents.form.access.mainRuntimeHelp")}
+        {isExternalCli && !personal && (
+          <span data-testid="external-cli-runtime-note"> {t("agents.form.access.mainRuntimeNotice")}</span>
+        )}
+      </p>
     </div>
   ) : null;
 
@@ -224,7 +234,7 @@ export function AgentModelField({
       <select
         id="default-model"
         className="im-input"
-        value={draft.default_model ?? ""}
+        value={isExternalCli ? draft.default_model ?? "" : primary ?? ""}
         disabled={disabled}
         onChange={event => {
           const model = event.target.value || null;
@@ -236,18 +246,10 @@ export function AgentModelField({
           });
         }}
       >
-        <option value="">
-          {isExternalCli
-            ? activeDefaultModel
-              ? t("agents.form.access.mainRuntimeFollowEngineDefault", { model: activeDefaultModel })
-              : t("agents.form.access.mainRuntimeFollowEngineDefaultPlain")
-            : platformDefaultModel
-              ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
-              : t("agents.form.access.modelPlatformDefaultPlain")}
-        </option>
+        {isExternalCli && <option value="">{defaultModelLabel(true, activeDefaultModel)}</option>}
         {activeModels.map(model => (
           <option key={model.name} value={model.name}>
-            {model.name === activeDefaultModel
+            {isExternalCli && model.name === activeDefaultModel
               ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}`
               : modelLabel(model)}
           </option>

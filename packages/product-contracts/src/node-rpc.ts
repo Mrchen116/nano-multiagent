@@ -242,6 +242,8 @@ export const nodeCommands = {
   'agent.capability-usage.request':command('agent.capability-usage',agent,z.object({usage:capabilityUsage.optional(),error:publicError.optional()}).refine((p): p is WithField<typeof p, 'usage' | 'error'> =>!!p.usage || !!p.error),
     {error:{code:'capability_usage_unavailable',message:'Unable to confirm capability usage'}}),
   'node.heartbeat.md.request':command('node.heartbeat.md',workspaceTarget,z.object({content:text})),
+  'node.agent.signature.request':command('node.agent.signature',agent.extend({display_name:id,role_hash:text.regex(/^[0-9a-f]{64}$/)}),
+    z.union([z.object({signature:id.max(160)}),z.object({error:z.enum(['unavailable','stale','unsafe'])})]),{error:'unavailable'}),
   'node.agent.role.request':command('node.agent.role',agent.extend({update:role.optional()}),z.union([
     z.object({role,error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
   ]),{error:'role_unavailable'}),

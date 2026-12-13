@@ -95,7 +95,7 @@ async function createBridgeFixture() {
           model_fallbacks: ['nano-solo-custom/gpt-5-mini'],
           skills_selection_mode: 'explicit_denylist',
           skills: ['disabled-skill'],
-          approval_mode: 'codex',
+          approval_mode: 'cc',
           heartbeat: { every: '30m', active_hours: { start: '09:00', end: '19:00' } },
           knowledge: { dreaming: { nightlyHour: 4, minSourceTokens: 1500 } },
           worker_policy: {
@@ -241,6 +241,10 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
       ),
     ).rejects.toMatchObject({ status: 403, errorCode: 'personal_agent_export_forbidden' });
 
+    await expect(prepareSoloAgentClone(
+      {source_agent_id:'writer',collaboration_scope:'team',workspace_strategy:'new_isolated',memory_strategy:'empty'},opts,
+    )).rejects.toMatchObject({status:422,errorCode:'single_thread_creation_disabled'});
+
     // Clone reviewer with memory snapshot & custom workspace reuse.
     const prepared = await prepareSoloAgentClone(
       { source_agent_id: 'reviewer', display_name: 'Team PR Reviewer', collaboration_scope: 'project', workspace_strategy: 'reuse_source', memory_strategy: 'copy_snapshot' },
@@ -257,6 +261,8 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
     const createBody = controlHttp.create.bodySchema.parse(prepared.create_payload);
     expect(createBody).toMatchObject({
       agent_id: prepared.target_agent_id,
+      main_runtime: 'dsh',
+      description: 'Reviews PRs and architecture boundaries',
       display_name: 'Team PR Reviewer',
       collaboration_scope: 'project',
       default_model: 'nano-team-custom/gpt-5',
@@ -267,7 +273,10 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
       skills: ['disabled-skill'],
       initial_role: '# Code Reviewer\n\nCheck security and contracts.\n',
     });
+    expect(createBody.tool_allowlist).toEqual(expect.arrayContaining(['skill','plugin_manager','task_graph','schedule_create','read']));
+    expect(createBody).not.toHaveProperty('signature_mode');
     expect(createBody).not.toHaveProperty('knowledge');
+    expect(createBody).not.toHaveProperty('approval_mode');
     expect(createBody).not.toHaveProperty('dreaming');
     expect((createBody.worker_policy as { runtime_models: { dsh: { default_model: string } } }).runtime_models.dsh).toEqual({
       default_model: 'nano-team-custom/gpt-5-mini',
@@ -280,6 +289,7 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
     });
     expect(updateBody.heartbeat).toEqual({ every: '30m', active_hours: { start: '09:00', end: '19:00' } });
     expect(updateBody).not.toHaveProperty('knowledge');
+    expect(updateBody).not.toHaveProperty('approval_mode');
 
     // Verify Team node auto-enabled 'codex' in worker_runtimes.
     const refreshedTeamCfg = await NodeConfiguration.read(ctx.teamConfigPath);
@@ -317,13 +327,15 @@ it('rejects oversized ROLE.md (> 2000 UTF-16 chars), finalizes custom_knowledge,
   const ctx = await createBridgeFixture();
   const opts = { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath };
   try {
-    await writeFile(join(ctx.writerHome, 'ROLE.md'), '责'.repeat(2001));
+    const originalRole = await readFile(join(ctx.reviewerHome, 'ROLE.md'), 'utf8');
+    await writeFile(join(ctx.reviewerHome, 'ROLE.md'), '责'.repeat(2001));
     await expect(
       prepareSoloAgentClone(
-        { source_agent_id: 'writer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'empty' },
+        { source_agent_id: 'reviewer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'empty' },
         opts,
       ),
     ).rejects.toMatchObject({ status: 422, errorCode: 'role_too_long' });
+    await writeFile(join(ctx.reviewerHome, 'ROLE.md'), originalRole);
 
     const prepared = await prepareSoloAgentClone(
       { source_agent_id: 'reviewer', collaboration_scope: 'team', workspace_strategy: 'new_isolated', memory_strategy: 'copy_snapshot' },

@@ -1,3 +1,6 @@
+import { MessageCircle } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
@@ -13,14 +16,13 @@ import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capa
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
 import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
-import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AgentSettingsComparison } from "./agent-settings-comparison";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
@@ -32,6 +34,7 @@ import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
 } from "./model-reasoning-field";
+import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
@@ -69,12 +72,13 @@ import {
   reconnectRuntime, type RuntimeVerification, updateAgentConfig
 } from "./im-agent-config-api";
 
-type AgentConfigFormState = AgentConfig;
+type AgentConfigFormState = AgentConfig & {signatureIntent?: SignatureIntent};
 
 function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: CapabilitySnapshot, personal = false): AgentConfigFormState {
   return {
     ...config,
     ...normalizedAgentFields(config, capabilities, personal),
+    description: config.description,
     reasoning_effort: config.reasoning_effort,
     worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
   };
@@ -87,9 +91,22 @@ function sameEditableConfig(
   capabilities?: CapabilitySnapshot,
   personal = false,
 ): boolean {
-  const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, ...editable} = normalizeAgentConfig(config, capabilities, personal);
-    return editable;
+  if (a === b) return true;
+  const fields = (config: AgentConfigFormState) => {
+    const {node_id, node_name, node_status, updated_at, profile_version, approval_mode,
+      signature, signature_source, signature_status, signatureIntent, ...editable} =
+      normalizeAgentConfig(config, capabilities, personal);
+    // Toggling back may materialize defaults and reorder sets. Model fallback order still matters.
+    const catalog = capabilityCatalog(capabilities, config.work_mode, personal, config);
+    const features = effectiveCapabilityFeatures(editable, catalog.features, catalog);
+    const sameSignature = signatureIntent?.mode === signature_source &&
+      (signatureIntent?.mode !== "manual" || signatureIntent.text === (signature ?? ""));
+    const {every, active_hours} = editable.heartbeat ?? {};
+    return {...editable,
+      heartbeat: every || active_hours ? {every: every || undefined, active_hours} : undefined,
+      signatureIntent: sameSignature ? undefined : signatureIntent,
+      features: Object.entries(features).sort(), skills: [...editable.skills].sort(),
+      tool_allowlist: [...editable.tool_allowlist].sort()};
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
 }
@@ -433,34 +450,20 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
   );
 }
 
-// feat-394-M2 decision 5: CronCard — per-agent cron enable/disable.
-// feat-394-M3 WARNING-3: also shows task list + delete (spec Scenario: 配置页查看并手动删除任务).
-interface CronCardProps {
-  readOnly: boolean;
-  operationReadOnly: boolean;
-  agentId: string;
-  draft: Pick<AgentConfigFormState, "features">;
-  onToggle: (enabled: boolean) => void;
-  // feat-394 M9 R6: when cron enable is managed by the Features checkbox list, hide inline toggle.
-  hideEnableToggle?: boolean;
-}
-
 function ScheduleIcon() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4" /><path d="M7 3v4M17 3v4M3 11h18M8 15h3M8 18h6" /></svg>;
 }
 
-export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle, hideEnableToggle = false }: CronCardProps) {
+export function CronCard({ agentId, operationReadOnly, arrange }: {
+  agentId: string;
+  operationReadOnly: boolean;
+  arrange?: { enabled: boolean; pending: boolean; openChat(): void };
+}) {
   const { t, i18n } = useTranslation();
-  // feat-394 M9-E: enable is the single-true-source in features["cron_scheduling"]; no draft.cron object.
-  const enabled = draft.features?.cron_scheduling ?? false;
   const queryClient = useQueryClient();
-
-  // feat-394-M3: fetch cron jobs list for this agent
-  // When hideEnableToggle the card only renders when cron is on, so enabled||hideEnableToggle.
   const jobsQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "cron"],
     queryFn: ({signal}) => getAgentSettingsSection(agentId, "cron", signal),
-    enabled: enabled || hideEnableToggle,  // when controlled externally, always fetch
     staleTime: 30_000,
   });
 
@@ -478,41 +481,12 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
   const jobs = (jobsQuery.data?.data ?? []).filter(job => isVisibleScheduleStatus(job.status));
 
   return (
-    <section className="im-agent-card im-plans-section">
-      <div className="im-plans-heading">
-        <div>
-          <h3 className="im-agent-card-title">{t("agents.form.cron.title")}{jobs.length > 0 && <span className="im-plans-count">{jobs.length}</span>}</h3>
-          <p className="im-plans-subtitle">{t("agents.form.cron.subtitle")}</p>
-        </div>
-      </div>
-      {/* feat-394 M9 R6: enable toggle shown only when not managed by Features list */}
-      {!hideEnableToggle && (
-        <div className="im-agent-field">
-          <label className="flex items-center gap-3 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              disabled={readOnly}
-              data-testid="cron-enabled-toggle"
-              checked={enabled}
-              className="im-feature-checkbox"
-              onChange={(e) => onToggle(e.target.checked)}
-            />
-            <div>
-              <p className="im-settings-feature-name">
-                {t("agents.form.cron.enabledLabel")}
-              </p>
-              <p className="m-0 text-[11px] text-slate-500 leading-[1.4]">
-                {t("agents.form.cron.enabledHelp")}
-              </p>
-            </div>
-          </label>
-        </div>
-      )}
-      {/* feat-394-M3: cron jobs task list (spec Scenario: 配置页查看并手动删除任务) */}
-      {(enabled || hideEnableToggle) && (
+    <section className="im-plans-section">
+      <h3>{t("agents.form.cron.title")}{jobs.length > 0 && <span className="im-plans-count">{jobs.length}</span>}</h3>
         <div className="im-agent-field" data-testid="cron-jobs-list">
           <SettingsReadNotice read={jobsQuery.data} />
-          {(jobsQuery.isError || jobsQuery.data?.source !== "current" || deleteMutation.isError) && <button type="button" className="im-btn im-btn-muted" disabled={jobsQuery.isFetching} onClick={() => {deleteMutation.reset(); void jobsQuery.refetch();}}>{t("agents.settings.retry")}</button>}
+          {jobsQuery.isPending && <p role="status" className="im-agent-field-help">{i18n.language.startsWith("zh") ? "正在加载计划…" : "Loading plans…"}</p>}
+          {!jobsQuery.isPending && (jobsQuery.isError || jobsQuery.data?.source !== "current" || deleteMutation.isError) && <button type="button" className="im-btn im-btn-muted" disabled={jobsQuery.isFetching} onClick={() => {deleteMutation.reset(); void jobsQuery.refetch();}}>{t("agents.settings.retry")}</button>}
           {deleteMutation.isError && <p role="alert" className="im-agent-field-error">{t("agents.settings.pending")}</p>}
           {jobsQuery.isError && (
             <p className="text-[12px] text-red-500">{t("agents.form.cron.loadError")}</p>
@@ -520,8 +494,14 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
           {!jobsQuery.isError && jobsQuery.data?.data !== null && jobsQuery.data !== undefined && jobs.length === 0 && (
             <div className="im-plans-empty">
               <span className="im-plan-icon"><ScheduleIcon /></span>
-              <p className="im-plans-empty-title">{t("agents.form.cron.noJobs")}</p>
-              <p>{t("agents.form.cron.emptyHelp")}</p>
+              <span>{t("agents.form.cron.noJobs")}</span>
+              {arrange && jobsQuery.data.source === "current" && !operationReadOnly && (
+                arrange.enabled ? (
+                  <button type="button" className="im-settings-action" disabled={arrange.pending} onClick={arrange.openChat}>
+                    {i18n.language.startsWith("zh") ? "让助手安排" : "Schedule in chat"}
+                  </button>
+                ) : <span>{i18n.language.startsWith("zh") ? "开启并保存「定时任务」后，可在聊天中安排。" : "Enable and save Scheduled tasks to schedule in chat."}</span>
+              )}
             </div>
           )}
           {jobs.length > 0 && (
@@ -577,13 +557,14 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
             </ul>
           )}
         </div>
-      )}
     </section>
   );
 }
 
 type SkillsUsageView = "list" | "agent" | "health";
-type AgentDetailSection = "work" | "overview" | "config" | "channels" | "events" | "skills" | "plugins" | "sessions";
+type EditorProps = {
+  personal?: boolean;
+};
 
 const HEATMAP_DATA_DAYS = 30;
 const UNKNOWN_USAGE_BACKGROUND = "repeating-linear-gradient(45deg, #fafafa, #fafafa 3px, #cbd5e1 3px, #cbd5e1 4px)";
@@ -1123,12 +1104,12 @@ function AgentSkillsUsagePanel({ agentId }: { agentId: string }) {
   );
 }
 
-export function AgentDetailPage({ personal = false, inactive = false }: { personal?: boolean; inactive?: boolean } = {}) {
+export function AgentDetailPage(props: EditorProps = {}) {
   const { agentId = "" } = useParams();
-  return <AgentDetailPageContent key={agentId} agentId={agentId} personal={personal} inactive={inactive} />;
+  return <AgentDetailPageContent key={agentId} agentId={agentId} {...props} />;
 }
 
-function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: string; personal: boolean; inactive: boolean }) {
+function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentId: string}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
@@ -1136,18 +1117,37 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const isMobile = useIsMobile();
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
-  const [pendingAgent, setPendingAgent] = useState<string | null>(null);
+  const [leavingForChat, setLeavingForChat] = useState(false);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed") : null);
+  const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
   const [applyPending, setApplyPending] = useState(false);
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeSection = (inactive ? 'config' : searchParams.get("view") ?? "config") as AgentDetailSection;
+  const requested = searchParams.get("view");
+  const activeSection: AgentDetailSection = requested === "work" || requested === "events" ? (draft?.work_mode === "global" ? requested : "overview")
+    : requested === "plugins" ? ((draft?.main_runtime ?? "dsh") === "dsh" ? "plugins" : "overview")
+    : requested === "abilities" || requested === "automation" || requested === "overview" || requested === "sessions" || requested === "skills" || requested === "channels" ? requested
+    : "config";
+  const editing = activeSection === "config" || activeSection === "abilities" || activeSection === "automation";
   const setActiveSection = (section: AgentDetailSection) => setSearchParams({ view: section }, { replace: true });
+  const bodyRef=useRef<HTMLDivElement>(null);
+  const jumpTarget=useRef<string | undefined>(undefined);
+  useEffect(()=>{
+    setSaved(false);
+    setHasAttemptedSave(false);
+    setTouched({});
+    // Navigation has already resolved any edits. Never carry normalized form values to another page.
+    if (baseConfig.current) setDraft(baseConfig.current);
+    if(!jumpTarget.current)return;
+    const target=bodyRef.current?.querySelector<HTMLElement>(`[data-group="${jumpTarget.current}"]`);
+    jumpTarget.current=undefined;
+    target?.scrollIntoView?.({block:"start"});
+    target?.focus({preventScroll:true});
+  },[activeSection]);
   const savedResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -1170,7 +1170,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
   const canManageRole = !!self && detailQuery.data?.config.owner_id === self;
-  const roleEditor = useAgentRoleEditor(agentId, canManageRole && !inactive && activeSection === "config" && !settings.connectionReadOnly && !deleting);
+  const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
   const reconnectDisabled = !canManageRole || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
@@ -1187,7 +1187,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     });
   }, [detailQuery.data?.config, capabilities, personal]);
 
-  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId, personal);
+  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId, personal, activeSection);
   const owningNode = detailQuery.data?.owningNode ?? null;
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
@@ -1231,7 +1231,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0);
   const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
   const isDirty = configDirty || roleEditor.dirty;
-  useDesktopUnsavedForm(isDirty);
+
   const versionConflict = configDirty && baseConfig.current?.profile_version !== detailQuery.data?.config.profile_version;
   const queryErrorDetail =
     detailQuery.error instanceof Error
@@ -1267,7 +1267,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const [reconnecting, setReconnecting] = useState(false);
   const [resetResult, setResetResult] = useState<string | null>(null);
   const [switched, setSwitched] = useState<string | null>(null);
-  const check = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([activeSection, draft, roleEditor.content, detailQuery.data?.config.profile_version, inactive, closed]));
+  const check = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([activeSection, draft, roleEditor.content, detailQuery.data?.config.profile_version, deleting, closed]));
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(activeNodeIdForRefresh),
     onSuccess: (res) => {
@@ -1313,9 +1313,17 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         node_id: _nodeId,
         node_name: _nodeName,
         node_status: _nodeStatus,
+        signature: _signature,
+        signature_source: _mode,
+        signature_status: _status,
+        signatureIntent,
         ...payload
       } = next;
-      return updateAgentConfig(agentId, payload);
+      return updateAgentConfig(agentId, {
+        ...payload,
+        ...(signatureIntent && !personal && (signatureIntent.mode === "manual" || supportsSignatureGeneration(next)) ? { signature_mode: signatureIntent.mode } : {}),
+        description: signatureIntent?.mode === "manual" && !personal ? signatureIntent.text.trim() : next.description,
+      });
     },
     onSettled: () => check.cancel(),
     onSuccess: async (updated, next) => {
@@ -1344,8 +1352,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
       void queryClient.invalidateQueries({ queryKey: ["chat"] });
       void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
-      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
-      void queryClient.invalidateQueries({ queryKey: ["public-agents"] });
     },
     onError: (error, next) => {
       setSaved(false);
@@ -1410,22 +1416,34 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               setErrorMessage(zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check.");
             }
           }
+          // A delayed save receipt returns the published mode, never the local intent.
+          const saved = result.data.config;
+          setDraft(current => {
+            if (!current?.signatureIntent || saved.profile_version <= current.profile_version) return current;
+            const {signatureIntent, ...fields} = current;
+            if (saved.signature_source !== signatureIntent.mode) return current;
+            if (signatureIntent.mode === "manual") fields.description = signatureIntent.text.trim();
+            if (!sameEditableConfig(fields, saved, capabilities, personal)) return current;
+            baseConfig.current = saved;
+            return saved;
+          });
           setApplyPending(false);
           return;
         }
-        if (result.error && !isConfigApplyPendingError(result.error)) {
+        // A failed read cannot cancel a known server-side operation.
+        if (result.error && !result.data?.pendingOperation && !isConfigApplyPendingError(result.error)) {
           setApplyPending(false);
           setErrorMessage(getAgentConfigRequestDetail(result.error));
         }
       });
     }, 1_000);
     return () => window.clearInterval(retryInterval);
-  }, [applyPending, detailQuery.refetch]);
+  }, [applyPending, detailQuery.refetch, capabilities, personal]);
 
   const openDirectChatMutation = useMutation({
     mutationFn: async () => {
       return createConversation({
-        title: draft?.display_name || agentId,
+        title: detailQuery.data?.config.display_name || agentId,
         type: "direct",
         participants: [{ type: "agent", id: agentId }]
       });
@@ -1453,19 +1471,59 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     return (hasAttemptedSave || touched[field]) && validationErrors[field];
   }
 
+  const saving = roleEditor.saving || mutation.isPending;
+  const protectedEdit = isDirty || applyPending || saving;
+  useDesktopUnsavedForm(protectedEdit);
+  const blocker = useBlocker(({currentLocation, nextLocation}) => {
+    if (!protectedEdit || deleting || nextLocation.pathname === "/login") return false;
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    const view = (search: string) => new URLSearchParams(search).get("view") || "config";
+    return view(currentLocation.search) !== view(nextLocation.search);
+  });
+  useEffect(() => {
+    if ((saving || !protectedEdit) && blocker.state === "blocked") blocker.reset();
+    if (!protectedEdit) setLeavingForChat(false);
+  }, [blocker, protectedEdit, saving]);
+  useEffect(() => {
+    if (!protectedEdit) return;
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [protectedEdit]);
+
   function selectAgent(nextID: string) {
-    if (nextID === agentId || roleEditor.saving || mutation.isPending) return;
-    if (isDirty) setPendingAgent(nextID);
-    else navigate(`/settings/agents/${encodeURIComponent(nextID)}`);
+    if (nextID !== agentId && !saving) navigate(overviewPath(nextID));
+  }
+
+  // Opening a chat writes a conversation before navigation, so guard that action up front.
+  function openChat() {
+    if (protectedEdit) setLeavingForChat(true);
+    else openDirectChatMutation.mutate();
+  }
+  function stay() {
+    setLeavingForChat(false);
+    blocker.reset?.();
+  }
+  function leave() {
+    handleDiscard();
+    setApplyPending(false);
+    setLeavingForChat(false);
+    if (blocker.state === "blocked") blocker.proceed();
+    else if (leavingForChat) openDirectChatMutation.mutate();
   }
 
   function handleDiscard() {
+    capabilityEditor.cancelChecks();
     // The role document is versioned and saved independently of the configuration.
     if (!versionConflict) roleEditor.discard();
+    setConfirmingRuntimeSwitch(false);
+    setConfirmingScopeWiden(false);
     setSaved(false);
     if (detailQuery.data?.config) {
-      const config = !readOnly ? detailQuery.data.config : baseConfig.current;
-      if (!config) return;
+      const config = detailQuery.data.config;
       baseConfig.current = config;
       setDraft(config);
       setErrorMessage(null);
@@ -1559,6 +1617,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   } else if (mutation.isPending || roleEditor.saving) {
     footerStatusClass = "im-agent-footer-status";
     footerStatusText = t("agents.detail.saving");
+  } else if (activeSection !== "config" && (workerPolicyError || missingModels.length || hasStaleReasoning) && catalogCurrent) {
+    footerStatusClass = "im-agent-footer-status error";
+    footerStatusText = zh ? "请先在助手设置中检查模型与引擎。" : "Review models and engines in Settings first.";
+  } else if (activeSection === "automation" && catalogCurrent && missingTools.length) {
+    footerStatusClass = "im-agent-footer-status error";
+    footerStatusText = t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")});
   } else if (saved && !isDirty) {
     footerStatusClass = "im-agent-footer-status saved";
     footerStatusText = switched ?? t("agents.detail.saved");
@@ -1589,14 +1653,16 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       }
     });
   }
-  const saveBlocked = check.busy || mutation.isPending || roleEditor.saving || applyPending || !isDirty
+  const showSaveBar = editing && protectedEdit;
+  const saveBlocked = check.busy || saving || applyPending || !isDirty
+    || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setHasAttemptedSave(true);
     setErrorMessage(null);
-    if (saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
+    if (!editing || saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
     setSaved(false);
     if (configDirty && switchingMainRuntime && check.status?.phase !== "failed") {
       setConfirmingRuntimeSwitch(true);
@@ -1625,6 +1691,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     else void apply();
   }
 
+  const scheduled = (key: string) => key === "heartbeat" || key === "cron_scheduling";
   const features = (capabilities.features ?? []).filter(feature =>
     (!isExternalCli || feature.key !== "plugin_management") && (
       personal || (feature.modes
@@ -1634,109 +1701,72 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   );
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
-  const editDraft = (patch: Partial<AgentConfig>) => {
+  const featureControls = (automation?: boolean) => (
+    <AgentFeatureField
+      features={automation === undefined ? features : features.filter(feature => scheduled(feature.key) === automation)}
+      enabled={effectiveFeatures}
+      personal={personal}
+      readOnly={readOnly}
+      capabilitiesKnown={capabilitiesKnown}
+      unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
+      onToggle={(key, value) => {
+        setErrorMessage(null);
+        setSaved(false);
+        void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
+      }}
+    />
+  );
+  const editDraft = (patch: Partial<AgentConfigFormState>) => {
     setSaved(false);
     setErrorMessage(null);
-    setDraft({ ...draft, ...patch });
+    const next = { ...draft, ...patch };
+    if (next.signatureIntent?.mode === "auto" && !supportsSignatureGeneration(next)) delete next.signatureIntent;
+    setDraft(next);
   };
 
+  const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />;
+  const overviewSignature = activeSection === "overview" && !personal && detailQuery.data?.config.signature?.trim();
   const detailPanel = (
     <form
       data-testid="agent-detail"
-      className="im-agent-panel im-agent-settings"
+      className="im-agent-panel im-agent-settings agent-home"
       onSubmit={handleSubmit}
     >
       <header className="im-agent-panel-header">
-        <div className="im-agent-panel-header-row">
-          {isMobile && (
-            <button
-              type="button"
-              aria-label={t("agents.title")}
-              onClick={() => navigate("/settings/agents")}
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                border: "none",
-                background: "oklch(0.91 0.006 240)",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: 16,
-                color: "oklch(0.40 0.01 240)",
-                flexShrink: 0
-              }}
-            >
-              ‹
-            </button>
-          )}
-          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="im-agent-panel-title-line">
-              <h2 className="im-agent-panel-title">{draft.display_name || draft.agent_id}</h2>
-              <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />
-            </div>
-            <p className="im-agent-panel-subtitle im-agent-panel-node-line">
-              <span className="im-agent-panel-agent-id">{draft.agent_id}</span>
-              <span
-                className={`im-agent-panel-node ${displayedNodeStatus === "online" ? "online" : ""}`}
-              >
-                <span className="dot" /> {displayedNodeName}
-              </span>
-            </p>
-          </div>
-          <div className="im-agent-header-actions">
-              <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />
+        <AgentIdentity
+          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />}
+          name={detailQuery.data!.config.display_name || agentId}
+          badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
+          device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
+          <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
-                className="im-settings-action"
-                disabled={openDirectChatMutation.isPending}
-                onClick={() => openDirectChatMutation.mutate()}
+                className="im-settings-action agent-chat"
+                disabled={saving || openDirectChatMutation.isPending}
+                onClick={openChat}
               >
-                {openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
+                <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
               </button>
-              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} active={!inactive} />}
-              {activeSection === "config" && isDirty && !versionConflict && !errorMessage && <span className="im-settings-save-state">{t("agents.detail.unsavedChanges")}</span>}
-            </div>
-        </div>
-        {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
-        {!inactive && (currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
-        {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
-        <nav
-          className="im-agent-settings-tabs"
-          aria-label={t("agents.detail.sections.navLabel")}
-        >
-          {([
-            ...(draft.work_mode === "global" ? [["work", t("agents.detail.sections.work")]] : []),
-            ["overview", t("agents.detail.sections.overview")],
-            ["config", t("agents.detail.sections.config")],
-            ["channels", t("agents.detail.sections.channels")],
-            ...(draft.work_mode === "global" ? [["events", t("agents.detail.sections.events")]] : []),
-            ["skills", t("agents.detail.sections.skills")],
-            ...(!isExternalCli ? [["plugins", t("agents.detail.sections.plugins")]] : []),
-            ["sessions", t("agents.detail.sections.sessions")],
-          ] as Array<[AgentDetailSection, string]>).map(([section, label]) => (
-            <button
-              key={section}
-              type="button"
 
-              aria-pressed={activeSection === section}
-              onClick={() => setActiveSection(section)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+        </AgentIdentity>
+        {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
+        {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
+        {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
+        {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
+        <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
+          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
       </header>
 
-      {settingsReason && <div className="im-settings-availability" role="status" data-testid="settings-availability">
+      {!settings.streamReady ? <>
+        {editing && <SettingsReadNotice read={detailQuery.data?.display} showError={false} />}
+        {confirmationPending && <p className="im-agent-field-help">{t("agents.settings.pending")}</p>}
+      </> : settingsReason && (editing || settings.connectionReadOnly || confirmationPending) && <div className="im-settings-availability" role="status" data-testid="settings-availability">
         <p className="text-sm text-slate-600">{t(`agents.settings.${settingsReason}`)}</p>
-        <SettingsReadNotice read={detailQuery.data?.display} />
+        <SettingsReadNotice read={detailQuery.data?.display} showError={false} />
         {confirmationPending && settingsReason !== "pending" && <p className="im-agent-field-help">{t("agents.settings.pending")}</p>}
-        <button type="button" className="im-settings-action" disabled={detailQuery.isFetching} onClick={() => void queryClient.invalidateQueries({queryKey: ["settings", "agents", agentId]})}>{t("agents.settings.retry")}</button>
+        {!detailQuery.isFetching && <button type="button" className="im-settings-action" onClick={() => void queryClient.invalidateQueries({queryKey: ["settings", "agents", agentId]})}>{t("agents.settings.retry")}</button>}
       </div>}
-      <div className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : activeSection === "config" ? "im-settings-config" : ""}`}>
+      <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : editing ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
           <AgentWorkPanel agentId={agentId} agentName={draft.display_name} />
         ) : activeSection === "skills" ? (
@@ -1744,28 +1774,31 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={() => setActiveSection("config")} />
+          <AgentOverviewPanel onOpen={setActiveSection} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
+            {detailQuery.data!.config.features?.cron_scheduling && (
+              <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
+            )}
+          </AgentOverviewPanel>
         ) : activeSection === "channels" ? (
           <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
-          <AgentSessionsPanel agentId={agentId} />
+          <AgentSessionsPanel agentId={agentId} onOpen={path=>navigate(path)} />
         ) : (
-          <>
-        <section className="im-agent-card">
+          <div className={activeSection==="config" ? "agent-settings-layout" : "agent-collection"}>
+            {activeSection==="config" && <SettingsIndex personal={personal}/>}
+            <div className="agent-settings-fields">
+            {capabilityEditor.toast}
+            {activeSection==="config" ? <>
+        <section className="im-agent-card" tabIndex={-1} data-group="identity">
           <div>
-            <h3 className="im-agent-card-title">{t("agents.form.identity.title")}</h3>
-            <p className="im-settings-section-meta">{tr("工作模式")}：{personal ? t("pa.label") : draft.work_mode === "global" ? tr("全局模式") : tr("单 Thread")} · {tr("创建后固定")}</p>
+            <h3 className="im-agent-card-title">{zh?"基本资料":t("agents.form.identity.title")}</h3>
+            {draft.work_mode === "single_thread" && <p className="im-settings-section-meta">{zh ? "独立对话" : t("agents.threadMode")}</p>}
           </div>
-          {/* M19/R11-4: Identity row1 = Agent ID + Display Name (Owner UUID 对用户无意义, 移除). */}
           <div className="im-agent-card-grid-2" data-testid="agent-identity-row1">
             <div className="im-agent-field">
-              <Label.Root htmlFor="agent-id">{t("agents.form.identity.agentId")}</Label.Root>
-              <input id="agent-id" className="im-input im-agent-input-mono" value={draft.agent_id} disabled />
-            </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="display-name">{t("agents.form.identity.displayName")}</Label.Root>
+              <Label.Root htmlFor="display-name">{zh?"名字":t("agents.form.identity.displayName")}</Label.Root>
               <input
                 disabled={readOnly}
                 id="display-name"
@@ -1780,26 +1813,19 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 <p className="im-agent-field-error">{validationErrors.display_name}</p>
               ) : null}
             </div>
+            {!personal && <AgentSignatureField saved={detailQuery.data?.config} intent={draft.signatureIntent}
+              canGenerate={supportsSignatureGeneration(draft)} disabled={readOnly || mutation.isPending}
+              onChange={signatureIntent => editDraft({signatureIntent})} />}
           </div>
-          <div className="im-agent-field">
-            <Label.Root htmlFor="description">{t("agents.form.identity.description")}</Label.Root>
-            <input
-              disabled={readOnly}
-              id="description"
-              className="im-input"
-              value={draft.description ?? ""}
-
-              onChange={event => editDraft({ description: event.target.value })}
-            />
-          </div>
+          {canManageRole && <AgentRoleEditor editor={roleEditor} />}
         </section>
 
-        <section className="im-agent-card">
-          <div><h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3></div>
+        <section className="im-agent-card" tabIndex={-1} data-group="model">
+          <div><h3 className="im-agent-card-title">{zh?"模型与推理":t("agents.redesign.model")}</h3></div>
           {globalEngine && <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
-              {!closed && !inactive && !switchEngine && !reconnecting &&
+              {!closed && !deleting && !switchEngine && !reconnecting &&
                 <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={reconnectDisabled || mutation.isPending} onClick={() => { setReconnecting(true); setResetResult(null); }}>
                   {zh ? "重新连接" : "Reconnect"}
                 </button>}
@@ -1821,7 +1847,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             mainRuntimes={mainRuntimes}
             personal={personal}
             onMainRuntimeChange={(nextRuntime) => {
-              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal));
+              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal, capabilities));
             }}
             disabled={readOnly}
             reasoning={{
@@ -1831,7 +1857,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             catalogNotice={catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
             onChange={editDraft}
           >
-            <WorkerPolicyField
+            <WorkerPolicyField compact
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
@@ -1852,35 +1878,68 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               refreshError={refreshWorkersError}
             />
           </AgentModelField>
+          {catalogCurrent && missingTools.length > 0 && (
+            <div className="grid gap-2">
+              {features.some(f => effectiveFeatures[f.key] && f.requires.tools.some(name => missingTools.includes(name))) && (
+                <>
+                  <p className="im-agent-field-help">{zh ? "请先关闭依赖失效工具的能力，再移除工具。" : "Turn off features that require unavailable tools before removing them."}</p>
+                  {featureControls()}
+                </>
+              )}
+              {missingTools.map(name => (
+                <button type="button" key={name} className="im-settings-action w-fit"
+                  onClick={() => capabilityEditor.toggleTool(name, false)}>
+                  {zh ? "移除失效工具：" : "Remove unavailable tool: "}{name}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
-        {personal && <PersonalAgentSettings agentId={agentId} readOnly={settings.connectionReadOnly} />}
+        {personal && <div tabIndex={-1} data-group="personal"><PersonalAgentSettings agentId={agentId} readOnly={settings.connectionReadOnly} /></div>}
 
-        {capabilityEditor.toast}
-        <section className="im-agent-card">
-          <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
-          {!isExternalCli && (
-            <ApprovalModeField
-              inheritedRules={capabilities.inherited_approval_rules}
-              disabled={readOnly}
-              value={draft.approval_mode}
-              onChange={approval_mode => editDraft({ approval_mode })}
-            />
-          )}
-          {canManageRole && <AgentRoleEditor editor={roleEditor} />}
-          <AgentFeatureField
-            features={features}
-            enabled={effectiveFeatures}
+        <section className="im-agent-card" tabIndex={-1} data-group="behavior">
+          <div><h3 className="im-agent-card-title">{zh?"协作与权限":t("agents.form.behavior.title")}</h3></div>
+          <CollaborationScopeField
+            workMode={draft.work_mode}
+            value={draft.collaboration_scope}
+            savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
             personal={personal}
+            mainRuntime={draft.main_runtime ?? "dsh"}
             readOnly={readOnly}
-            capabilitiesKnown={capabilitiesKnown}
-            unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
-            onToggle={(key, value) => {
-              setErrorMessage(null);
-              setSaved(false);
-              void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
-            }}
+            onChange={collaboration_scope => editDraft({ collaboration_scope })}
           />
+          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
+        </section>
+        <section className="im-agent-card" tabIndex={-1} data-group="workspace">
+          <div>
+            <h3 className="im-agent-card-title">{zh?"设备与路径":t("agents.form.workspace.title")}</h3>
+          </div>
+          <div className="agent-device-summary">
+            <span>{zh ? "运行电脑" : "Computer"}</span>
+            <strong>{displayedNodeName || displayedNodeId}</strong>
+            <span>{zh ? "工作区" : t("agents.form.workspace.workspaceRoot")}</span>
+            <code>{draft.workspace_root || t("agents.form.workspace.pending")}</code>
+          </div>
+          <details className="agent-device-details">
+            <summary>{zh ? "查看技术信息" : "Technical information"}</summary>
+            <dl className="agent-device-summary">
+              <dt>{t("agents.form.identity.agentId")}</dt><dd>{draft.agent_id}</dd>
+              <dt>{zh ? "电脑 ID" : "Computer ID"}</dt><dd>{displayedNodeId}</dd>
+              <dt>{zh ? "配置版本" : t("agents.form.workspace.profileVersion")}</dt>
+              <dd>{t("agents.detail.version", {version: draft.profile_version})}</dd>
+              <dt>{t("agents.form.workspace.lastUpdated")}</dt><dd>{formatUpdatedAt(draft.updated_at)}</dd>
+            </dl>
+          </details>
+        </section>
+            <div className="agent-management">
+              {management}
+              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} />}
+            </div>
+            </> : activeSection==="abilities" ? <>
+        <section className="im-agent-card" tabIndex={-1} data-group="features">
+          <h3 className="im-agent-card-title">{zh?"助手能做什么":"Features"}</h3>
+          {featureControls(false)}
           {displayedNodeId &&
             (features.some(f => f.key === "computer_use")
               ? effectiveFeatures.computer_use === true
@@ -1892,17 +1951,86 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 online={displayedNodeStatus === "online"}
               />
             )}
-          <CollaborationScopeField
-            value={draft.collaboration_scope}
-            savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
-            personal={personal}
-            mainRuntime={draft.main_runtime ?? "dsh"}
-            readOnly={readOnly}
-            onChange={collaboration_scope => editDraft({ collaboration_scope })}
-          />
-          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
         </section>
 
+        <section className="im-agent-card" tabIndex={-1} data-group="access">
+          <h3 className="im-agent-card-title">{zh?"技能与工具":t("agents.form.access.title")}</h3>
+          <div className="grid gap-4">
+            <SkillSourceSelector
+              labelAction={<button type="button" className="im-agent-access-skills-link" onClick={() => setActiveSection("skills")}>
+                {t("agents.redesign.viewSkillStats")} <span aria-hidden="true">→</span>
+              </button>}
+              testId="pill-selector-skills"
+              readOnly={readOnly}
+              label={t("agents.form.access.skills")}
+              selected={draft.skills}
+              selectionMode="explicit_denylist"
+              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))].filter(
+                skill => skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true,
+              )}
+              discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
+              workspaceRoot={draft.workspace_root ?? ""}
+              isLoading={detailQuery.isLoading}
+              errorMessage={detailQuery.isError ? queryErrorDetail : null}
+              onRetry={() => void detailQuery.refetch()}
+              onChange={(skills) => {
+                setSaved(false);
+                capabilityEditor.skills(skills);
+              }}
+            />
+            {!detailQuery.data?.liveCapabilities && (!detailQuery.data?.display.data || !detailQuery.data.display.data.derived_current) && <p className="im-agent-field-help">{t("agents.settings.skillsUnknown")}</p>}
+            <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
+            <PillSelector
+              testId="pill-selector-tools"
+              discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
+              readOnly={readOnly}
+              label={t("agents.form.access.tools")}
+              labelAction={
+                !isExternalCli ? (
+                  <button
+                    type="button"
+                    className="im-agent-access-skills-link"
+                    onClick={() => setActiveSection("plugins")}
+                  >
+                    {t("agents.plugins.manage")}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                ) : undefined
+              }
+              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
+              isLoading={detailQuery.isLoading}
+              errorMessage={detailQuery.isError ? queryErrorDetail : null}
+              onRetry={() => void detailQuery.refetch()}
+              onToggleOption={(option, nextEnabled) => {
+                setSaved(false);
+                capabilityEditor.toggleTool(option.name, nextEnabled);
+              }}
+            />
+          </div>
+          {catalogCurrent && missingTools.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")})}</p>}
+
+        </section>
+
+            </> : <>
+              <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly}
+                arrange={{enabled: Boolean(effectiveFeatures.cron_scheduling && detailQuery.data?.config.features?.cron_scheduling),
+                  pending: saving || openDirectChatMutation.isPending, openChat}} />
+              <section className="im-agent-card">
+                <h3 className="im-agent-card-title">{zh ? "主动工作" : "Proactive work"}</h3>
+          {featureControls(true)}
+          {!capabilities.features?.some(feature => feature.key === "cron_scheduling") && (
+            <label className="flex items-center gap-3">
+              <input type="checkbox" disabled={readOnly} data-testid="cron-enabled-toggle"
+                checked={draft.features?.cron_scheduling ?? false} className="im-feature-checkbox"
+                onChange={event => {
+                  setSaved(false);
+                  setErrorMessage(null);
+                  void capabilityEditor.apply([{kind:"feature", name:"cron_scheduling", enabled:event.target.checked}]);
+                }} />
+              {zh ? "定时任务" : "Scheduled tasks"}
+            </label>
+          )}
+              </section>
         {/* feat-394 M9 R6: HeartbeatCard — show cadence/activeHours config panel.
             When heartbeat is in capabilityFeatures (M9+), enable is controlled by
             the Features checkbox list above; the card renders only when enabled. */}
@@ -1942,136 +2070,16 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           );
         })()}
 
-        {/* feat-394-M2 decision 5: CronCard — per-agent cron enable/disable.
-            feat-394 M9 R6: when cron_scheduling is in capabilityFeatures, the enable
-            toggle moves to the Features list; card renders only when cron feature is on. */}
-        {(() => {
-          const cronInFeatures = capabilities?.features?.some((f: { key: string }) => f.key === "cron_scheduling") ?? false;
-          if (cronInFeatures && !draft.features?.cron_scheduling) return null;
-          return (
-            <CronCard
-              operationReadOnly={settings.connectionReadOnly}
-              agentId={agentId}
-              readOnly={readOnly}
-              draft={draft}
-              onToggle={(enabled) => {
-                // feat-394 M9-E: enable is in features["cron_scheduling"]; no draft.cron object.
-                setSaved(false);
-                setErrorMessage(null);
-                void capabilityEditor.apply([{ kind: "feature", name: "cron_scheduling", enabled }]);
-              }}
-              hideEnableToggle={cronInFeatures}
-            />
-          );
-        })()}
-
-        <section className="im-agent-card">
-          <div>
-            <h3 className="im-agent-card-title">{t("agents.form.access.title")}</h3>
-            <button
-              type="button"
-              className="im-agent-access-skills-link"
-              onClick={() => setActiveSection("skills")}
-            >
-              {t("agents.redesign.viewSkillStats")}
-            </button>
-          </div>
-          <div className="grid gap-4">
-            <SkillSourceSelector
-              testId="pill-selector-skills"
-              readOnly={readOnly}
-              label={t("agents.form.access.skills")}
-              selected={draft.skills}
-              selectionMode="explicit_denylist"
-              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))].filter(
-                skill => skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true,
-              )}
-              discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
-              workspaceRoot={draft.workspace_root ?? ""}
-              isLoading={detailQuery.isLoading}
-              errorMessage={detailQuery.isError ? queryErrorDetail : null}
-              onRetry={() => void detailQuery.refetch()}
-              onChange={(skills) => {
-                setSaved(false);
-                capabilityEditor.skills(skills);
-              }}
-            />
-            {!detailQuery.data?.liveCapabilities && (!detailQuery.data?.display.data || !detailQuery.data.display.data.derived_current) && <p className="im-agent-field-help">{t("agents.settings.skillsUnknown")}</p>}
-            <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
-            <PillSelector
-              testId="pill-selector-tools"
-              collapsible
-              defaultExpanded={false}
-              countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
-              readOnly={readOnly}
-              label={t("agents.form.access.tools")}
-              labelAction={
-                !isExternalCli ? (
-                  <button
-                    type="button"
-                    className="inline-flex min-h-8 items-center gap-1 rounded px-1 text-sm text-[var(--im-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)]"
-                    onClick={() => setActiveSection("plugins")}
-                  >
-                    {t("agents.plugins.manage")}
-                    <span aria-hidden="true">→</span>
-                  </button>
-                ) : undefined
-              }
-              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
-              isLoading={detailQuery.isLoading}
-              errorMessage={detailQuery.isError ? queryErrorDetail : null}
-              onRetry={() => void detailQuery.refetch()}
-              onToggleOption={(option, nextEnabled) => {
-                setSaved(false);
-                capabilityEditor.toggleTool(option.name, nextEnabled);
-              }}
-            />
-          </div>
-          {catalogCurrent && missingTools.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")})}</p>}
-
-        </section>
-
-        <section className="im-agent-card">
-          <div>
-            <h3 className="im-agent-card-title">{t("agents.form.workspace.title")}</h3>
-          </div>
-          <div className="im-agent-card-grid-2">
-            <div className="im-agent-field">
-              <Label.Root htmlFor="workspace-root">{t("agents.form.workspace.workspaceRoot")}</Label.Root>
-              <input
-                id="workspace-root"
-                className="im-input im-agent-input-mono"
-                value={draft.workspace_root ?? ""}
-                placeholder={t("agents.form.workspace.pending")}
-                disabled
-              />
-            </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="profile-version">{t("agents.form.workspace.profileVersion")}</Label.Root>
-              <input
-                id="profile-version"
-                className="im-input"
-                value={t("agents.detail.version", { version: draft.profile_version })}
-                disabled
-              />
+            </>}
             </div>
           </div>
-          <div className="im-agent-card-grid-2">
-            <div className="im-agent-field">
-              <Label.Root htmlFor="owning-node">{t("agents.form.workspace.owningNode")}</Label.Root>
-              <input id="owning-node" className="im-input" value={`${displayedNodeName} (${displayedNodeId})`} disabled />
-            </div>
-            <div className="im-agent-field">
-              <Label.Root htmlFor="last-updated">{t("agents.form.workspace.lastUpdated")}</Label.Root>
-              <input id="last-updated" className="im-input" value={formatUpdatedAt(draft.updated_at)} disabled />
-            </div>
-          </div>
-        </section>
-          </>
         )}
       </div>
 
-      {activeSection === "config" ? (
+      {editing && !showSaveBar && !errorMessage && (saved || footerStatusClass.endsWith(" error")) && (
+        <p role="status" className={footerStatusClass}>{footerStatusText}</p>
+      )}
+      {showSaveBar ? (
         <footer
           className="im-agent-footer im-agent-detail-footer"
           aria-live="polite"
@@ -2108,7 +2116,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 disabled={saveBlocked}
               >
                 {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : switchEngine && check.status?.phase === "failed"
-                  ? (zh ? "重新验证并保存" : "Verify again and save") : t("agents.detail.saveAgent")}
+                  ? (zh ? "重新验证并保存" : "Verify again and save") : zh ? "保存修改" : t("agents.detail.saveAgent")}
               </button>
             </div>
           )}
@@ -2199,18 +2207,31 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           </section>
         </div>
       )}
-      {pendingAgent && (
-        <div className="chat-modal-backdrop" role="presentation">
-          <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-detail-unsaved-title">
-            <header className="chat-modal-header bg-white"><h2 id="agent-detail-unsaved-title">{t("agents.create.unsavedExitTitle")}</h2></header>
-            <div className="chat-modal-body"><p className="m-0 text-sm text-slate-600">{t("agents.create.unsavedExitBody")}</p></div>
-            <footer className="chat-modal-footer bg-white">
-              <button className="chat-modal-btn-ghost" type="button" onClick={() => setPendingAgent(null)}>{t("agents.create.keepEditing")}</button>
-              <button className="chat-modal-btn-primary" type="button" disabled={roleEditor.saving || mutation.isPending} onClick={() => navigate(`/settings/agents/${encodeURIComponent(pendingAgent)}`)}>{t("agents.create.leaveWithoutSaving")}</button>
-            </footer>
-          </section>
-        </div>
-      )}
+      <Dialog.Root open={!saving && (leavingForChat || blocker.state === "blocked")}
+        onOpenChange={open => { if (!open) stay(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={isMobile ? "chat-modal-bottom-sheet" : "chat-modal-backdrop"}>
+            <Dialog.Content className="chat-modal">
+              <header className="chat-modal-header">
+                <Dialog.Title>{confirmationPending ? t("agents.detail.confirmingTitle") : t("agents.detail.leaveTitle", {
+                  page: t(`agents.detail.editPages.${activeSection}`),
+                })}</Dialog.Title>
+              </header>
+              <div className="chat-modal-body">
+                <Dialog.Description>{t(confirmationPending ? "agents.detail.confirmingBody" : "agents.detail.leaveBody")}</Dialog.Description>
+              </div>
+              <footer className="chat-modal-footer">
+                <button type="button" className="chat-modal-btn-primary" onClick={stay}>
+                  {t(confirmationPending ? "agents.detail.waitHere" : "agents.create.keepEditing")}
+                </button>
+                <button type="button" className="chat-modal-btn-ghost" onClick={leave}>
+                  {t(confirmationPending ? "agents.detail.leavePending" : "agents.detail.discardAndLeave")}
+                </button>
+              </footer>
+            </Dialog.Content>
+          </Dialog.Overlay>
+        </Dialog.Portal>
+      </Dialog.Root>
     </form>
   );
 

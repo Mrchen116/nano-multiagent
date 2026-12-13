@@ -4,6 +4,7 @@ import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import { BUILTIN_MODEL_CATALOG } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
 import { projectReasoningEfforts, providerProfiles } from './providers.js';
@@ -107,6 +108,24 @@ function sameReasoningEfforts(a: ReasoningEffortsMap | undefined, b: ReasoningEf
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
+function serviceProtocol(provider: ModelProvider) {
+  return provider.protocol ?? (!provider.native ? (provider.name === 'anthropic' ? 'anthropic-messages' : 'openai-completions') : undefined);
+}
+
+function verificationTargets(provider: ModelProvider, previous: ModelProvider | undefined, keyChanged: boolean) {
+  if (!previous || keyChanged || provider.base_url !== previous.base_url || provider.protocol !== serviceProtocol(previous)) {
+    return provider.models;
+  }
+  // Match within this service by upstream ID. Labels, order and removals do not change a model request.
+  const existing = new Map(previous.models.map(model => [model.id ?? model.name, model]));
+  return provider.models.filter(model => {
+    const old = existing.get(model.id ?? model.name);
+    return !old || old.context_window !== model.context_window || old.max_tokens !== model.max_tokens
+      || !isDeepStrictEqual(old.input, model.input)
+      || !isDeepStrictEqual(projectReasoningEfforts(old), projectReasoningEfforts(model));
+  });
+}
+
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
@@ -195,7 +214,7 @@ export class ModelSetup {
         display_name: provider.display_name ?? provider.name,
         native: Boolean(provider.native),
         source: provider.native ? provider.name : 'custom',
-        protocol: provider.protocol ?? (!provider.native ? (provider.name === 'anthropic' ? 'anthropic-messages' : 'openai-completions') : undefined),
+        protocol: serviceProtocol(provider),
         base_url: provider.base_url,
         credential_stored: Boolean(provider.credential_stored || provider.api_key),
         models: provider.models.map(model => {
@@ -388,12 +407,14 @@ export class ModelSetup {
   }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
+    let tested: string[] = [];
     try {
       const profiles = providerProfiles(next).providers;
       if (input.action === 'login') {
         const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
+        tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
         this.applyResolvedNativeReasoning(provider, result.resolved_models);
         await this.configuration.persistModels(next, input.revision, { apply: async () => { signal.throwIfAborted(); this.committing = true; }, rollback: async () => { await this.runtime.request('model.setup.finish', { commit: false }); } });
       } else {
@@ -405,35 +426,40 @@ export class ModelSetup {
             (previous.base_url ? new URL(previous.base_url).origin : '') !== (provider.base_url ? new URL(provider.base_url).origin : '')) {
           invalid('Enter an API key for the new address. The previous key cannot be sent to a different origin.');
         }
-        const realKey = input.api_key?.trim() || previous?.api_key || storedKey || undefined;
+        const previousKey = previous?.api_key || storedKey;
+        const realKey = input.api_key?.trim() || previousKey;
         if (saving && provider.protocol === 'google-generative-ai' && !realKey) {
           invalid('Enter an API key for Gemini API');
         }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         if (saving) {
-          if (realKey) { provider.credential_stored = true; delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv; }
-          else if (!provider.native) { provider.credential_stored = false; }
+          if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
+          // stage writes the same key as the probe. A running child cannot inherit a newly named env var.
+          if (key) delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv;
         }
         if (saving) {
           if (credential.preserve) invalid('This service uses subscription authorization');
-          // A blank key keeps the existing local record or the provider's native environment credential.
-          const profile = { ...profiles[provider.name] as Record<string, unknown> };
-          delete profile.apiKeyEnv;
-          const probeResult = await this.probe({
-            provider: provider.name,
-            providers: { [provider.name]: profile },
-            models: provider.models.map(model => model.id ?? model.name),
-            api_key: key,
-          }, signal).catch(error => {
-            if (input.action !== 'verify_save' || !(error instanceof ModelSetupError) ||
-                !['verification_timeout','verifier_prepare_timeout'].includes(error.code)) throw error;
-            operation.unverified = true;
-            operation.error = publicError(error);
-          });
-          if (probeResult && typeof probeResult === 'object' && 'resolved_models' in probeResult) {
-            this.applyResolvedNativeReasoning(provider, probeResult.resolved_models);
+          const targets = verificationTargets(provider, previous, realKey !== previousKey);
+          if (targets.length) {
+            const profile = { ...profiles[provider.name] as Record<string, unknown> };
+            delete profile.apiKeyEnv;
+            const probeResult = await this.probe({
+              provider: provider.name,
+              providers: { [provider.name]: profile },
+              models: targets.map(model => model.id ?? model.name),
+              api_key: key,
+            }, signal).catch(error => {
+              if (previous || input.action !== 'verify_save' || !(error instanceof ModelSetupError) ||
+                  !['verification_timeout','verifier_prepare_timeout'].includes(error.code)) throw error;
+              operation.unverified = true;
+              operation.error = publicError(error);
+            });
+            tested = targets.map(model => model.name);
+            if (probeResult && 'resolved_models' in probeResult && probeResult.resolved_models) {
+              this.applyResolvedNativeReasoning({ ...provider, models: targets }, probeResult.resolved_models);
+            }
           }
-          if (input.action === 'verify_save') await this.awaitConfirmation(operation,signal);
+          if (input.action === 'verify_save' && tested.length) await this.awaitConfirmation(operation,signal);
         }
         signal.throwIfAborted();
         await this.configuration.persistModels(next, input.revision, {
@@ -459,7 +485,7 @@ export class ModelSetup {
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});
       if (!operation.unverified && (input.action === 'verify_save' || input.action === 'login')) {
         this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
-          models:provider.models.filter(m => !loginTested || m.id === input.model).map(m => m.name)};
+          models:tested};
       }
       this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
     } catch (error) {

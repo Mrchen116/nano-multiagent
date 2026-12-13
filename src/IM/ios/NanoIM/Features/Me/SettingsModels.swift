@@ -11,6 +11,7 @@ struct SettingsAccount: Codable, Sendable, Equatable {
     var default_entry_node_id: String?
     var locale: String
     let created_at: String
+    var signature: String? = nil
 }
 
 struct SettingsAccountUpdate: Encodable, Sendable {
@@ -18,14 +19,22 @@ struct SettingsAccountUpdate: Encodable, Sendable {
     let default_entry_node_id: String?
     let locale: String
 
+    var signature: String? = nil
+
+    static func validSignature(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count <= 80
+            && value.rangeOfCharacter(from: .newlines) == nil
+    }
+
     // Preserve the Web account-update shape when explicitly clearing the default device.
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(display_name, forKey: .display_name)
         try values.encode(default_entry_node_id, forKey: .default_entry_node_id)
         try values.encode(locale, forKey: .locale)
+        try values.encodeIfPresent(signature, forKey: .signature)
     }
-    private enum CodingKeys: String, CodingKey { case display_name, default_entry_node_id, locale }
+    private enum CodingKeys: String, CodingKey { case display_name, default_entry_node_id, locale, signature }
 }
 
 struct SettingsNode: Codable, Sendable, Identifiable, Equatable {

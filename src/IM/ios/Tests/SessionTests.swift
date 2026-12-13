@@ -46,6 +46,22 @@ final class SessionTests: XCTestCase {
             IMTeamProjection(name: "Crew", active_member_count: 1, invite_enabled: true, public_application_enabled: false, pending_request_count: 0),
         ] { XCTAssertFalse(team.isSimplified(soloMode: true)) }
     }
+    func testOptionalUsageCannotRefreshOrInvalidateAuthentication() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()), usageStatus: 401)
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("No access token yet") } catch {}
+        let before = await transport.recorded()
+        XCTAssertTrue(before.isEmpty)
+        _ = try await session.restore()
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("401 must be dropped") } catch {}
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.filter { $0.url?.path == "/im/v1/auth/refresh" }.count, 1)
+        XCTAssertEqual(try vault.load()?.user.id, "alice")
+        let current = await session.currentUser()
+        XCTAssertEqual(current?.id, "alice")
+    }
+
     func testConcurrentRequestsShareRefreshAndUseBearerWithoutBrowserCookies() async throws {
         let data = try pair(user())
         let transport = SessionTestTransport(refreshData: data, held: ["/im/v1/auth/refresh"])
@@ -190,6 +206,21 @@ final class SessionTests: XCTestCase {
         let adminClient = IMClient(baseURL: base, session: admin)
         let approved = try await adminClient.changeSettingsMember(registered.id, approve: true)
         XCTAssertEqual(approved.membership_status, "active")
+        let planner = try await adminClient.agentContact(id: "contract-planner")
+        let assistant = try XCTUnwrap(planner)
+        let personal = try await adminClient.createConversation(title: "Internal planning", type: "group",
+                                                                participants: [assistant.actor], userID: adminUser.id)
+        XCTAssertEqual(personal.visibility, "private")
+        do {
+            let _: Conversation = try await applicantClient.get("/im/v1/conversations/\(personal.id.pathComponent)")
+            XCTFail("A nonmember could read the internal group")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 404)
+        }
+        let shared = try await adminClient.createConversation(title: "Shared planning", type: "group",
+                                                              participants: [assistant.actor], userID: adminUser.id, visibility: "public")
+        let visible: Conversation = try await applicantClient.get("/im/v1/conversations/\(shared.id.pathComponent)")
+        XCTAssertEqual(visible.visibility, "public")
         let room = try await adminClient.createConversation(title: "Contract file transfer", type: "group",
                                                             participants: [.init(type: "user", id: registered.id)],
                                                             userID: adminUser.id, visibility: "private")
@@ -336,11 +367,12 @@ final class SessionTests: XCTestCase {
 private actor SessionTestTransport: HTTPTransport {
     let refreshData: Data
     let refreshStatus: Int
+    let usageStatus: Int
     var held: Set<String>
     var requests: [URLRequest] = []
     var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     var paused: [String: [CheckedContinuation<Void, Never>]] = [:]
-    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = []) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held }
+    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = [], usageStatus: Int = 200) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held; self.usageStatus = usageStatus }
     func recorded() -> [URLRequest] { requests }
     func waitFor(_ path: String) async {
         if requests.contains(where: { $0.url?.path == path }) { return }
@@ -355,6 +387,9 @@ private actor SessionTestTransport: HTTPTransport {
         requests.append(request)
         for waiter in waiters.removeValue(forKey: path) ?? [] { waiter.resume() }
         if held.contains(path) { await withCheckedContinuation { paused[path, default: []].append($0) } }
+        if path.hasPrefix("/im/v1/usage/") {
+            return (Data(#"{"detail":"expired"}"#.utf8), HTTPURLResponse(url:request.url!, statusCode:usageStatus, httpVersion:nil, headerFields:[:])!)
+        }
         let isRefresh = path == "/im/v1/auth/refresh"
         let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data((path == "/im/v1/auth/logout" ? #"{"ok":true}"# : "{}").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: isRefresh ? refreshStatus : 200, httpVersion: nil, headerFields: [:])!)

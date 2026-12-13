@@ -1,3 +1,4 @@
+import { installerLink } from './desktop-downloads.js';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -18,6 +19,7 @@ const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export const defaultReleaseDirectory = fileURLToPath(new URL('../../../dist/node-release/', import.meta.url));
 
 export interface InstallReleaseOptions {
+  trackDownloads?: boolean;
   allowPrivateHttp?: boolean;
   allowSoloUnixPrivateHttp?: boolean;
   releaseBaseUrl?: string;
@@ -138,10 +140,10 @@ export function installMaterials(
   const desktopAllowed = allowsDesktopConnectOrigin(originUrl, options?.allowPrivateHttp);
   const desktopConnectUrl = `crewden-desktop://connect?origin=${encodeURIComponent(base)}`;
   const desktop_darwin_arm64 = macDesktop?.platform === 'desktop-darwin-arm64' && desktopAllowed
-    ? { download_url: macDesktop.installer.download_url, connect_url: desktopConnectUrl, version: macDesktop.version, macos_distribution: macDesktop.macos_distribution ?? 'unnotarized' }
+    ? { download_url: installerLink(base, macDesktop.installer.download_url, options?.trackDownloads), connect_url: desktopConnectUrl, version: macDesktop.version, macos_distribution: macDesktop.macos_distribution ?? 'unnotarized' }
     : null;
   const desktop_win32_x64 = winDesktop?.platform === 'desktop-win32-x64' && desktopAllowed
-    ? { download_url: winDesktop.installer.download_url, connect_url: desktopConnectUrl, version: winDesktop.version }
+    ? { download_url: installerLink(base, winDesktop.installer.download_url, options?.trackDownloads), connect_url: desktopConnectUrl, version: winDesktop.version }
     : null;
   const ios = parseIosDownloadUrl(iosDownloadUrl);
   return {
@@ -166,6 +168,7 @@ export function installMaterials(
  */
 export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, directory: string, iosDownloadUrl?: string) {
   const opts: InstallReleaseOptions = {
+    trackDownloads: !!ctx.usage?.options.acceptToken,
     allowPrivateHttp: ctx.allowPrivateHttp,
     releaseBaseUrl: ctx.releaseBaseUrl,
     officialReleases: ctx.officialReleases,

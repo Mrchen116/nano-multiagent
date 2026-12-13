@@ -11,6 +11,7 @@ on:
       - 'scripts/desktop_archive_graph.py'
       - 'scripts/package-macos-desktop.py'
       - 'scripts/publish-node-release.mjs'
+      - 'scripts/release-im-image.mjs'
       - 'apps/im-server/**'
       - 'apps/node/**'
       - 'packages/channels/**'
@@ -29,6 +30,12 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      im_image:
+        required: true
+        type: string
+      usage_distribution:
+        required: true
+        type: string
       commit:
         required: true
         type: string
@@ -77,7 +84,13 @@ jobs:
         if: hashFiles('packaging/desktop/macos/requirements.txt') != ''
         run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
       - name: Package Crewden-Desktop-arm64.dmg and split archives
-        run: python3 scripts/package-macos-desktop.py --out-dir dist/desktop-macos-release
+        env: &usage
+          CREWDEN_RELEASE_IM_IMAGE: ${{ inputs.im_image }}
+          CREWDEN_USAGE_RECEIVER_URL: ${{ github.event_name == 'pull_request' && 'https://stats.example.test/im/v1/usage/ingest' || inputs.usage_distribution == 'enabled' && vars.CREWDEN_USAGE_RECEIVER_URL || '' }}
+          CREWDEN_USAGE_WRITE_TOKEN: ${{ github.event_name == 'pull_request' && 'candidate-only' || inputs.usage_distribution == 'enabled' && vars.CREWDEN_USAGE_WRITE_TOKEN || '' }}
+        run: |
+          python3 scripts/package-macos-desktop.py --out-dir dist/desktop-macos-release
+          python3 packaging/desktop/verify-usage.py dist/desktop/Crewden.app/Contents/Resources/seed-archives
       - name: Verify and start the app copied from the candidate DMG
         run: python3 packaging/desktop/macos/distribution.py verify dist/desktop-macos-release --mode "$MACOS_CHANNEL"
       - name: Smoke-test packaged Crewden.app seed extraction and bundled Node 24.22.1
@@ -187,7 +200,7 @@ jobs:
         working-directory: src
         shell: pwsh
         run: |
-          ./scripts/build-desktop-windows.ps1 -SkipHostTests -DefaultImOrigin http://127.0.0.1:18712 -BaseUrl http://crewden-ci.local/releases/
+          ./scripts/build-desktop-windows.ps1 -SkipHostTests -DefaultImOrigin http://127.0.0.1:18712 -BaseUrl http://crewden-ci.local/releases/ -UsageReceiverUrl http://127.0.0.1:18712/im/v1/usage/ingest -UsageAllowPrivateHttp -UsageChannel internal -UsageWriteToken private-smoke
           Move-Item dist/desktop-windows-release/Crewden-Desktop-Setup-x64.exe "$env:RUNNER_TEMP/private-setup.exe"
           # A reused target directory must still consult Cargo after source changes.
           Add-Content apps/desktop/src/main.rs 'compile_error!("installer freshness probe");'
@@ -202,7 +215,10 @@ jobs:
       - name: Build Crewden-Desktop-Setup-x64.exe and locked archives
         working-directory: src
         shell: pwsh
-        run: ./scripts/build-desktop-windows.ps1
+        env: *usage
+        run: |
+          ./scripts/build-desktop-windows.ps1
+          python packaging/desktop/verify-usage.py dist/desktop-windows-release dist/desktop-windows-build/seed-archives
       - name: Exercise silent per-user install, seed extraction, and DSH readiness
         working-directory: src
         shell: pwsh

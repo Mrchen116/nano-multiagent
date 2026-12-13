@@ -24,8 +24,10 @@ export interface ActorProfileAnchor {
 
 export function ActorProfilePopover({
   anchor,
+  signature,
   onClose,
 }: {
+  signature?: string;
   anchor: ActorProfileAnchor;
   onClose(): void;
 }) {
@@ -93,6 +95,7 @@ export function ActorProfilePopover({
           <X size={17} />
         </button>
       </header>
+      {signature && <p className="chat-agent-signature">{signature}</p>}
       <dl className="chat-agent-activity-computer chat-actor-card-id">
         <dt>{t("chat.actorCard.idLabel")}</dt>
         <dd>

@@ -1,3 +1,4 @@
+import { ListChecks } from "lucide-react";
 import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -5,9 +6,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
-import { useTranslation } from "../../i18n";
+import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
+import { useAuthStore } from "../auth/auth-store";
 import { listContacts } from "../chat/contacts-api";
 import {
   getTaskFocus,
@@ -15,6 +17,7 @@ import {
   taskChatPath,
   taskGraphUrl,
   useTaskFocus,
+  refreshTaskQueries,
   applyTaskOperations,
   createTaskGraph,
   type TaskFocusGoalItem,
@@ -78,10 +81,22 @@ export function TaskFocusDesk({
     setSearchInput(queryText);
   }, [queryText]);
 
+  const viewerId = useAuthStore(s => s.user?.id);
+  const pageGeneration = useRef(0);
   useEffect(() => {
-    setAppendedPages({});
-    setSectionCursors({});
-  }, [scope, assigneeType, assigneeId, conversationFilter, queryText]);
+    const reset = () => {
+      pageGeneration.current++;
+      setAppendedPages({});
+      setSectionCursors({});
+    };
+    reset();
+    window.addEventListener("im:task-access-reset", reset);
+    window.addEventListener("online", reset);
+    return () => {
+      window.removeEventListener("im:task-access-reset", reset);
+      window.removeEventListener("online", reset);
+    };
+  }, [viewerId, scope, assigneeType, assigneeId, conversationFilter, queryText]);
 
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
@@ -129,8 +144,8 @@ export function TaskFocusDesk({
   }, [writableChats, targetChatId, conversationFilter]);
 
   const contactsQuery = useQuery({
-    queryKey: ["task-assignee-contacts"],
-    queryFn: () => listContacts(),
+    queryKey: ["contacts", viewerId],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
     enabled: scope === "assignee",
   });
 
@@ -144,13 +159,12 @@ export function TaskFocusDesk({
     [scope, assigneeType, assigneeId, conversationFilter, queryText],
   );
 
-  const focusQuery = useTaskFocus(focusOptions);
+  const focusQuery = useTaskFocus(focusOptions, completedOpen);
+  const { refetch } = focusQuery;
+  useEffect(() => {
+    if (completedOpen) void refetch();
+  }, [completedOpen, refetch]);
   const focus = focusQuery.data;
-
-  const completedQuery = useTaskFocus(
-    useMemo(() => ({ ...focusOptions, section: "completed" as const }), [focusOptions]),
-    completedOpen,
-  );
 
   function updateParams(mutator: (next: URLSearchParams) => void) {
     const next = new URLSearchParams(params);
@@ -163,7 +177,8 @@ export function TaskFocusDesk({
     const extra = (appendedPages[section] ?? []) as T[];
     const byKey = new Map<string, T>();
     for (const item of [...base, ...extra]) {
-      byKey.set(`${item.graph_id}:${item.node_id ?? item.root_node_id}`, item);
+      const key = `${item.graph_id}:${item.node_id ?? item.root_node_id}`;
+      if (!byKey.has(key)) byKey.set(key, item);
     }
     return [...byKey.values()];
   };
@@ -172,22 +187,24 @@ export function TaskFocusDesk({
   const stashed = mergeItems(focus?.stashed ?? [], "stashed");
   const active = mergeItems(focus?.active ?? [], "active");
   const goals = mergeItems(focus?.goals ?? [], "goals");
-  const completedItems = mergeItems(completedQuery.data?.completed ?? [], "completed");
+  const completedItems = mergeItems(focus?.completed ?? [], "completed");
 
   const counts = focus?.counts ?? { needs_you: 0, stashed: 0, active: 0, goals: 0, completed: 0 };
   const actionCount = counts.needs_you + counts.active;
+  const showFirstTask = focusQuery.isSuccess && focus && scope === "mine" && lens === "actions" &&
+    !conversationFilter && !queryText && Object.values(counts).every(count => count === 0);
   const completedNextCursor =
     sectionCursors.completed !== undefined
       ? sectionCursors.completed
-      : completedQuery.data?.next_cursors.completed ?? null;
+      : focus?.next_cursors.completed ?? null;
 
   async function loadMoreSection(section: TaskFocusSection) {
-    const baseCursor =
-      section === "completed" ? completedQuery.data?.next_cursors.completed : focus?.next_cursors[section];
+    const baseCursor = focus?.next_cursors[section];
     const cursor = sectionCursors[section] !== undefined ? sectionCursors[section] : baseCursor;
     if (!cursor) return;
+    const generation = pageGeneration.current;
     const more = await getTaskFocus({ ...focusOptions, section, cursor });
-    if (!more) return;
+    if (!more || generation !== pageGeneration.current) return;
     setAppendedPages(prev => ({ ...prev, [section]: [...(prev[section] ?? []), ...(more[section] ?? [])] }));
     setSectionCursors(prev => ({ ...prev, [section]: more.next_cursors[section] }));
   }
@@ -198,7 +215,7 @@ export function TaskFocusDesk({
     if (!trimmed || !targetChatId) return;
     setBusyCardKey("quick-capture");
     try {
-      await createTaskGraph({
+      const created = await createTaskGraph({
         title: trimmed,
         conversation_id: targetChatId,
         mode: "none",
@@ -209,7 +226,7 @@ export function TaskFocusDesk({
       if (lens !== "actions") {
         updateParams(next => next.delete("lens"));
       }
-      await client.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(client, created.graph_id);
       showToast(t("tasks.focus.toastCaptured", { title: trimmed }));
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("tasks.writeFailed"));
@@ -228,7 +245,7 @@ export function TaskFocusDesk({
     setBusyCardKey(key);
     try {
       await applyTaskOperations(item, operations);
-      await client.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(client, item.graph_id);
       showToast(toastMsg);
       after?.();
     } catch (err) {
@@ -544,7 +561,7 @@ export function TaskFocusDesk({
 
   return (
     <div className="tasks-focus-workspace" ref={menuWrapRef}>
-      <div className="tasks-focus-topbar">
+      <div className={showFirstTask ? "tasks-focus-topbar is-first-task" : "tasks-focus-topbar"}>
         <div className="tasks-topbar-title-group">
           <h1 className="tasks-topbar-title">{t("tasks.focus.heading")}</h1>
           <div className="tasks-scope-tabs" role="tablist" aria-label={t("tasks.focus.lensLabel")}>
@@ -749,7 +766,7 @@ export function TaskFocusDesk({
             </form>
           )}
 
-          {isMobile && (
+          {isMobile && !showFirstTask && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -779,7 +796,13 @@ export function TaskFocusDesk({
         </div>
       </div>
 
-      <div className="tasks-focus-body">
+      <div className={showFirstTask ? "tasks-focus-body tasks-focus-body--empty" : "tasks-focus-body"}>
+        {showFirstTask && (
+          <div className="task-invitation">
+            <ListChecks aria-hidden size={28} />
+            <h2>{getCurrentLanguage() === "zh" ? "今天想完成什么？" : "What would you like to get done?"}</h2>
+          </div>
+        )}
         {/* Quick-capture rounded bar */}
         <form className="tasks-quick-create" onSubmit={e => void submitQuickCapture(e)}>
           <div className="tasks-menu-anchor">
@@ -834,7 +857,7 @@ export function TaskFocusDesk({
             aria-label={t("tasks.focus.quickCaptureAria")}
           />
 
-          {!isMobile && (
+          {(!isMobile || showFirstTask) && (
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
@@ -846,7 +869,7 @@ export function TaskFocusDesk({
                 })
               }
             >
-              {t("tasks.focus.splitGoal")}
+              {t(isMobile ? "tasks.focus.splitGoalMobile" : "tasks.focus.splitGoal")}
             </button>
           )}
 
@@ -876,7 +899,7 @@ export function TaskFocusDesk({
           <div className="tasks-calm-zero" role="alert">
             {t("tasks.unavailable")}
           </div>
-        ) : (
+        ) : showFirstTask ? null : (
           <>
             {focusQuery.isError && (
               <div className="tasks-notice" role="status">
@@ -1046,7 +1069,7 @@ export function TaskFocusDesk({
                     {t("tasks.focus.collapse")}
                   </button>
                 </div>
-                {completedQuery.isPending ? (
+                {focusQuery.isFetching && !completedItems.length && counts.completed > 0 ? (
                   <div className="tasks-calm-zero" role="status">
                     {t("tasks.loading")}
                   </div>

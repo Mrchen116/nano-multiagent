@@ -1,3 +1,4 @@
+import { executionFailureCategory } from '@nano/product-contracts';
 import {computerOwnerText} from './computer-source.js';
 import { randomUUID } from 'node:crypto';
 import type { RuntimeInput } from '@nano/product-contracts/runtime-rpc';
@@ -820,7 +821,7 @@ export class SingleThread {
           const baseKey = store.command(`model-placeholder:${run?.id}`) ? `${delivery.operationId}:fallback` : delivery.operationId;
           const ack = await this.delta({ kind: 'turn_start', ...(binding.conversationId.startsWith('owner:') ? { to_user_id: binding.ownerId } : { conversation_id: binding.conversationId }),
             ...(threadRoot ? {thread_root_message_id:threadRoot} : {}),
-            agent_id: binding.agentId, idempotency_key: !wakeRoot && joinedRequest ? `${baseKey}:topic` : baseKey,
+            agent_id: binding.agentId, source_message_id: origin.message.id, run_id:run?.id??delivery.operationId, idempotency_key: !wakeRoot && joinedRequest ? `${baseKey}:topic` : baseKey,
             background_returns: Array.isArray(input.input.metadata.background_returns) ? input.input.metadata.background_returns : undefined,
             external_reply: externalReply ?? undefined });
           const messageId = ack.payload.message_id;
@@ -863,7 +864,7 @@ export class SingleThread {
       const publication = this.publication(sessionId, turn);
       const finalText = message?.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('') || publication?.confirmed || '';
       const text=approvalVisible&&['NO_REPLY','HEARTBEAT_OK'].includes(finalText.trim())?'':finalText;
-      const reason = end.data.reason as { kind: string };
+      const reason = end.data.reason as { kind: string;error?:unknown };
       const completed = reason.kind === 'completed';
       if (!completed && !text && !publication && run?.attempts.some(attempt => attempt.error) && !events.some(event => event.type === 'tool/call' && event.data.turn === turn)) {
         await this.delta({ kind: 'message_discarded', message_id: messageId, reason: 'model_failure_notice' });
@@ -887,6 +888,8 @@ export class SingleThread {
       try { await this.delta({ kind: 'message_completed', message_id: messageId,
         ...(origin.metadata.chat_batch ? {external_reply:externalReply} : {}),
         final_content: publication?.pending && !message?.content.some(block => block.type === 'text' && block.text) ? undefined : text, delivery_status: completed ? 'completed' : 'failed',
+        execution_outcome:completed?'completed':['cancelled','aborted','interrupted'].includes(reason.kind)?'cancelled':'failed',
+        ...(!completed?{execution_error:executionFailureCategory(reason.error)}:{}),
         kernel_message_id: message?.id, idempotency_key: `${delivery.operationId}:complete`,
         token_usage: tokenUsage(events, turn),
         elapsed_ms: end.time - (events.find(event => event.type === 'turn/start' && event.data.turn === turn)?.time ?? end.time),
@@ -921,6 +924,9 @@ export class SingleThread {
   private async modelNotices(binding: SessionBinding, input: RelayInput, run: ModelRunProjection) {
     const notices = run.attempts.flatMap(attempt => attempt.error ? [{ id: `${run.id}:failure:${attempt.turn}`, text: `${attempt.route.model} 暂时无法完成回复：${attempt.error.message}`, failed: true }] : []);
     if (run.switched && run.state === 'completed') notices.push({ id: `${run.id}:switched`, text: `已改用 ${run.switched}，因为主模型不可用。`, failed: false });
+    const terminal=run.terminal as {kind?:string;error?:unknown}|undefined;
+    const terminalFailure=run.state==='completed'&&terminal?.kind!==undefined&&terminal.kind!=='completed';
+    const finalFailureId=terminalFailure?notices.findLast(n=>n.failed)?.id:undefined;
     const first = notices[0];
     const placeholder = this.options.store.delivery(binding.sessionId, run.turn);
     const withdrawn = `model-placeholder:${run.id}`;
@@ -933,9 +939,11 @@ export class SingleThread {
     for (const notice of notices) {
       if (this.options.store.command(notice.id)) continue;
       const start = await this.delta({ kind: 'turn_start', ...(binding.conversationId.startsWith('owner:') ? { to_user_id: binding.ownerId } : { conversation_id: binding.conversationId }), agent_id: binding.agentId,
+        ...(notice.id===finalFailureId?{source_message_id:input.message.id,run_id:run.id}:{}),
         idempotency_key: notice.id, ...(typeof input.metadata.thread_root_message_id === 'string' ? {thread_root_message_id:input.metadata.thread_root_message_id} : {}), external_reply: typeof input.metadata.external_reply === 'string' ? input.metadata.external_reply : undefined });
       if (binding.conversationId.startsWith('owner:') && typeof start.payload.conversation_id === 'string') Object.assign(binding, this.options.store.adoptConversation(binding, start.payload.conversation_id));
-      await this.delta({ kind: 'message_completed', message_id: start.payload.message_id, final_content: notice.text, delivery_status: notice.failed ? 'failed' : 'completed' });
+      await this.delta({ kind: 'message_completed', message_id: start.payload.message_id, final_content: notice.text, delivery_status: notice.failed ? 'failed' : 'completed',
+        ...(notice.id===finalFailureId?{execution_outcome:['cancelled','aborted','interrupted'].includes(terminal?.kind??'')?'cancelled' as const:'failed' as const,execution_error:executionFailureCategory(terminal?.error??run.attempts.findLast(a=>a.error)?.error)}:{}) });
       this.options.store.saveCommand(notice.id, 'delivered');
     }
   }

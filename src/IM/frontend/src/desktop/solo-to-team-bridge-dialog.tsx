@@ -1,3 +1,4 @@
+import { singleThreadCreationEnabled } from "@nano/product-contracts/capabilities";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -50,7 +51,11 @@ export function SoloToTeamBridgeDialog({
   const text = (cn: string, en: string) => (zh ? cn : en);
   const queryClient = useQueryClient();
   const assetsQuery = useDesktopSoloBridgeAssets();
-  const assets = assetsQuery.data;
+  const assets = useMemo(() => {
+    const current = assetsQuery.data;
+    if (!current || singleThreadCreationEnabled) return current;
+    return { ...current, agents: current.agents.filter(agent => agent.work_mode === "global") };
+  }, [assetsQuery.data]);
   const workspaces = useQuery({queryKey:["desktop","workspaces"], queryFn:getDesktopWorkspaces, enabled:open, retry:false});
   const sourceTeamName = workspaces.data?.items.find(item => item.mode === "solo")?.team_name || text("本机团队", "Local crew");
 

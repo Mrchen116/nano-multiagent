@@ -1,3 +1,4 @@
+import {contactDelta} from './im-contacts.js';
 import {eventDelivery,eventSourceManifest,EVENT_SOURCE_PROPOSAL_STATUSES} from './event-sources.js';
 import { z } from 'zod';
 import {gatewayInputs} from './im-gateway-inputs.js';
@@ -238,7 +239,9 @@ const hint = z.looseObject({
   preview_text:text.optional(),has_interactive_card:z.boolean().optional(),attachment_name:text.optional(),tool_name:text.optional(),
 }) satisfies z.ZodType<UserStreamNotificationHint>;
 
-export function userResume(after_event_id:number) { return {op:'resume' as const,after_event_id}; }
+export function userResume(after_event_id:number, contacts_revision?: string) {
+  return {op:'resume' as const,after_event_id,...(contacts_revision ? {contacts_revision} : {})};
+}
 export const userPing = {op:'ping'} as const;
 export const userPong = {op:'pong'} as const;
 export const userResync = {
@@ -253,7 +256,8 @@ export function userControl(value:unknown) {
   if (value.op === userPing.op) return userPing;
   if (value.op === 'resume') {
     const cursor = 'after_event_id' in value ? value.after_event_id : undefined;
-    return userResume(typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0);
+    return userResume(typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
+      'contacts_revision' in value && typeof value.contacts_revision === 'string' ? value.contacts_revision : undefined);
   }
 }
 
@@ -268,5 +272,9 @@ export function userEventFrame(frame:Record<string,unknown>) {
   const parsed = frame.notification_hint == null ? undefined : hint.safeParse(frame.notification_hint);
   if (parsed && !parsed.success) throw new UserStreamRecoveryError('Invalid notification hint for '+frame.event_type);
   const notificationHint = parsed?.data;
-  return {eventType:frame.event_type,payload,...(eventId===undefined?{}:{eventId}),...(notificationHint?{notificationHint}:{})};
+  // Keep the legacy strict empty data object readable by already-running clients.
+  const delta = frame.event_type === 'contacts.changed' && frame.contact_delta !== undefined
+    ? contactDelta.safeParse(frame.contact_delta) : undefined;
+  if (delta && !delta.success) throw new UserStreamRecoveryError('Invalid contact delta');
+  return {eventType:frame.event_type,payload,...(delta ? {contactDelta:delta.data} : {}),...(eventId===undefined?{}:{eventId}),...(notificationHint?{notificationHint}:{})};
 }

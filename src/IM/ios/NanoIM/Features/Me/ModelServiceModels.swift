@@ -79,6 +79,7 @@ struct DiscoveredModel: Decodable, Sendable, Identifiable, Equatable {
 struct ModelServiceModel: Codable, Sendable, Equatable {
     // Model IDs remain editable; row identity must survive editing and removing adjacent rows.
     var editorID = UUID()
+    private var editingManualID = false
     var id: String
     var display_name: String?
     var context_window: Int?
@@ -87,6 +88,19 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
+
+    /// Only the original catalog choice supplied defaults. An intermediate typed ID did not.
+    mutating func editID(_ value: String, catalog: ModelServiceCatalog?) {
+        let oldID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        id = value
+        guard !editingManualID, oldID != value.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        editingManualID = true
+        guard let original = catalog?.models.first(where: { $0.id == oldID }) else { return }
+        if display_name == original.name { display_name = nil }
+        if context_window == original.contextWindow { context_window = nil }
+        if max_tokens == original.maxTokens { max_tokens = nil }
+        if input == original.inputModalities { input = nil }
+    }
 
     private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
 
@@ -396,6 +410,7 @@ extension IMClient {
 @MainActor @Observable final class ModelServicesState {
     let client: IMClient
     let nodeID: String
+    let nodeName: String
     var status: ModelServiceSetupStatus?
     var draft: ModelServiceDraft?
     var originalDraft: ModelServiceDraft?
@@ -419,9 +434,11 @@ extension IMClient {
     private(set) var savingUnverified = false
     var verifying: Bool { trackedAction == .verify_save && trackedID != nil }
     var applying: Bool { trackedAction == .confirm_save }
-    var canContinue: Bool { verifying && status?.operation?.phase == "unverified" && status?.operation?.id == trackedID && !conflict }
+    var canContinue: Bool { draft?.provider == nil && verifying && status?.operation?.phase == "unverified" && status?.operation?.id == trackedID && !conflict }
 
-    init(client: IMClient, nodeID: String) { self.client = client; self.nodeID = nodeID }
+    init(client: IMClient, nodeID: String, nodeName: String? = nil) {
+        self.client = client; self.nodeID = nodeID; self.nodeName = nodeName ?? nodeID
+    }
     var dirty: Bool { draft != originalDraft }
     var pending: Bool { trackedID != nil || uncertainSubmission || status?.operation?.running == true }
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
@@ -499,7 +516,7 @@ extension IMClient {
             )
             try Task.checkCancellation()
             if let issue = result.error {
-                discoverError = formatModelServiceError(issue)
+                discoverError = formatModelServiceError(issue, computer: nodeName)
                 return
             }
             let models = result.discovered_models ?? []
@@ -523,7 +540,7 @@ extension IMClient {
     }
 
     func confirmSave(allow: Bool) async {
-        guard verifying, let id = trackedID, status?.operation?.id == id, status?.operation?.running == true,
+        guard !allow || canContinue, verifying, let id = trackedID, status?.operation?.id == id, status?.operation?.running == true,
               status?.operation?.phase == (allow ? "unverified" : "verified"),
               draft != nil, draft == verificationDraft, !conflict else { return }
         trackedAction = .confirm_save; verificationDraft = nil; savingUnverified = allow
@@ -591,8 +608,10 @@ extension IMClient {
         switch operation.state {
         case "succeeded":
             if applying && operation.unverified != true { verifiedSetupID = operation.id }
+            // Metadata-only changes can succeed without entering the confirmation phase.
+            self.trackedID = nil
             closeEditor(); error = nil
-            notice = operation.unverified == true ? L("已保存，尚未验证能否回复。","Saved without verifying replies.") : trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("连接验证成功，已保存。可在助手配置中选择模型。", "Connection verified and saved. Choose the model in assistant settings.")
+            notice = operation.unverified == true ? L("已保存，尚未验证能否回复。","Saved without verifying replies.") : trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("模型服务已保存。可在助手配置中选择模型。", "Model service saved. Choose a model in assistant settings.")
         case "failed":
             error = operation.error ?? .init(code: "connection_failed", message: L("连接验证失败，请检查地址、模型和密钥后重试。", "Connection verification failed. Check the URL, models and key, then retry."))
         case "cancelled":
@@ -612,7 +631,7 @@ extension IMClient {
               draft.provider == nil || comparison.services.contains(where: { $0.provider == draft.provider }) else { return }
         draft.revision = comparison.revision
         self.draft = draft; clearFeedback()
-        notice = L("已核对最新版本，草稿保留。可测试并保存。", "Latest version reviewed; your draft is preserved. You can test and save.")
+        notice = L("已核对最新版本，草稿保留。可以重新保存。", "Latest version reviewed; your draft is preserved. You can save again.")
     }
 
     func replaceDraft() {
@@ -623,19 +642,25 @@ extension IMClient {
     }
 }
 
-func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
+func formatModelServiceError(_ error: ModelServiceSetupError, computer: String = L("运行助手的电脑", "the host computer")) -> String {
+    let message = modelServiceErrorMessage(error, computer: computer)
+    guard let model = error.failed_model else { return message }
+    return L("模型「\(model)」：\(message)", "Model \"\(model)\": \(message)")
+}
+
+private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer: String) -> String {
     let statusTag = error.http_status.map { " (HTTP \($0))" } ?? ""
-    let modelZh = error.failed_model.map { "「\($0)」" } ?? ""
-    let modelEn = error.failed_model.map { " \"\($0)\"" } ?? ""
     switch error.code {
     case "anthropic_base_url_v1":
         return L("Anthropic Messages 协议会自动拼接 /v1/messages\(statusTag)，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，草稿与原配置保留。", "Anthropic Messages appends /v1/messages automatically\(statusTag). Remove the trailing /v1 from the API URL and retry.")
+    case "access_denied":
+        return L("服务拒绝了请求\(statusTag)。请检查模型权限和服务访问策略。草稿已保留，原配置未更改。", "The service denied access\(statusTag). Check model permissions and service access policies. Your draft and settings are preserved.")
     case "auth_failed":
         return L("API 密钥鉴权失败\(statusTag)。请检查 API Key 或权限后重试，草稿与原配置保留。", "Authentication failed\(statusTag). Check the API key and permissions, then retry.")
     case "endpoint_not_found":
         return L("接口地址路径不可用\(statusTag)。请检查 API 地址和协议是否匹配后重试，草稿与原配置保留。", "The API endpoint path was not found\(statusTag). Check the API URL and protocol, then retry.")
     case "model_not_found":
-        return L("上游服务不支持模型\(modelZh)或无权访问\(statusTag)。请检查模型 ID 后重试，草稿与原配置保留。", "Model\(modelEn) was not found or is not accessible\(statusTag). Check the model ID and retry.")
+        return L("上游服务不支持模型或无权访问\(statusTag)。请检查模型 ID 后重试，草稿与原配置保留。", "Model was not found or is not accessible\(statusTag). Check the model ID and retry.")
     case "quota_or_rate_limited":
         return L("上游服务触发限流或额度不足\(statusTag)。请检查额度或稍后重试，草稿与原配置保留。", "The service rate-limited or rejected the request due to quota\(statusTag). Check quota or retry shortly.")
     case "invalid_request":
@@ -643,9 +668,9 @@ func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
     case "upstream_server_error":
         return L("上游模型服务暂时异常\(statusTag)。请稍后重试，草稿与原配置保留。", "The upstream model service returned a server error\(statusTag). Retry shortly.")
     case "network_unreachable":
-        return L("此节点无法连接到模型服务地址。请检查域名、网络或代理设置后重试，草稿与原配置保留。", "Could not reach the model service from this node. Check the URL, network, or proxy settings and retry.")
+        return L("「\(computer)」无法连接模型服务。请检查 API 地址，或在这台电脑的 Crewden 桌面端打开「模型服务 → 配置网络代理」后重试。草稿和原配置已保留。", "Cannot reach the model service from \(computer). Check the API URL or open Model services → Configure network proxy in Crewden Desktop on that computer, then retry. Your draft and settings are preserved.")
     case "empty_response":
-        return L("模型\(modelZh)未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model\(modelEn) returned no text response. Check that it supports text replies and retry.")
+        return L("模型未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model returned no text response. Check that it supports text replies and retry.")
     case "discovery_unsupported":
         return L("当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。", "Automatic model listing is not supported for this protocol. Enter model IDs manually.")
     case "verifier_unavailable":
@@ -653,7 +678,7 @@ func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
     case "verifier_prepare_timeout":
         return L("准备模型服务超时。请检查此节点的运行环境后重试。", "This node timed out preparing the model service. Check the local runtime and retry.")
     case "verification_timeout":
-        return L("模型验证超时。请确认此节点可以访问模型服务后重试。", "Model verification timed out. Check that the service is reachable from this node and retry.")
+        return L("模型验证超时\(statusTag)。请确认此节点可以访问模型服务后重试。", "Model verification timed out\(statusTag). Check that the service is reachable from this node and retry.")
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
     case "in_use":

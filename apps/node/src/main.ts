@@ -3,6 +3,7 @@ import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
+import {AgentSignatures} from './agent-signatures.js';
 import {dispatchNodeCommand} from './node-rpc.js';
 import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
 import { parseEnv } from 'node:util';
@@ -395,9 +396,12 @@ const hostScheduler = new HostScheduler({
   },
 });
 const cliDreamingRunner = new CliDreamingRunner({
-  resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
   getConfig: agentId => agents.find(a => a.agentId === agentId),
-  readRecentTranscript: agentId => cliMainRuntime?.readRecentTranscript(agentId) ?? '',
+  getMemoryContext: async agentId => cliMainRuntime?.dreamingContext(agentId),
+  references: {
+    messageRef: (id, message) => store.toolReferences.messageRef(id, message),
+    conversationRef: (id, conversation) => store.toolReferences.conversationRef(id, conversation),
+  },
   resolveRootSessionId: agentId =>
     store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
   resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
@@ -714,6 +718,11 @@ const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   refresh: () => refreshWorkerCatalogAndBroadcast('always'),
 });
 const verification = new RuntimeVerification(configuration,runtime,modelSetup);
+const signatures = new AgentSignatures(agents,
+  agentId => agentLifecycle.allowed(agentId) && runtime.availableFor(agentId),
+  agentId => configuration.roleHome(agentId),
+  prompt => runtime.request('configuration.signature',prompt) as Promise<{text:string}>,
+);
 const relay = new WebRelayConnection({
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
@@ -728,7 +737,7 @@ const relay = new WebRelayConnection({
     agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
     ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
   } }),
-  heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version }),
+  heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version, signature_roles: signatures.snapshot() }),
   onFrame: async frame => {
     const payload = frame.payload;
     if (frame.type === 'node.request.cancel') {capabilityRequests.cancel(payload.target_request_id);return;}
@@ -1049,6 +1058,7 @@ const handlers:NodeHandlers = {
       .catch(error=>{if(error.code==='ENOENT') return '';throw error;});
     return {content};
   },
+  'node.agent.signature.request':input=>signatures.generate(input),
   'node.agent.role.request':async input=>{
     try {
       const agentHome = await configuration.roleHome(input.agent_id);
@@ -2076,6 +2086,10 @@ const cliDreamingWatch = setInterval(() => {
   }
 }, 10 * 60_000);
 cliDreamingWatch.unref();
+const signatureWatch = setInterval(() => {
+  if (relay.ready && !updateHolding) void signatures.refresh().catch(reportError);
+}, 10_000);
+signatureWatch.unref();
 const taskWatch=setInterval(()=>{
   if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
 },60_000);taskWatch.unref();
@@ -2086,6 +2100,7 @@ async function stop() {
   clearTimeout(relayRecoveryTimer);
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(taskWatch);
+  clearInterval(signatureWatch);
   clearInterval(cliDreamingWatch);
   trajectory.closeAll();
   await localBridge.close().catch(reportError);

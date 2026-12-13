@@ -197,9 +197,9 @@ describe("Agent work view", () => {
     fireEvent.click(screen.getByText('Inbox 唤醒'));
     expect(screen.getByText('Inbox 唤醒').closest('details')).not.toHaveAttribute('open');
     scroller.scrollTop = 320;
-    fireEvent.click(screen.getByRole('tab', {name: '原生轨迹'}));
+    fireEvent.click(screen.getByRole("button", {name:"原生轨迹"}));
     expect(await screen.findByText('Native trajectory')).toBeVisible();
-    fireEvent.click(screen.getByRole('tab', {name: '工作记录'}));
+    fireEvent.click(screen.getByRole("button", {name:"工作记录"}));
     await waitFor(() => expect(scroller.scrollTop).toBe(320));
     expect(screen.getByText('Inbox 唤醒').closest('details')).not.toHaveAttribute('open');
     expect(scroll).toHaveBeenCalledTimes(1);
@@ -810,7 +810,9 @@ it("opens nested delegation from its real graph node and restores the chosen win
   ), {status: 200}));
   const {router} = renderWork();
   expect(await screen.findByText("主上下文（最近报告）")).toBeVisible();
-  fireEvent.click(screen.getByRole("tab", {name: "派工关系"}));
+  expect(screen.getByRole("button", {name:"工作记录"})).toHaveAttribute("aria-pressed","true");
+  expect(screen.getByRole("button", {name:"原生轨迹"})).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name:"派工关系"}));
   expect(await screen.findByText("900 tok")).toBeVisible();
   expect(screen.getByText("已保存记录", {exact: true})).toHaveAttribute("role", "status");
   expect(screen.getByText("40 tok")).toBeVisible();
@@ -840,7 +842,7 @@ it("opens nested delegation from its real graph node and restores the chosen win
   expect(new URLSearchParams(router.state.location.search).get("execution")).toBe("nested");
   expect(screen.queryByRole("combobox", {name: "当前执行"})).not.toBeInTheDocument();
   expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/work/sessions?"))).toBe(false);
-  fireEvent.click(screen.getByRole("tab", {name: "工作记录"}));
+  fireEvent.click(screen.getByRole("button", {name:"工作记录"}));
   expect(await screen.findByRole("heading", {name: "Second child"})).toBeVisible();
   fireEvent.click(screen.getByRole("button", {name: "← 返回派工关系"}));
   const range = screen.getByRole("combobox", {name: "活动范围"});
@@ -864,7 +866,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
     : url.includes("/sessions/cron-history/turns") ? {turns: [], next_cursor: null}
     : url.endsWith("/sessions/cron-history") ? session : view)));
   renderWork();
-  fireEvent.click(await screen.findByRole("tab", {name: "派工关系"}));
+  fireEvent.click(await screen.findByRole("button", {name:"派工关系"}));
   expect(mocks.fetch.mock.calls.some(([url]) => url.includes("historical=1"))).toBe(false);
   const history = screen.getByText("历史主执行与定时任务").closest("details")!;
   history.open = true;
@@ -959,9 +961,9 @@ it.each(workerRuntimes)(
     fireEvent.click(await screen.findByRole("button", {name: new RegExp(`核对账单.*${framework}.*最近调用.*${tool}`)}));
     const worker = (await screen.findByRole("heading", {name: "核对账单"})).closest("aside")!;
     expect(within(worker).getByText(framework)).toBeVisible();
-    if (runtime === "dsh") expect(screen.getByRole("tab", {name: "原生轨迹"})).toBeVisible();
+    if (runtime === "dsh") expect(screen.getByRole("button", {name: "原生轨迹"})).toBeVisible();
     else {
-      expect(screen.queryByRole("tab", {name: "原生轨迹"})).toBeNull();
+      expect(screen.queryByRole("button", {name: "原生轨迹"})).toBeNull();
       expect(screen.queryByRole("button", {name: "查看原生轨迹"})).toBeNull();
     }
     const article = (await within(worker).findByRole("heading", {name: "任务执行"})).closest("article")!;
@@ -1026,7 +1028,47 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   const followUp = within(article).getByRole("button", {name: /delegate_worker.*追加要求/}).closest("li")!;
   fireEvent.click(within(followUp).getByRole("button", {name: "查看关联执行"}));
   expect(await screen.findByRole("heading", {name: "审阅文稿"})).toBeVisible();
-  expect(screen.queryByRole("tab", {name: "原生轨迹"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "原生轨迹"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "← 返回发起位置"}));
   expect(await screen.findByText("已检查")).toBeVisible();
+});
+
+it("refreshes 32 loaded delegations in two reads and defers hidden events until visible", async () => {
+  view = {...view, timeline:"combined", catalog:"separate", turns:[]};
+  let last = "Earlier";
+  const reads: string[] = [];
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === "/im/v1/conversations") return Response.json({items:[]});
+    if (!url.includes("/work/delegation")) return Response.json(view);
+    reads.push(url);
+    const q = new URL(url, "http://im.test").searchParams;
+    const start = Number(q.get("after_session"));
+    const end = Math.min(32, start + Number(q.get("limit")));
+    return Response.json({revision:1,node_connection_state:"online",record_sync_state:"current",window:"3d",
+      from:"2026-01-01",until:"2026-01-04",main_session_id:null,next_cursor:end < 32 ? String(end) : null,
+      nodes:Array.from({length:end-start}, (_,i) => ({
+        session_id:String(start+i+1),status:"running",title:start+i===31 ? last : "Job "+(start+i+1),
+      }))});
+  });
+  renderWork("/settings/agents/global?view=work&work_view=delegation");
+  fireEvent.click(await screen.findByRole("button",{name:"加载更多"}));
+  expect(await screen.findByText("Earlier")).toBeVisible();
+  expect(reads).toHaveLength(2);
+  expect(reads[1]).toContain("until=2026-01-04");
+  reads.length = 0;
+  last = "Updated";
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    const subscriber = mocks.subscribe.mock.calls[0][0];
+    act(() => {
+      for (let i=0; i<20; i++) subscriber.onEvent({eventType:"agent.work.updated",payload:{agent_id:"global"}});
+      subscriber.onRecovery();
+    });
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 550)));
+    expect(reads).toHaveLength(0);
+  } finally { hidden.mockRestore(); }
+  fireEvent(document, new Event("visibilitychange"));
+  expect(await screen.findByText("Updated")).toBeVisible();
+  expect(reads).toHaveLength(2);
+  expect(screen.getByText("Job 1")).toBeVisible();
 });

@@ -1,3 +1,4 @@
+import { UsagePage } from '../features/usage/usage-page';
 import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
 import { Suspense, type ReactElement } from "react";
 
@@ -100,7 +101,7 @@ export const appRoutes: RouteObject[] = [
         children: [
       { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
       { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
-      { path: "people", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
+      { path: "people/:userId?", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
       { path: "tasks/:graphId", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
@@ -142,6 +143,7 @@ export const appRoutes: RouteObject[] = [
               }
             ]
           },
+          { path: "usage", element: <UsagePage /> },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
           { path: "remote-access", element: <RemoteAccessPage /> },
           { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },

@@ -52,6 +52,31 @@ final class CrewdenParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["模型服务"].exists)
     }
 
+    func testCreateIDFollowsNameUntilEdited() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 15))
+        agents.tap()
+        app.buttons["新建助手"].tap()
+        let name = app.textFields["例如：研究助手"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Atlas")
+        let id = app.textFields["Agent ID"]
+        XCTAssertEqual(id.value as? String, "atlas")
+        id.tap()
+        id.typeText("8")
+        let manual = id.value as? String
+        XCTAssertNotEqual(manual, "atlas")
+        app.swipeDown()
+        name.tap()
+        name.typeText(" Pro")
+        XCTAssertEqual(id.value as? String, manual)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["放弃"].waitForExistence(timeout: 5))
+        app.buttons["放弃"].tap()
+    }
+
     func testDailyNavigation() throws {
         try launch()
         let newChat = app.buttons["新建聊天"]
@@ -74,7 +99,7 @@ final class CrewdenParityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["创建任务"].waitForExistence(timeout: 10))
         capture("crewden-task-editor")
         app.buttons["取消"].tap()
-        app.tabBars.buttons["助手"].tap()
+        app.tabBars.buttons["智能体"].tap()
         let profile = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", try required("NANO_UI_AGENT_NAME"))).firstMatch
         XCTAssertTrue(profile.waitForExistence(timeout: 15))
         capture("crewden-assistants")
@@ -202,9 +227,30 @@ final class CrewdenParityUITests: XCTestCase {
         app.buttons["发送"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", try required("NANO_UI_REPLY_TEXT"))).firstMatch.waitForExistence(timeout: 10))
     }
+    func testCreateVerifiedGlobalAssistant() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        app.navigationBars.buttons["新建助手"].tap()
+        let field = app.textFields["例如：研究助手"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let name = "Atlas" + UUID().uuidString.prefix(6)
+        field.tap()
+        field.typeText(name)
+        let charge = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "少量额度")).firstMatch
+        XCTAssertTrue(charge.waitForExistence(timeout: 15))
+        capture("create-charge")
+        app.navigationBars.buttons["创建"].tap()
+        if app.buttons["取消验证"].waitForExistence(timeout: 3) { capture("create-verifying") }
+        XCTAssertTrue(app.staticTexts["助手已创建"].waitForExistence(timeout: 50))
+        XCTAssertTrue(app.staticTexts[name].exists)
+        capture("create-result")
+    }
+
     func testReconnectPersonalAssistant() throws {
         try launch()
-        let agents = app.tabBars.buttons["助手"]
+        let agents = app.tabBars.buttons["智能体"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
         agents.tap()
         let personal = app.buttons["personal-agent-settings"]
@@ -231,7 +277,7 @@ final class CrewdenParityUITests: XCTestCase {
     func testManagePersonalAssistantExclusions() throws {
         try launch()
         let chatID = try required("NANO_UI_POLICY_CHAT")
-        app.tabBars.buttons["助手"].tap()
+        app.tabBars.buttons["智能体"].tap()
         let settings = app.buttons["personal-agent-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
         settings.tap()

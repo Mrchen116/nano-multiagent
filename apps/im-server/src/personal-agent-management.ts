@@ -12,7 +12,7 @@ import {
 import { sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import type { NodeCapabilities, NodeInput } from '@nano/product-contracts/node-rpc';
 import { all, fail, one, type ImContext, type Row } from './context.js';
-import { allowlistOptions, featureOptions, modelOptions } from './agent-creation.js';
+import { allowlistOptions, featureOptions, modelOptions, readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import {
   readSettingsSnapshot,
   requireSettingsNodeOnline,
@@ -750,7 +750,8 @@ export class PersonalAgentManagement {
           const prevRuntime: MainAgentRuntime = previous.main_runtime ?? 'dsh';
           const candidate: ConfigurationCandidate = {
             ...previous,
-            ...(changes.main_runtime !== undefined ? { main_runtime: changes.main_runtime } : {}),
+            ...(changes.main_runtime && changes.main_runtime !== prevRuntime
+              ? { main_runtime: changes.main_runtime, default_model:null, reasoning_effort:null } : {}),
             ...(changes.display_name !== undefined ? { display_name: changes.display_name } : {}),
             ...(changes.description !== undefined ? { description: changes.description } : {}),
             ...(Object.hasOwn(changes, 'default_model') ? { default_model: changes.default_model } : {}),
@@ -807,7 +808,18 @@ export class PersonalAgentManagement {
           });
         }
         requireSettingsNodeOnline(ctx, current);
-        const updated = await ops.update(current, candidateFor(current), ownerId);
+        const candidate = candidateFor(current);
+        if (candidate.main_runtime !== (current.main_runtime ?? 'dsh')) {
+          const catalog = await readNodeCapabilitiesRaw(ctx, current.node_id!, ownerId);
+          this.admitWrite();
+          requireSettingsNodeOnline(ctx, current);
+          const engine = requireMainRuntime(catalog, candidate.main_runtime, candidate.default_model);
+          // An existing assistant's engine-only patch must replay with the same null model fingerprint.
+          if (candidate.default_model || engine.default_model !== catalog.platform_default_model) {
+            candidate.default_model = engine.default_model;
+          }
+        }
+        const updated = await ops.update(current, candidate, ownerId);
         const refreshed = readAgentProfile(ctx.db, targetAgentId, ownerId) ?? current;
         return {
           status: 'updated',

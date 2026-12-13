@@ -15,6 +15,7 @@ const handlers = {
   bootstrap: 'handle_bootstrap', internalStatus: 'handle_internal_status', internalReload: 'handle_internal_reload',
   internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
   readHistorySocket: 'handle_history_socket', readHistoryState: 'handle_history_state', readHistoryRead: 'handle_history_read', readHistoryWrite: 'handle_history_write',
+  usagePreference: 'usage::preference', setUsagePreference: 'usage::choose', usageEvent: 'usage::event',
   context: 'handle_get_context', attention: 'handle_v1_attention', updater: 'handle_get_updater',
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
@@ -53,7 +54,7 @@ const constant = (name: string, {method, path, body}: {method: string; path: str
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
-  ...(['soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
+  ...(['usagePreference','setUsagePreference','usageEvent','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {

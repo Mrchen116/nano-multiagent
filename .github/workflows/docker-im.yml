@@ -9,6 +9,8 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - 'docker-compose.yml'
+      - 'scripts/release-im-image.mjs'
+      - 'tests/integration/release-im-image.test.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -97,6 +99,9 @@ jobs:
           else
             TAGS="${IMAGE_LOWER}:pr-check"
           fi
+          VERSION="${TAGS%%,*}"
+          VERSION="${VERSION##*:}"
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Crewden IM image
@@ -114,6 +119,8 @@ jobs:
             org.opencontainers.image.title=Crewden IM
             org.opencontainers.image.description=Self-hostable Agent-Native IM server for Crewden
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
 
       - name: Smoke-test built Crewden IM container
@@ -123,7 +130,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          OVERRIDE="$(mktemp /tmp/crewden-compose-override.XXXXXX.yml)"
+          node --test tests/integration/release-im-image.test.mjs
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")" = "${IMAGE##*:}"
+          PIN="ghcr.io/mrchen116/crewden-im@sha256:$(printf %064d 1)"
+          export PIN
+          export CREWDEN_IM_IMAGE="$IMAGE"
           COOKIES="$(mktemp /tmp/crewden-cookies.XXXXXX.txt)"
           CLI_CONTAINER="crewden-smoke-cli"
           CLI_VOLUME="crewden-smoke-cli-data"
@@ -142,19 +154,19 @@ jobs:
               docker logs "$SOLO_CONTAINER" 2>&1 || true
               if [[ -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" ]]; then
                 echo "=== $MIG_COMPOSE_PROJECT compose logs ==="
-                CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
+                IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
                   -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" logs 2>&1 || true
               fi
             fi
             if [[ -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" ]]; then
-              CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
+              IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
                 -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" down -v --remove-orphans >/dev/null 2>&1 || true
             fi
-            IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" down -v --remove-orphans >/dev/null 2>&1 || true
+            IM_PORT=18012 docker compose -f docker-compose.yml down -v --remove-orphans >/dev/null 2>&1 || true
             docker rm -f "$CLI_CONTAINER" "$SOLO_CONTAINER" >/dev/null 2>&1 || true
             docker volume rm -f "$CLI_VOLUME" >/dev/null 2>&1 || true
             sudo rm -rf "$MIG_WORK" >/dev/null 2>&1 || rm -rf "$MIG_WORK" >/dev/null 2>&1 || true
-            rm -f "$OVERRIDE" "$COOKIES"
+            rm -f "$COOKIES"
           }
           trap cleanup EXIT
 
@@ -162,14 +174,19 @@ jobs:
           docker compose -f docker-compose.yml config | grep -q 'IM_PUBLIC_URL: http://localhost:8011'
           IM_PORT=18012 docker compose -f docker-compose.yml config | grep -q 'IM_PUBLIC_URL: http://localhost:18012'
 
-          cat > "$OVERRIDE" <<EOF
-          services:
-            crewden-im:
-              image: ${IMAGE}
-          EOF
+          node --input-type=module <<'JS' > "$MIG_WORK/release.yml"
+          import { readFileSync } from 'node:fs';
+          import { releaseCompose } from './scripts/release-im-image.mjs';
+          console.log(releaseCompose(readFileSync('docker-compose.yml', 'utf8'), process.env.PIN));
+          JS
+          test "$(env -u CREWDEN_IM_IMAGE docker compose -f "$MIG_WORK/release.yml" config --images)" = "$PIN"
 
           echo "2) Starting real container via docker compose up -d on IM_PORT=18012"
-          IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" up -d
+          # Each isolated container reports to its own loopback receiver.
+          export IM_USAGE_RECEIVER_URL=http://127.0.0.1:8011/im/v1/usage/ingest
+          export IM_USAGE_ALLOW_PRIVATE_HTTP=1 IM_USAGE_CHANNEL=compose-smoke
+          export IM_USAGE_TOKEN=compose-write IM_USAGE_ACCEPT_TOKEN=compose-write
+          IM_PORT=18012 docker compose -f docker-compose.yml up -d
 
           wait_health() {
             local url="$1"
@@ -184,6 +201,40 @@ jobs:
           }
 
           wait_health "http://127.0.0.1:18012/health"
+
+          check_usage() {
+            echo "Checking owner consent and statistics delivery on port $1"
+            PORT="$1" TOKEN="$2" MEMBERS="$3" node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const {PORT, TOKEN, MEMBERS, IM_USAGE_RECEIVER_URL: receiver} = process.env;
+          async function call(path, body) {
+            const response = await fetch("http://127.0.0.1:" + PORT + "/im/v1/usage/" + path, {
+              method: body ? "PATCH" : "GET",
+              headers: {authorization:"Bearer " + TOKEN, accept:"application/json; usage=2", "content-type":"application/json"},
+              body: JSON.stringify(body)
+            });
+            assert.equal(response.status, 200);
+            return response.json();
+          }
+          const before = await call("consent");
+          assert.equal(before.receiver, receiver);
+          assert.equal(before.enabled, false);
+          assert.equal(before.team_enabled, false);
+          const after = await call("consent", {enabled:true, receiver, policy_version:"1"});
+          assert.equal(after.enabled, true);
+          assert.equal(after.team_enabled, true);
+          for (let i = 0; i < 30; i++) {
+            const {teams} = await call("summary?channel=compose-smoke");
+            if (teams.length) {
+              assert.deepEqual(teams.map(t => t.members), [Number(MEMBERS)]);
+              console.log("Team snapshot received, members:", MEMBERS);
+              process.exit(0);
+            }
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+          throw Error("Missing team snapshot");
+          JS
+          }
 
           echo "3) Verifying non-root user, prod-deps isolation, sharp native addon, and 0600 persisted secret"
           test "$(docker exec crewden-im id -u)" = "1000"
@@ -226,6 +277,8 @@ jobs:
           echo "Official install manifest response: $INSTALL_JSON"
           echo "$INSTALL_JSON" | grep -q '"origin":"http://localhost:18012"'
 
+          check_usage 18012 "$(node -p 'JSON.parse(process.argv[1]).access_token' "$SETUP_BODY")" 1
+
           echo "6) Restarting container and verifying persisted secret/session + 127.0.0.1 loopback login"
           docker restart crewden-im
           wait_health "http://127.0.0.1:18012/health"
@@ -264,10 +317,13 @@ jobs:
           printf 'migrated-avatar-bytes\n' > "$MIG_WORK/solo-data/user-avatars/sample-avatar.bin"
           sudo chown -R 1000:1000 "$MIG_WORK/solo-data" "$MIG_WORK/exports"
 
+          printf '{"im_image":"%s"}' "$PIN" > "$MIG_WORK/.nano-release.json"
           SOLO_SECRET="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
           docker run -d --name "$SOLO_CONTAINER" \
+            -v "$MIG_WORK/.nano-release.json:/app/.nano-release.json:ro" \
             -v "$MIG_WORK/solo-data:/data" \
             -v "$MIG_WORK/exports:/exports" \
+            -e IM_USAGE_ACCEPT_TOKEN=source-only-test-token \
             -e IM_SOLO_MODE=1 \
             -e IM_HOST=127.0.0.1 \
             -e IM_PORT=8011 \
@@ -344,23 +400,26 @@ jobs:
           sudo test -f "$TAR_BALL"
           sudo chown "$(id -u):$(id -g)" "$TAR_BALL"
           tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
+          test ! -e "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3.usage.sqlite"
+          if grep -R -a -q source-only-test-token "$MIG_WORK/extracted"; then exit 1; fi
           chmod 600 \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3" \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/.im_jwt_secret"
 
           (
             cd "$MIG_WORK/extracted/crewden-im-migration"
-            CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" up -d --pull never
+            test "$(env -u CREWDEN_IM_IMAGE docker compose config --images | sort -u)" = "$PIN"
+            IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" up -d --pull never
           )
           wait_health "http://127.0.0.1:18014/health"
 
           MIG_COMPOSE_FILE="$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im id -u)" = "1000"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/.im_jwt_secret)" = "600"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/im_service.sqlite3)" = "600"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/uploads/sample-doc.txt)" = "migrated-attachment-payload"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/message-images/sample-img.bin)" = "migrated-image-bytes"
-          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/user-avatars/sample-avatar.bin)" = "migrated-avatar-bytes"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im id -u)" = "1000"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/.im_jwt_secret)" = "600"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/im_service.sqlite3)" = "600"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/uploads/sample-doc.txt)" = "migrated-attachment-payload"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/message-images/sample-img.bin)" = "migrated-image-bytes"
+          test "$(IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/user-avatars/sample-avatar.bin)" = "migrated-avatar-bytes"
 
           curl -fsS http://127.0.0.1:18014/im/v1/auth/config | grep -q '"setup_required":false'
 
@@ -375,6 +434,7 @@ jobs:
           if grep -q IM_REGISTRATION_MODE "$MIG_COMPOSE_FILE"; then exit 1; fi
           MIG_TOKEN="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).access_token)' "$MIG_LOGIN")"
 
+          check_usage 18014 "$MIG_TOKEN" 2
           MIG_MSGS="$(curl -fsS -H "Authorization: Bearer $MIG_TOKEN" "http://127.0.0.1:18014/im/v1/conversations/${SOLO_CONV_ID}/messages")"
           echo "$MIG_MSGS" | grep -q 'Solo migration history survives!'
 

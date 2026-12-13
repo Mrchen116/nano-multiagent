@@ -1,9 +1,10 @@
+import { captureContactChanges } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { isPersonalCollaborationScope, isMainAgentRuntime, type MainAgentRuntime } from '@nano/product-contracts';
+import { isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -15,7 +16,7 @@ import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from '
 import {isRecord} from './node-rpc-values.js';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.js';
-import { readNodeCapabilitiesRaw } from './agent-creation.js';
+import { readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import { changeCapability, definitionsForRole, sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -618,7 +619,6 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
-    const requestedMainRuntime: MainAgentRuntime = isMainAgentRuntime(input.main_runtime) ? input.main_runtime : 'dsh';
     const proof = runtimeVerification.optional().safeParse(input.runtime_verification);
     if (!proof.success) fail(422,'invalid runtime verification');
     const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
@@ -692,6 +692,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           if(status===502 || status===503) fail(502,{code:'node_capabilities_unavailable',message:'Computer capabilities are temporarily unavailable. Retry shortly.'});
           throw error;
         }
+        const {main_runtime:requestedMainRuntime,default_model:defaultModel} =
+          requireMainRuntime(catalog,input.main_runtime,requestedDefaultModel);
         // Read the epoch after the catalog RPC, immediately before persisting the creation identity.
         const node=nodeBinding(targetNodeId);
         if(!node) {
@@ -720,7 +722,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
         const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
         const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
-        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:requestedDefaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
+        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:defaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
         for(const feature of paFeatures) {
           if (feature.key === 'computer_use' && !supportsComputerUse) continue;
           candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{features:paFeatures}).draft;
@@ -733,6 +735,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           throw error;
         }
       }
+      // Teammates can only see a PA after its binding becomes active.
+      const publishContacts = captureContactChanges(ctx, {agentIds:[b!.agent_id]});
       transaction(ctx.db,()=>{
         const agentUser=ctx.messaging.agentUser(b!.agent_id);
         const space='company:default';
@@ -741,6 +745,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         for(const id of [u.id,agentUser.id])ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(b!.conversation_id,id);
         ctx.db.prepare("UPDATE personal_agent_bindings SET status='active' WHERE binding_id=?").run(b!.binding_id);
       });
+      publishContacts();
+      const ready=pa.binding(u.owner_id);if(ready)ctx.usageFacts?.snapshot(ready.agent_id);
       reply.code(201);return pa.state(u.owner_id);
     });
   } });

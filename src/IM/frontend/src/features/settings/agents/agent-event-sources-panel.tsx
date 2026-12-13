@@ -829,7 +829,7 @@ export function AgentEventSourcesPanel({
       aria-label={t("agents.eventSources.title")}
       data-testid="agent-event-sources-panel"
     >
-      <div className="flex flex-col gap-3 border-b border-[var(--im-border)] pb-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <h3 className="m-0 text-[16px] font-semibold text-slate-900">{t("agents.eventSources.title")}</h3>
           <p className="mt-1 mb-0 text-[13px] text-slate-500">{t("agents.eventSources.subtitle")}</p>
@@ -859,7 +859,7 @@ export function AgentEventSourcesPanel({
         </div>
       </div>
 
-      {writesDisabled ? (
+      {writesDisabled && !readOnly ? (
         <div
           role="status"
           data-testid="event-sources-offline-banner"
@@ -941,33 +941,12 @@ export function AgentEventSourcesPanel({
           {sources.length === 0 ? (
         <div
           data-testid="event-sources-empty"
-          className="rounded-2xl border border-dashed border-[var(--im-border)] bg-white px-6 py-10 text-center"
+          className="rounded-2xl border border-[var(--im-border)] bg-white px-5 py-6 text-center"
         >
           <p className="m-0 text-[14px] font-medium text-slate-800">{t("agents.eventSources.emptyTitle")}</p>
           <p className="mx-auto mt-1.5 mb-0 max-w-[440px] text-[13px] text-slate-500">
             {t("agents.eventSources.emptyDesc")}
           </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              className="rounded-lg bg-[var(--im-accent)] px-4 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
-              disabled={writesDisabled}
-              onClick={() => {
-                setModalError(null);
-                setModal(emptyModalState("gmail"));
-              }}
-            >
-              {t("agents.eventSources.addFirstButton")}
-            </button>
-            <button
-              type="button"
-              className="im-settings-action"
-              disabled={writesDisabled || openChatMutation.isPending}
-              onClick={() => openChatMutation.mutate()}
-            >
-              {t("agents.eventSources.chatAssist")}
-            </button>
-          </div>
         </div>
       ) : (
         <div className="divide-y divide-[var(--im-border)] rounded-2xl border border-[var(--im-border)] bg-white">

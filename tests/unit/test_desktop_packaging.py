@@ -178,3 +178,63 @@ def test_desktop_shell_protocol_versions() -> None:
     assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 6
     tracked = graph.tracked_release_assets(ROOT)
     assert "apps/im-server/assets/install.sh" in tracked
+
+
+def test_usage_distribution_defaults_require_explicit_safe_receiver() -> None:
+    bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    defaults = bda.usage_distribution_defaults
+    assert defaults("", "official", False, "") == {}
+    url = "https://stats.example.test/im/v1/usage/ingest"
+    assert defaults(url, "internal-beta", False, "write-only") == {
+        "usage_receiver_url": url,
+        "usage_channel": "internal-beta",
+        "usage_allow_private_http": False,
+        "usage_write_token": "write-only",
+    }
+    for address in (
+        "",
+        "http://example.test/im/v1/usage/ingest",
+        "https://stats.example.test/invalid",
+        "https://user:secret@example.test/im/v1/usage/ingest",
+        url + "?token=x",
+        url + "#fragment",
+    ):
+        with pytest.raises(ValueError):
+            defaults(address, "official", True, "write-only")
+    for token in ("", " ", "line\nbreak", "x" * 513):
+        with pytest.raises(ValueError):
+            defaults(url, "official", False, token)
+    private = "http://10.0.0.2:8011/im/v1/usage/ingest"
+    with pytest.raises(ValueError):
+        defaults(private, "internal", False, "write-only")
+    assert defaults(private, "internal", True, "write-only")["usage_allow_private_http"]
+    with pytest.raises(ValueError):
+        defaults(url, "private team name", False, "write-only")
+
+
+def test_official_usage_metadata_cannot_include_a_private_policy(
+    tmp_path: Path,
+) -> None:
+    candidate = _load_module("verify_usage", "packaging/desktop/verify-usage.py")
+    builder = _load_module(
+        "build_desktop_archives", "scripts/build-desktop-archives.py"
+    )
+    url = "https://stats.example.test/im/v1/usage/ingest"
+    verify = candidate.verify
+    verify(tmp_path, "", "")
+    with pytest.raises(ValueError):
+        verify(tmp_path, url, "fixture")
+    policy = tmp_path / "desktop-defaults.json"
+    defaults = builder.usage_distribution_defaults(url, "official", False, "fixture")
+    policy.write_text(json.dumps(defaults))
+    verify(tmp_path, url, "fixture")
+    with pytest.raises(ValueError):
+        verify(tmp_path, "", "")
+    for key in (
+        "default_im_origin",
+        "trusted_release_base_url",
+        "allow_private_http_release_base",
+    ):
+        policy.write_text(json.dumps({**defaults, key: "private"}))
+        with pytest.raises(ValueError):
+            verify(tmp_path, url, "fixture")

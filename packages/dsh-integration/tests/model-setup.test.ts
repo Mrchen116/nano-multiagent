@@ -139,12 +139,12 @@ it('classifies upstream verification and discovery errors into closed-set diagno
   expect(classifyModelError(
     { code: 'AUTH', message: '401 <html><title>401 Authorization Required</title>nginx Private console</html>' },
     { operation: 'test', protocol: 'anthropic-messages', baseURL: 'https://claude.nanoim.win/v1', model: 'claude-opus' },
-  )).toEqual({ diagnostic_code: 'anthropic_base_url_v1', http_status: 401 });
+  )).toEqual({ diagnostic_code: 'anthropic_base_url_v1', http_status: 401, failed_model: 'claude-opus' });
 
   expect(classifyModelError(
     { code: 'PI_AI_ERROR', message: '404 Not Found' },
     { operation: 'test', protocol: 'anthropic-messages', baseURL: 'https://claude.nanoim.win/v1/', model: 'claude-opus' },
-  )).toEqual({ diagnostic_code: 'anthropic_base_url_v1', http_status: 404 });
+  )).toEqual({ diagnostic_code: 'anthropic_base_url_v1', http_status: 404, failed_model: 'claude-opus' });
 
   expect(classifyModelError(
     { code: 'INVALID_REQUEST', message: '400 {"error":{"code":"model_not_found","message":"The model claude-missing does not exist"}}' },
@@ -154,7 +154,12 @@ it('classifies upstream verification and discovery errors into closed-set diagno
   expect(classifyModelError(
     { code: 'AUTH', message: '401 Incorrect API key sk-secret-12345' },
     { operation: 'test', protocol: 'openai-completions', baseURL: 'https://api.example/v1', model: 'gpt-x' },
-  )).toEqual({ diagnostic_code: 'auth_failed', http_status: 401 });
+  )).toEqual({ diagnostic_code: 'auth_failed', http_status: 401, failed_model: 'gpt-x' });
+
+  expect(classifyModelError(
+    { code: 'AUTH', message: '403 Forbidden private body' },
+    { operation: 'test', model: 'kimi-k2' },
+  )).toEqual({ diagnostic_code: 'access_denied', http_status: 403, failed_model: 'kimi-k2' });
 
   expect(classifyModelError(
     { code: 'DISCOVERY_FAILED', message: 'Endpoint answered 404 Not Found with secret body' },
@@ -290,6 +295,7 @@ it('discovers upstream models, returns redacted RpcError diagnostics on probe fa
     expect((anthropicErr as RpcError).data).toEqual({
       diagnostic_code: 'anthropic_base_url_v1',
       http_status: 401,
+      failed_model: 'claude-test',
     });
     expect((anthropicErr as Error).message).not.toContain('nginx');
 

@@ -13,6 +13,8 @@ import { listConversations } from '../chat/chat-api';
 import { PersonalAgentDialog } from './personal-agent-dialog';
 import { directAgentStatus, PersonalAgentCollaboration } from './personal-agent-collaboration';
 import * as api from './personal-agent-api';
+import { setupNode } from '../onboarding/onboarding-api';
+vi.mock('../onboarding/onboarding-api');
 import type { Conversation, Message } from '../chat/chat-types';
 vi.mock('./personal-agent-api');
 vi.mock('../chat/chat-api');
@@ -24,6 +26,7 @@ function mount(element:React.ReactNode) {
 }
 beforeEach(async()=>{
  vi.resetAllMocks();await act(async()=>setLanguage('en'));
+ vi.mocked(setupNode).mockResolvedValue({revision:'1',services:[],models:[],catalog:[],main_runtimes:[]} as any);
  vi.mocked(api.getPersonalIncidents).mockResolvedValue({items:[]});
  vi.mocked(api.getBlockedPersonalContacts).mockResolvedValue({items:[]});
  vi.mocked(api.getPersonalAgent).mockResolvedValue(state);
@@ -169,4 +172,45 @@ it('keeps PA source search and evidence readable while offline mutations are dis
  expect(screen.getByRole('searchbox',{hidden:true})).toBeEnabled();
  expect(api.updatePersonalAgentPolicy).not.toHaveBeenCalled();
  expect(api.unblockPersonalContact).not.toHaveBeenCalled();
+});
+
+it('offers model settings when a pending assistant has no usable engine',async()=>{
+ vi.mocked(api.createPersonalAgent).mockRejectedValue(Object.assign(new Error('unavailable'),{code:'main_runtime_unavailable'}));
+ mount(<PersonalAgentDialog state={{...state,creation:{request_key:'resume'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
+ await userEvent.click(screen.getByRole('button',{name:'Retry setup'}));
+ expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models');
+});
+
+it('updates the dialog warning when switching computers without changing the automatic engine choice',async()=>{
+ vi.mocked(setupNode).mockImplementation(async id=>({
+   models:id==='api'?[{model:'model'}]:[],main_runtimes:[{runtime:'acp:studio',ready_for_main:true}],
+ } as any));
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={['local','api'].map(id=>({node_id:id,node_name:id,status:'online'}))} onClose={()=>{}} onCreated={()=>{}}/>);
+ expect(await screen.findByText(/Before your assistant replies to teammates/)).toBeVisible();
+ await userEvent.selectOptions(screen.getByLabelText('Node'),'api');
+ await waitFor(()=>expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull());
+ expect(screen.getByRole('button',{name:'Create personal assistant'})).toBeEnabled();
+ expect(api.createPersonalAgent).not.toHaveBeenCalled();
+ expect(await screen.findByText('model')).toBeVisible();
+ vi.mocked(api.createPersonalAgent).mockResolvedValue(state);
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ await waitFor(()=>expect(api.createPersonalAgent).toHaveBeenCalledWith(expect.objectContaining({main_runtime:'dsh',default_model:'model'})));
+});
+
+it('explains private forwarding when retrying a pending external PA even with a placeholder DSH binding',async()=>{
+ vi.mocked(setupNode).mockResolvedValue({models:[],main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
+ mount(<PersonalAgentDialog state={{...state,binding:{...state.binding!,status:'pending',main_runtime:'dsh'},
+  creation:{request_key:'same',collaboration_scope:'owner_only'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
+ expect(await screen.findByText(/forwarded to your other assistants/)).toBeVisible();
+ expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
+ expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('does not guess from a different node when the pending engine is explicit',async()=>{
+ const paused={...state,binding:{...state.binding!,status:'pending' as const},creation:{request_key:'original',main_runtime:'dsh' as const}};
+ const nodes=[{node_id:'elsewhere',node_name:'Laptop',status:'online'}];
+ mount(<PersonalAgentDialog state={paused} nodes={nodes} onClose={()=>{}} onCreated={()=>{}}/>);
+ expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
+ expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull();
+ expect(setupNode).not.toHaveBeenCalled();
 });

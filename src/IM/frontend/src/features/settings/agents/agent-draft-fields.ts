@@ -1,3 +1,4 @@
+import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { filterToolsForMainRuntime, sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
 import type { AgentWorkerPolicy, CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
 
@@ -33,11 +34,13 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
   draft: T,
   nextRuntime: MainAgentRuntime,
   personal = false,
+  capabilities?: CapabilitySnapshot,
 ): Partial<NodeAgentCreateRequest> {
   if (nextRuntime === "dsh") {
     return {
       main_runtime: "dsh",
-      default_model: null,
+      default_model: selectMainRuntime(capabilities?.model_options.map(m => m.name) ?? [],
+        capabilities?.platform_default_model, undefined, "dsh")?.default_model ?? null,
       reasoning_effort: null,
     };
   }
@@ -49,7 +52,6 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
     default_model: null,
     model_fallbacks: [],
     reasoning_effort: null,
-    approval_mode: null,
     features: nextFeatures,
     tool_allowlist: nextTools,
     worker_policy: stripDshFromWorkerPolicy(draft.worker_policy, nextRuntime),
@@ -76,7 +78,6 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
     tool_allowlist: cleanTools,
     default_model: defaultModel,
     model_fallbacks: mainRuntime === "dsh" ? fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel) : [],
-    ...(draft.approval_mode !== undefined ? { approval_mode: mainRuntime === "dsh" ? draft.approval_mode : null } : {}),
     ...(draft.worker_policy !== undefined ? { worker_policy: draft.work_mode === "single_thread" ? null : stripDshFromWorkerPolicy(draft.worker_policy, mainRuntime) } : {}),
   };
 }

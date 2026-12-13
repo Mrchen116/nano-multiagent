@@ -41,15 +41,17 @@ export function classifyModelError(
       if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) httpStatus = parsed;
     }
   }
-  const withMeta = (diagnostic_code: string, includeModel = false): RpcDiagnosticData => ({
+  const withMeta = (diagnostic_code: string): RpcDiagnosticData => ({
     diagnostic_code,
     ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-    ...(includeModel && context.model ? { failed_model: context.model } : {}),
+    ...(context.model ? { failed_model: context.model } : {}),
   });
 
   if (context.operation === 'discover' && code === 'DISCOVERY_UNSUPPORTED') {
     return withMeta('discovery_unsupported');
   }
+
+  if (httpStatus === 403) return withMeta('access_denied');
 
   const isAnthropicTrailingV1 = context.protocol === 'anthropic-messages'
     && typeof context.baseURL === 'string'
@@ -62,10 +64,10 @@ export function classifyModelError(
   const isModelNotFound = (httpStatus === 400 || httpStatus === 404 || code === 'INVALID_REQUEST' || code === 'PI_AI_ERROR')
     && (/\bmodel_not_found\b|\bunknown model\b|\bunsupported model\b|\binvalid model\b|\bmodel\b[^.\n]{0,80}\b(?:not found|does not exist|not available|not supported|not allowed|unavailable)\b|\b(?:not found|does not exist)\b[^.\n]{0,80}\bmodel\b/i.test(rawMessage));
   if (isModelNotFound) {
-    return withMeta('model_not_found', true);
+    return withMeta('model_not_found');
   }
 
-  if (code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL' || httpStatus === 401 || httpStatus === 403) {
+  if (code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL' || httpStatus === 401) {
     return withMeta('auth_failed');
   }
 
@@ -78,7 +80,7 @@ export function classifyModelError(
   }
 
   if (code === 'INVALID_REQUEST' || httpStatus === 400 || httpStatus === 422) {
-    return withMeta('invalid_request', true);
+    return withMeta('invalid_request');
   }
 
   if (code === 'SERVER' || (httpStatus !== undefined && httpStatus >= 500)) {
@@ -94,10 +96,10 @@ export function classifyModelError(
   }
 
   if (code === 'EMPTY_RESPONSE' || rawMessage === 'Model did not return text') {
-    return withMeta('empty_response', true);
+    return withMeta('empty_response');
   }
 
-  return withMeta('connection_failed', true);
+  return withMeta('connection_failed');
 }
 
 /** Resolve DSH-reported reasoning metadata for one configured provider/model pair. */
@@ -285,7 +287,7 @@ export class NativeModelSetup {
     await this.apply(candidate.providers);
     return {};
   }
-  private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string } = {}) {
+  private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string; model?: string } = {}) {
     this.peer.notify('model.setup.notice', { id: candidate.id, state, ...data });
   }
   private async test(candidate: Candidate): Promise<{ cancelled?: boolean; resolved_models?: ResolvedModelReasoning[] }> {
@@ -324,10 +326,10 @@ export class NativeModelSetup {
       delete candidate.api_key;
       transaction.abort.signal.throwIfAborted();
       await this.apply(candidate.providers);
-      this.notice(candidate, 'testing');
       const models = candidate.models ?? [candidate.model!];
       for (const model of models) {
         currentModel = model;
+        this.notice(candidate, 'testing', candidate.login ? {} : { model });
         const assembly = new BlockAssembler();
         await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification' }, async () => {
           for await (const chunk of this.ctx.llm.stream({

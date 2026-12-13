@@ -351,8 +351,8 @@ export function SoloDockerExportDialog({
             <div className="local-field" style={{ marginBottom: 14 }}>
               <span>
                 {text(
-                  "将归档上传到目标服务器后运行：",
-                  "Upload the archive to your server and run:",
+                  "将归档上传到目标服务器。若自建包未绑定镜像，请先在服务器上导出环境变量 CREWDEN_IM_IMAGE，再运行以下命令。",
+                  "Upload the archive to your server. For custom builds without a pinned image, export CREWDEN_IM_IMAGE on the server before running this command.",
                 )}
               </span>
               <div className="desktop-export-cmd-box">

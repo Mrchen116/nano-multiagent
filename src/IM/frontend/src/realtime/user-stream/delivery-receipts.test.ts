@@ -22,3 +22,30 @@ it("retries transport and temporary auth failures without replaying the message"
     vi.useRealTimers();
   }
 });
+
+it("sends the first receipt immediately and groups later frames even on a fast connection", async () => {
+  vi.useFakeTimers();
+  useAuthStore.setState({ user: { id: "recipient" } as AuthUser });
+  const post = vi.mocked(authFetch).mockReset().mockImplementation(async () => Response.json({ ok: true }));
+  try {
+    const receive = (id: string) => confirmMessageDelivery([{ id, sender_user_id: "other", receipts_requested: true }]);
+    receive("first");
+    expect(post).toHaveBeenCalledTimes(1);
+    for (const id of ["second", "third", "third"]) {
+      await vi.advanceTimersByTimeAsync(5);
+      receive(id);
+    }
+    await vi.advanceTimersByTimeAsync(200);
+    expect(post.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message_ids))
+      .toEqual([["first"], ["second", "third"]]);
+    receive("private");
+    await vi.advanceTimersByTimeAsync(2);
+    receive("pending");
+    useAuthStore.getState().clear();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(post).toHaveBeenCalledTimes(3);
+  } finally {
+    useAuthStore.getState().clear();
+    vi.useRealTimers();
+  }
+});

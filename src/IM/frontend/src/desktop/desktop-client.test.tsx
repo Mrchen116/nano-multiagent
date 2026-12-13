@@ -220,7 +220,21 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
   it.each([false, true])("offers chat without binding and only starts this computer on request (connect=%s)", async (connect) => {
     setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
     const connections: unknown[] = [];
+    const choices: unknown[] = [];
+    const accountWrites: unknown[] = [];
+    const receiver = 'https://stats.example/im/v1/usage/ingest';
     globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/usage/consent')) {
+        if (init?.method === 'PATCH') accountWrites.push(init.body);
+        return Response.json({
+          available: true, receiver, enabled: false, suspended: false, policy_version: '1',
+          retention_days: 90, scope: 'current_server_account', generation: '',
+        });
+      }
+      if (String(input).endsWith('/usage/preference')) {
+        if (init?.method === 'POST') choices.push(JSON.parse(String(init.body)));
+        return Response.json({available:true,receiver,decision:choices.length?(connect?'accepted':'declined'):'undecided',suspended:false});
+      }
       if (String(input).endsWith("/connect")) {
         connections.push(JSON.parse(String(init?.body)));
         return Response.json({ ok: true, autostart: true, ownership: "managed_online", node_id: "air", node_name: "Air", ready: true });
@@ -233,8 +247,14 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("不会迁移");
     expect(connections).toHaveLength(0);
+    const draft = await within(dialog).findByRole('checkbox', {name:'帮助改进 Crewden'});
+    expect(draft).toBeChecked();
+    if (!connect) await userEvent.click(draft);
+    expect(choices).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: connect ? "聊天并运行自己的助手" : "直接聊天" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(choices).toEqual([{enabled:connect,receiver,context_epoch:1}]);
+    expect(accountWrites).toEqual([]);
     expect(connections).toEqual(connect ? [{ confirm_transfer: false }] : []);
   });
 
@@ -322,7 +342,8 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     // Public/official HTTP is blocked inline without calling switch
     const input = screen.getByLabelText("IM 服务地址");
     await user.clear(input);
-    await user.type(input, "http://im.crewden.work");
+    expect(input).toHaveAttribute("placeholder", "https://im.nanoim.win");
+    await user.type(input, "http://im.nanoim.win");
     await user.click(screen.getByRole("button", { name: "保存切换" }));
     expect(screen.getByRole("alert")).toHaveTextContent("https://");
 
@@ -530,15 +551,15 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     const strip = await screen.findByTestId("desktop-browser-strip");
-    expect(within(strip).getByText("日常 Chrome 浏览器")).toBeInTheDocument();
-    expect(within(strip).getByText("未配对")).toBeInTheDocument();
+    expect(within(strip).getByText("你的 Chrome")).toBeInTheDocument();
+    expect(within(strip).getByText("可选")).toBeInTheDocument();
 
-    // Open inline guided setup
-    await user.click(within(strip).getByRole("button", { name: "连接 Chrome…" }));
+    // Open guided setup
+    await user.click(within(strip).getByRole("button", { name: "连接 Chrome" }));
     const setup = screen.getByTestId("desktop-browser-setup");
 
     // Step 1: click install -> opens store -> poll detects install -> auto-opens token page!
-    await user.click(within(setup).getByRole("button", { name: "1. 去 Chrome 安装扩展" }));
+    await user.click(within(setup).getByRole("button", { name: "安装扩展" }));
     await waitFor(
       () =>
         expect(browserActions).toContainEqual({
@@ -548,18 +569,21 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         }),
       { timeout: 4000 },
     );
-    expect(within(setup).getByText("✓ 已安装 Playwright 扩展")).toBeInTheDocument();
+    expect(within(setup).getByText("已安装 Playwright 扩展")).toBeInTheDocument();
 
     // Step 2: user pastes full PLAYWRIGHT_MCP_EXTENSION_TOKEN=... line and saves
-    const tokenInput = within(setup).getByLabelText("Playwright 扩展 Token");
+    const tokenInput = within(setup).getByLabelText("连接密钥");
     await user.type(tokenInput, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_token_1234567890abcdefghij");
-    await user.click(within(setup).getByRole("button", { name: "保存配对" }));
+    await user.click(within(setup).getByRole("button", { name: "连接" }));
 
-    await waitFor(() => expect(within(strip).getByText("已配对 · Default")).toBeInTheDocument());
+    await waitFor(() => expect(within(strip).getByText("待验证")).toBeInTheDocument());
     expect(screen.queryByTestId("desktop-browser-setup")).not.toBeInTheDocument();
 
     // Disconnect returns to unpaired
-    await user.click(within(strip).getByRole("button", { name: "断开" }));
-    await waitFor(() => expect(within(strip).getByText("未配对")).toBeInTheDocument());
+    await user.click(within(strip).getByRole("button", { name: "管理" }));
+    await user.click(screen.getByRole("button", { name: "断开连接" }));
+    expect(browserActions).not.toContainEqual({action:"disconnect"});
+    await user.click(screen.getByRole("button", { name: "确认断开" }));
+    await waitFor(() => expect(within(strip).getByText("可选")).toBeInTheDocument());
   });
 });

@@ -1,3 +1,4 @@
+import { useUsageActivity } from '../../features/usage/usage-consent';
 import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
 import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { PropsWithChildren, useEffect } from "react";
@@ -34,6 +35,7 @@ import { UserMenu } from "./user-menu";
  */
 export function AppShell({ children }: PropsWithChildren) {
   useNodeDirectoryEvents();
+  useUsageActivity();
   const isMobile = useIsMobile();
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);

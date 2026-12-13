@@ -83,3 +83,191 @@ final class AssistantCreationRecoveryTests: XCTestCase {
         XCTAssertEqual(draft.skills, ["charts"])
     }
 }
+
+extension AssistantCreationRecoveryTests {
+    func testSubscriptionCatalogSelectsReadyEngineAndRechecksItsOwnModels() {
+        var draft = AgentDraft()
+        var cli = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true, ready_for_main: true,
+                                           default_model: "x", models: [.init(id: "x", reasoning_efforts: ["high"])])
+        var caps = AgentCapabilities(node_id: "air", models: [], skills: [], tools: [], features: [], main_runtimes: [cli])
+        draft.applyCreationCapabilities(caps, preserveSelection: false)
+        XCTAssertEqual(draft.main_runtime, "codex")
+        draft.default_model = "x"
+        draft.reasoning_effort = "high"
+        draft.applyCreationCapabilities(caps, preserveSelection: true)
+        XCTAssertEqual(draft.default_model, "x")
+        XCTAssertEqual(draft.reasoning_effort, "high")
+        caps.node_id = "mini"
+        cli.models[0].reasoning_efforts = ["low"]
+        caps.main_runtimes = [cli]
+        draft.applyCreationCapabilities(caps, preserveSelection: false)
+        XCTAssertEqual(draft.default_model, "x")
+        XCTAssertEqual(draft.reasoning_effort, "")
+        cli.runtime = "claude"
+        caps.main_runtimes = [cli]
+        draft.applyCreationCapabilities(caps, preserveSelection: false)
+        XCTAssertEqual(draft.main_runtime, "claude")
+        XCTAssertEqual(draft.default_model, "")
+    }
+}
+
+extension AssistantCreationRecoveryTests {
+    func testEditingRechecksOnlyChangedRuntimeChoicesOnCatalogRefresh() {
+        let cli = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true, ready_for_main: true,
+                                           default_model: "x", models: [.init(id: "x", reasoning_efforts: ["medium"])])
+        let caps = AgentCapabilities(node_id: "air", models: [], skills: [], tools: [], features: [], main_runtimes: [cli])
+        var saved = AgentDraft()
+        saved.default_model = "api"
+        var draft = saved
+        draft.display_name = "New name"
+        draft.revalidateModel(in: caps, saved: saved)
+        XCTAssertEqual(draft.default_model, "api")
+        draft.switchMainRuntime(to: "codex")
+        draft.default_model = "x"
+        draft.reasoning_effort = "high"
+        draft.revalidateModel(in: caps, saved: saved)
+        XCTAssertEqual(draft.default_model, "x")
+        XCTAssertEqual(draft.reasoning_effort, "")
+        draft.default_model = "gone"
+        var latest = saved
+        latest.display_name = "Renamed on desktop"
+        draft.rebaseUneditedFields(from: saved, onto: latest)
+        draft.revalidateModel(in: caps, saved: latest)
+        XCTAssertEqual(draft.display_name, "New name")
+        XCTAssertEqual(draft.default_model, "")
+        XCTAssertEqual(draft.main_runtime, "codex")
+    }
+
+    func testBuiltinModelIsConcreteAcrossCreationAndEngineChanges() {
+        var caps = AgentCapabilities(node_id: "air", models: [.init(name: "a"), .init(name: "b")],
+                                     skills: [], tools: [], platform_default_model: "b", features: [])
+        var draft = AgentDraft()
+        draft.applyCreationCapabilities(caps, preserveSelection: false)
+        XCTAssertEqual(draft.default_model, "b")
+        caps.platform_default_model = "a"
+        draft.revalidateModel(in: caps)
+        XCTAssertEqual(draft.default_model, "b")
+        draft.switchMainRuntime(to: "codex")
+        XCTAssertEqual(draft.default_model, "")
+        draft.switchMainRuntime(to: "dsh")
+        caps.platform_default_model = "missing"
+        draft.revalidateModel(in: caps)
+        XCTAssertEqual(draft.default_model, "a")
+
+        var pa = AssistantCreationDraft(nodeID: "air")
+        pa.reconcile(caps.runtimeCatalog, apiModels: ["a", "b"], preferred: "b")
+        XCTAssertEqual(pa.submission(for: .init())["default_model"], .string("b"))
+        pa.defaultModel = "a"
+        pa.reconcile(caps.runtimeCatalog, apiModels: ["a", "b"], preferred: "b")
+        XCTAssertEqual(pa.submission(for: .init())["default_model"], .string("a"))
+        let request = pa.candidate(setupOperationID: "verified").request("verification")
+        XCTAssertEqual(request["default_model"], .string("a"))
+        XCTAssertEqual(request["setup_operation_id"], .string("verified"))
+        pa.selectRuntime("codex")
+        pa.reasoningEffort = "high"
+        let cli = pa.candidate(setupOperationID: "verified").request("verification")
+        XCTAssertEqual(cli["reasoning_effort"], .string("high"))
+        XCTAssertNil(cli["setup_operation_id"])
+    }
+
+    func testPAOnANewComputerDropsInvalidRuntimeModelAndEffort() {
+        var draft = AssistantCreationDraft(nodeID: "mini", name: "Atlas", mainRuntime: "codex", defaultModel: "x", reasoningEffort: "high")
+        let cli = WorkerRuntimeCatalogItem(runtime: "claude", enabled: true, available: true, ready_for_main: true,
+                                           default_model: "x", models: [.init(id: "x", reasoning_efforts: ["medium"])])
+        let catalog = MainRuntimeCatalog(hasAPI: false, entries: [cli])
+        XCTAssertFalse(catalog.allows("dsh"))
+        draft.reconcile(catalog)
+        XCTAssertEqual(draft.mainRuntime, "claude")
+        XCTAssertEqual(draft.name, "Atlas")
+        XCTAssertEqual(draft.defaultModel, "")
+        XCTAssertEqual(draft.reasoningEffort, "")
+        draft.defaultModel = "x"
+        draft.reasoningEffort = "medium"
+        draft.reconcile(catalog)
+        let payload = draft.submission(for: .init(), teamDiscoveryEnabled: false)
+        XCTAssertEqual(payload["main_runtime"], .string("claude"))
+        XCTAssertEqual(payload["default_model"], .string("x"))
+        XCTAssertEqual(payload["reasoning_effort"], .string("medium"))
+        XCTAssertEqual(payload["collaboration_scope"], .string("owner_only"))
+        draft.reasoningEffort = "high"
+        draft.reconcile(catalog)
+        XCTAssertEqual(draft.reasoningEffort, "")
+        draft.reconcile(.init(hasAPI: true, entries: []))
+        XCTAssertEqual(draft.mainRuntime, "dsh")
+        XCTAssertEqual(draft.defaultModel, "")
+        let unavailable = MainRuntimeCatalog(hasAPI: false, entries: [])
+        XCTAssertFalse(unavailable.allows(unavailable.resolve("codex")))
+    }
+
+    func testPublicPendingRequestSurvivesSoloTransitionWithoutOverridingBinding() {
+        var state = pending()
+        state.binding?.collaboration_scope = "team"
+        var draft = AssistantCreationDraft(nodeID: "old", requestKey: "old-key")
+        let same = draft.submission(for: state, teamDiscoveryEnabled: false)
+        XCTAssertNil(same["collaboration_scope"])
+        draft.nodeID = "new"
+        XCTAssertEqual(draft.submission(for: state, teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
+    }
+
+    func testPersonalAssistantPrivacyNoticeMatchesVisibleChoiceAndSubmission() {
+        var draft = AssistantCreationDraft()
+        XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("team"))
+        XCTAssertNil(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true))
+        for runtime in ["codex", "claude", "antigravity", "acp:studio"] {
+            draft.selectRuntime(runtime)
+            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .team)
+            XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: false), .privateForwarding)
+            XCTAssertEqual(draft.submission(for: .init(), teamDiscoveryEnabled: false)["collaboration_scope"], .string("owner_only"))
+        }
+        draft.collaborationScope = "owner_only"
+        draft.selectRuntime("codex")
+        XCTAssertEqual(draft.privacyNotice(for: nil, teamDiscoveryEnabled: true), .privateForwarding)
+        XCTAssertEqual(draft.submission(for: .init())["collaboration_scope"], .string("owner_only"))
+        var bound = pending()
+        bound.binding?.collaboration_scope = "team"
+        bound.binding?.main_runtime = "acp:studio"
+        draft.nodeID = "old"
+        draft.reconcile(.init(hasAPI: false, entries: []))
+        XCTAssertEqual(draft.mainRuntime, "dsh")
+        XCTAssertEqual(draft.privacyNotice(for: bound, teamDiscoveryEnabled: false), .team)
+        XCTAssertNil(draft.submission(for: bound, teamDiscoveryEnabled: false)["collaboration_scope"])
+    }
+
+    func testPendingRuntimePlaceholderWarnsBeforeResumingAnUnconfirmedOperation() {
+        var state = pending()
+        state.binding?.main_runtime = "dsh"
+        state.binding?.collaboration_scope = "team"
+        var draft = AssistantCreationDraft(nodeID: "old")
+        draft.reconcile(.init(hasAPI: true, entries: []))
+        XCTAssertNil(draft.privacyNotice(for: .init(), teamDiscoveryEnabled: true))
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: true), .unknownTeam)
+        XCTAssertEqual(draft.submission(for: state)["request_key"], .string("old-key"))
+        state.binding?.collaboration_scope = "owner_only"
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: true), .privateForwarding)
+        state.creation = .object(["main_runtime": .string("dsh")])
+        XCTAssertNil(draft.privacyNotice(for: state, teamDiscoveryEnabled: true))
+        state.creation = .object(["main_runtime": .string("codex")])
+        XCTAssertEqual(draft.privacyNotice(for: state, teamDiscoveryEnabled: false), .privateForwarding)
+    }
+
+    func testMainRuntimeMenuKeepsUnavailableOptionsAndOnlyShowsRecoveryWhenNoneAreReady() {
+        var cli = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true, ready_for_main: true)
+        let acp = WorkerRuntimeCatalogItem(runtime: "acp:studio", display_name: "Studio ACP", enabled: true,
+                                           available: false, unready_reason: "acp_handshake_failed", ready_for_main: false)
+        let mixed = MainRuntimeCatalog(hasAPI: false, entries: [cli, acp])
+        XCTAssertTrue(mixed.hasReadyRuntime)
+        XCTAssertEqual(mixed.unavailableReason("dsh"), "no_llm_api")
+        XCTAssertNil(mixed.unavailableReason("codex"))
+        XCTAssertEqual(mixed.unavailableReason("acp:studio"), "acp_handshake_failed")
+        XCTAssertFalse(mixed.allows("acp:studio"))
+        cli.ready_for_main = false
+        cli.unready_reason = "not_logged_in"
+        let none = MainRuntimeCatalog(hasAPI: false, entries: [cli, acp])
+        XCTAssertFalse(none.hasReadyRuntime)
+        XCTAssertEqual(none.unavailableReason("codex"), "not_logged_in")
+        let builtin = MainRuntimeCatalog(hasAPI: true, entries: [cli, acp])
+        XCTAssertTrue(builtin.hasReadyRuntime)
+        XCTAssertNil(builtin.unavailableReason("dsh"))
+        XCTAssertFalse(builtin.allows("codex"))
+    }
+}

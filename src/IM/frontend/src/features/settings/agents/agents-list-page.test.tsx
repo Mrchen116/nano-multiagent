@@ -20,7 +20,7 @@ globalThis.fetch = fetchMock as typeof fetch;
 const SAMPLE_AGENTS = [
   {
     agent_id: "agent-core-1",
-    owner_id: "owner-1",
+    owner_id: "user-1",
     display_name: "Core Planner",
     description: "Milestone execution coordinator",
     profile_version: 12,
@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 describe("agents list page", () => {
-  it("lists agents and opens the selected agent settings", async () => {
+  it("lists agents and opens the selected agent overview", async () => {
     const user = userEvent.setup();
     mockAgentsAndNodes();
 
@@ -67,7 +67,7 @@ describe("agents list page", () => {
 
     await user.click(await screen.findByRole("button", { name: /Core Planner/i }));
 
-    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/agent-core-1");
+    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/agent-core-1?view=overview");
   });
 
   it("labels each agent row with the owning device name from the nodes table", async () => {
@@ -128,12 +128,14 @@ describe("agents list page", () => {
 
     expect(await screen.findByText("Core Planner")).toBeInTheDocument();
   });
-  it("keeps the bound personal assistant separate from other agents and opens its configuration", async () => {
+  it("keeps the bound personal assistant separate from other agents and opens its overview", async () => {
     const user = userEvent.setup();
     fetchMock.mockImplementation(async input => {
       const url = String(input);
       if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({policy:null,binding: {binding_id:"b-active", owner_id:"user-1",node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
       if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
+        {user_id:"owned",kind:"agent",agent_id:"writer",display_name:"Writer",owner_id:"legacy-manager",owner_user_id:"user-1"},
+        {user_id:"team",kind:"agent",agent_id:"review",display_name:"Inspector",owner_user_id:"other-user",signature:"Checks releases"},
         {user_id:"other",kind:"agent",agent_id:"other-pa",display_name:"Someone else's assistant",owner_id:"other-user",role:"personal"},
         {user_id:"mine",kind:"agent",agent_id:"my-pa",display_name:"My assistant",owner_id:"user-1",owner_display_name:"Owner only search",role:"personal"}
       ],next_cursor:null});
@@ -142,20 +144,37 @@ describe("agents list page", () => {
     renderRouter({routes:appRoutes,initialEntries:["/settings/agents"]});
     const own = await screen.findByRole("button",{name:"My assistant"});
     expect(screen.getAllByText("My assistant")).toHaveLength(1);
-    expect(screen.getByRole("button",{name:/Someone else's assistant/})).toBeInTheDocument();
+    const personal = screen.getByRole("region",{name:"My personal assistant"});
+    expect(within(personal).getAllByRole("button")).toEqual([own]);
+    expect(within(screen.getByRole("region",{name:"Agents I manage"})).getByRole("button",{name:"Writer"})).toBeVisible();
+    expect(screen.queryByText("Inspector")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Team" }));
+    expect(screen.getByText("Inspector")).toBeVisible();
+    expect(screen.queryByText("Someone else's assistant")).toBeNull();
+    expect(screen.queryByText("Writer")).toBeNull();
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "releases");
+    expect(screen.getByText("Inspector")).toBeVisible();
+    await user.clear(search);
+    expect(screen.getByRole("button", { name: "Team" })).toHaveAttribute("aria-pressed", "true");
+    await user.type(search, "Someone else");
+    expect(screen.getByText("Someone else's assistant")).toBeVisible();
+    await user.clear(search);
     await user.type(screen.getByRole("searchbox"), "Owner only search");
     expect(screen.getByRole("button", {name:"My assistant"})).toBeInTheDocument();
-    await user.click(own);
-    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa");
+    expect(screen.queryByText("Agents I manage")).toBeNull();
+    expect(screen.queryByText("Other members’ agents")).toBeNull();
+    await user.click(screen.getByRole("button", {name:"My assistant"}));
+    expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
   });
 
   it("renders the contact badge and reads individual status only for a legacy contact", async () => {
     fetchMock.mockImplementation(async input => {
       const url = String(input);
       if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
-        {user_id:"u1",kind:"agent",agent_id:"current",display_name:"Current",lifecycle_disabled:true},
-        {user_id:"u2",kind:"agent",agent_id:"enabled",display_name:"Enabled",lifecycle_disabled:false},
-        {user_id:"u3",kind:"agent",agent_id:"legacy",display_name:"Legacy"}
+        {user_id:"u1",kind:"agent",owner_id:"user-1",agent_id:"current",display_name:"Current",lifecycle_disabled:true},
+        {user_id:"u2",kind:"agent",owner_id:"user-1",agent_id:"enabled",display_name:"Enabled",lifecycle_disabled:false},
+        {user_id:"u3",kind:"agent",owner_id:"user-1",agent_id:"legacy",display_name:"Legacy"}
       ],next_cursor:null});
       if (url.endsWith("/legacy/lifecycle")) return jsonResponse(lifecycleFixture("legacy",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2}));
       return new Response(null,{status:404});

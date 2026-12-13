@@ -140,3 +140,16 @@ it.each([false, true])('lets ACP setup and refresh complete after thirty seconds
   expect(results.every(result => !(result instanceof Error))).toBe(true);
   rpc.close();
 });
+
+it('keeps the relay correlation alive for slow signature completions',async()=>{
+  vi.useFakeTimers();
+  const {rpc,sent,connection}=fixture();
+  const reply=rpc.request('node','node.agent.signature.request',{
+    request_id:'signature',agent_id:'a',display_name:'A',role_hash:'a'.repeat(64),
+  });
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+60_000}});
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(rpc.accept(connection,'node.agent.signature',{request_id:'signature',signature:'规划日程'})).toBe(true);
+  expect(await reply).toMatchObject({signature:'规划日程'});
+  rpc.close();
+});

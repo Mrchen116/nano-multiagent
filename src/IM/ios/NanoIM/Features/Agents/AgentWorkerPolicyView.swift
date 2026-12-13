@@ -112,6 +112,10 @@ struct AgentWorkerPolicySection: View {
         }
         .buttonStyle(.plain)
 
+        Text(L("助手可以把写代码、运行命令等任务交给后台引擎。这些任务通常消耗较多 Token，请按偏好和套餐额度选择。", "Background engines can write code and run commands. These tasks often use more tokens, so consider your preferences and plan limits."))
+            .font(.caption).foregroundStyle(NanoTheme.muted)
+            .padding(.horizontal, 14).padding(.bottom, 10)
+
         if let validationError = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
             Text(validationError)
                 .font(.caption)

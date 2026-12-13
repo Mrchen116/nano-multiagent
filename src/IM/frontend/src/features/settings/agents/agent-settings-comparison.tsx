@@ -2,13 +2,14 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
 import type { AgentConfig, CapabilitySnapshot } from "./im-agent-config-api";
+import type { SignatureIntent } from "./agent-signature-field";
 import { runtimeLabel } from "./runtime-verification";
 import { runtimeDisplayName } from "./worker-policy-field";
 
 /** Compare the two editable versions without exposing wire keys or changing the draft. */
 export function AgentSettingsComparison({ latest, draft, capabilities, disabled, onDiscard }: {
   latest: AgentConfig;
-  draft: AgentConfig;
+  draft: AgentConfig & {signatureIntent?: SignatureIntent};
   capabilities: CapabilitySnapshot;
   disabled: boolean;
   onDiscard: () => void;
@@ -25,7 +26,16 @@ export function AgentSettingsComparison({ latest, draft, capabilities, disabled,
     if (current !== proposed) rows.push([label, current, proposed]);
   }
   compare(zh ? "名称" : "Name", c => c.display_name);
-  compare(zh ? "描述" : "Description", c => c.description);
+  if (draft.signatureIntent || draft.signature_source || latest.signature_source) {
+    compare(zh ? "个性签名" : "Signature", c => {
+      const intent = c === draft ? draft.signatureIntent : undefined;
+      if (intent?.mode === "manual") return intent.text;
+      if ((intent?.mode ?? c.signature_source) === "auto") return zh ? "自动更新" : "Automatic updates";
+      return c.signature;
+    });
+  } else {
+    compare(zh ? "描述" : "Description", c => c.description);
+  }
   compare(zh ? "主引擎与模型" : "Engine and model", c => {
     const label = runtimeLabel(c, capabilities.main_runtimes ?? capabilities.worker_runtimes, capabilities.platform_default_model);
     return c.default_model ? label : label + (zh ? "（跟随默认）" : " (Follow default)");

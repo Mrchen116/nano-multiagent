@@ -5,6 +5,7 @@ import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
+  verifyRuntimeMock: vi.fn(),
   getNodeCreateStateMock: vi.fn(),
   getNodeApprovalRulesMock: vi.fn(),
   createNodeAgentMock: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
   getNodeApprovalRules: apiMocks.getNodeApprovalRulesMock,
   createNodeAgent: apiMocks.createNodeAgentMock,
-  verifyRuntime: async () => ({status:"verified",ticket:"verified"}),
+  verifyRuntime: apiMocks.verifyRuntimeMock,
   listNodes: apiMocks.listNodesMock,
   listAgentSummaries: apiMocks.listAgentSummariesMock,
   nodePromptPreview: apiMocks.nodePromptPreviewMock,
@@ -50,6 +51,7 @@ function renderCreatePage() {
 }
 
 beforeEach(() => {
+  apiMocks.verifyRuntimeMock.mockResolvedValue({status:"verified",ticket:"verified"});
   apiMocks.getNodeApprovalRulesMock.mockResolvedValue({inherited_approval_rules: "codex"});
   apiMocks.listAgentSummariesMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([
@@ -63,8 +65,8 @@ beforeEach(() => {
       node_status: "online",
       skills: [],
       tools: [],
-      model_options: [],
-      platform_default_model: null,
+      model_options: [{name:'model',provider:'demo'}],
+      platform_default_model: 'model',
       default_workspace_template: "/srv/agents/{agent_id}",
     },
   });
@@ -84,7 +86,7 @@ async function fillIdentity(agentId: string) {
 }
 
 async function selectCustomPath(user: ReturnType<typeof userEvent.setup>, path?: string) {
-  await user.click(screen.getByRole("button", { name: /Default path.*Change/i }));
+  await user.click(screen.getByRole("button", {name: /Change path/i}));
   if (path !== undefined) {
     fireEvent.change(screen.getByLabelText(/^Custom path/), {
       target: { value: path },
@@ -108,7 +110,11 @@ describe("agent create workspace selection", () => {
     const user = userEvent.setup();
     renderCreatePage();
     await fillIdentity("agent-edited-path");
+    expect(await screen.findByTestId("workspace-create-card")).toHaveTextContent(/runs tasks/i);
+    expect(screen.getByTestId("workspace-create-card")).toHaveTextContent(/cannot change/i);
 
+    expect(screen.queryByRole("button", { name: /Show path|Hide path/i })).toBeNull();
+    expect(screen.getByText("/srv/agents/agent-edited-path")).toBeVisible();
     await selectCustomPath(user);
 
     expect(screen.getByLabelText(/^Custom path/)).toHaveValue(
@@ -191,9 +197,11 @@ describe("agent create workspace selection", () => {
         expect.objectContaining({
           workspace_root: "/srv/existing",
           confirm_existing_workspace: true,
+          runtime_verification: {ticket:"verified"},
         }),
       );
     });
+    expect(apiMocks.verifyRuntimeMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows the owning Agent for a workspace assignment conflict", async () => {
@@ -218,7 +226,7 @@ describe("agent create workspace selection", () => {
     ["workspace_parent_missing", /parent directory does not exist on MacBook/i],
     ["workspace_parent_unusable", /parent directory is not usable on MacBook/i],
     ["workspace_target_not_directory", /target exists but is not a directory/i],
-    ["workspace_initialization_failed", /selected node could not initialize this workspace/i],
+    ["workspace_initialization_failed", /could not set up this folder.*check the path and permissions/i],
   ])("preserves the draft and localizes %s", async (code, expectedMessage) => {
     const user = userEvent.setup();
     apiMocks.createNodeAgentMock.mockRejectedValue(
@@ -241,15 +249,11 @@ describe("agent create workspace selection", () => {
 });
 
 
-it("confirms inheritance for the selected workspace and clears the previous label while changing it", async () => {
+it("does not fetch or offer approval overrides when choosing a workspace", async () => {
   const user = userEvent.setup();
-  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "cc" : "codex"}));
   renderCreatePage();
   await fillIdentity("approval-check");
-  await screen.findByRole("option", {name: "Follow node (Codex)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/agents/approval-check");
   await selectCustomPath(user, "/srv/custom-cc");
-  expect(screen.getByRole("option", {name: /Follow node/})).toHaveTextContent("strategy unconfirmed");
-  await screen.findByRole("option", {name: "Follow node (CC)"});
-  expect(apiMocks.getNodeApprovalRulesMock).toHaveBeenCalledWith("node-1", "/srv/custom-cc");
+  expect(screen.queryByLabelText("Approval strategy")).toBeNull();
+  expect(apiMocks.getNodeApprovalRulesMock).not.toHaveBeenCalled();
 });

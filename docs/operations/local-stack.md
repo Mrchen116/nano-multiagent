@@ -6,17 +6,28 @@
 
 单容器镜像内置已构建的 IM 服务端、Web 前端与轨迹查看器，使用 Node 24 内置 `node:sqlite`，挂载 `/data` 即可持久保存数据库、上传文件与自动生成的会话密钥 `/data/.im_jwt_secret`：
 
+在与桌面版对应的 [Release](https://github.com/Mrchen116/nano-multiagent/releases) 中，复制 **Docker IM** 完整镜像地址（含 `@sha256:…`），设为环境变量 `CREWDEN_IM_IMAGE`。请选择已列出摘要的发行版。
+
 ```bash
 docker run -d \
   --name crewden-im \
   -p 8011:8011 \
   -v crewden-data:/data \
-  ghcr.io/mrchen116/crewden-im:latest
+  "${CREWDEN_IM_IMAGE:?Copy the Docker IM reference from the release}"
 ```
 
 - **首次初始化管理员**：全新空库（尚无真人账号且未初始化组织）首次访问 `/`、`/login` 或 `/register` 时自动进入一次性 `/setup` 页面创建管理员并登录，完成后永久关闭；也可提前执行 `pnpm im init-admin` 跳过该向导。
 - **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端下载与连接入口；公网暴露须使用 HTTPS 反向代理。
-- **官方下载清单回退**：未配置 `IM_NODE_RELEASE_DIR` 与 `IM_RELEASE_BASE_URL` 时，IM 默认非阻塞同步官方 GitHub Release 清单并经 `parseReleaseManifest` 校验，离线环境优雅降级且可设 `IM_OFFICIAL_RELEASE_FALLBACK=0` 关闭；配置本地目录时本地清单始终优先。完整 Compose 模板见仓库根目录 [`docker-compose.yml`](../../docker-compose.yml)。
+- **官方下载清单回退**：未配置 `IM_NODE_RELEASE_DIR` 与 `IM_RELEASE_BASE_URL` 时，IM 默认非阻塞同步官方 GitHub Release 清单并经 `parseReleaseManifest` 校验，离线环境优雅降级且可设 `IM_OFFICIAL_RELEASE_FALLBACK=0` 关闭；配置本地目录时本地清单始终优先。新装优先使用同版 Release 附带的 `docker-compose.yml`。官方桌面迁移包与该文件均固定同一镜像摘要。若用[源码模板](../../docker-compose.yml)或未绑定镜像的自建包，请先导出 `CREWDEN_IM_IMAGE`，该变量也可显式覆盖默认值。
+
+### 使用统计（可选）
+
+标准与导出的 Compose 都从部署环境或同目录的 `.env` 读取以下配置。导出包只带变量占位符。请在目标部署重新配置并执行 `docker compose up -d`。不设置时保持关闭。
+
+- 发行方接收 IM 配置 `IM_USAGE_ACCEPT_TOKEN`，用独立的发行写入值启用接收和下载计数。登录该实例的管理员账号，访问 `/settings/usage`。官网经 IM 跳转和内网安装包起始请求可计数，直接访问 GitHub 下载不计。
+- 发送 IM 另设 `IM_USAGE_RECEIVER_URL`（完整 HTTPS 地址，路径为 `/im/v1/usage/ingest`）、`IM_USAGE_TOKEN`（与接收端写入值一致）和 `IM_USAGE_CHANNEL`（例如 `internal`）。仅在明确允许内网 HTTP 时再设 `IM_USAGE_ALLOW_PRIVATE_HTTP=1`。容器内的 127.0.0.1 指向该容器自身。
+- 使用 Cloudflare Tunnel 时，`public-server` 已指定本地 127.0.0.1 代理。Compose 的 `serve` 默认不信任转发头。仅当直连对端是专用代理且会覆盖外部传入的 `CF-Connecting-IP` 时，将 `IM_TRUSTED_PROXY` 设为该对端 IP。不要信任同时转发普通直连流量的共享网关。设置也会影响认证限速。同一出口仍共享每分钟 60 次统计写入额度。
+- 配置不代表同意。按[使用统计契约](../specs/im/usage-telemetry.md)核对「帮助改进 Crewden」的告知范围。只有有效所有者明确开启才包含该团队的匿名汇总，成员个人统计仍须各自同意。接收地址变更后重新征求同意。
 
 ## 准备
 
@@ -88,7 +99,15 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 
 只有用户明确要求“发包/发布安装包/创建 Release”时才执行以下步骤；合并、构建、部署、重启或“更新到最新代码”均不隐含发包授权。纯源码维护和服务重启沿用当前选定的整组安装清单。切换 checkout 时将整组清单带到新的 `IM_NODE_RELEASE_DIR`；缺失时保留“未发布”状态，不能为补齐清单自行发包。若服务变更与已发布安装包存在已确认的不兼容，报告差异并请求用户决定，不能自动发布。
 
+正式发行前，另行取得镜像发布授权。在 [Docker 工作流](../../.github/workflows/docker-im.yml) 选择指向目标提交的分支或标签，填写不含 v 的 `X.Y.Z` 作为 tag，关闭 validation_only，保持 publish_latest 关闭。确认运行的完整提交 SHA 与目标一致。仅验证时保持 validation_only 开启，不会推送镜像。不要依赖由 Release 创建的标签触发构建。
+
+安装包工作流用 skopeo 匿名读取官方 GHCR 版本索引，逐个核对 Linux amd64 和 arm64 配置中的版本、源码仓库和提交。缺失或不匹配时停止，检查镜像可见性、版本和实际构建提交。两端桌面归档与发行 Compose 固定相同索引摘要，Release 说明列出该引用。正式验证须从发行物核对摘要并完成全新安装与导出启动，PR 的本地镜像仅验证容器行为。
+
 选择已通过 CI 的完整源码 SHA，在 [Publish Node installer](../../.github/workflows/node-release.yml) 工作流中显式填写 `commit` 与 `version`。版本采用 `X.Y.Z`（例如 `0.2.0`，不含 `v` 前缀）；版本未确定时先确认，不用 SHA 代替、不自动递增。工作流构建并测试固定源码，再发布标题 `Nano Node vX.Y.Z`、tag `vX.Y.Z` 及资产 `nano-node.tgz`。支持 Windows 的源码还会构建 `Crewden-Setup-x64.exe`、`windows-x64.json`、`windows-runtime-x64.zip` 和 `windows-app-x64.zip`。源码 SHA 保留在 Release 说明和清单的 `source_commit`，清单 `version` 为版本号。同一版本不能覆盖；现有 `node-<SHA>` Release 不改名、不删除，仍可由旧清单安装。
+
+桌面发行须显式选择 `usage_distribution`。选择 `disabled` 不携带统计配置。选择 `enabled` 前，在 GitHub Actions 仓库变量配置 `CREWDEN_USAGE_RECEIVER_URL`（规范化 HTTPS 地址、小写主机、无默认端口、路径为 `/im/v1/usage/ingest`）与 `CREWDEN_USAGE_WRITE_TOKEN`（与接收 IM 一致的 1–512 位可打印非空白 ASCII）。该写入值随包公开，严禁复用业务凭据。Mac 与 Windows 官方渠道均为 `official`。PR 构建只用测试域名与测试值，单独手动候选默认关闭。
+
+内网定制包可在两端打包命令前设置相同的两个环境变量，另设 `CREWDEN_USAGE_CHANNEL=internal`。若使用私网 HTTP，Mac 加 `--usage-allow-private-http`，Windows 加 `-UsageAllowPrivateHttp`。统计地址与默认团队和更新源分开配置。
 
 GitHub 根据版本和发布日期自动选择 Latest。发布后工作流匿名下载并校验实际包体，成功才生成 `manifest.json` 和适用的 `manifest.win32-x64.json`，保存到本次运行的 `node-manifest-X.Y.Z` artifact。
 

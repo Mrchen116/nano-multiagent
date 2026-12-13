@@ -1,3 +1,4 @@
+import {signatureView} from './agent-signatures.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -434,7 +435,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       b = parseConfigurationInput(req.body, true);
     requireNode(ctx, id, u.owner_id);
     const result = await createAgent(ctx,u.owner_id,id,b);
-    return reply.code(201).send(result);
+    return reply.code(201).send(result && {...result,...signatureView(ctx.db,result)});
   }});
   app.route({...jsonRouteOptions(controlHttp.agents), handler: async (req) => {
     const u = await user(req);
@@ -503,7 +504,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       } else display = readSettingsSnapshot(ctx,profile,'configuration');
     }
     if (error) display.error = error;
-    return {config:profileResponse(profile,true),node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
+    return {config:{...profileResponse(profile,true),...signatureView(ctx.db,profile)},node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
       display,live_capabilities:live,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
@@ -566,7 +567,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
             )
               copyConfigurationField(r, live, k);
       }
-      return r;
+      return {...r,...signatureView(ctx.db,p)};
     });
   }});
   app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
@@ -575,6 +576,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       b = parseConfigurationInput(req.body);
     const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const candidateFor = (p: AgentProfileRecord): ConfigurationCandidate => {
+      if (b.signature_mode && (isPersonalAgent(ctx.db,id) || (b.signature_mode==='auto' && p.work_mode!=='global'))) fail(422,'invalid signature mode');
       const previous = fromProfile(p);
       const prevRuntime = previous.main_runtime ?? 'dsh';
       const targetRuntime = b.main_runtime ?? prevRuntime;
@@ -583,7 +585,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         main_runtime: targetRuntime,
         work_mode: b.work_mode ?? previous.work_mode,
         display_name: b.display_name,
-        description: b.description ?? "",
+        description: b.description ?? p.description ?? "",
+        signature_mode:b.signature_mode,
         skills: b.skills ?? previous.skills,
         skills_selection_mode: b.skills_selection_mode ?? previous.skills_selection_mode,
         tool_allowlist: b.tool_allowlist ?? previous.tool_allowlist,
@@ -616,7 +619,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     };
     return ops.serialized(id, async () => {
       const recovered = await ops.recoverEdit(id, u.owner_id, b.profile_version, candidateFor);
-      if (recovered) return recovered;
+      if (recovered) return {...recovered,...signatureView(ctx.db,recovered)};
       const p = requireProfile(ctx, id, u.owner_id);
       if (!p.node_id)
         fail(422, {
@@ -640,7 +643,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         });
       }
       requireSettingsNodeOnline(ctx, p);
-      return ops.update(p, {...candidateFor(p), runtime_verification:b.runtime_verification}, u.owner_id);
+      const updated=await ops.update(p, {...candidateFor(p),runtime_verification:b.runtime_verification}, u.owner_id);
+      return {...updated,...signatureView(ctx.db,updated)};
     });
   }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {

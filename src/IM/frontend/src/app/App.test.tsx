@@ -42,6 +42,9 @@ describe("App shell", () => {
   it("opens People through the app shell without starting a full avatar-directory fetch", async () => {
     vi.spyOn(streamModule, "subscribeUserStream").mockImplementation(() => () => undefined);
     const fetch = vi.mocked(globalThis.fetch).mockImplementation(async input => {
+      if (String(input).endsWith("/people/peer")) {
+        return Response.json({person:{user_id:"peer",kind:"human",display_name:"Teammate",username:"peer"},agents:[]});
+      }
       if (String(input).includes("/im/v1/people")) {
         return Response.json({
           items: [{person:{user_id:"peer",kind:"human",display_name:"Teammate",username:"peer"},agents:[]}],
@@ -54,8 +57,9 @@ describe("App shell", () => {
       <Routes><Route element={<App />}><Route path="/people" element={<PeopleDirectoryPage />} /></Route></Routes>
     </MemoryRouter></AppProviders>);
     expect(await screen.findByTestId("person-row-peer")).toBeVisible();
+    await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/people/peer"))).toBe(true));
     const requested = fetch.mock.calls.map(([input]) => String(input));
-    expect(requested.filter(path => path.includes("/im/v1/people"))).toHaveLength(1);
+    expect(requested.filter(path => path.includes("/im/v1/people"))).toHaveLength(2);
     expect(requested.some(path => path.includes("/im/v1/contacts"))).toBe(false);
   });
 
@@ -65,7 +69,7 @@ describe("App shell", () => {
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "cooldown", retryAt: Date.now() + 30000 });
     });
-    expect(screen.getByRole("status")).toHaveTextContent("30");
+    expect(screen.getByRole("status")).not.toHaveTextContent(/\d+/);
     expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "reconnecting", retryAt: Date.now() + 8000 });

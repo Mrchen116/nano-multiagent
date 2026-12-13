@@ -1,3 +1,4 @@
+import { testAuthUser } from "../../../test/auth-user";
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -32,14 +33,17 @@ vi.mock("./im-agent-config-api", () => ({
     return match ? Number(match[1]) : null;
   },
   getAgentConfigRequestDetail: (error: unknown) =>
-    error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed",
+    error instanceof Error && "detail" in error ? error.detail : error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed",
 }));
+
+vi.mock("../../personal-agent/personal-agent-api", () => ({ getPersonalAgent: async () => ({binding:null,creation:null}) }));
 
 vi.mock("../../chat/contacts-api", async importOriginal => ({
   ...await importOriginal<typeof import("../../chat/contacts-api")>(),
   listContacts: apiMocks.listAgentSummariesMock,
 }));
 
+import { useAuthStore } from "../../auth/auth-store";
 import { AgentCreatePage } from "./agent-create-page";
 import { agentNode, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
@@ -73,6 +77,7 @@ function renderCreatePage() {
 }
 
 afterEach(() => {
+  useAuthStore.setState({user: null});
   apiMocks.getNodeCreateStateMock.mockReset();
   apiMocks.getNodeApprovalRulesMock.mockReset();
   apiMocks.createNodeAgentMock.mockReset();
@@ -110,6 +115,7 @@ function mockCreateState() {
 }
 
 function mockAgentSummaries() {
+  useAuthStore.setState({ user: testAuthUser("owner-1", "owner", "Owner") });
   apiMocks.listAgentSummariesMock.mockResolvedValue([
     {
       agent_id: "existing-agent",
@@ -126,6 +132,99 @@ function mockAgentSummaries() {
 }
 
 describe("agent create page", () => {
+  it("previews the draft, offers an editable ID and keeps capabilities optional", async () => {
+    const user = userEvent.setup();
+    mockNodes();
+    apiMocks.getNodeCreateStateMock.mockResolvedValue({node: agentNode(), capabilities: creationCapabilities()});
+    renderCreatePage();
+    await user.type(await screen.findByLabelText(/^Display Name/), "Meadow");
+    const model = screen.getByLabelText<HTMLSelectElement>("Default Model");
+    expect(Array.from(model.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5"]);
+    expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAccessibleDescription(/leave this blank.*discuss.*assistant/i);
+    expect(screen.getByText("Meadow").closest(".agent-cover")).toBeTruthy();
+    await user.click(screen.getByRole("button", {name:"Note"}));
+    await user.click(screen.getByRole("button", {name:"Sky"}));
+    const choice = screen.getByRole("button", {name:"Note"}).querySelector("svg")!;
+    expect(document.querySelector(".agent-cover-face svg")).toHaveAttribute("data-avatar", choice.dataset.avatar);
+    expect(screen.queryByRole("button", {name: "Generate ID"})).toBeNull();
+    const id = screen.getByLabelText(/^Agent ID/);
+    const name = screen.getByLabelText(/^Display Name/);
+    expect(id).toHaveValue("meadow");
+    await user.click(id);
+    fireEvent.change(name, {target: {value: "Code Reviewer"}});
+    expect(id).toHaveValue("code-reviewer");
+    fireEvent.change(name, {target: {value: "小麦"}});
+    await waitFor(() => expect(id).toHaveValue("xiaomai"));
+    fireEvent.change(name, {target: {value: "小麦".repeat(48)}});
+    await waitFor(() => expect(id).toHaveValue("xiaomai".repeat(48).slice(0, 64)));
+    await user.clear(id);
+    await user.type(id, "my_id");
+    fireEvent.change(name, {target: {value: "Renamed"}});
+    expect(id).toHaveValue("my_id");
+    await user.clear(id);
+    fireEvent.change(name, {target: {value: "Another name"}});
+    expect(id).toHaveValue("");
+    const options = (await screen.findByTestId("pill-selector-tools-toggle")).closest("details");
+    expect(options?.open).toBe(false);
+    await user.click(options!.querySelector("summary")!);
+    expect(options?.open).toBe(true);
+  });
+
+  it("keeps manual edits safe from late pinyin and offers no random fallback", async () => {
+    mockNodes();
+    mockCreateState();
+    renderCreatePage();
+    const name = await screen.findByLabelText(/^Display Name/);
+    const id = screen.getByLabelText(/^Agent ID/);
+    fireEvent.change(name, {target: {value: "Before"}});
+    fireEvent.change(name, {target: {value: "小麦"}});
+    expect(id).toHaveValue("");
+    fireEvent.submit(screen.getByTestId("agent-create"));
+    expect(apiMocks.createNodeAgentMock).not.toHaveBeenCalled();
+    fireEvent.change(name, {target: {value: "After"}});
+    await act(async () => { await import("tiny-pinyin"); });
+    expect(id).toHaveValue("after");
+    fireEvent.change(name, {target: {value: "🌸"}});
+    expect(id).toHaveValue("");
+    fireEvent.change(name, {target: {value: "小麦"}});
+    fireEvent.change(id, {target: {value: "manual"}});
+    await act(async () => { await import("tiny-pinyin"); });
+    expect(id).toHaveValue("manual");
+  });
+
+  it("uses cached directory IDs even without the desktop rail cache", async () => {
+    mockNodes();
+    mockCreateState();
+    const {queryClient} = renderCreatePage();
+    const name = await screen.findByLabelText(/^Display Name/);
+    const self = useAuthStore.getState().user?.id;
+    queryClient.setQueryData(["contacts", self], [{agent_id:"notes"}]);
+    queryClient.setQueryData(["public-agents", self], [{agent_id:"notes-2"}]);
+    fireEvent.change(name, {target: {value: "Notes"}});
+    expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("notes-3");
+  });
+
+  it("skips known IDs and leaves a server collision for the user to confirm", async () => {
+    mockNodes();
+    mockCreateState();
+    mockAgentSummaries();
+    apiMocks.createNodeAgentMock.mockRejectedValue(Object.assign(new Error("POST failed: 409"), {detail:"agent_id already exists"}));
+    renderCreatePage();
+    await screen.findByText("Existing Agent");
+    const name = screen.getByLabelText(/^Display Name/);
+    const id = screen.getByLabelText(/^Agent ID/);
+    fireEvent.change(name, {target: {value: "Existing Agent"}});
+    expect(id).toHaveValue("existing-agent-2");
+    const submit = screen.getByRole("button", {name:/^Create agent$/i});
+    await userEvent.click(submit);
+    await waitFor(() => expect(id).toHaveValue("existing-agent-3"));
+    expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(id, {target: {value: "mine"}});
+    await userEvent.click(submit);
+    await waitFor(() => expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2));
+    expect(id).toHaveValue("mine");
+  });
+
   it("retries node options as well as capabilities after a reconnect", async () => {
     mockNodes();
     mockCreateState();
@@ -137,7 +236,7 @@ describe("agent create page", () => {
     expect(await screen.findByRole("option", { name: /MacBook.*online/i })).toBeInTheDocument();
   });
 
-  it.each(["single_thread", "global"] as const)("creates a %s agent from selected node capabilities and opens its settings", async (workMode) => {
+  it("creates a global agent without offering a mode switch and opens chat", async () => {
     const user = userEvent.setup();
     mockNodes();
     const nodes = await apiMocks.listNodesMock();
@@ -210,35 +309,29 @@ describe("agent create page", () => {
     expect(screen.getByLabelText(/Owning Node/i)).toBeInTheDocument();
     expect(await screen.findByLabelText(/^Initial role agreement/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
-    if (workMode === "global") {
-      await user.click(screen.getByRole("radio", { name: /Global mode/ }));
-      await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-2");
-      await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-1");
-      expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
-    } else {
-      await user.click(screen.getByRole("radio", { name: /Single thread/ }));
-      expect(screen.getByRole("radio", { name: /Single thread/ })).toBeChecked();
-    }
+    expect(screen.queryByRole("radio",{name:/Single thread/i})).toBeNull();
+    await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-2");
+    await user.selectOptions(screen.getByLabelText(/Owning Node/i), "node-1");
+    expect(document.querySelector('[name="work_mode"]')).toBeNull();
 
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-new" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
     fireEvent.click(screen.getByRole("button", {name:"Note"}));
     fireEvent.click(screen.getByRole("button", {name:"Sky"}));
-    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "runtime-created helper" } });
+    fireEvent.change(screen.getByLabelText("Signature"), { target: { value: "runtime-created helper" } });
     fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await user.click(screen.getByRole("button", { name: /plan/i }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
     await user.click(screen.getByRole("button", { name: /^read$/i }));
     await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
-    await user.selectOptions(screen.getByLabelText("Approval strategy"), "cc");
+    expect(screen.queryByLabelText("Approval strategy")).toBeNull();
     const scope = screen.getByLabelText("Collaboration scope");
     expect(scope).toHaveValue("team");
     await user.selectOptions(scope, "owner_only");
     expect(screen.getByText(/Hidden from teammates; collaborates only with you and your own assistants/i)).toBeInTheDocument();
 
-    if (workMode === "global") {
-      await user.click(screen.getByRole("radio", { name: /Global mode/ }));
+    {
       for (const tool of ["inbox", "conversations", "read_messages", "search_messages", "threads", "send_message", "download_attachment", "delegate_worker", "read_worker"]) expect(screen.getByRole("button", { name: tool })).toHaveAttribute("aria-pressed", "true");
       await user.click(screen.getByRole("button", { name: "delegate_worker" }));
       expect(screen.getByRole("button", { name: "delegate_worker" })).toHaveAttribute("aria-pressed", "true");
@@ -251,22 +344,23 @@ describe("agent create page", () => {
     await waitFor(() => {
       expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith("node-1", {
         avatar_variant:14,
-        ...(workMode === "global" ? {runtime_verification:{ticket:"verified"}} : {}),
+        runtime_verification:{ticket:"verified"},
         agent_id: "agent-new",
         owner_id: "",
         display_name: "Agent New",
         description: "runtime-created helper",
+        signature_mode: "manual",
         initial_role: "You are Agent New.",
         features: {},
         skills: ["plan"],
         skills_selection_mode: "explicit_denylist",
         tool_allowlist: ["read"],
         collaboration_scope: "owner_only",
-        default_model: null,
+        main_runtime: "dsh",
+        default_model: "codex_oauth:gpt-5.5",
         model_fallbacks: [],
         reasoning_effort: "max",
-        approval_mode: "cc",
-        work_mode: workMode,
+        work_mode: "global",
         worker_policy: null,
         workspace_root: null,
         confirm_existing_workspace: false
@@ -274,8 +368,8 @@ describe("agent create page", () => {
     });
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(workMode === "global" ? "/chat/new-direct-chat" : "/settings/agents/agent-new");
-      if (workMode === "global") expect(apiMocks.createConversationMock).toHaveBeenCalledWith({type:"direct",title:"Agent New",participants:[{type:"agent",id:"agent-new"}]});
+      expect(router.state.location.pathname).toBe("/chat/new-direct-chat");
+      expect(apiMocks.createConversationMock).toHaveBeenCalledWith({type:"direct",title:"Agent New",participants:[{type:"agent",id:"agent-new"}]});
     });
 
     expect(queryClient.getQueryData(["settings", "agents"])).toEqual([
@@ -362,11 +456,12 @@ describe("agent create page", () => {
     renderCreatePage();
 
     await screen.findByRole("heading", { name: /New agent/i });
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "pa-global" })).toHaveAttribute("aria-pressed", "true");
     });
-    expect(screen.getByText(/^(Global|全局)$/)).toBeInTheDocument();
-    expect(screen.getByText(/Compatibility|兼容来源/)).toBeInTheDocument();
+    expect(screen.getByRole("option", {name:/^(Global|全局)$/})).toBeInTheDocument();
+    expect(screen.getByRole("option", {name:/Compatibility|兼容来源/})).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-default-skills" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent Default Skills" } });
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
@@ -416,6 +511,7 @@ describe("agent create page", () => {
 
     renderCreatePage();
 
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "node-one-global" })).toHaveAttribute("aria-pressed", "true");
     });
@@ -424,6 +520,7 @@ describe("agent create page", () => {
 
     await user.selectOptions(screen.getByLabelText(/^Owning Node/), "node-2");
 
+    await user.click(await screen.findByRole("button", {name:"Manage skills"}));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "node-two-global" })).toHaveAttribute("aria-pressed", "true");
     });
@@ -492,6 +589,7 @@ describe("agent create page", () => {
       .mockRejectedValueOnce(
         new Error("POST /im/v1/nodes/node-1/agents failed: 503 (config_apply_pending)"),
       )
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce({
         agent_id: "pending-agent",
         owner_id: "owner-1",
@@ -525,6 +623,8 @@ describe("agent create page", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(/Confirming save/i);
     expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("pending-agent");
+    expect(screen.getByLabelText(/^Agent ID/)).toBeDisabled();
+    expect(screen.getByLabelText(/Owning Node/i)).toBeDisabled();
     expect(screen.getByLabelText("Reasoning effort")).toHaveValue("high");
     for (const button of screen.getAllByRole("button", { name: /Create agent/i })) {
       expect(button).toBeDisabled();
@@ -534,6 +634,12 @@ describe("agent create page", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2);
+    expect(apiMocks.createNodeAgentMock.mock.calls[1]).toEqual(apiMocks.createNodeAgentMock.mock.calls[0]);
+    expect(screen.getByLabelText(/^Agent ID/)).toBeDisabled();
+    expect(screen.getByLabelText(/Owning Node/i)).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name: "Retry confirmation"}));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(apiMocks.createNodeAgentMock.mock.calls[2]).toEqual(apiMocks.createNodeAgentMock.mock.calls[0]);
     expect(router.state.location.pathname).toBe("/settings/agents/pending-agent");
     vi.useRealTimers();
   });
@@ -701,6 +807,8 @@ describe("agent create prompt preview", () => {
 
     renderCreatePage();
     const toggle = await screen.findByRole("button", { name: /Fallbacks unset/i });
+    const primary = screen.getByLabelText<HTMLSelectElement>("Default Model");
+    expect(Array.from(primary.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "glm-4.6"]);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: /\+ Add fallback/i })).toBeNull();
     await user.click(toggle);

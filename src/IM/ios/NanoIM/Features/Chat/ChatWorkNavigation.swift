@@ -28,7 +28,7 @@ final class ChatWorkNavigation {
               message.delegation == nil || message.delegation?["authorized_by"].stringValue == user.id else { return nil }
         return {
             self.destination = Destination(agentID: message.sender.id, messageID: message.id,
-                                           canManage: contact?.owner_id == user.id || contact?.owner_id == user.owner_id)
+                                           canManage: contact?.isManaged(by: user) == true)
         }
     }
 }
@@ -85,8 +85,9 @@ struct ChatWorkDestinations: ViewModifier {
                 NavigationStack {
                     AgentActivityView(
                         client: store.client,
+                        user: store.user,
                         contact: contact,
-                        canManage: contact.owner_id == store.user.id || contact.owner_id == store.user.owner_id,
+                        canManage: contact.isManaged(by: store.user),
                         onOpenChat: { id in navigation.activity = nil; openChat(id) },
                         detent: $activityDetent,
                         fittedSheetHeight: $fittedSheetHeight,

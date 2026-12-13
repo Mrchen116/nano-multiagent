@@ -1,9 +1,11 @@
+import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
+export type {ContactDelta} from './im-contacts.js';
 import {encodeImQuery} from './im-http-query.js';
 import {eventProposal} from './event-sources.js';
 import {chatCredentialRequestSchema, credentialHandoffEnvelopeSchema} from './credential-requests.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
-import {agentFailureCategorySchema, agentHealthSummarySchema, agentRetryStateSchema} from './agent-health.js';
+import {agentFailureCategorySchema, agentRetryStateSchema} from './agent-health.js';
 import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
@@ -159,21 +161,12 @@ function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['m
 ) { return {route:{url,method},response,body,query}; }
 
 const none = z.undefined(), empty = z.strictObject({});
-// LEFT JOINs leave node_name and owner_display_name nullable for unbound or retired agent nodes.
-const contactKind = z.enum(['human','agent']);
-const contactBase = z.object({
-  user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
-  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
-  owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
-  status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
-  collaboration_scope:z.enum(['team','project','owner_only']).optional(),
-  health:agentHealthSummarySchema.nullish(),
+// People is an identity directory. Presence belongs to the contact and status APIs.
+const peopleAgent = agentContact.pick({
+  kind: true, user_id: true, agent_id: true, display_name: true, avatar_variant: true, role: true,
 });
-const humanContact = contactBase.extend({kind:z.literal('human'),username:string});
-const agentContact = contactBase.extend({kind:z.literal('agent'),agent_id:string});
-const contact = z.discriminatedUnion('kind',[humanContact,agentContact]);
 const peoplePage = z.object({
-  items: z.array(z.object({person:humanContact, agents:z.array(agentContact)})),
+  items: z.array(z.object({person:humanContact.omit({signature:true}), agents:z.array(peopleAgent)})),
   next_cursor: string.nullable(),
 });
 const conversations = '/im/v1/conversations';
@@ -184,6 +177,7 @@ const state = '/im/v1/conversations/:conversation_id/messages/:message_id/intera
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
   listPeople:endpoint('/im/v1/people','GET',peoplePage,none,z.object({q:string.optional(),cursor:string.optional()})),
+  getPerson:endpoint('/im/v1/people/:user_id','GET',z.object({person:humanContact,agents:z.array(agentContact)}),none,none),
   listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
   getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
@@ -273,7 +267,7 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
 }
 
 const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
-const syncCursor = z.looseObject({max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const syncCursor = z.looseObject({contacts_revision:string.optional(),max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
 const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
 const mirroredMessage = z.looseObject({
   content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),
@@ -315,3 +309,18 @@ export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,ch
 export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';
 
 export type {ToNodeRequest} from './im-chat-frames.js';
+
+/** Build a substring filter for contacts already projected for the viewer.
+ *
+ * Args:
+ *   q: Directory search text, including optional @ before a username.
+ */
+export function contactMatcher(q: string) {
+  // SQLite lower() is ASCII-only. Match Unicode names identically in IM and Web.
+  const search = q.trim().toLowerCase();
+  const usernameSearch = search.replace(/^@/, '');
+  return (row: Partial<z.output<typeof contact>>) => !search ||
+    [row.display_name, row.user_id, row.agent_id, row.node_name, row.owner_display_name, row.kind === 'agent' && row.signature]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(search)) ||
+    Boolean(usernameSearch && row.username?.toLowerCase().includes(usernameSearch));
+}

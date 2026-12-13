@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fixture } from './control-fixture.js';
+import { Gateway } from '../src/gateway.js';
+import { connectFixtureGateway, fixture } from './control-fixture.js';
 import { TaskGraphService } from '../src/task-graphs.js';
 import { Messaging } from '../src/messaging.js';
 
@@ -161,6 +162,21 @@ it('pauses after a server write still awaiting native evidence, even when its cl
   release({valid:true,owner_agent_id:'a',session_id:'s',next_check_at:new Date(Date.now()+60000).toISOString(),checked_at:new Date().toISOString()});
   expect((await writing).payload.ok).toBe(true);const stopped=await stopping;expect(stopped,JSON.stringify(stopped)).toMatchObject({payload:{ok:true,result:{paused:1}}});
   expect(gateway.tasks.execute(human,'get',{graph_id:graph.graph_id,view:'all'}).nodes[0]).toMatchObject({status:'paused'});
+});
+
+it('shares only outstanding runtime RPCs on the same authorized connection', async () => {
+  const {ctx, db, graph} = setup();
+  const gateway = new Gateway(ctx);
+  ctx.gateway = gateway;
+  connectFixtureGateway({ctx, db});
+  const read = () => gateway.tasks.runtimeState(human, {graph_id:graph.graph_id, node_id:'n1'});
+  const request = vi.spyOn(gateway, 'request').mockResolvedValue({state:'running'});
+  expect(await Promise.all([read(), read()])).toEqual([{state:'running'}, {state:'running'}]);
+  expect(request).toHaveBeenCalledTimes(1);
+  request.mockRejectedValueOnce(new Error('offline'));
+  expect(await read()).toEqual({state:'unknown'});
+  expect(await read()).toEqual({state:'running'});
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it('observes only the stored assignee after enforcing the graph read ACL',async()=>{

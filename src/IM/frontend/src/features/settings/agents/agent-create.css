@@ -1,0 +1,53 @@
+.im-agent-create .create-fields {
+  width:100%; max-width:850px; margin:auto; padding:22px 0 0; border:none;
+}
+.im-agent-create .agent-cover { padding-block:20px; margin-bottom:18px; }
+.im-agent-create .agent-cover-copy p {
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.im-agent-create .avatar-picker { margin:10px 0 0; }
+.im-agent-create .avatar-picker legend { font-weight:500; margin-bottom:5px; }
+.im-agent-create .avatar-picker-preview { display:none; }
+.im-agent-create .avatar-picker button[aria-pressed=true] { background:white; border-color:#ad96ea; }
+.im-agent-create .create-id {
+  display:flex; align-items:center; gap:8px; color:var(--im-text-muted); font-size:13px;
+}
+.im-agent-create .create-id input {
+  flex:1; min-width:0; padding:4px 6px; border:1px solid transparent; border-radius:6px;
+  color:inherit; font:inherit; background:transparent;
+}
+.im-agent-create .create-id input:hover { background:var(--paper); }
+.im-agent-create .create-id input:focus { color:var(--ink); outline:2px solid var(--im-accent); }
+.im-agent-create .create-id input[aria-invalid=true] { border-color:currentColor; }
+.im-agent-create .create-id:not(:focus-within) + #agent-id-help { display:none; }
+.im-agent-create #initial-role { min-height:86px; resize:vertical; }
+.create-options summary {
+  color:var(--ink); font-weight:650; cursor:pointer; font-size:16px;
+}
+.create-options summary::marker { color:var(--im-accent); }
+.im-agent-create .im-create-actions .im-settings-action {
+  min-height:40px; padding:8px 18px; border-radius:12px; font-size:14px;
+}
+@container (max-width:640px) {
+  .im-agent-create .create-fields { padding-top:14px; }
+  .im-agent-create .create-id input { font-size:16px; min-height:36px; }
+  .im-agent-create .agent-cover { padding:16px; }
+  .im-agent-create .agent-cover-copy { padding-bottom:0; max-width:65%; }
+  .im-agent-create .agent-landscape { width:46%; }
+}
+@container (max-width:380px) {
+  .im-agent-create .agent-cover { padding-bottom:72px; }
+  .im-agent-create .agent-cover-copy { max-width:100%; }
+  .im-agent-create .agent-landscape { width:158px; }
+}
+
+.create-workspace-choice {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:10px; font-size:14px; padding:12px 16px; background:#f8f6ff; border-radius:14px;
+}
+.create-workspace-choice button {
+  border:0; color:var(--im-accent); font:inherit; font-size:13px; font-weight:600;
+  background:none; padding:5px 0; cursor:pointer;
+}
+.create-workspace-choice button:hover { text-decoration:underline; }
+.create-workspace-choice code { flex-basis:100%; overflow-wrap:anywhere; font-size:13px; line-height:1.65; }

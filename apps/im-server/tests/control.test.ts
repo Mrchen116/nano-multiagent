@@ -320,6 +320,7 @@ describe("recoverable config operations and HTTP boundary", () => {
   it("keeps pending durable after lost ACK and commits canonical result on recovery", async () => {
     const { db, ctx } = fixture(),
       ops = new ConfigOperations(configurationDependencies(ctx));
+    db.prepare("UPDATE agent_profiles SET approval_mode='codex' WHERE agent_id='a'").run();
     let saved: Row | undefined;
     ctx.gateway.request = async (_node, action, payload) => {
       if (action === "agent.config.apply")
@@ -367,6 +368,7 @@ describe("recoverable config operations and HTTP boundary", () => {
   it("compensates Gateway after profile CAS loses while preserving concurrent values", async () => {
     const { db, ctx } = fixture(),
       ops = new ConfigOperations(configurationDependencies(ctx));
+    db.prepare("UPDATE agent_profiles SET approval_mode='codex' WHERE agent_id='a'").run();
     const calls: Row[] = [];
     ctx.gateway.request = async (_n, action, p) => {
       calls.push(p);
