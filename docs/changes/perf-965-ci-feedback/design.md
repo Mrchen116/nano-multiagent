@@ -17,6 +17,8 @@
 - 去掉两个候选 workflow 的 PR paths。CI changes 从同一完整 git diff（含改名前后）额外算三包并集，PR 调用本地 reusable workflows，分别控制 Mac、Windows Desktop、Windows Node。保留原 job 逻辑，正式调用及手动默认全开，不改 node-release 固定镜像、模板、统计参数。检查名可能增加调用方前缀，未来保护应要求稳定的 scope/汇总检查。diff 不可得全开。保留原测试作用域，独立于打包选择。
 - 盘点 build 脚本实际输入，平台私有目录及构建脚本只对应包，共享桌面宿主、Web 构建配置覆盖双桌面，Node 安装器和迁移覆盖相关包，共享依赖清单、发布入口、随包资产和无法判定的构建风险保守全开。普通业务源码不打包。验证删除、重命名、大 diff 和混合输入。
 
+- 普通 Node/包等改动命中 desktop-contracts，未完整打包侧在对应原生 runner 保留 platform-conformance、Windows UNC、worker、更新/恢复/绑定/plugin 与 NTFS 迁移测试。原候选内的检查保留。用 Node 普通路径验证。
+
 ## 接口与数据流
 
 ci_change_scope 输出布尔值给 needs.changes，PR 传空版本和非发布参数。显式非 PR 候选不依赖 diff。CI 内共享 DerivedData，不跨机器传制品。
@@ -36,6 +38,7 @@ ci_change_scope 输出布尔值给 needs.changes，PR 传空版本和非发布�
 | 编组 | 能力 | 阶段 | 问题与证据 |
 |---|---|---|---|
 | CI | change-code-review | 实施后 | 对照 diff、故障测试和历史 PR，核验断言、打包覆盖与发布不变 |
+| CI | product-journey-review | Draft 实测后 | 独立复核同版真实 UI 到 IM 及三包冒烟 |
 
 ## 契约层增量 (delta-spec)
 
@@ -47,10 +50,10 @@ no spec delta。仅测试和 CI 调度，无产品、模型或部署行为改变
 
 ## Runbook for Reviewer
 
-运行 pytest 的 CI scope 与打包契约，复核 /tmp/perf965 两份原始日志，比较 PR Actions 及历史变更路径。无产品录屏。
+运行 pytest 的 CI scope 与打包契约，复核 /tmp/perf965 两份原始日志，比较 PR Actions 及历史变更路径。先用 active Draft 触发本单三包和 iOS，归档门禁在正式归档前预期阻塞。独立读取同 SHA Actions 的 iOS 模拟器和 IM 请求核验、DMG 启动、Windows 桌面安装生命周期及 Node 迁移目录启动日志，再归档并跑最终 CI。无产品界面变动，无产品录屏。
 
 ## Milestones
 
 | ID | 依赖 | 并行组 | 文件范围 | 退出标准 |
 |---|---|---|---|---|
-| M1-ci | 无 | A | workflows、scope、iOS 测试与脚本、相关测试 | [reviewer] 旅程断言仍阻塞，候选覆盖成立 [worker] 故障测试、回放及 Draft CI 实测 |
+| M1-ci | 无 | A | workflows、scope、iOS 测试与脚本、相关测试 | [reviewer] 旅程断言仍阻塞，三包真实运行通过 [worker] 故障测试、回放及 Draft CI 实测 |
