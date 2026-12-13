@@ -57,3 +57,34 @@ Approved，0 CRITICAL / 0 WARNING。
 ### Recommendations
 
 无。
+
+## Round 3
+
+- reviewer target 为 Codex 独立 reviewer `/root/design953`，分支 `codex/bugfix-953-agent-creation-consistency`，HEAD `b5e2d605d`。incident、未提交 design、agents-nodes delta 的 SHA-256 前缀依次为 `3e3934da81b4`、`667eee7f3487`、`8caf841347ed`。
+- review_mode 为 full，mode_reason 为用户补充了全引擎签名要求，改变生成资格和外部工具边界，新增依赖 M1 的 M2。按 incident 末节覆盖早期仅手填限制。
+- started_at 为 2026-12-13T20:06:14+09:00，completed_at 为 2026-12-13T20:08:06+09:00，duration 为 112s。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- **M1 及用户边界**。与 `b58132f62` 对比，变更集中于本 unit。复核 `agent-creation.ts:224-235,276-311`、`personal-agent-creation.ts:51-70`、`personal-agent-management.ts:750-784,813` 和 `onboarding-page.tsx:74,297,859`，M1 的目标节点推荐、显式模式、引擎切换、恢复、单人及团队范围仍成立。M2 不改审批锁、单线程新建限制、PA 范围确认或统计，原生 iOS 交 955，未引入旧版迁移。
+- **签名状态与契约**。两项 MODIFIED 正确对应 `docs/specs/im/agents-nodes.md:1507-1523`，保留原引擎推荐、恢复、签名可见范围和旧介绍保护。设计第 72–73 行覆盖创建、改名、ROLE 变更、空角色、显式重启、跨引擎手写及清空。M1 的 `apps/im-server/src/agent-signatures.ts:10-49,58-98` 有创建及心跳引擎限制，`control.ts:144` 另有写入限制，三处均在调整范围。复用签名记录，手写才取获准公开的内容，联系人仍由 `contacts.ts:13-20` 读签名。按数据来源区分自动单行 1–30 个 Unicode 字符、明显密钥检查及手写最多 80 字，允许英文、项目名称及术语。delta 未指定进程实现，允许满足同一隔离和权限约束的不同驱动。
+- **真实组装与架构**。`apps/node/src/main.ts:715-719,1033` 将 IM 摘要请求接到 `AgentSignatures.generate`，复查前后 ROLE 摘要、资格和配置版本，按 agentId 经 `runtime-partitions.ts:457-519` 分发。DSH 复用 `packages/dsh-integration/src/index.ts:901-915` 的无工具直接请求。外部入口 `cli-main-runtime.ts:724-729` 和 `drivers/signature.ts:19-36` 现只支持有 API Key 的 Claude。原普通驱动 `drivers.ts:810-838` 启用 Antigravity auto，`acp-driver.ts:551-610` 可挂载 MCP 和复用会话。设计复用 CliProcess 与已有启动配置，另走最小无授权请求，避免继承这些行为。Node 负责角色和内容验证，IM 负责可见性、意图及落库，CLI 协议留在 cli-runtime，符合 SPEC.md 的分区边界，不需新增服务或模型。
+- **Agent Context 与权限**。核对确认的 Prompt 与 `apps/node/src/agent-signatures.ts:6-30,83-97`。原中文、专名、复述过滤与新要求不相容，改成原文控制段加名字和 ROLE 数据、取最终文本符合要求。临时目录、stdin、独立登录请求与无工具通道可避免复用主会话。核对本机帮助记录 `.e2e-953/signatures/claude-help` 的 safe-mode 仍保留认证及内置工具，需按方案另关工具和 MCP。codex-exec 的 ephemeral、ignore-user-config、ignore-rules 各有独立作用，不能仅凭开关判定隔离。ACP 未提供通用工具关闭能力时，用户允许用提示约束并拒绝可观察工具或权限请求，禁止自动授权。第三方内部行为仍为显式限制。
+- **体验和验收**。亲阅 M1 基线 `.e2e-953/comparison/after/codex.png` 和 `claude.png`，相同的角色与签名区域仅 Claude 有 AI 入口。复用 `agent-signature-field.tsx` 与新建、详情编辑的现有控件可消除差异，交互已明确，无须另做原型。M2 约定在同一状态比较新建与设置并录屏。按设计第 78–82 行，实施后独立核对真实 Web 到主模型结果、手写、清空、换引擎与迟到结果，以及模型所见 Prompt、PA 选项与指引、授权拒绝和进程清理。真实本地模型、真实 CLI 接回环、模拟订阅认证、Antigravity 未登录与自定义 ACP 子进程的证据边界清楚。模拟登录不能证明线上订阅成功。本轮不执行产品验收，不使用生产账号和私人资料。
+
+### 历史问题闭环
+
+- R1-W1 保持 closed。作者补充的 personal-agent delta 与 R2 哈希相同，`personal-agent-management.ts:750-759` 仅在切换时重置模型及推理，M2 不改变此分支。
+- R1-R1 保持 closed。M1 的 Runbook 仍区分首次账号、已绑定 PA 和克隆实际载荷。M2 另交接生成证据，不沿用旧生成结果。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R3-R1**。在临时 HOME 的用户指令和记忆中各放不同的虚构标识，核对真实出站请求里只有虚构名字与 ROLE 对应的数据。这样可以区分成功关闭加载与空目录本来就没有材料。
