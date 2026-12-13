@@ -1,3 +1,4 @@
+import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
@@ -272,6 +273,18 @@ export class Work {
       const allowCreate = p.create === true;
       if(personal) {
         const rawTarget = p.target.trim();
+        // Explicit addresses for PA-authored sends must never match a title or display name.
+        if (allowCreate && rawTarget.startsWith("user:")) {
+          try {
+            return { target: s.resolveTarget(p.agent_id, rawTarget, true) };
+          } catch (error) {
+            // conversation.query forwards only Error.message to the PA.
+            if ((error as { detail?: { code?: string } }).detail?.code === "collaboration_scope_restricted") {
+              fail(403, "collaboration_scope_restricted");
+            }
+            throw error;
+          }
+        }
         const target = rawTarget.replace(/^(conversation|user|agent):/, "");
         const isPrivatePa = (agent.collaboration_scope ?? "team") === "owner_only";
         if ([personal.owner_id, personal.owner_user_id, personal.conversation_id].includes(target)) {
@@ -292,7 +305,8 @@ export class Work {
           return { target: s.resolveTarget(p.agent_id, `agent:${sameOwnerAgent.agent_id}`, allowCreate) ?? null };
         }
         const matches=conversations().filter(r=>r.id===target || r.title===target || (r.type==="direct" && s.members(r.id).some(u=>u.id===target || u.display_name===target || u.username===`agent:${target}`)));
-        const resolvedMatches = matches.length > 1
+        // A PA can observe its owner's DMs. Addressing a peer from the PA account needs its own DM.
+        const resolvedMatches = matches.length > 1 || (allowCreate && matches[0]?.type === 'direct' && matches[0].id !== target)
           ? matches.filter(r => Boolean(conversationAccess(this.db, r.id, readerId)?.is_member))
           : matches;
         if (resolvedMatches.length === 1) {
@@ -374,6 +388,11 @@ export class Work {
         kind: u.username.startsWith("agent:") ? "agent" : "user",
         ...(u.username.startsWith("agent:") ? { agent_id: u.username.slice(6) } : {}),
       }));
+    // An owner's read view may outlive the PA's own access, even for a retained channel member.
+    const senderAccess = (chat: Row) => {
+      const access = personal && !memory ? conversationAccess(this.db, chat.id, readerId) : chat;
+      return { is_member: access?.is_member ?? false, can_write: access?.can_write ?? false };
+    };
     if (p.action === "describe")
       return {
         conversations: (p.targets ?? []).filter((id:string)=>sourceAllowed(id)&&!!conversationAccess(this.db,id,viewerFor(id))).map((id:string)=>s.conversation(id,viewerFor(id),readerId))
@@ -403,7 +422,7 @@ export class Work {
         name: target.title,
         type: target.type,
         channel: target.external_source ?? "web",
-        visibility:target.visibility,is_member:target.is_member,can_write:target.can_write,dissolved_at:target.dissolved_at,
+        visibility: target.visibility, ...senderAccess(target), dissolved_at: target.dissolved_at,
         ...(personal && !memory && this.ctx.personal ? this.ctx.personal.ownerReadLink(personal, baseTarget!) : {}),
         members: members(baseTarget!).map((m) => {
           const node = includeExecutionNodes && m.agent_id ? this.memberExecutionNode(viewer, m.agent_id) : undefined;
@@ -487,7 +506,11 @@ export class Work {
       };
       while (offset < ids.length && page.length < limit) {
         const item = byTarget.get(ids[offset++]!);
-        if (item) page.push({ ...item, parent_name: titleOf(item.parent_target) });
+        if (item) page.push({
+          ...item,
+          parent_name: titleOf(item.parent_target),
+          root_represents: paPrincipal(this.db, item.parent_target, item.root_message_id),
+        });
       }
       return {
         threads: page,
@@ -508,17 +531,18 @@ export class Work {
       const page = [];
       while (offset < ids.length && page.length < limit) {
         const r = byId.get(ids[offset++]!);
-        if (r)
+        if (r) {
           page.push({
             target: r.id,
             name: r.title,
             kind: r.type,
             channel: r.external_source ?? "web",
             participants: members(r.id),
-            visibility:r.visibility,is_member:r.is_member,can_write:r.can_write,
+            visibility: r.visibility, ...senderAccess(r),
             latest_message_at: r.last_message_at,
             history_availability: "im_history",
           });
+        }
       }
       return {
         conversations: page,
@@ -550,7 +574,7 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
+    const projectItem = (m: ReturnType<typeof agentMessageSources>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
       const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
@@ -565,6 +589,7 @@ export class Work {
           name: externalHuman ? matchesById.get(m.id)?.sender_display_name || m.sender_source_id : m.sender.display_name,
           ...(personalFacts ? {is_owner:personalFacts.is_owner} : {}),
           kind: externalHuman ? "external" : m.sender_type,
+          ...("represents" in m.sender ? {represents: m.sender.represents} : {}),
           ...(externalHuman
             ? {
                 channel: messageConversation.external_source,
@@ -609,7 +634,7 @@ export class Work {
         part = 0;
         continue;
       }
-      const m = s.message(id);
+      const m = agentMessageSources(this.db, s.message(id));
       if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
@@ -645,7 +670,7 @@ export class Work {
     }
     let threadRootProjection: Row | undefined;
     if (p.action === "read" && effectiveThreadRoot && !p.cursor && !p.before_message_id && !p.around_message_id && !p.message_id) {
-      const rootMsg = s.message(effectiveThreadRoot);
+      const rootMsg = agentMessageSources(this.db, s.message(effectiveThreadRoot));
       const rootParts: Row[] = [];
       if (rootMsg.content) rootParts.push({ type: "text", text: rootMsg.content.slice(0, 24000) });
       rootParts.push(...rootMsg.attachments.map((a: Row) => ({ type: isRasterImageMime(a.content_type) ? "image" : "attachment", ...a })));

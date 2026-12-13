@@ -1019,6 +1019,7 @@ export class InboxStore {
     const truncated = contextInput?.metadata.thread_history_truncated === true;
     const threadContext = includeThreadContext ? {
       root_message_id: threadRoot,
+      root_represents: contextInput!.metadata.thread_root_represents,
       root_sender: contextInput!.metadata.thread_root_sender ?? '',
       root_excerpt: contextInput!.metadata.thread_root_excerpt,
       earlier_replies: Array.isArray(contextInput!.metadata.thread_earlier) ? contextInput!.metadata.thread_earlier : [],
@@ -1052,6 +1053,7 @@ export class InboxStore {
         : parts[fragment.part];
       return { id: input.message.id, ...(input.message.pa_agent_id?{pa_agent_id:input.message.pa_agent_id}:{}), sender: { id: input.message.sender_user_id, type: input.message.sender_type,
         name: input.message.sender?.display_name ?? input.metadata.sender_display_name ?? input.metadata.sender_name ?? input.message.sender_user_id,
+        ...(input.message.sender?.represents ? {represents:input.message.sender.represents} : {}),
         ...(personal ? {is_owner:input.metadata.personal_is_owner === true} : {}) }, time: instant === undefined ? null : formatLocalTime(instant as string | number, input.message.timezone),
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),

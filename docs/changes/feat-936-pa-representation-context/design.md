@@ -8,9 +8,9 @@
 
 ### 涉及范围
 
-- IM 在 [personal-actions.ts](../../../apps/im-server/src/personal-actions.ts) 的普通协作路径以 PA 的 Agent 账号落消息，在主人身份代发路径以用户账号落消息。[message-records.ts](../../../apps/im-server/src/message-records.ts) 在事件发布前写入来源。普通协作向外有 `delegation`，主人代发有 `pa_agent_id`。主人与自己 PA 的专属聊天可没有委托行。
-- Gateway 的 [Inbox](../../../packages/personal-assistant/src/inbox.ts)、[单会话](../../../packages/personal-assistant/src/single-thread.ts)、IM 的 [历史查询](../../../apps/im-server/src/work.ts) 分别组装模型可见来源。普通 PA 的归属没有贯穿这些入口。仅把字段加到 IM 聊天对象，无法覆盖 PA 观察流重建、批内背景和模型短引用。
-- [入站审核](../../../packages/dsh-integration/src/personal-security.ts) 对单条和批量材料分别序列化，使用独立策略。线上证据见首文档。两位发言人的 ID 不同，审核器却把 PA 上一句话当成了当前作者的主张。入站材料缺受保护方的身份锚点。验收需核实补齐身份后模型的实际判断。
+- IM 在 [personal-actions.ts](../../../../apps/im-server/src/personal-actions.ts) 的普通协作路径以 PA 的 Agent 账号落消息，在主人身份代发路径以用户账号落消息。[message-records.ts](../../../../apps/im-server/src/message-records.ts) 在事件发布前写入来源。普通协作向外有 `delegation`，主人代发有 `pa_agent_id`。主人与自己 PA 的专属聊天可没有委托行。
+- Gateway 的 [Inbox](../../../../packages/personal-assistant/src/inbox.ts)、[单会话](../../../../packages/personal-assistant/src/single-thread.ts)、IM 的 [历史查询](../../../../apps/im-server/src/work.ts) 分别组装模型可见来源。普通 PA 的归属没有贯穿这些入口。仅把字段加到 IM 聊天对象，无法覆盖 PA 观察流重建、批内背景和模型短引用。
+- [入站审核](../../../../packages/dsh-integration/src/personal-security.ts) 对单条和批量材料分别序列化，使用独立策略。线上证据见首文档。两位发言人的 ID 不同，审核器却把 PA 上一句话当成了当前作者的主张。入站材料缺受保护方的身份锚点。验收需核实补齐身份后模型的实际判断。
 
 ### 既有约束
 
@@ -137,3 +137,15 @@ IM 在 `pa.input.context` 已鉴权的绑定上组装请求级 `review_for`。�
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
 | M1 | 打通 PA 身份与审核归因 | 无 | G1（单项） | apps/im-server 的消息、话题、查询与 PA 来源；packages/product-contracts 内部传输；personal-assistant 收件、引用、短引用和单会话；dsh-integration 提示、审核与对应测试；随包 PA 协作说明 | [reviewer] 验证 S1–S8 与真实模型输入、交付、风险结果及录屏。[worker] 打通上述入口；回归同名、冒充、本人代发、旧记录、重投与权限撤销、单条/批量预算和裁决归属；核对实际寻址和人类授权隔离。跑受影响 Vitest、pnpm build、pnpm typecheck、pnpm check:client-contracts、协议及依赖边界契约和文档检查，留对照证据。 |
+
+## M1 接续设计与 G1 补验
+
+以 08ef872ab 的 #717 原版 daily 为对照。S9 在双方各跑三套独立 Web、IM、节点和空历史，另跑首次直接要求联系。记录首轮转回、第二句、每次发送的身份和目标、审核与重试、实际私聊成员和答复。保留失败与原速录像。合成用户，不接生产。
+
+保留每条 sender.represents 与独立引用、线程归属。删除来源说明内的私聊示例和动作指令，仅说明普通委托、权限、职责、可信来源与高风险本人确认。在 global-mode.ts 共享真实 send_message 描述中说明 user:<id> 可主动开启私聊，无需已有会话。仅限具备该工具的调用者，沿用已有权限、受众审核、#723 出站授权、外部主引擎既有审核差异和本人代发限制。检查外部引擎的实际工具投影。无需迁移。
+
+G1 追加 change-merge 集成检查，agent-context-review 核对实际请求的工具、身份、审核和回执，product-journey-review 检查 S9 及首次直接联系，结合原始聊天和审查记录复核跨主人、引用、伪造与越权，失效证据补测。其余 S1–S8 逐项判断原证据有效性。
+
+### S9 首次联系的身份校正
+
+c408dcdda 的真实 Web 首轮中，conversations(list/info) 对只有主人加入的群报告 is_member=true、can_write=true，PA 尝试向该群发消息，IM 以 destination_not_accessible 拒绝。既有接收者身份原则也要求发件侧看到自己准确的权限。Work 在普通 PA 工具 list/info 的当前页，按实际 PA 账号是否在返回成员中区分观察与参与。只继承 PA 参与时的成员、可写标志，不改变 owner_can_read、本人代发、原会话读取、审批或发信权限。工具说明指明标志对应当前发言身份，已知用户和助手可用其成员账号寻址。无存储或协议新字段。M1 补互为观察者的双向权限回归、原场景和同阵容复测，G1 核实实际模型请求与发件受众。

@@ -91,6 +91,12 @@ ctx.on('llm/stream',async function*(o){
     expect(threads.parameters.properties.action.enum).toEqual(['list', 'follow', 'unfollow']);
     const rootSend = root.schemas.find((tool: any) => tool.name === 'send_message');
     expect(rootSend.parameters.properties).not.toHaveProperty('in_thread_of');
+    expect(rootSend.description).toContain('user:<id>');
+    expect(rootSend.description).toContain('no existing chat is required');
+    if (mode === 'global' && !personal) {
+      expect(JSON.stringify(root.system)).toContain('sender.represents');
+      expect(JSON.stringify(root.system)).not.toContain('user:<represents.id>');
+    }
     if (mode === 'global') {
       expect(rootSend.parameters.properties).not.toHaveProperty('agent');
       expect(rootSend.parameters.properties).not.toHaveProperty('agent_id');

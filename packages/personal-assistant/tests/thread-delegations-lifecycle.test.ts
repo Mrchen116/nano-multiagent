@@ -203,7 +203,7 @@ describe('GlobalAgent thread delegation lifecycle, evidence, and PA replay', () 
                       },
                       {
                         message_id: 'm-reply-1',
-                        sender: { id: 'agent:a', name: 'PA', kind: 'agent' },
+                        sender: { id: 'agent:a', name: 'PA', kind: 'agent', represents:{id:'u_chen',name:'Chen'} },
                         source_time: '2026-12-09T06:01:00Z',
                         content: [{ type: 'text', text: 'First agent reply' }],
                       },
@@ -232,7 +232,7 @@ describe('GlobalAgent thread delegation lifecycle, evidence, and PA replay', () 
       const ev = await product.call(callOf('worker.thread.reply.evidence', { worker_id: 'w-ev' }, 'w-ev')) as any;
       expect(ev.recent_messages).toEqual([
         { id: 'root-ev', sender_type: 'user', sender_name: 'Test User', sender_id: 'owner', is_owner: true, time: '2026-12-09T06:00:00Z', text: 'Root topic from owner' },
-        { id: 'm-reply-1', sender_type: 'agent', sender_name: 'PA', sender_id: 'agent:a', time: '2026-12-09T06:01:00Z', text: 'First agent reply' },
+        { id: 'm-reply-1', sender_type: 'agent', sender_name: 'PA', sender_id: 'agent:a', represents:{id:'u_chen',name:'Chen'}, time: '2026-12-09T06:01:00Z', text: 'First agent reply' },
         { id: 'm-reply-2', sender_type: 'user', sender_name: 'Alice', sender_id: 'u_alice', is_owner: false, time: '2026-12-09T06:02:00Z', text: 'Second reply' },
       ]);
 

@@ -123,6 +123,7 @@ describe('CLI main Host tool availability and receipts', () => {
   it('does not dispatch hidden tools even when a client skips tools/list', async () => {
     const { call, tools, onProductCall } = fixture({ mode: 'single_thread', personal: false });
     expect(tools.map(t => t.name).sort()).toEqual(['download_attachment', 'read_messages', 'search_messages', 'send_message', 'task_graph']);
+    expect(tools.find(t => t.name === 'send_message')?.description).toContain('user:<id>');
     for (const tool of ['inbox', 'events', 'propose_event_source', 'personal_sources', 'agent_creation', 'send_user_message']) {
       expect((await call(tool, { action: 'list' })).isError).toBe(true);
     }

@@ -123,7 +123,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'conversations',
-    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission.',
+    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission. is_member and can_write refer to your own account. For an individual recipient, send_message accepts user:<id> using the member’s account ID.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -211,7 +211,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'send_message',
-    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
+    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
     inputSchema: {
       type: 'object',
       properties: {

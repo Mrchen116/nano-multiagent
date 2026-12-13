@@ -22,6 +22,7 @@ function fixture(decision = 'deny', uploadScreenshot?: ScreenshotUploader) {
     calls.push({type,payload});
     if(type==='agent.message')return {type:'ack',payload:{message_id:'owner-delivery',conversation_id:'c_owner'}};
     let result:unknown={};
+    if(type==='conversation.query' && payload.action==='resolve_target')result={target:payload.create?'c_pa_peer':'c_peer'};
     if(type==='pa.source.admit')result={allowed:true,is_owner:payload.conversation_id==='c_owner',delivery:'participant',conversation_type:'direct',channel:'web'};
     if(type==='pa.action.prepare')result={proposal_ref:'p',payload_digest:'frozen',evidence_digest:'evidence',evidence:{owner_text:'Coordinate timing only',payload:{content:payload.content},previous_disclosures:[]}};
     if(type==='pa.action.review-result')result={state:decision,verdict_ref:decision==='allow'?'v':null};
@@ -230,6 +231,14 @@ it('replaces sender-supplied risk metadata with server evidence in review and mo
   f.relay.request=original;
   await f.pa.admit(f.config,f.binding,{...input,message:{...input.message,id:'unblocked'}});
   expect(input.metadata.personal_actor_risk).toBeUndefined();
+ }finally{f.inbox.close();f.store.close();}
+});
+
+it.each([['send_message','c_pa_peer'],['send_user_message','c_peer']])('resolves a peer for %s using the actual speaker', async(method,destination)=>{
+ const f=fixture('allow');
+ try {
+  await f.pa.send(f.config,f.binding,{...f.call,method,args:{target:'user:peer',text:'Hello'}});
+  expect(f.calls.find(c=>c.type==='pa.action.prepare')?.payload.conversation_id).toBe(destination);
  }finally{f.inbox.close();f.store.close();}
 });
 
