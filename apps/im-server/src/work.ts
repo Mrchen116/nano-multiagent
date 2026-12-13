@@ -388,6 +388,13 @@ export class Work {
         kind: u.username.startsWith("agent:") ? "agent" : "user",
         ...(u.username.startsWith("agent:") ? { agent_id: u.username.slice(6) } : {}),
       }));
+    // A PA can inspect the owner’s chats without being a participant itself.
+    const senderAccess = (chat: Row, participants: Array<{ id: string }>) => {
+      const observing = personal && !memory && !participants.some(member => member.id === readerId);
+      return observing
+        ? { is_member: false, can_write: false }
+        : { is_member: chat.is_member, can_write: chat.can_write };
+    };
     if (p.action === "describe")
       return {
         conversations: (p.targets ?? []).filter((id:string)=>sourceAllowed(id)&&!!conversationAccess(this.db,id,viewerFor(id))).map((id:string)=>s.conversation(id,viewerFor(id),readerId))
@@ -410,6 +417,7 @@ export class Work {
       if (!target) fail(404, "target_not_accessible");
       const includeExecutionNodes = p.include_execution_nodes === true && !memory && target.type === "group" &&
         !target.external_source && conversationAccess(this.db, baseTarget!, readerId)?.is_member;
+      const participants = members(baseTarget!);
       const viewer = includeExecutionNodes ? ownerAccount(this.db, agent.owner_id) : undefined;
       return {
         target: baseTarget,
@@ -417,9 +425,9 @@ export class Work {
         name: target.title,
         type: target.type,
         channel: target.external_source ?? "web",
-        visibility:target.visibility,is_member:target.is_member,can_write:target.can_write,dissolved_at:target.dissolved_at,
+        visibility: target.visibility, ...senderAccess(target, participants), dissolved_at: target.dissolved_at,
         ...(personal && !memory && this.ctx.personal ? this.ctx.personal.ownerReadLink(personal, baseTarget!) : {}),
-        members: members(baseTarget!).map((m) => {
+        members: participants.map((m) => {
           const node = includeExecutionNodes && m.agent_id ? this.memberExecutionNode(viewer, m.agent_id) : undefined;
           return {
             user_id: m.id,
@@ -526,17 +534,19 @@ export class Work {
       const page = [];
       while (offset < ids.length && page.length < limit) {
         const r = byId.get(ids[offset++]!);
-        if (r)
+        if (r) {
+          const participants = members(r.id);
           page.push({
             target: r.id,
             name: r.title,
             kind: r.type,
             channel: r.external_source ?? "web",
-            participants: members(r.id),
-            visibility:r.visibility,is_member:r.is_member,can_write:r.can_write,
+            participants,
+            visibility: r.visibility, ...senderAccess(r, participants),
             latest_message_at: r.last_message_at,
             history_availability: "im_history",
           });
+        }
       }
       return {
         conversations: page,

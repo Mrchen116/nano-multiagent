@@ -557,3 +557,19 @@ it('reports PA membership and write access accurately for PA 1:1 DMs where the o
   };
   expect(info).toMatchObject({ is_member: true, can_write: true });
 });
+
+
+it('distinguishes PA access from the owner’s membership when locating a collaborator', async () => {
+  const { ctx, db, principal, args } = personalFixture();
+  const { Work } = await import('../src/work.js');
+  const work = new Work(ctx);
+  work.register(args.agent_id, 'root-pa', principal.node_id, { scope: 'global_main' });
+  db.prepare("UPDATE conversations SET type='group', visibility='private' WHERE id='peer'").run();
+  db.prepare("INSERT OR IGNORE INTO conversation_participation_history(conversation_id,user_id) VALUES('peer','u1')").run();
+  const query = { ...args, session_id: 'root-pa' };
+  const observer = { is_member: false, can_write: false };
+  expect(work.query(principal, { ...query, action: 'list' }).conversations)
+    .toContainEqual(expect.objectContaining({ target: 'peer', ...observer }));
+  expect(work.query(principal, { ...query, action: 'info', target: 'peer' }))
+    .toMatchObject({ ...observer, owner_can_read: true, members: expect.arrayContaining([expect.objectContaining({ user_id: 'u2' })]) });
+});

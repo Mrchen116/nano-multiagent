@@ -123,7 +123,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'conversations',
-    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission.',
+    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission. is_member and can_write refer to your own account. For an individual recipient, send_message accepts user:<id> using the member’s account ID.',
     inputSchema: {
       type: 'object',
       properties: {
