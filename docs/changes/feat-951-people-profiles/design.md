@@ -21,10 +21,10 @@
 | 平台 | 处置方式 | 验证投影 |
 |---|---|---|
 | Web | shared | 宽窄屏与会话 |
-| Desktop | shared | 共用 Web 路由，Solo 隐藏团队 |
-| iOS | compatible | 重新生成 HTTP 契约，不改原生 UI |
-| CLI | N/A | 不改命令行 |
-| Gateway | unchanged | 不改权限及模型 |
+| Desktop (macOS) | shared | 共用 Web 路由，Solo 隐藏团队 |
+| Desktop (Windows) | shared | 共用 Web 视图，不改宿主 |
+| iOS | platform-exempt | 重新生成 HTTP 契约，不改原生 UI |
+| Node (macOS / Windows / Linux) | platform-exempt | 个人主页由 IM 提供，不改节点 |
 
 ## 本次审查安排
 | 编组 | 能力 | 问题与证据 |
