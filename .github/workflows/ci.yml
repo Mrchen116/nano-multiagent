@@ -244,6 +244,8 @@ jobs:
           path: /tmp/nano-ios-build/SourcePackages
           key: ios-spm-${{ runner.os }}-xcode-26.4.1-${{ hashFiles('src/IM/ios/NanoIM.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      - name: Start dedicated simulator
+        run: ./src/IM/ios/scripts/ci-test.sh prepare
       - name: Install shared renderer dependencies
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache
