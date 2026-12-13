@@ -28,23 +28,54 @@ struct AgentContractsTests {
         #expect(!draft.signatureIsValid)
     }
 
-    @Test func automaticSignatureFollowsMainEngineAndMode() {
+    @Test(arguments: ["dsh", "codex", "claude", "antigravity", "acp:studio"])
+    func globalSignatureChoiceIsIndependentOfRuntime(_ runtime: String) {
         var draft = AgentDraft()
+        draft.main_runtime = runtime
+        #expect(draft.supportsAutomaticSignature)
         #expect(draft.payload(creating: true)["signature_mode"] == .string("auto"))
-        #expect(draft.payload(creating: true, personal: true)["signature_mode"] == nil)
-        draft.signatureIntent = .auto
-        #expect(draft.payload(creating: true)["signature_mode"] == .string("auto"))
-        draft.switchMainRuntime(to: "claude")
-        #expect(draft.payload(version: 2)["signature_mode"] == .string("auto"))
-        draft.switchMainRuntime(to: "codex")
-        #expect(draft.signatureIntent == nil)
-        draft.signatureIntent = .auto
         #expect(draft.payload(version: 2)["signature_mode"] == nil)
-        draft.main_runtime = "dsh"
+        #expect(draft.payload(creating: true, personal: true)["signature_mode"] == nil)
+
+        for text in ["Atlas API · SwiftUI", ""] {
+            draft.signatureIntent = .manual(text)
+            draft.switchMainRuntime(to: runtime == "codex" ? "claude" : "codex")
+            draft.switchMainRuntime(to: runtime)
+            let request = draft.payload(version: 2)
+            #expect(request["signature_mode"] == .string("manual"))
+            #expect(request["description"] == .string(text))
+            #expect(draft.payload(personal: true)["signature_mode"] == nil)
+        }
+
+        draft.signatureIntent = .auto
+        draft.switchMainRuntime(to: runtime == "codex" ? "acp:studio" : "codex")
+        #expect(draft.signatureIntent == .auto)
+        draft.switchMainRuntime(to: runtime)
+        #expect(draft.payload(version: 2)["signature_mode"] == .string("auto"))
+        #expect(draft.payload(version: 2, personal: true)["signature_mode"] == nil)
         draft.work_mode = "single_thread"
+        #expect(!draft.supportsAutomaticSignature)
         #expect(draft.payload(version: 2)["signature_mode"] == nil)
         draft.signatureIntent = .manual("Manual")
         #expect(draft.payload(creating: true)["signature_mode"] == .string("manual"))
+    }
+
+    @Test func signatureIntentSurvivesChangingComputerAndRebasing() {
+        var previous = AgentDraft()
+        previous.main_runtime = "claude"
+        var latest = previous
+        latest.main_runtime = "antigravity"
+        let acp = WorkerRuntimeCatalogItem(runtime: "acp:studio", enabled: true, available: true, ready_for_main: true)
+        let catalog = AgentCapabilities(node_id: "studio", models: [], skills: [], tools: [], features: [], main_runtimes: [acp])
+        for intent in [AgentDraft.SignatureIntent.manual(""), .manual("Atlas API"), .auto] {
+            var draft = previous
+            draft.signatureIntent = intent
+            draft.rebaseUneditedFields(from: previous, onto: latest)
+            #expect(draft.signatureIntent == intent)
+            draft.applyCreationCapabilities(catalog, preserveSelection: false)
+            #expect(draft.main_runtime == "acp:studio")
+            #expect(draft.signatureIntent == intent)
+        }
     }
 
     @Test func configurationSeparatesSchedulesAndCountsOnlyVisibleOptions() {

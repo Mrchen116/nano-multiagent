@@ -158,9 +158,7 @@ struct AgentDraft: Equatable, Sendable {
     // A legacy description is private until the owner explicitly publishes a signature.
     enum SignatureIntent: Equatable, Sendable { case manual(String), auto }
     var signatureIntent: SignatureIntent?
-    var supportsAutomaticSignature: Bool {
-        work_mode == "global" && ["dsh", "claude"].contains(main_runtime)
-    }
+    var supportsAutomaticSignature: Bool { work_mode == "global" }
     var signatureIsValid: Bool {
         guard case .manual(let text) = signatureIntent else { return true }
         return text.unicodeScalars.count <= 80 && text.rangeOfCharacter(from: CharacterSet(charactersIn: "\r\n\u{2028}\u{2029}")) == nil
@@ -211,7 +209,6 @@ struct AgentDraft: Equatable, Sendable {
         for key in Set(previous.features.keys).union(latest.features.keys) where features[key] == previous.features[key] {
             features[key] = latest.features[key]
         }
-        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
     }
 
     func enabledSkills(candidates: [String]) -> [String] {
@@ -242,7 +239,6 @@ struct AgentDraft: Equatable, Sendable {
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
         main_runtime = next
-        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
         default_model = ""
         reasoning_effort = ""
         if next != "dsh" {
