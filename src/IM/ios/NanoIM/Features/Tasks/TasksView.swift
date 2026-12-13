@@ -42,9 +42,7 @@ struct TasksView: View {
     @State private var directory = ContactDirectoryPages(allPages: true)
 
     @State private var completedExpanded = false
-    @State private var completedItems: [TaskSummary] = []
-    @State private var completedCursor: String?
-    @State private var loadingCompleted = false
+    @State private var pageGeneration = 0
 
     @State private var selected: TaskSummary?
     @State private var pushedGraph: GoalRoute?
@@ -184,44 +182,25 @@ struct TasksView: View {
         .onSubmit {
             if searching { Task { await load() } }
         }
-        .onChange(of: scope) { _, _ in
-            completedItems = []; completedCursor = nil
-            paginatedSections = []; paginatedTailIDs = [:]
-            Task {
-                await load()
-                if completedExpanded { await loadCompleted(more: false) }
-            }
-        }
-        .onChange(of: ownerKey) { _, _ in
-            completedItems = []; completedCursor = nil
-            paginatedSections = []; paginatedTailIDs = [:]
-            Task {
-                await load()
-                if completedExpanded { await loadCompleted(more: false) }
-            }
-        }
-        .onChange(of: filterConversationID) { _, _ in
-            completedItems = []; completedCursor = nil
-            paginatedSections = []; paginatedTailIDs = [:]
-            Task {
-                await load()
-                if completedExpanded { await loadCompleted(more: false) }
-            }
-        }
+        .onChange(of: scope) { _, _ in resetFilter() }
+        .onChange(of: ownerKey) { _, _ in resetFilter() }
+        .onChange(of: filterConversationID) { _, _ in resetFilter() }
         .onChange(of: query) { _, value in
+            pageGeneration += 1
             if value.isEmpty { Task { await load() } }
         }
         .onChange(of: completedExpanded) { _, expanded in
-            if expanded && completedItems.isEmpty {
-                Task { await loadCompleted(more: false) }
-            }
+            if expanded { Task { await load(keepPages: true) } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nanoTaskAccessReset)) { note in
+            guard (note.object as? IMClient) === client else { return }
+            discardPages()
+            if phase == .active, visible, selected == nil { Task { await load() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nanoTaskGraphChanged)) { note in
             guard (note.object as? IMClient) === client || note.object == nil else { return }
-            Task {
-                await load()
-                if completedExpanded { await loadCompleted(more: false) }
-            }
+            guard phase == .active, visible, selected == nil else { return }
+            Task { await load() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
             guard (note.object as? IMClient) === client || note.object == nil else { return }
@@ -235,8 +214,9 @@ struct TasksView: View {
         .task { await loadConversations() }
         .task(id: "\(phase == .active)-\(visible)") {
             guard phase == .active, visible else { return }
+            discardPages()
             while !Task.isCancelled {
-                await load(isPoll: true)
+                if selected == nil { await load(isPoll: true) }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -811,13 +791,13 @@ struct TasksView: View {
     private func completedSection(_ focus: TaskFocusResponse) -> some View {
         DisclosureGroup(isExpanded: $completedExpanded) {
             VStack(alignment: .leading, spacing: 8) {
-                if loadingCompleted && completedItems.isEmpty {
+                if loading && focus.completed.isEmpty {
                     ProgressView().padding(.vertical, 8)
-                } else if completedItems.isEmpty {
+                } else if focus.completed.isEmpty {
                     Text(L("暂无已完结记录", "No completed items"))
                         .font(.caption).foregroundStyle(NanoTheme.muted).padding(.vertical, 4)
                 } else {
-                    ForEach(completedItems) { item in
+                    ForEach(focus.completed) { item in
                         Button { selected = item } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 crumbView(for: item, interactive: false)
@@ -832,12 +812,12 @@ struct TasksView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if completedCursor != nil {
+                    if let cursor = focus.next_cursors.completed {
                         Button(L("加载更多已完结记录", "Load more")) {
-                            Task { await loadCompleted(more: true) }
+                            Task { await loadMoreFocus(section: "completed", cursor: cursor) }
                         }
                         .font(.caption.weight(.semibold))
-                        .disabled(loadingCompleted)
+                        .disabled(loading)
                     }
                 }
             }
@@ -1081,6 +1061,7 @@ struct TasksView: View {
                 + fresh.stashed.map(\.id)
                 + fresh.active.map(\.id)
                 + fresh.goals.map(\.id)
+                + fresh.completed.map(\.id)
         )
         func mergeSection(
             _ name: String,
@@ -1100,7 +1081,9 @@ struct TasksView: View {
         let (stashed, stashedCursor) = mergeSection("stashed", current.stashed, fresh.stashed, oldCursor: current.next_cursors.stashed, headCursor: fresh.next_cursors.stashed)
         let (active, activeCursor) = mergeSection("active", current.active, fresh.active, oldCursor: current.next_cursors.active, headCursor: fresh.next_cursors.active)
         let (goals, goalsCursor) = mergeSection("goals", current.goals, fresh.goals, oldCursor: current.next_cursors.goals, headCursor: fresh.next_cursors.goals)
+        let (completed, completedCursor) = mergeSection("completed", current.completed, fresh.completed, oldCursor: current.next_cursors.completed, headCursor: fresh.next_cursors.completed)
         var merged = fresh
+        merged.completed = completed
         merged.needs_you = needsYou
         merged.stashed = stashed
         merged.active = active
@@ -1110,12 +1093,35 @@ struct TasksView: View {
             stashed: stashedCursor,
             active: activeCursor,
             goals: goalsCursor,
-            completed: fresh.next_cursors.completed
+            completed: completedCursor
         )
         return merged
     }
 
-    private func load(isPoll: Bool = false) async {
+    private func discardPages() {
+        pageGeneration += 1
+        // A successful focus read silently excludes revoked conversations. Retire the old tail too.
+        if !paginatedSections.isEmpty {
+            focus = nil
+            paginatedSections = []
+            paginatedTailIDs = [:]
+        }
+    }
+
+    private func resetFilter() {
+        discardPages()
+        Task { await load() }
+    }
+
+    private func finishLoad() {
+        loading = false
+        if reloadPending {
+            reloadPending = false
+            Task { await load() }
+        }
+    }
+
+    private func load(isPoll: Bool = false, keepPages: Bool = false) async {
         if loading {
             if !isPoll { reloadPending = true }
             return
@@ -1125,6 +1131,8 @@ struct TasksView: View {
             return
         }
         loading = true
+        defer { finishLoad() }
+        let generation = pageGeneration
         let capturedScope = scope
         let capturedQuery = query
         let capturedConv = filterConversationID
@@ -1136,11 +1144,12 @@ struct TasksView: View {
                 scope: capturedScope,
                 query: capturedQuery,
                 assignee: capturedAssignee,
-                conversationID: capturedConv.isEmpty ? nil : capturedConv
+                conversationID: capturedConv.isEmpty ? nil : capturedConv,
+                section: completedExpanded ? "completed" : nil
             )
             try Task.checkCancellation()
-            if capturedScope == scope, capturedQuery == query, capturedConv == filterConversationID, capturedOwnerKey == ownerKey {
-                if isPoll && loadedFilterKey == capturedFilterKey {
+            if generation == pageGeneration, capturedScope == scope, capturedQuery == query, capturedConv == filterConversationID, capturedOwnerKey == ownerKey {
+                if (isPoll || keepPages) && loadedFilterKey == capturedFilterKey {
                     focus = Self.mergePolledPage1(
                         current: focus,
                         fresh: response,
@@ -1162,17 +1171,13 @@ struct TasksView: View {
             self.error = error.localizedDescription
             if [403, 404].contains((error as? APIError)?.status ?? 0) { focus = nil }
         }
-        loading = false
-        if reloadPending {
-            reloadPending = false
-            await load(isPoll: false)
-        }
     }
 
     private func loadMoreFocus(section: String, cursor: String) async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer { finishLoad() }
+        let generation = pageGeneration
         let capturedFilterKey = Self.filterKey(scope: scope, ownerKey: ownerKey, conversationID: filterConversationID, query: query)
         do {
             let more = try await client.taskFocus(
@@ -1183,7 +1188,7 @@ struct TasksView: View {
                 section: section,
                 cursor: cursor
             )
-            guard loadedFilterKey == capturedFilterKey,
+            guard generation == pageGeneration, loadedFilterKey == capturedFilterKey,
                   Self.filterKey(scope: scope, ownerKey: ownerKey, conversationID: filterConversationID, query: query) == capturedFilterKey,
                   var current = focus else { return }
             var addedIDs = paginatedTailIDs[section] ?? []
@@ -1206,38 +1211,14 @@ struct TasksView: View {
             case "goals":
                 appendUnique(&current.goals, more.goals)
                 current.next_cursors.goals = more.next_cursors.goals
+            case "completed":
+                appendUnique(&current.completed, more.completed)
+                current.next_cursors.completed = more.next_cursors.completed
             default: break
             }
             paginatedSections.insert(section)
             paginatedTailIDs[section] = addedIDs
             focus = current
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func loadCompleted(more: Bool) async {
-        guard !loadingCompleted else { return }
-        loadingCompleted = true
-        defer { loadingCompleted = false }
-        do {
-            let response = try await client.taskFocus(
-                scope: scope,
-                query: query,
-                assignee: selectedOwnerActor,
-                conversationID: filterConversationID.isEmpty ? nil : filterConversationID,
-                section: "completed",
-                cursor: more ? completedCursor : nil,
-                limit: 25
-            )
-            if more {
-                for item in response.completed where !completedItems.contains(where: { $0.id == item.id }) {
-                    completedItems.append(item)
-                }
-            } else {
-                completedItems = response.completed
-            }
-            completedCursor = response.next_cursors.completed
         } catch {
             self.error = error.localizedDescription
         }
@@ -1287,9 +1268,6 @@ struct TasksView: View {
             mutationError = nil
             showToast(toast)
             await load()
-            if completedExpanded && ["done", "closed"].contains(status) {
-                await loadCompleted(more: false)
-            }
         } catch {
             self.mutationError = error.localizedDescription
         }
