@@ -39,3 +39,36 @@ Issues Found，2 CRITICAL / 0 WARNING。
 
 - R1-C1 accepted。bootstrap 自动生成的 owner 目录有独立配置读取方。在架构总览、决策 1 与验收中明确管理、探测不写入，服务注入时保留原值。
 - R1-C2 accepted。决策 3、验收及 delta 增加私密搜索路径的本机解析、公开投影和缓存失效边界。真实 CLI 刷新已复现原版找不到仅私密路径中的命令。
+
+## Round 2
+
+### Metadata
+
+- reviewer target — 独立 reviewer /root/env_design，codex/bugfix-963-model-recovery-verification，d70d526af，对照 54156b03b。
+- review_mode — delta
+- mode_reason — 两处有界修订改变 owner 目录注入时点及私密 PATH 的对外投影。核对修订及相关入口，未改变包职责、里程碑和其他引擎规则。
+- started_at — 2026-12-14T02:56:10+09:00
+- completed_at — 2026-12-14T02:56:31+09:00
+- duration — 21 s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- retained_from: Round 1。两版本间仅设计、Gateway delta 与作者回复改变。沿用首轮对其他启动入口、Git 例外、签名隔离、依赖方向和专项安排的判断。
+- Gateway delta「从节点启动外部引擎」新增内部目录归属及私密路径保密规则。既有 ACP 就绪与配置指纹仍适用，不限定具体脱敏格式。Runbook 新增同名值有无、仅私密路径可发现、路径变化及落盘核验。以下关闭仅代表设计与验收方法成立，运行结果待实施审查。
+
+### 历史问题闭环
+
+- **R1-C1 · closed** — Author Resolution accepted。架构总览和决策 1 明确管理及直探不注入自动目录，服务设置时保存原值，直接启动与委派均恢复，最后叠加目标引擎配置。核对 apps/node/src/configuration.ts:133 可直接从完整配置读目录，packages/dsh-integration/src/workflow/engine.ts:758 所需的服务内环境仍保留。故可同时覆盖 cli.ts:211 的启动前写入和 service-path.ts:101-115 的二次合并风险。
+- **R1-C2 · closed** — Author Resolution accepted。决策 3 在探测执行前单独解析真实路径，桌面发现、能力目录和缓存仅留公开命令。apps/node/src/configuration.ts:95-107 的指纹覆盖 launch.env，worker-models.ts:1064-1099 有独立文件可用性与指纹判定，因而路径变更、文件消失无需依赖公开私密路径判断。新增 Runbook 覆盖首轮指出的真实接收端与输出端。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无额外建议。
