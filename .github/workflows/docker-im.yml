@@ -169,6 +169,10 @@ jobs:
           EOF
 
           echo "2) Starting real container via docker compose up -d on IM_PORT=18012"
+          # Each isolated container reports to its own loopback receiver.
+          export IM_USAGE_RECEIVER_URL=http://127.0.0.1:8011/im/v1/usage/ingest
+          export IM_USAGE_ALLOW_PRIVATE_HTTP=1 IM_USAGE_CHANNEL=compose-smoke
+          export IM_USAGE_TOKEN=compose-write IM_USAGE_ACCEPT_TOKEN=compose-write
           IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" up -d
 
           wait_health() {
@@ -184,6 +188,40 @@ jobs:
           }
 
           wait_health "http://127.0.0.1:18012/health"
+
+          check_usage() {
+            echo "Checking independent team consent and statistics delivery on port $1"
+            PORT="$1" TOKEN="$2" MEMBERS="$3" node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const {PORT, TOKEN, MEMBERS, IM_USAGE_RECEIVER_URL: receiver} = process.env;
+          async function call(path, body) {
+            const response = await fetch("http://127.0.0.1:" + PORT + "/im/v1/usage/" + path, {
+              method: body ? "PATCH" : "GET",
+              headers: {authorization:"Bearer " + TOKEN, accept:"application/json; usage=2", "content-type":"application/json"},
+              body: JSON.stringify(body)
+            });
+            assert.equal(response.status, 200);
+            return response.json();
+          }
+          const before = await call("consent");
+          assert.equal(before.receiver, receiver);
+          assert.equal(before.enabled, false);
+          assert.equal(before.team_enabled, false);
+          const after = await call("consent", {scope:"team", enabled:true, receiver, policy_version:"1"});
+          assert.equal(after.enabled, false);
+          assert.equal(after.team_enabled, true);
+          for (let i = 0; i < 30; i++) {
+            const {teams} = await call("summary?channel=compose-smoke");
+            if (teams.length) {
+              assert.deepEqual(teams.map(t => t.members), [Number(MEMBERS)]);
+              console.log("Team snapshot received, members:", MEMBERS);
+              process.exit(0);
+            }
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+          throw Error("Missing team snapshot");
+          JS
+          }
 
           echo "3) Verifying non-root user, prod-deps isolation, sharp native addon, and 0600 persisted secret"
           test "$(docker exec crewden-im id -u)" = "1000"
@@ -225,6 +263,8 @@ jobs:
           INSTALL_JSON="$(curl -fsS http://localhost:18012/im/v1/public/install)"
           echo "Official install manifest response: $INSTALL_JSON"
           echo "$INSTALL_JSON" | grep -q '"origin":"http://localhost:18012"'
+
+          check_usage 18012 "$(node -p 'JSON.parse(process.argv[1]).access_token' "$SETUP_BODY")" 1
 
           echo "6) Restarting container and verifying persisted secret/session + 127.0.0.1 loopback login"
           docker restart crewden-im
@@ -268,6 +308,7 @@ jobs:
           docker run -d --name "$SOLO_CONTAINER" \
             -v "$MIG_WORK/solo-data:/data" \
             -v "$MIG_WORK/exports:/exports" \
+            -e IM_USAGE_ACCEPT_TOKEN=source-only-test-token \
             -e IM_SOLO_MODE=1 \
             -e IM_HOST=127.0.0.1 \
             -e IM_PORT=8011 \
@@ -344,6 +385,8 @@ jobs:
           sudo test -f "$TAR_BALL"
           sudo chown "$(id -u):$(id -g)" "$TAR_BALL"
           tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
+          test ! -e "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3.usage.sqlite"
+          if grep -R -a -q source-only-test-token "$MIG_WORK/extracted"; then exit 1; fi
           chmod 600 \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3" \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/.im_jwt_secret"
@@ -375,6 +418,7 @@ jobs:
           if grep -q IM_REGISTRATION_MODE "$MIG_COMPOSE_FILE"; then exit 1; fi
           MIG_TOKEN="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).access_token)' "$MIG_LOGIN")"
 
+          check_usage 18014 "$MIG_TOKEN" 2
           MIG_MSGS="$(curl -fsS -H "Authorization: Bearer $MIG_TOKEN" "http://127.0.0.1:18014/im/v1/conversations/${SOLO_CONV_ID}/messages")"
           echo "$MIG_MSGS" | grep -q 'Solo migration history survives!'
 

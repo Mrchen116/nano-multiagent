@@ -20,6 +20,14 @@ services:
 
       # Optional: set to 0 on air-gapped networks to skip GitHub Releases manifest sync.
       IM_OFFICIAL_RELEASE_FALLBACK: ${IM_OFFICIAL_RELEASE_FALLBACK:-1}
+      # Optional statistics. Configure send and receive separately.
+      # Trust only a dedicated proxy that overwrites CF-Connecting-IP.
+      IM_USAGE_RECEIVER_URL: "${IM_USAGE_RECEIVER_URL:-}"
+      IM_USAGE_CHANNEL: "${IM_USAGE_CHANNEL:-}"
+      IM_USAGE_TOKEN: "${IM_USAGE_TOKEN:-}"
+      IM_USAGE_ALLOW_PRIVATE_HTTP: "${IM_USAGE_ALLOW_PRIVATE_HTTP:-0}"
+      IM_USAGE_ACCEPT_TOKEN: "${IM_USAGE_ACCEPT_TOKEN:-}"
+      IM_TRUSTED_PROXY: "${IM_TRUSTED_PROXY:-}"
     volumes:
       - crewden-data:/data
 

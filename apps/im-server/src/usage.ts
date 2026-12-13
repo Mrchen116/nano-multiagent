@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { jsonRouteOptions } from './json-response.js';
 import { isSoloPersonalOnly, requireCompanyAdmin } from './identity.js';
-import { fail, all, query, type ImContext } from './context.js';
+import { fail, all, query, rateLimitSource, type ImContext } from './context.js';
 
 export interface UsageOptions {mode?:'personal'|'team';receiverUrl?:string;channel?:string;token?:string;acceptToken?:string;allowPrivateHttp?:boolean;path?:string}
 type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
@@ -26,7 +26,7 @@ export class Usage {
  private change=0;
  onDesktopAccepted?:(owner:string)=>void;
  constructor(readonly options:UsageOptions,path:string,private activeOwner:(owner:string)=>boolean=()=>true,private soloOwner:()=>string|undefined=()=>undefined,source?:string){
-  this.receiver=normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp);
+  this.receiver=options.token?.trim() ? normalizeReceiver(options.receiverUrl,!!options.allowPrivateHttp) : '';
   this.channel=/^[a-zA-Z0-9._-]{1,80}$/.test(options.channel??'')?options.channel!:'unknown';
   if(!this.receiver&&!options.acceptToken)return;
   try {
@@ -147,7 +147,7 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
  const rate=new Map<string,{at:number;count:number}>();
  app.route({...jsonRouteOptions(usageHttp.ingest),config:{selfManagedAuth:true},bodyLimit:131072,handler:async req=>{
   const expected=usage.options.acceptToken??'';const token=(req.headers.authorization??'').replace(/^Bearer /,'');if(!expected||Buffer.byteLength(token)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(token),Buffer.from(expected)))fail(403,'usage_ingest_denied');
-  const key=req.ip,now=Date.now();for(const [ip,r]of rate)if(now-r.at>60_000)rate.delete(ip);let r=rate.get(key);if(!r){if(rate.size>=1000)fail(429,'usage_rate_limited');r={at:now,count:0};rate.set(key,r);}if(++r.count>60)fail(429,'usage_rate_limited');
+  const key=rateLimitSource(req),now=Date.now();for(const [ip,r]of rate)if(now-r.at>60_000)rate.delete(ip);let r=rate.get(key);if(!r){if(rate.size>=1000)fail(429,'usage_rate_limited');r={at:now,count:0};rate.set(key,r);}if(++r.count>60)fail(429,'usage_rate_limited');
   const p=usageHttp.ingest.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_batch');try{await usage.ingest(p.data.records);return {status:'ok' as const};}catch{fail(503,'usage_unavailable');}
  }});
  app.route({...jsonRouteOptions(usageHttp.summary),handler:async req=>{requireCompanyAdmin(ctx.identity.authenticateRequest(req));const q=query(req,usageHttp.summary.route);const days=q.days==='90'?90:30;if(q.days&&q.days!=='30'&&q.days!=='90')fail(422,'invalid_usage_days');try{return await usage.summary(days,{channel:q.channel,version:q.version,platform:q.platform},req.headers.accept===usageExtendedAccept);}catch{fail(503,'usage_unavailable');}}});

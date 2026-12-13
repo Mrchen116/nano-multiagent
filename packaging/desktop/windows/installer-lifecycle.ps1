@@ -45,7 +45,8 @@ function Wait-Ready($shellProcess) {
     } 600
 }
 New-Item -ItemType Directory -Force $root | Out-Null
-if (Test-Path (Join-Path $release $policy)) { throw 'Official build published the previous private policy' }
+# The build step checked that the official seed has only the four expected statistics fields.
+$officialPolicy = Join-Path $release $policy
 $im = Start-Process node -ArgumentList 'apps/im-server/lib/main.js','serve','--port','18712' -PassThru
 try {
     Install-Or-Uninstall "$env:RUNNER_TEMP/private-setup.exe"
@@ -53,7 +54,9 @@ try {
     $state = Wait-Ready $privateShell
     $defaults = Get-Content -Raw (Join-Path $env:CREWDEN_DESKTOP_HOME $policy) | ConvertFrom-Json
     if ($state.im_origin -ne $env:IM_PUBLIC_URL -or !$defaults.allow_private_http_release_base -or
-        $defaults.trusted_release_base_url -ne 'http://crewden-ci.local/releases/') { throw 'Private policy was not applied' }
+        $defaults.trusted_release_base_url -ne 'http://crewden-ci.local/releases/' -or
+        $defaults.usage_channel -ne 'internal' -or !$defaults.usage_allow_private_http -or
+        $defaults.usage_receiver_url -ne "$env:IM_PUBLIC_URL/im/v1/usage/ingest') { throw 'Private policy was not applied' }
 
     $loopback = "http://127.0.0.1:$($state.port)"
     $null = Invoke-WebRequest "$loopback/desktop/bootstrap?nonce=$($state.boot_nonce)" -SessionVariable web
@@ -97,7 +100,11 @@ try {
     Install-Or-Uninstall $official
     if (!$privateShell.HasExited) { throw 'Overwrite left private shell running' }
     foreach ($dir in @((Join-Path $bin 'seed-archives'), $env:CREWDEN_DESKTOP_HOME)) {
-        if (Test-Path (Join-Path $dir $policy)) { throw "Stale policy in $dir" }
+        $installed = Join-Path $dir $policy
+        if ((Test-Path $installed) -ne (Test-Path $officialPolicy) -or
+            ((Test-Path $installed) -and (Get-FileHash $installed).Hash -ne (Get-FileHash $officialPolicy).Hash)) {
+            throw "Stale or missing policy in $dir"
+        }
     }
     $active = Get-Content -Raw "$conn/.desktop-active.json" | ConvertFrom-Json
     $manifest = Get-Content -Raw (Join-Path $release 'manifest.desktop-win32-x64.json') | ConvertFrom-Json

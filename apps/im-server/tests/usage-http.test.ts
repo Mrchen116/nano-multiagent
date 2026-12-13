@@ -266,7 +266,7 @@ it('delivers independent account rows even when an older receiver rejects local 
  });
  await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));
  const {Usage}=await import('../src/usage.js');
- const u=new Usage({mode:'personal',receiverUrl:'http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest',allowPrivateHttp:true},join(dir,'usage.sqlite'),()=>true,()=>'owner');
+ const u=new Usage({mode:'personal',receiverUrl:'http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest',allowPrivateHttp:true,token:'test-write'},join(dir,'usage.sqlite'),()=>true,()=>'owner');
  try{
   await u.setDesktop(randomUUID());
   const desktop=u.factState('owner');
@@ -278,4 +278,42 @@ it('delivers independent account rows even when an older receiver rejects local 
  }finally{
   u.close();await new Promise<void>(resolve=>sink.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});
  }
+});
+
+it('separates trusted Tunnel visitors but keeps one quota for an untrusted peer',async()=>{
+ const {app}=await fixture();
+ const previous=process.env.IM_TRUSTED_PROXY;
+ process.env.IM_TRUSTED_PROXY='127.0.0.1';
+ const day=new Date().toISOString().slice(0,10);
+ async function send(peer:string,visitor:string,token='test-write'){
+  const record={subject_id:randomUUID(),day,first_day:day,revision:1,channel:'test',version:'1',
+   platform:'web',mode:'team',devices:1,client_ids:[randomUUID()],metrics:{active_minutes:1}};
+  const res=await app.inject({url:'/im/v1/usage/ingest',method:'POST',remoteAddress:peer,
+   headers:{authorization:'Bearer '+token,'cf-connecting-ip':visitor,'x-forwarded-for':'198.51.100.42'},
+   payload:{schema_version:1,records:[record]}});
+  return res.statusCode;
+ }
+ try {
+  expect(await send('127.0.0.1','192.0.2.1','wrong')).toBe(403);
+  for(let i=1;i<=61;i++){
+   expect(await send('127.0.0.1','192.0.2.'+i)).toBe(200);
+   expect(await send('10.0.0.1','192.0.2.'+i)).toBe(i<=60?200:429);
+   expect(await send('127.0.0.1','bad,'+i)).toBe(i<=60?200:429);
+  }
+  for(let i=1;i<=60;i++)expect(await send('127.0.0.1','192.0.2.1')).toBe(i<60?200:429);
+ }finally{
+  if(previous===undefined)delete process.env.IM_TRUSTED_PROXY;
+  else process.env.IM_TRUSTED_PROXY=previous;
+ }
+});
+
+it('does not offer account reporting without a write token, even on a receiver',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'usage-disabled-'));
+ const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{
+  receiverUrl:'https://example.test/im/v1/usage/ingest',acceptToken:'write-only'}});
+ closers.push(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});
+ const usage=app.im.usage!;
+ await usage.summary(30,{});
+ expect(usage.state('owner')).toMatchObject({receiver:'',available:false});
+ await expect(usage.consent('owner',true)).rejects.toThrow();
 });

@@ -239,7 +239,7 @@ def normalize_release_base_url(raw_base: str) -> tuple[str, str]:
 
 
 def usage_distribution_defaults(
-    receiver: str, channel: str, allow_private_http: bool
+    receiver: str, channel: str, allow_private_http: bool, token: str
 ) -> dict[str, object]:
     """Validate explicit distribution metadata without enabling user collection.
 
@@ -247,9 +247,12 @@ def usage_distribution_defaults(
       receiver: Full statistics ingestion URL, or empty to omit the capability.
       channel: Non-personal fixed distribution channel.
       allow_private_http: Explicit permission for a private or loopback receiver.
+      token: Distribution-only bearer value, required when reporting is configured.
     """
-    if not receiver.strip():
+    if not receiver and not token:
         return {}
+    if not re.fullmatch(r"[!-~]{1,512}", token):
+        raise ValueError("Invalid or missing statistics write token")
     parsed = urllib.parse.urlsplit(receiver.strip())
     kind, origin = classify_origin_security(receiver)
     if (
@@ -259,15 +262,19 @@ def usage_distribution_defaults(
         or parsed.password
         or parsed.query
         or parsed.fragment
+        or parsed.path != "/im/v1/usage/ingest"
+        or len(receiver) > 2048
+        or re.search(r"[\s\\?#]", receiver)
         or (kind != "https" and not allow_private_http)
     ):
         raise ValueError(
-            "Invalid --usage-receiver-url: HTTPS or explicitly allowed private HTTP required"
+            "Invalid --usage-receiver-url: expected /im/v1/usage/ingest over HTTPS or explicitly allowed private HTTP"
         )
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", channel):
         raise ValueError("Invalid --usage-channel: use a fixed channel identifier")
     return {
-        "usage_receiver_url": origin + (parsed.path or "/"),
+        "usage_receiver_url": origin + parsed.path,
+        "usage_write_token": token,
         "usage_channel": channel,
         "usage_allow_private_http": kind != "https",
     }
@@ -499,15 +506,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     usage_defaults = usage_distribution_defaults(
-        args.usage_receiver_url, args.usage_channel, args.usage_allow_private_http
+        args.usage_receiver_url, args.usage_channel, args.usage_allow_private_http,
+        args.usage_write_token,
     )
-
-    if usage_defaults and args.usage_write_token:
-        if len(args.usage_write_token) > 512 or any(
-            ord(c) < 32 or ord(c) == 127 for c in args.usage_write_token
-        ):
-            raise ValueError("Invalid statistics write token")
-        usage_defaults["usage_write_token"] = args.usage_write_token
 
     cfg = PLATFORM_CONFIG[args.platform]
     commit = normalize_commit_sha(args.source_commit, ROOT)
