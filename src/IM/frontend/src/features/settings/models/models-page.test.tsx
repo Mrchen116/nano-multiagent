@@ -344,6 +344,7 @@ it('fetches available models via independent read-only discover, filters, preser
   const text = (zh: string, en: string) => en;
   expect(formatSetupError({ code: 'anthropic_base_url_v1', message: 'x', http_status: 401 }, text)).toContain('/v1');
   expect(formatSetupError({ code: 'model_not_found', message: 'x', failed_model: 'claude-x', http_status: 404 }, text)).toContain('claude-x');
+  expect(formatSetupError({ code: 'verification_timeout', message: 'x', failed_model: 'model-b', http_status: 408 }, text)).toMatch(/model-b.*408/);
   expect(formatSetupError({ code: 'quota_or_rate_limited', message: 'x', http_status: 429 }, text)).toContain('429');
   expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
 });

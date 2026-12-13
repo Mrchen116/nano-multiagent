@@ -103,7 +103,7 @@ function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => 
     case 'verifier_prepare_timeout':
       return text('准备模型服务超时。请检查这台电脑的运行环境后重试。', error.message);
     case 'verification_timeout':
-      return text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', 'Verification timed out. Check that this computer can reach the service and retry.');
+      return text(`模型验证超时${statusTag}。请确认这台电脑可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this computer can reach the service and retry.`);
     case 'in_use':
       return text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message);
     case 'busy':

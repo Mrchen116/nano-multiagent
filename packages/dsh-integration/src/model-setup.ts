@@ -256,7 +256,7 @@ export class NativeModelSetup {
     await this.apply(candidate.providers);
     return {};
   }
-  private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string } = {}) {
+  private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string; model?: string } = {}) {
     this.peer.notify('model.setup.notice', { id: candidate.id, state, ...data });
   }
   private async test(candidate: Candidate): Promise<{ cancelled?: boolean; resolved_models?: ResolvedModelReasoning[] }> {
@@ -295,10 +295,10 @@ export class NativeModelSetup {
       delete candidate.api_key;
       transaction.abort.signal.throwIfAborted();
       await this.apply(candidate.providers);
-      this.notice(candidate, 'testing');
       const models = candidate.models ?? [candidate.model!];
       for (const model of models) {
         currentModel = model;
+        this.notice(candidate, 'testing', candidate.login ? {} : { model });
         const assembly = new BlockAssembler();
         await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification' }, async () => {
           for await (const chunk of this.ctx.llm.stream({

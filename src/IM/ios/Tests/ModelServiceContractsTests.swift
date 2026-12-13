@@ -248,6 +248,9 @@ struct ModelServiceContractsTests {
 
         let v1Err = ModelServiceSetupError(code: "anthropic_base_url_v1", message: "raw", http_status: 401)
         #expect(formatModelServiceError(v1Err).contains("/v1"))
+        let timeout = ModelServiceSetupError(code: "verification_timeout", message: "raw", http_status: 408, failed_model: "model-b")
+        #expect(formatModelServiceError(timeout).contains("HTTP 408"))
+        #expect(formatModelServiceError(timeout).contains("model-b"))
         let missingErr = ModelServiceSetupError(code: "model_not_found", message: "raw", http_status: 404, failed_model: "ghost-m")
         #expect(formatModelServiceError(missingErr).contains("ghost-m"))
     }
