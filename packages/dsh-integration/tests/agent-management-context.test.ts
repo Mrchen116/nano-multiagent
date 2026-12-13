@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -151,6 +151,21 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     expect(requests.every(r => JSON.stringify(r.system) === JSON.stringify(requests[0].system))).toBe(true);
     const mgmtTool = requests[0].tools.find((t: any) => t.name === 'agent_management');
     expect(mgmtTool).toBeDefined();
+    // Exercise the actual model-facing schema and loaded Skill, alongside IM's update tests.
+    const patch = mgmtTool.input_schema.properties.changes.description;
+    expect(patch).toMatch(/Allowed keys:[^.]*\bmain_runtime\b/);
+    expect(patch).toMatch(/approval strategy is read-only/i);
+    const loaded = JSON.stringify(requests[1].messages);
+    expect(loaded).toContain('changes.main_runtime');
+    expect(loaded).toMatch(/不可修改[^。]*approval_mode/);
+    const handbook = await readFile(join(sharedSkillsDir, 'nanoassistant-docs/references/web-im-and-agents.md'), 'utf8');
+    expect(handbook).toContain('可配置主引擎');
+    expect(handbook).toMatch(/审批策略，策略只读/);
+    expect(handbook).toContain('只可新建全局助手');
+    const creation = await readFile(join(sharedSkillsDir, 'nano-agent-creation/SKILL.md'), 'utf8');
+    expect(creation).toContain('defaults.main_runtime=null');
+    expect(creation).toContain('ready_for_main=true');
+    expect(creation).toContain('signature_mode');
     expect(mgmtTool.description).toContain('explicit denylist');
     expect(mgmtTool.description).toContain('presence');
     expect(mgmtTool.description).toContain('degraded');

@@ -14,9 +14,8 @@ final class LocalFirstLaunchUITests: XCTestCase {
         app.launchArguments = ["-nano.locale", "en"]
     }
 
-    func testUsageConsentIsOptInAndCanBeRevoked() throws {
+    private func signInForPreferences() throws {
         app.launch()
-        defer { app.terminate() }
         let username = app.textFields["Enter your username"]
         if username.waitForExistence(timeout: 5) {
             username.tap(); username.typeText(try required("NANO_UI_USERNAME"))
@@ -24,13 +23,77 @@ final class LocalFirstLaunchUITests: XCTestCase {
             password.tap(); password.typeText(try required("NANO_UI_PASSWORD"))
             app.buttons["Sign in"].tap()
         }
+    }
+
+    func testUsageConsentIsOptInAndCanBeRevoked() throws {
+        try signInForPreferences()
+        defer { app.terminate() }
+        openPreferences()
+        try checkConsent()
+    }
+
+    func testTeamSearchCreationAndPreferences() throws {
+        try signInForPreferences()
+        defer { app.terminate() }
+        let people = app.tabBars.buttons["People"]
+        XCTAssertTrue(people.waitForExistence(timeout: 20))
+        let passwordPrompt = app.sheets["Save Password?"]
+        if passwordPrompt.waitForExistence(timeout: 3) { passwordPrompt.buttons["Not Now"].tap() }
+        people.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Taylor")
+        let person = app.buttons["person-row-" + (try required("NANO_UI_PERSON_ID"))]
+        XCTAssertTrue(person.waitForExistence(timeout: 10))
+        person.tap()
+        XCTAssertTrue(app.buttons["Message"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["@taylor"].exists)
+        capture("team-profile")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["Agents"].tap()
+        app.navigationBars.buttons["New assistant"].tap()
+        let name = app.textFields["For example: Research assistant"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("Atlas")
+        XCTAssertEqual(app.textFields["Agent ID"].value as? String, "atlas")
+        let create = app.navigationBars.buttons["Create"]
+        let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: create)
+        wait(for: [ready], timeout: 10)
+        capture("assistant-draft")
+        create.tap()
+        XCTAssertTrue(app.staticTexts["Assistant created"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Atlas"].exists)
+        capture("assistant-created")
+        app.buttons["Close"].tap()
+
+        openPreferences()
+        let signature = app.textFields["Signature"]
+        XCTAssertTrue(signature.waitForExistence(timeout: 10))
+        signature.tap()
+        signature.typeText("Atlas")
+        let save = app.navigationBars.buttons["Save"]
+        save.tap()
+        XCTAssertTrue(message("temporarily unavailable").waitForExistence(timeout: 10))
+        XCTAssertEqual(signature.value as? String, "Atlas")
+        XCTAssertFalse(app.staticTexts["Saved"].exists)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Saved"].waitForExistence(timeout: 10))
+        try checkConsent()
+    }
+
+    private func openPreferences() {
         let me = app.tabBars.buttons["Me"]
         XCTAssertTrue(me.waitForExistence(timeout: 20))
         me.tap()
         let profile = app.buttons["account-profile-entry"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
         profile.tap()
-        let toggle = app.switches["usage-consent-toggle"]
+    }
+
+    private func checkConsent() throws {
+        let toggle = app.switches["usage-consent-toggle"].firstMatch
         for _ in 0..<6 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertTrue(toggle.isEnabled, "Fixture must configure an explicit statistics receiver")

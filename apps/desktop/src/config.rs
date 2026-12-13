@@ -96,7 +96,7 @@ impl ImOriginSecurity {
 
 /// Classify an IM server origin using strict IPv4/IPv6 literal parsing and reserved-domain rules.
 ///
-/// Official `crewden.work` / `*.crewden.work` and public hosts always reject cleartext `http://`.
+/// Official and other public hosts always reject cleartext `http://`.
 pub fn classify_im_origin(raw: &str) -> Result<(String, ImOriginSecurity), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -678,11 +678,13 @@ pub fn resolve_preset_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&
         .and_then(|v| normalize_im_origin(&v).ok())
 }
 
+pub const OFFICIAL_IM_ORIGIN: &str = "https://im.nanoim.win";
+
 /// Resolve the default IM origin from `<desktop_home>/desktop-defaults.json`,
-/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or `https://im.crewden.work`.
+/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or the official IM.
 pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> String {
     resolve_preset_default_im_origin(paths, seed_dir)
-        .unwrap_or_else(|| "https://im.crewden.work".to_string())
+        .unwrap_or_else(|| OFFICIAL_IM_ORIGIN.to_string())
 }
 
 pub const SOLO_STORAGE_KEY: &str = "solo://local";
@@ -1042,7 +1044,7 @@ impl Default for PersistedHostConfig {
             .and_then(|v| normalize_im_origin(&v).ok());
         let default_origin = preset
             .clone()
-            .unwrap_or_else(|| "https://im.crewden.work".to_string());
+            .unwrap_or_else(|| OFFICIAL_IM_ORIGIN.to_string());
         Self {
             persisted_port: 0,
             im_origin: default_origin,

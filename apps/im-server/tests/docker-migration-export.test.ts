@@ -326,6 +326,9 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
 
     const compose = await readFile(join(migRoot, "docker-compose.yml"), "utf8");
     expect(compose).not.toContain("IM_REGISTRATION_MODE");
+    expect(compose).not.toContain(":latest");
+    expect(compose.match(/image: .*CREWDEN_IM_IMAGE:\?/g)).toHaveLength(2);
+    expect(readme).toContain("CREWDEN_IM_IMAGE");
     expect(compose).toContain("crewden-im-init:");
     expect(compose).toContain('entrypoint: ["/bin/sh", "-ec"]');
     expect(compose).toContain("chown -R 1000:1000 /data");
