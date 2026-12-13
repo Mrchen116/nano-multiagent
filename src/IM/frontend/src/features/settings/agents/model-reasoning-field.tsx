@@ -105,7 +105,6 @@ export function ModelReasoningField({
         <div className="im-agent-reasoning-readonly">
           {t("agents.form.access.reasoning.selectModelFirst")}
         </div>
-        <p className="im-agent-field-help">{t("agents.form.access.reasoning.platformDefaultHelp")}</p>
       </>
     );
   } else if (descriptor?.kind === "fixed") {

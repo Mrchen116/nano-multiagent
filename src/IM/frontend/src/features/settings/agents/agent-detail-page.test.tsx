@@ -544,7 +544,7 @@ describe("agent detail page", () => {
 
     const select = (await screen.findByLabelText(/model/i)) as HTMLSelectElement;
     const optionText = Array.from(select.querySelectorAll("option")).map((o) => o.textContent ?? "");
-    // gpt model labelled openai_compat; kimi (also platform default) labelled anthropic.
+    expect(Array.from(select.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "kimiCoding:K2.6"]);
     expect(optionText.some((txt) => txt.includes("codex_oauth:gpt-5.5") && txt.includes("openai_compat"))).toBe(true);
     expect(optionText.some((txt) => txt.includes("kimiCoding:K2.6") && txt.includes("anthropic"))).toBe(true);
   });

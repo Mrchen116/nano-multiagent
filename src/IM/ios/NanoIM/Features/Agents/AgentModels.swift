@@ -538,6 +538,11 @@ struct MainRuntimeCatalog {
     }
 }
 
+func preferredAPIModel(_ models: [String], preferred: String?) -> String? {
+    if let preferred, models.contains(preferred) { return preferred }
+    return models.first
+}
+
 extension AgentCapabilities {
     var runtimeCatalog: MainRuntimeCatalog {
         .init(hasAPI: !models.isEmpty, entries: main_runtimes ?? worker_runtimes)
@@ -554,7 +559,8 @@ extension AgentCapabilities {
     }
 
     func defaultModel(for runtime: String) -> String? {
-        runtime == "dsh" ? platform_default_model : runtimeCatalog.entry(runtime)?.default_model
+        guard runtime == "dsh" else { return runtimeCatalog.entry(runtime)?.default_model }
+        return preferredAPIModel(models.map(\.name), preferred: platform_default_model)
     }
 }
 
@@ -567,6 +573,9 @@ extension AgentDraft {
         if !default_model.isEmpty, !options.contains(where: { $0.name == default_model }) {
             default_model = ""
             reasoning_effort = ""
+        }
+        if main_runtime == "dsh", default_model.isEmpty {
+            default_model = value.defaultModel(for: main_runtime) ?? ""
         }
         let effective = default_model.isEmpty ? value.defaultModel(for: main_runtime) : default_model
         let reasoning = options.first { $0.name == effective }?.reasoning

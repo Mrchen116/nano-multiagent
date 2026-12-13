@@ -64,12 +64,22 @@ it('creates one personal assistant and preserves the name and operation key for 
  await userEvent.click(button);
  await screen.findByRole('alert');
  const first = vi.mocked(createPersonalAgent).mock.calls[0][0];
- expect(first).toMatchObject({node_id:'device',main_runtime:'dsh'});
+ expect(first).toMatchObject({node_id:'device',main_runtime:'dsh',default_model:'model-one'});
  expect(first).not.toHaveProperty('observation_enabled');
  expect(first).not.toHaveProperty('history_days');
  await userEvent.click(screen.getByRole('button', { name: 'Check and retry' }));
  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
  expect(vi.mocked(createPersonalAgent).mock.calls[1][0].request_key).toBe(first.request_key);
+});
+it('submits the concrete API model selected at first creation', async () => {
+ vi.mocked(setupNode).mockResolvedValue({...modelStatus,default_model:'second',models:['first','second'].map(model=>({model,provider:'p'}))});
+ vi.mocked(createPersonalAgent).mockResolvedValue(pa);
+ mount();
+ const model = await screen.findByLabelText('Default Model');
+ expect(model).toHaveValue('second');
+ await userEvent.selectOptions(model, 'first');
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ await waitFor(()=>expect(createPersonalAgent).toHaveBeenCalledWith(expect.objectContaining({main_runtime:'dsh', default_model:'first'})));
 });
 it('reopens the canonical PA chat without replacing the owner draft or converting an ordinary agent', async () => {
  vi.mocked(getPersonalAgent).mockResolvedValue(pa);

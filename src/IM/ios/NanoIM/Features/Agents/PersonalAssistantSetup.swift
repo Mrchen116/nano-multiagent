@@ -30,8 +30,15 @@ struct AssistantCreationDraft: Equatable {
         reasoningEffort = ""
     }
 
-    mutating func reconcile(_ catalog: MainRuntimeCatalog) {
+    mutating func reconcile(_ catalog: MainRuntimeCatalog, apiModels: [String] = [], preferred: String? = nil) {
         selectRuntime(catalog.resolve(mainRuntime))
+        if mainRuntime == "dsh" {
+            if !apiModels.contains(defaultModel) {
+                defaultModel = preferredAPIModel(apiModels, preferred: preferred) ?? ""
+            }
+            reasoningEffort = ""
+            return
+        }
         let entry = catalog.entry(mainRuntime)
         if !defaultModel.isEmpty, entry?.models.contains(where: { $0.id == defaultModel }) != true {
             defaultModel = ""
@@ -98,7 +105,7 @@ struct AssistantCreationDraft: Equatable {
             input["collaboration_scope"] = .string(teamDiscoveryEnabled ? (scope ?? "owner_only") : "owner_only")
         }
         if let avatar { input["avatar_variant"] = .number(Double(avatar)) }
-        if mainRuntime != "dsh" {
+        if mainRuntime != "dsh" || (key != pendingKey && !defaultModel.isEmpty) {
             input["main_runtime"] = .string(mainRuntime)
             if !reasoningEffort.isEmpty { input["reasoning_effort"] = .string(reasoningEffort) }
             if !defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -136,8 +143,8 @@ struct PersonalAssistantSetup: View {
         let default_model: String
         let models: [Choice]
         let main_runtimes: [WorkerRuntimeCatalogItem]?
-        var hasApiModel: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
-        var catalog: MainRuntimeCatalog { .init(hasAPI: hasApiModel, entries: main_runtimes) }
+        var apiModels: [String] { models.map(\.model).filter { !$0.isEmpty } }
+        var catalog: MainRuntimeCatalog { .init(hasAPI: !apiModels.isEmpty, entries: main_runtimes) }
         var ready: Bool { catalog.hasReadyRuntime }
     }
     private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
@@ -357,6 +364,7 @@ struct PersonalAssistantSetup: View {
         } else if let setup, setupNodeID == draft.nodeID {
             RuntimePicker(catalog: setup.catalog, runtime: draft.mainRuntime, computer: node?.name ?? draft.nodeID) {
                 draft.selectRuntime($0)
+                draft.reconcile(setup.catalog, apiModels: setup.apiModels, preferred: setup.default_model)
             }
             if draft.mainRuntime != "dsh", let cli = setup.catalog.entry(draft.mainRuntime) {
                 if !cli.models.isEmpty {
@@ -373,8 +381,12 @@ struct PersonalAssistantSetup: View {
                         ForEach(levels, id: \.self) { Text(reasoningLevelLabel($0)).tag($0) }
                     }.pickerStyle(.menu)
                 }
-            } else if setup.hasApiModel {
-                Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
+            } else if setup.apiModels.count > 1 {
+                Picker(L("模型", "Model"), selection: $draft.defaultModel) {
+                    ForEach(setup.apiModels, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
+            } else if !draft.defaultModel.isEmpty {
+                Label(draft.defaultModel, systemImage: "checkmark.circle").font(.subheadline)
             }
         }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name) }
@@ -438,7 +450,11 @@ struct PersonalAssistantSetup: View {
         do {
             let value: ModelState = try await client.send("/im/v1/nodes/\(node.id.pathComponent)/setup", body: ModelServiceSetupInput(action: .status))
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
-            draft.reconcile(value.catalog)
+            if setupNodeID != node.id {
+                draft.defaultModel = ""
+                draft.reasoningEffort = ""
+            }
+            draft.reconcile(value.catalog, apiModels: value.apiModels, preferred: value.default_model)
             setupNodeID = node.id
             setup = value; modelError = nil
         } catch {

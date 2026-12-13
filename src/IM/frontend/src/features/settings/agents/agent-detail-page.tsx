@@ -1753,7 +1753,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             mainRuntimes={mainRuntimes}
             personal={personal}
             onMainRuntimeChange={(nextRuntime) => {
-              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal));
+              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal, capabilities));
             }}
             disabled={readOnly}
             reasoning={{
