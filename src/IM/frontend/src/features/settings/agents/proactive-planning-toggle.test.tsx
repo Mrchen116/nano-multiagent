@@ -68,7 +68,7 @@ function buildMockCapabilities() {
     node_id: "node-1",
     node_name: "MacBook",
     node_status: mockNodeStatus,
-    model_options: [],
+    model_options: [{name:"gpt-5.4",provider:"test"}],
     platform_default_model: "gpt-5.4",
     inherited_approval_rules: "codex" as const,
     default_workspace_template: "/tmp/agents/{agent_id}",

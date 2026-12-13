@@ -117,7 +117,7 @@ it.each(['current', 'legacy'])('only lets the original creation request claim it
   const operations = new Set<string>();
   ctx.gateway.request = async (_node, command, payload) => {
     if (command === 'node.capabilities.resolve') {
-      return {skills:[{name: confirmed && format === 'current' ? 'new-default' : 'original-default',default_on:true}]};
+      return {capabilities:{models:['model'],skills:[{name: confirmed && format === 'current' ? 'new-default' : 'original-default',default_on:true}]}};
     }
     operations.add(payload.operation_id);
     if (command === 'agent.create') {
@@ -149,7 +149,7 @@ it('defaults a created Agent to global mode and rejects new single_thread reques
   const {app, ctx} = settings();
   const original = {display_name:'Charlie',workspace_root:'/charlie',collaboration_scope:'team'};
   ctx.gateway.request = async (_node, command, payload) => {
-    if (command === 'node.capabilities.resolve') return {skills:[]};
+    if (command === 'node.capabilities.resolve') return {capabilities:{models:['model'],skills:[]}};
     if (command === 'agent.create') return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:payload.agent};
     return {status:'pending'};
   };

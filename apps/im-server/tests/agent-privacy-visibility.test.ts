@@ -187,7 +187,7 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
     if (method === 'node.capabilities.resolve') {
       return {
         capabilities: {
-          tools: taskTools.map(name => ({ name, default_on: true })),
+          models: ['model'], tools: taskTools.map(name => ({ name, default_on: true })),
           skills: [{ name: 'nano-ongoing-work', default_on: true }],
         },
       };

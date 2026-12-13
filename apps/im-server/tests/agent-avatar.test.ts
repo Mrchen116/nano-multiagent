@@ -13,7 +13,7 @@ function setup() {
   ctx.personal = new PersonalAgents(ctx);
   const applied: Record<string, unknown>[] = [];
   ctx.gateway.request = async (_node, action, p) => {
-    if (action === 'node.capabilities.resolve') return {capabilities:{tools:[],skills:[]}};
+    if (action === 'node.capabilities.resolve') return {capabilities:{models: ['model'], tools:[],skills:[]}};
     applied.push(p.agent);
     return {status:'applied',operation_id:p.operation_id,candidate_fingerprint:p.candidate_fingerprint,
       agent:{...p.agent,workspace_root:`/agents/${p.agent.agent_id}`,workspace_is_default:true}};

@@ -9,9 +9,9 @@ export function invalidSignature(text: string) {
   return Array.from(text).length > 80 || /[\r\n\u2028\u2029]/.test(text);
 }
 
-/** Only these main engines can run without the assistant's tools and conversation. */
-export function supportsSignatureGeneration(agent: Pick<AgentConfig, "main_runtime" | "work_mode">) {
-  return agent.work_mode === "global" && ["dsh", "claude"].includes(agent.main_runtime ?? "dsh");
+/** Personal assistants omit this field entirely. */
+export function supportsSignatureGeneration(agent: Pick<AgentConfig, "work_mode">) {
+  return agent.work_mode === "global";
 }
 
 export function AgentSignatureField({ saved, intent, canGenerate, disabled, onChange }: {
@@ -99,7 +99,7 @@ export function AgentSignatureField({ saved, intent, canGenerate, disabled, onCh
         aria-describedby="signature-help" aria-invalid={invalid}
         placeholder={zh ? "比如，帮你把灵感整理成读书笔记" : "I turn your ideas into reading notes"}
         onChange={event => manual(event.target.value)} />
-      <div id="signature-help" className="im-agent-field-help" hidden={!invalid && !legacy && !(canGenerate && intent?.mode === "auto") && status !== "pending" && status !== "failed"}>
+      <div id="signature-help" className="im-agent-field-help" hidden={!invalid && !legacy && !(canGenerate && intent?.mode === "auto") && status !== "pending"}>
         {invalid && <p role="alert" className="im-agent-field-error">{zh ? "签名请写在一行内，最多 80 个字符。" : "Use one line, up to 80 characters."}</p>}
         {legacy && <p className="[overflow-wrap:anywhere]">
           {zh ? "旧介绍仅自己可见" : "Private description"} · {legacy}{" "}
@@ -112,7 +112,6 @@ export function AgentSignatureField({ saved, intent, canGenerate, disabled, onCh
             ? zh ? "保存后开启自动生成，未写角色约定时留空。" : "Save to turn on AI. Without a role, the signature stays blank."
             : zh ? "创建后自动生成，未写角色约定时留空。" : "Generated after creation if a role is set.")}
           {status === "pending" && (zh ? "正在生成签名…" : "Generating signature…")}
-          {status === "failed" && (zh ? "生成失败，可再点 AI 生成并保存。" : "Generation failed. Choose Generate with AI and save to retry.")}
         </div>
       </div>
     </div>

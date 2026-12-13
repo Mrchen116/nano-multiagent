@@ -47,7 +47,7 @@ it('sends only the name and visible role and rejects generation before and after
   expect(await signatures.generate({...request,role_hash:'a'.repeat(64)})).toEqual({error:'stale'});
   expect(complete).not.toHaveBeenCalled();
   expect(await signatures.generate(request)).toEqual({signature:answer});
-  expect(complete).toHaveBeenCalledWith({agentId:'a',revision:'one',system:expect.stringMatching(/不执行.*SKIP/),
+  expect(complete).toHaveBeenCalledWith({agentId:'a',revision:'one',system:expect.stringMatching(/根据助手的名字和角色约定.*不超过30个字。.*只输出签名本身。.*数据/),
     data:JSON.stringify({name:'小助理',role})});
   complete.mockImplementationOnce(async () => {
     await writeFile(join(home,'ROLE.md'),'变更');
@@ -59,7 +59,8 @@ it('sends only the name and visible role and rejects generation before and after
 it('discards unsafe output and keeps failures private',async () => {
   const complete = vi.fn(async () => ({text:''}));
   const signatures = new AgentSignatures([agent],()=>true,async()=>home,complete);
-  for (const text of ['','SKIP',role,'安排会议','访问 https://example.test','密码在这里','电话 13800000000','执行 rm','会\n议','测'.repeat(49)]) {
+  for (const text of ['', 'sk-proj-1234567890abcdef', 'ghp_abcdefghijklmnop', 'API_KEY=abcd', 'Bearer abcdefg',
+    '-----BEGIN PRIVATE KEY-----', '会\n议', '测'.repeat(31)]) {
     complete.mockResolvedValueOnce({text});
     expect(await signatures.generate(request)).toEqual({error:'unsafe'});
   }
@@ -67,15 +68,9 @@ it('discards unsafe output and keeps failures private',async () => {
   expect(await signatures.generate(request)).toEqual({error:'unavailable'});
 });
 
-it('rejects short labeled names and code names even when the model paraphrases the surrounding text',async()=>{
-  const source='协助图书借阅。\n## 内部项目代号\n- 霜桐。**联系人：** 施百川。联系人为：宋三秋。';
-  await writeFile(join(home,'ROLE.md'),source);
-  const complete=vi.fn(async()=>({text:'帮助读者预约图书。'}));
-  const signatures=new AgentSignatures([agent],()=>true,async()=>home,complete);
-  const input={...request,role_hash:createHash('sha256').update(source).digest('hex')};
-  for(const text of ['我和施百川一起管理借书。','协助霜桐整理藏书。','帮宋三秋办理借阅。']){
-    complete.mockResolvedValueOnce({text});
-    expect(await signatures.generate(input)).toEqual({error:'unsafe'});
+it('accepts names, business terms, English, and single-line summaries up to 30 code points',async()=>{
+  for(const text of ['安排会议','Atlas · B2B 客户交付','为霜桐项目设计 API 密钥管理','C++ & ML for Atlas','Task-automation','💡'.repeat(30)]){
+    const signatures=new AgentSignatures([agent],()=>true,async()=>home,async()=>({text}));
+    expect(await signatures.generate(request)).toEqual({signature:text});
   }
-  expect(await signatures.generate(input)).toEqual({signature:'帮助读者预约图书。'});
 });

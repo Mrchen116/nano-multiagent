@@ -382,3 +382,30 @@ it('retires ordinary global_main on runtime_switch and returns 409 trajectory_un
   expect(desktopOldDsh.statusCode).toBe(200);
   expect(desktopOldDsh.json()).toMatchObject({ authorized: true });
 });
+
+it.each(['claude', 'acp:demo', null])('uses the only ready engine %s before binding a PA or creating an ordinary agent',async runtime=>{
+  const {app,headers}=await setupServer();
+  const sent: string[]=[];
+  app.im.gateway.request=async (_,method,p:any)=>{
+    if(method==='node.capabilities.resolve') return {capabilities:{models:[],tools:[],worker_runtimes:
+      runtime?[{runtime,ready_for_main:true}]:[]}};
+    if(method==='agent.create') {
+      sent.push(p.agent.main_runtime);
+      return {status:'applied',operation_id:p.operation_id,candidate_fingerprint:p.candidate_fingerprint,
+        agent:{...p.agent,workspace_root:'/agents/'+p.agent.agent_id,workspace_is_default:true}};
+    }
+    return {};
+  };
+  for(const url of ['/im/v1/personal-agent','/im/v1/nodes/node-1/agents']) {
+    const payload=url.endsWith('personal-agent')
+      ? {request_key:'first',node_id:'node-1',display_name:'PA'}
+      : {agent_id:'ordinary',display_name:'Ordinary',description:'private'};
+    const rejected=await app.inject({method:'POST',url,headers,payload:{...payload,main_runtime:'dsh'}});
+    expect(rejected.statusCode,rejected.body).toBe(422);
+    const result=await app.inject({method:'POST',url,headers,payload});
+    expect(result.statusCode,result.body).toBe(runtime?201:422);
+  }
+  expect(sent).toEqual(runtime?[runtime,runtime]:[]);
+  expect(app.im.db.prepare('SELECT count(*) n FROM personal_agent_bindings').get()?.n).toBe(runtime?1:0);
+  expect(app.im.db.prepare("SELECT 1 FROM agent_signatures s JOIN personal_agent_bindings b USING(agent_id)").get()).toBeUndefined();
+});

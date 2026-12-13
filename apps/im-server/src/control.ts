@@ -141,7 +141,6 @@ export function normalizeMainRuntimeTransition(
   },
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
-  if (candidate.signature_mode === 'auto' && target !== 'dsh' && target !== 'claude') fail(422,'automatic signature unavailable for this runtime');
   if (target === 'dsh') {
     if (options.previousRuntime !== 'dsh') {
       const enablePluginManagement =
@@ -618,7 +617,7 @@ export class ConfigOperations {
         c.display_name || op.agent_id,
         `agent:${op.agent_id}`,
       );
-      if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id);
+      if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id,op.operation_kind==='create');
       // Appearance is center-owned metadata, never sent to the execution runtime.
       if (c.avatar_variant !== undefined) db.prepare('UPDATE agent_profiles SET avatar_variant=? WHERE agent_id=?').run(c.avatar_variant, op.agent_id);
       // All configuration entry points and delayed recovery commit the same PA identity.

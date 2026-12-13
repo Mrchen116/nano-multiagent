@@ -62,8 +62,8 @@ beforeEach(() => {
       node_status: "online",
       skills: [],
       tools: [],
-      model_options: [],
-      platform_default_model: null,
+      model_options: [{name:'model',provider:'demo'}],
+      platform_default_model: 'model',
       default_workspace_template: "/srv/agents/{agent_id}",
     },
   });

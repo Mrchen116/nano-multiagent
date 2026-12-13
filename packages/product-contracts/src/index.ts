@@ -2,6 +2,7 @@ import type { PersonalAgentIdentity } from './personal-agent.js';
 export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './agent-health.js';
+export * from './agent-signature.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
 export * from './credential-requests.js';

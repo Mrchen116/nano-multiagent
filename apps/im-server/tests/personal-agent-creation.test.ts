@@ -1,3 +1,4 @@
+import {SignatureJobs,signatureView} from '../src/agent-signatures.js';
 import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
 import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import {expect, it} from 'vitest';
@@ -11,14 +12,14 @@ const configuration = {agent_id:'english-coach',display_name:'English coach',col
   initial_role:'Help the owner practise spoken English.',work_mode:'global',skills:[],tool_allowlist:[],
   features:{intelligent_ui:false,task_graph:false,dreaming:false,cron_scheduling:false,heartbeat:false}};
 
-function setup() {
+function setup(catalog:Record<string,unknown>={models:[{name:'model'}],platform_default_model:'model'}) {
   const f=personalFixture();
   connectFixtureGateway(f);
   const receipts=new Map<string,any>();
   const intents:any[]=[];
   let pending=false;
   f.ctx.gateway.request=async(_node,method,args)=>{
-    if(method==='node.capabilities.resolve') return {capabilities:{models:[{name:'model'}],skills:[],tools:[],features:[],platform_default_model:'model'}};
+    if(method==='node.capabilities.resolve') return {capabilities:{skills:[],tools:[],features:[],...catalog}};
     if(method==='agent.create') {
       intents.push(args);
       if(!receipts.has(args.operation_id))receipts.set(args.operation_id,{status:'applied',operation_id:args.operation_id,
@@ -110,7 +111,15 @@ it('creates on a separately selected owned node without replacing PA transport i
   f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('second','o1',1)").run();
   const own=f.ctx.gateway.nodes.get('n')!;
   f.ctx.gateway.nodes.set('second',{...own,node_id:'second'});
+  const request=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>node==='second'&&method==='node.capabilities.resolve'
+    ? {capabilities:{models:[],worker_runtimes:[external('claude')]}}
+    : request(node,method,args);
+  expect((await f.call({action:'options'})).defaults.main_runtime).toBe('dsh');
+  expect(await f.call({action:'options',target_node_id:'second'})).toMatchObject({
+    recommended_node_id:'second',defaults:{main_runtime:'claude'}});
   const result=await f.call({...f.create,target_node_id:'second'});
+  expect(f.intents[0].agent.main_runtime).toBe('claude');
   expect(result).toMatchObject({status:'created',agent:{node_id:'second'}});
   expect(f.service.binding('o1')?.node_id).toBe('n');
 });
@@ -160,4 +169,45 @@ it('refuses a new single-thread request before reserving its key but recovers a 
   expect(result.status).toBe('not_started');
   const retry=await f.call({...f.create,configuration:legacy});
   expect(retry.agent.work_mode).toBe('single_thread');
+});
+
+function external(runtime:string, ready=true) {
+  return {runtime, ready_for_main:ready, enabled:true, available:true, detail:'', resolved_path:null,
+    model_probe_status:'unprobed', default_model:null, models:[], checked_at:null};
+}
+
+it.each(['codex','claude','antigravity','acp:local','dsh'])('recommends and submits usable %s defaults without publishing the description',async runtime=>{
+  const api=runtime==='dsh';
+  const f=setup({models:api?[{name:'api'}]:[],platform_default_model:api?'api':'unconfigured',
+    worker_runtimes:[external('antigravity',false),external(api?'claude':runtime)],
+    features:[{key:'plugin_management',default_on:true,available:true}]});
+  const options=await f.call({action:'options'});
+  expect(options.defaults.main_runtime).toBe(runtime);
+  expect(options.configuration_fields).toHaveProperty('signature_mode');
+  if(!api) expect(options.defaults.features).not.toHaveProperty('plugin_management');
+  const input={...options.defaults,agent_id:configuration.agent_id,display_name:configuration.display_name,
+    initial_role:configuration.initial_role,description:'private note'};
+  await f.call({...f.create,configuration:input});
+  expect(f.intents[0].agent.main_runtime).toBe(runtime);
+  const row=f.db.prepare("SELECT * FROM agent_profiles WHERE agent_id='english-coach'").get()!;
+  expect(signatureView(f.db,row)).toMatchObject({signature:'',signature_source:'auto'});
+  const requests:unknown[]=[];
+  f.ctx.gateway.request=async(_,method,args)=>{
+    expect(method).toBe('node.agent.signature.request');
+    requests.push(args);
+    return {signature:'帮你练习日常会话'};
+  };
+  await new SignatureJobs(f.ctx).observe(f.ctx.gateway.nodes.get('n')!,{'english-coach':'a'.repeat(64)});
+  expect(requests).toEqual([{agent_id:'english-coach',display_name:'English coach',role_hash:'a'.repeat(64)}]);
+  expect(signatureView(f.db,row).signature).toBe('帮你练习日常会话');
+});
+
+it('leaves no recommendation or create intent without an engine and rejects an unconfigured explicit DSH',async()=>{
+  for(const ready of [false,true]){
+    const f=setup({models:[],worker_runtimes:[external('codex',ready)]});
+    expect((await f.call({action:'options'})).defaults.main_runtime).toBe(ready?'codex':null);
+    await expect(f.call({...f.create,configuration:{...configuration,...(ready?{main_runtime:'dsh'}:{})}}))
+      .rejects.toMatchObject({statusCode:422});
+    expect(f.intents).toHaveLength(0);
+  }
 });

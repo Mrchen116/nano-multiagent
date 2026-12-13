@@ -155,31 +155,32 @@ describe('Node custom ACP v1 main-agent readiness, validation, and delete protec
       error_code: 'acp_worker_in_use_by_main_agent',
     });
 
-    // Unconfigured custom ACP runtime is rejected by resolve().
-    await expect(
-      config.resolve(
-        {
-          agent_id: 'other',
-          display_name: 'Other',
-          main_runtime: 'acp:not-configured',
-          work_mode: 'global',
-          collaboration_scope: 'team',
-          default_model: null,
-          model_fallbacks: [],
-          reasoning_effort: null,
-          approval_mode: null,
-          worker_policy: null,
-          skills: [],
-          skills_selection_mode: 'explicit_denylist',
-          tool_allowlist: [],
-          workspace_root: join(ownerRoot, 'workspaces', 'other'),
-          heartbeat_json: null,
-          features: {},
-        },
-        true,
-      ),
-    ).rejects.toMatchObject({ error_code: 'cli_runtime_unready' });
-
+    // A configured engine with no readiness snapshot is also unavailable.
+    for (const main_runtime of ['acp:not-configured', 'acp:demo-main', 'codex'] as const) {
+      await expect(
+        config.resolve(
+          {
+            agent_id: 'other',
+            display_name: 'Other',
+            main_runtime,
+            work_mode: 'global',
+            collaboration_scope: 'team',
+            default_model: null,
+            model_fallbacks: [],
+            reasoning_effort: null,
+            approval_mode: null,
+            worker_policy: null,
+            skills: [],
+            skills_selection_mode: 'explicit_denylist',
+            tool_allowlist: [],
+            workspace_root: join(ownerRoot, 'workspaces', 'other'),
+            heartbeat_json: null,
+            features: {},
+          },
+          true,
+        ),
+      ).rejects.toMatchObject({ error_code: 'cli_runtime_unready' });
+    }
     // Once the agent switches away from acp:demo-main, deletion succeeds cleanly.
     config.value.agents[0]!.main_runtime = 'codex';
     const deleted = await config.deleteAcpWorker('acp:demo-main');
