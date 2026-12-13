@@ -193,3 +193,42 @@ it("keeps heavy terminal process out of the opt-in history page and scopes full 
     await app.close();
   }
 });
+
+it("reads ordinary lists and history pages in batches without sharing viewer rights", async () => {
+  const { db, ctx } = fixture();
+  ctx.messaging = new Messaging(ctx);
+  const app = Fastify();
+  registerMessagingRoutes(app,ctx);
+  for (let i = 0; i < 30; i++) {
+    const id = "c"+i;
+    db.prepare("INSERT INTO conversations(id,title,created_at,type) VALUES(?,?,?,?)").run(id,id,"now",i%2 ? "direct" : "group");
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,'u1'),(?,'a1')").run(id,id);
+    db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,content,delivery_status,created_at,sender_type) VALUES(?,'chat','u1',?,'completed','now','user')").run("m"+i,id);
+  }
+  db.exec(`INSERT INTO conversation_historical_readers VALUES('c1','u2','now');
+    INSERT INTO message_receipts SELECT id,'u2',2 FROM messages;
+    UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='a'`);
+  const chats = ctx.messaging.conversations("u1");
+  expect(chats.find(c=>c.id==="c1")).toMatchObject({is_member:true,can_write:false,write_blocked_reason:"agent_transferred"});
+  expect(chats.find(c=>c.id==="c2")).toMatchObject({can_change_visibility:false});
+  expect(ctx.messaging.conversations("u2")).toMatchObject([{id:"c1",is_observer:true,can_write:false,unread_count:0}]);
+  expect(() => ctx.messaging.conversation("c2","u2")).toThrow("conversation_id not found");
+  const gets = vi.spyOn(StatementSync.prototype,"get"), lists = vi.spyOn(StatementSync.prototype,"all");
+  try {
+    for (const url of ["/im/v1/sync", "/im/v1/conversations/chat/messages", "/im/v1/conversations/chat/messages?view=summary"]) {
+      gets.mockClear(); lists.mockClear();
+      const response = await app.inject(url);
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items;
+      if (url.endsWith("sync")) expect(items).toHaveLength(31);
+      else {
+        expect(items.map((i:any)=>i.message.id)).toEqual(Array.from({length:30},(_,i)=>"m"+i));
+        expect(items[1].message.receipts[0].status).toBe("read");
+      }
+      expect(gets.mock.calls.length + lists.mock.calls.length, url).toBeLessThan(45);
+    }
+  } finally {
+    gets.mockRestore(); lists.mockRestore();
+    await app.close();
+  }
+});

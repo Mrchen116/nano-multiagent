@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
+import { patchPendingChatReads, scheduleChatList } from "../chat-event-refresh";
 import { getConversation, listConversations } from "../chat-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
@@ -301,8 +302,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           if (event.eventType === "conversation.read") {
             clearLocalUnreadFeedback(cid);
           }
-          queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
-            previous?.map((item) =>
+          const patch = (previous: Conversation[]) =>
+            previous.map((item) =>
               item.id === cid
                 ? {
                     ...item,
@@ -313,8 +314,10 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                     ...(typeof payload.is_pinned === "boolean" ? { is_pinned: payload.is_pinned } : {})
                   }
                 : item
-            )
-          );
+            );
+          const queryKey = ["chat", "conversations"];
+          patchPendingChatReads(queryClient, { queryKey }, patch);
+          queryClient.setQueryData<Conversation[]>(queryKey, previous => previous && patch(previous));
           return;
         }
 
@@ -349,7 +352,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
 
         if (hint) {
           if (event.eventType === "message.completed" || hint.has_interactive_card) {
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
+            if (threadRootId) scheduleChatList(queryClient);
+            else void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
           }
           if (!hint.eligible || hint.replayed) {
             // Keep observer/silent main-timeline previews fresh without adding unread or raising alerts.
@@ -406,7 +410,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             markLocalUnreadFeedback(conversationId);
           }
           if (threadRootId) {
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            scheduleChatList(queryClient);
           } else {
             queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
               patchConversationPreview(
@@ -494,7 +498,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           };
         }
         if (event.eventType === "message.completed" || (candidate && hasInteractiveCard(payload))) {
-          void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
+          if (threadRootId) scheduleChatList(queryClient);
+          else void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
         }
         if (!candidate) return;
         const viewingConversation = isViewingConversation(pathnameRef.current, conversationId);
@@ -508,7 +513,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           const shouldMarkUnread = !viewingConversation && !resolvedSelfAuthored && !isObserver;
           if (shouldMarkUnread) markLocalUnreadFeedback(conversationId);
           if (threadRootId) {
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            scheduleChatList(queryClient);
           } else {
             queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
               patchConversationPreview(previous, conversationId, candidate, shouldMarkUnread, isObserver ? 0 : undefined)

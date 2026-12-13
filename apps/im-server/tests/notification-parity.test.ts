@@ -5,6 +5,7 @@ import type WebSocket from 'ws';
 import { describe, expect, it } from 'vitest';
 import type { UserStreamNotificationHint } from '@nano/product-contracts';
 import type { Connection } from '../src/gateway.js';
+import { projectReplayNotificationHints } from '../src/notification-projector.js';
 import { createServer } from '../src/server.js';
 
 interface RecordedFrame {
@@ -222,6 +223,24 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         is_muted: false,
         mentions_viewer: false,
       });
+
+      const receipt = app.im.messaging.event('team-grp', null, 'message.receipts_changed', {});
+      const lastHint = (stream: {frames: RecordedFrame[]}) => stream.frames.at(-1)?.notification_hint;
+      expect(lastHint(ownerStream)).toMatchObject({eligible:false, is_muted:true, conversation_unread:1});
+      expect(lastHint(bobStream)).toMatchObject({eligible:false, is_muted:false, conversation_unread:0});
+      expect(projectReplayNotificationHints(db, 'carol', [receipt])[0]).toMatchObject({
+        eligible:false, replayed:true, conversation_id:'team-grp', conversation_unread:1,
+      });
+
+      // Dissolution preserves the participant's historical unread count, but
+      // late acknowledgements must not put it back in the joined-chat badge.
+      db.prepare("UPDATE conversations SET dissolved_at=? WHERE id='team-grp'").run(now);
+      app.im.messaging.event('team-grp', null, 'message.receipts_changed', {});
+      expect(lastHint(carolStream)).toMatchObject({eligible:false, conversation_unread:0});
+      expect(projectReplayNotificationHints(db, 'carol', [receipt, carolNormal])[0]).toMatchObject({
+        eligible:false, replayed:true, conversation_unread:0,
+      });
+      db.exec("UPDATE conversations SET dissolved_at=NULL WHERE id='team-grp'");
 
       // 5) publishAgent dual-event shares identical dedupe_key and backfills slim message.completed
       ownerStream.frames.length = 0;

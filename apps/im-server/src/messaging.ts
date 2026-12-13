@@ -200,7 +200,8 @@ export class Messaging {
     this.interactions=new Interactions(ctx);this.delivery=new RelayDelivery(ctx);
     this.background=new InteractionBackground(ctx.db, this.interactions);
     this.records=new MessageRecords(ctx.db,{interactions:this.interactions,agentUserId:id=>this.agentUser(id).id,
-      messageWait:id=>this.ctx.updates?.messageWait(id),publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
+      messageWait:(id,hasRelay)=>hasRelay === false && this.ctx.updates ? null : this.ctx.updates?.messageWait(id),
+      publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
   }
   private publishEvent(frame:MessageEventFrame,publish:boolean):void {
     if(!publish)return;
@@ -249,7 +250,7 @@ export class Messaging {
     }
     return { ...u!, owner_id: a.owner_id, space_id: a.space_id };
   }
-  actor(u:Row) {return {...this.records.actor({id:u.id,username:u.username,display_name:u.display_name,is_stale:u.is_stale}), ...(u.is_deleted ? {is_deleted:true} : {})};}
+  actor(u:Row, profile?:Row) {return {...this.records.actor({id:u.id,username:u.username,display_name:u.display_name,is_stale:u.is_stale}, profile), ...(u.is_deleted ? {is_deleted:true} : {})};}
   members(id: string): Row[] {
     return all(
       this.db,
@@ -325,11 +326,52 @@ export class Messaging {
    *   Conversation metadata with a reader-relative title and unchanged access flags.
    */
   conversation(id: string, userId: string, readerId = userId): Row {
-    return this.conversationRows([id], userId, readerId)[0]!;
+    const {c, access} = readableConversation(this.db, id, userId);
+    return this.conversationRows([{c, access}], userId, readerId)[0]!;
   }
 
-  private conversationRows(ids: string[], userId: string, readerId = userId): Row[] {
-    const rows = ids.map(id => this.conversationRow(id, userId, readerId));
+  private listMembers(ids: string[]) {
+    const members = new Map<string, Row[]>();
+    // The policy uses the Agent profile owner, which can differ from the backing user's owner.
+    for (const row of all(this.db, `SELECT cp.conversation_id, cp.is_pinned, cp.is_muted, cp.unread_count,
+        u.id,u.username,u.display_name,ap.agent_id,ap.owner_id,ap.space_id,ap.is_stale,ap.collaboration_scope,
+        ap.avatar_variant,ap.node_id,b.binding_id,d.state='deleted' AS is_deleted
+      FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
+      LEFT JOIN agent_profiles ap ON u.username GLOB 'agent:*' AND ap.agent_id=substr(u.username,7)
+      LEFT JOIN personal_agent_bindings b ON b.agent_id=ap.agent_id
+      LEFT JOIN agent_deletions d ON d.agent_id=ap.agent_id
+      WHERE cp.conversation_id IN (SELECT value FROM json_each(?)) ORDER BY cp.rowid`, JSON.stringify(ids))) {
+      const group = members.get(row.conversation_id);
+      if (group) group.push(row);
+      else members.set(row.conversation_id, [row]);
+    }
+    return members;
+  }
+
+  private conversationRows(visible: {c: Row; access: Row}[], userId: string, readerId = userId,
+    membersByChat = this.listMembers(visible.map(({c}) => c.id))) {
+    if (!visible.length) return [];
+    const ids = JSON.stringify(visible.map(({c}) => c.id));
+    const previews = new Map(all(this.db, `
+      SELECT c.id, m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
+        u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
+        CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name,
+        r.revision, ap.node_id,
+        EXISTS(SELECT 1 FROM messages WHERE conversation_id=c.id AND delivery_status='running') AS running
+      FROM conversations c
+      LEFT JOIN messages m ON m.rowid=(SELECT x.rowid FROM messages x
+        WHERE x.conversation_id=c.id AND x.thread_root_id IS NULL AND x.created_at=c.last_message_at ORDER BY x.rowid DESC LIMIT 1)
+      LEFT JOIN message_interactive i ON i.message_id=m.id
+      LEFT JOIN users u ON u.id=m.sender_user_id
+      LEFT JOIN conversation_execution_cleanup r ON r.conversation_id=c.id
+      LEFT JOIN agent_profiles ap ON ap.agent_id=c.config_agent_id
+      WHERE c.id IN (SELECT value FROM json_each(?))`, ids).map(row => [row.id, row]));
+    const unread = new Map(all(this.db, `SELECT conversation_id, count(*) AS unread_thread_count,
+        sum(unread_count) AS thread_unread_sum FROM thread_follows
+      WHERE conversation_id IN (SELECT value FROM json_each(?)) AND user_id=? AND unread_count>0
+      GROUP BY conversation_id`, ids, readerId).map(row => [row.conversation_id, row]));
+    const rows = visible.map(({c,access}) => this.conversationRow(c, access, membersByChat.get(c.id) ?? [],
+      previews.get(c.id)!, unread.get(c.id), userId, readerId));
     const directory = readerId === userId ? mentionDirectory(this.db, userId, rows) : undefined;
     return rows.map(({chat, content}) => {
       if (content) chat.last_message_preview = readableMentions(content, chat.participants, directory).slice(0, 120);
@@ -337,18 +379,8 @@ export class Messaging {
     });
   }
 
-  private conversationRow(id: string, userId: string, readerId: string) {
-    const {c, access} = readableConversation(this.db, id, userId);
-    const members = this.members(id);
-    const lastMessage = c.last_message_at ? one(this.db,
-      `SELECT m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
-              u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
-              CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name
-       FROM messages m LEFT JOIN message_interactive i ON i.message_id=m.id
-       LEFT JOIN users u ON u.id=m.sender_user_id
-       WHERE m.conversation_id=? AND m.thread_root_id IS NULL AND m.created_at=? ORDER BY m.rowid DESC LIMIT 1`,
-      id, c.last_message_at,
-    ) : undefined;
+  private conversationRow(c: Row, access: Row, members: Row[], lastMessage: Row,
+    unread: Row | undefined, userId: string, readerId: string) {
     // Stored previews can end inside a mention tag. Resolve from the full message
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
@@ -358,13 +390,7 @@ export class Messaging {
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
       : null;
-    const prefs =
-      one(
-        this.db,
-        "SELECT * FROM conversation_participants WHERE conversation_id=? AND user_id=?",
-        id,
-        userId,
-      ) ?? {};
+    const prefs = members.find(u => u.id === userId) ?? {};
     const agents = members.filter((u) => u.username.startsWith("agent:"));
     const chat: Row = {
       ...Object.fromEntries(
@@ -387,8 +413,8 @@ export class Messaging {
       title: conversationName(c, members, readerId),
       visibility:c.visibility, dissolved_at:c.dissolved_at,
       is_member:access.is_member,is_observer:access.is_observer,can_write:access.can_write,write_blocked_reason:access.write_blocked_reason ?? null,can_join:access.can_join,can_change_visibility:access.can_change_visibility,
-      execution_cleanup_revision: executionCleanupRevision(this.ctx,id),
-      participants: members.map((u) => this.actor(u)),
+      execution_cleanup_revision: lastMessage.revision ?? 0,
+      participants: members.map((u) => this.actor(u,u)),
       participant_ids: members.map((u) => u.id),
       direct_kind:
         c.type === "direct"
@@ -402,7 +428,7 @@ export class Messaging {
       is_muted: !!prefs.is_muted,
       unread_count: prefs.unread_count ?? 0,
       ...(readerId
-        ? unreadThreadBreakdown(this.db, id, readerId, prefs.unread_count ?? 0)
+        ? unreadThreadBreakdown(prefs.unread_count ?? 0, unread)
         : { main_unread_count: prefs.unread_count ?? 0, unread_thread_count: 0 }),
       last_message_preview: preview,
       last_message_sender_name: senderName,
@@ -412,37 +438,36 @@ export class Messaging {
         JSON.parse(lastMessage?.system_notice_json ?? "null"),
         readerId,
       ),
-      run_state: one(
-        this.db,
-        "SELECT 1 FROM messages WHERE conversation_id=? AND delivery_status='running'",
-        id,
-      )
-        ? "running"
-        : "idle",
-      source_agent_id:
-        c.config_agent_id ?? (agents.length === 1 ? (agents[0]?.username.slice(6) ?? null) : null),
-      source_node_id:
-        c.config_agent_id || agents.length === 1
-          ? (one(
-              this.db,
-              "SELECT node_id FROM agent_profiles WHERE agent_id=?",
-              c.config_agent_id ?? agents[0]!.username.slice(6),
-            )?.node_id ?? null)
-          : null,
+      run_state: lastMessage.running ? "running" : "idle",
+      source_agent_id: c.config_agent_id ?? (agents.length === 1 ? agents[0]!.username.slice(6) : null),
+      source_node_id: c.config_agent_id ? lastMessage.node_id : agents.length === 1 ? agents[0]!.node_id : null,
     };
     return {chat, content};
   }
   conversations(userId: string, scope = "joined"): Row[] {
     if (!["joined","public"].includes(scope)) fail(400,"invalid scope");
-    if (!qualifiedUser(this.db,userId)) fail(403,"account access required");
-    const rows = scope === "public" ? all(this.db,"SELECT id FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
-      : all(this.db, `SELECT c.id FROM conversations c
+    const user = qualifiedUser(this.db,userId);
+    if (!user) fail(403,"account access required");
+    const rows = scope === "public" ? all(this.db,"SELECT * FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
+      : all(this.db, `SELECT c.* FROM conversations c
       LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
       WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id AND h.user_id=?) OR (c.type='direct' AND EXISTS (
         SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
         JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
       ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId,userId);
-    return this.conversationRows(rows.filter(c => conversationAccess(this.db,c.id,userId)).map(c => c.id), userId);
+    if (!rows.length) return [];
+    const ids = rows.map(c => c.id);
+    const members = this.listMembers(ids);
+    const history = new Map(all(this.db, `SELECT conversation_id, max(user_id=?) AS mine
+      FROM conversation_historical_readers WHERE conversation_id IN (SELECT value FROM json_each(?))
+      GROUP BY conversation_id`, userId, JSON.stringify(ids)).map(row => [row.conversation_id, !!row.mine]));
+    const visible = rows.flatMap(c => {
+      const access = conversationRowAccess(this.db, c, userId, {
+        user, members: members.get(c.id) ?? [], archived: history.has(c.id), historical: history.get(c.id) ?? false,
+      });
+      return access ? [{c, access}] : [];
+    });
+    return this.conversationRows(visible, userId, userId, members);
   }
 
   resolveParticipants(principal: Row, actors: Row[], ids: string[] = [], group = true, space?: string): string[] {
@@ -1926,7 +1951,15 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (hasOlder) rows.pop();
     if (limit !== undefined) rows.reverse();
     const follow = one(db, 'SELECT following FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', id, root, reader);
-    const res = {...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}), root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
+    // Preserve the memory profile of legacy unbounded reads.
+    const replies = limit === undefined
+      ? rows.map(row => s.records.senderView(s.message(row.id),reader))
+      : s.records.historyPage(id,rows.map(row => row.id),false,reader);
+    const res = {
+      ...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}),
+      root:s.records.senderView(s.message(root),reader), following:follow?.following===1,
+      items:replies.map(message => ({type:'message',message})),
+    };
     return chatRelayHttp.thread.response.parse(p.kind === 'gateway' ? res : attachHumanAvatars(db,res));
   } });
   app.route({ ...chatRelayHttp.follow.route, handler: (req) => {
@@ -1972,23 +2005,26 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   function historyItems(id: string, rows: Row[], viewerId: string, summary: boolean): Row[] {
     const items: Row[] = [];
-    for (const row of rows) {
-      for (const b of all(
-        db,
-        "SELECT * FROM agent_config_boundaries WHERE conversation_id=? AND before_message_id=?",
-        id,
-        row.id,
-      ))
+    if (!rows.length) return items;
+    const ids = rows.map(row => row.id);
+    const boundaries = new Map<string, Row[]>();
+    for (const b of all(db, `SELECT * FROM agent_config_boundaries WHERE conversation_id=?
+        AND before_message_id IN (SELECT value FROM json_each(?))`, id, JSON.stringify(ids))) {
+      const group = boundaries.get(b.before_message_id);
+      if (group) group.push(b);
+      else boundaries.set(b.before_message_id, [b]);
+    }
+    for (const message of s.records.historyPage(id, ids, summary, viewerId)) {
+      for (const b of boundaries.get(message.id) ?? [])
         items.push({
           type: "agent_config_changed",
           id: b.boundary_id,
           conversation_id: id,
           agent_id: b.agent_id,
-          before_message_id: row.id,
+          before_message_id: message.id,
           applied_at: b.applied_at,
         });
-      const message = summary ? s.records.historySummary(id,row.id) : s.message(row.id);
-      items.push({ type: "message", message: s.records.senderView(message,viewerId) });
+      items.push({ type: "message", message });
     }
     return items;
   }

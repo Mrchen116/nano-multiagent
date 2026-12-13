@@ -187,18 +187,23 @@ struct TaskAgentRuntimeView: View {
     let agentID: String
     let graphID: String
     let nodeID: String
+    @Environment(\.scenePhase) private var phase
     @State private var state = "unknown"
     var body: some View {
         Text(L("负责人执行状态", "Assignee execution") + " · " + (state == "offline" ? L("节点离线", "Node offline") : state == "unknown" ? L("暂无法核实", "Could not be verified") : agentWorkStatus(state)))
             .font(.footnote).foregroundStyle(NanoTheme.muted)
-            .task(id: "\(graphID)/\(nodeID)/\(agentID)") {
+            .task(id: "\(graphID)/\(nodeID)/\(agentID)/\(phase == .active)") {
                 state = "unknown"
+                guard phase == .active else { return }
                 while !Task.isCancelled {
                     do {
                         let observed: TaskRuntimeState = try await client.get("/im/v1/task-graphs/\(graphID.pathComponent)/runtime", query: IMQuery.tasksRuntime(node_id: nodeID))
                         guard !Task.isCancelled else { return }
                         state = ["running", "idle", "offline"].contains(observed.state) ? observed.state : "unknown"
-                    } catch { state = "unknown" }
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        state = "unknown"
+                    }
                     try? await Task.sleep(for: .seconds(3))
                 }
             }

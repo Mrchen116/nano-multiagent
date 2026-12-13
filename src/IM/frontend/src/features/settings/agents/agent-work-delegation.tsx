@@ -75,7 +75,11 @@ export function WorkDelegation({agentId, agentName, visible, openSession}: {
     gcTime: 0,
     initialPageParam: null as {after: string; until: string} | null,
     queryFn: ({signal, pageParam}) => {
-      return workRequest(workReads.delegation(agentId,{window,limit:8,after_session:pageParam?.after,until:pageParam?.until}),signal);
+      // Keep the first paint small. Infinite queries replay every loaded page
+      // on refresh, so use the full server batch for explicitly expanded history.
+      return workRequest(workReads.delegation(agentId, {
+        window, limit: pageParam ? 24 : 8, after_session: pageParam?.after, until: pageParam?.until,
+      }), signal);
     },
     getNextPageParam: page => page.next_cursor ? {after: page.next_cursor, until: page.until} : undefined,
   });

@@ -1032,3 +1032,43 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   fireEvent.click(screen.getByRole("button", {name: "← 返回发起位置"}));
   expect(await screen.findByText("已检查")).toBeVisible();
 });
+
+it("refreshes 32 loaded delegations in two reads and defers hidden events until visible", async () => {
+  view = {...view, timeline:"combined", catalog:"separate", turns:[]};
+  let last = "Earlier";
+  const reads: string[] = [];
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === "/im/v1/conversations") return Response.json({items:[]});
+    if (!url.includes("/work/delegation")) return Response.json(view);
+    reads.push(url);
+    const q = new URL(url, "http://im.test").searchParams;
+    const start = Number(q.get("after_session"));
+    const end = Math.min(32, start + Number(q.get("limit")));
+    return Response.json({revision:1,node_connection_state:"online",record_sync_state:"current",window:"3d",
+      from:"2026-01-01",until:"2026-01-04",main_session_id:null,next_cursor:end < 32 ? String(end) : null,
+      nodes:Array.from({length:end-start}, (_,i) => ({
+        session_id:String(start+i+1),status:"running",title:start+i===31 ? last : "Job "+(start+i+1),
+      }))});
+  });
+  renderWork("/settings/agents/global?view=work&work_view=delegation");
+  fireEvent.click(await screen.findByRole("button",{name:"加载更多"}));
+  expect(await screen.findByText("Earlier")).toBeVisible();
+  expect(reads).toHaveLength(2);
+  expect(reads[1]).toContain("until=2026-01-04");
+  reads.length = 0;
+  last = "Updated";
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    const subscriber = mocks.subscribe.mock.calls[0][0];
+    act(() => {
+      for (let i=0; i<20; i++) subscriber.onEvent({eventType:"agent.work.updated",payload:{agent_id:"global"}});
+      subscriber.onRecovery();
+    });
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 550)));
+    expect(reads).toHaveLength(0);
+  } finally { hidden.mockRestore(); }
+  fireEvent(document, new Event("visibilitychange"));
+  expect(await screen.findByText("Updated")).toBeVisible();
+  expect(reads).toHaveLength(2);
+  expect(screen.getByText("Job 1")).toBeVisible();
+});
