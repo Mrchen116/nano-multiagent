@@ -108,3 +108,44 @@ R1-W1、R1-R1 已在 Round 2 核实关闭。补充设计不改 PA 续办及团�
 ### Author Resolutions
 
 R3 同意。已在隔离 IM 用纯 Codex 的全局创建请求复现旧版本 422。补充验收按 953 的服务版本分层记录，手机独立测试不替代跨端联调。
+
+## Round 4
+
+### Metadata
+
+- reviewer: Codex 独立审查 /root/design955
+- target: 4b1d06de3209a8c4ef3af6f42a7094e32da5e201，相对 b99717686
+- review_mode: delta
+- mode_reason: 此轮仅审查 M1 新增的 PA 提醒与主引擎菜单。基线至目标仅重开单元并补充 incident、design 和 iOS delta，未改权限、运行契约或统计。
+- retained_from: Round 3，签名、统计及其他无关流程沿用既有证据。旧版菜单和风险提示的体验结论不沿用。
+- started_at: 2026-12-13T23:30:55+09:00
+- completed_at: 2026-12-13T23:32:20+09:00
+- duration: 85s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING · 三态裁决为 pass。仅批准本轮设计，候选画面及操作留待实施后审查。
+
+### Coverage 与证据
+
+- **提醒和语言**。incident.md 追加原话要求风险可理解、推荐 LLM API、创建时非内置才提醒。personal-assistant.ts:39–41、493–503 按非 dsh 判断，含自定义 ACP。gateway/personal-agent.md:69–77、96–101 区分纯私有会话、转给本人团队公开或项目级助手以及对外回复。design.md:70–71 将简短风险放在创建或继续按钮之前，设置复用，详情保留受众和既有权限。中文和英文均须说明缺少额外检查、建议使用内置引擎，避免误称取消权限、保证安全或必须配置 API。普通助手与内置 PA 不加该提醒。未改变 Agent 输入或审核执行。
+- **首次和恢复**。PersonalAssistantSetup.swift:21、53–85、386–409 已有 team 初始值、草稿和绑定优先级。原键续办按已有绑定，换机新键遵守当前团队限制，精简态新建私有。设计按有效范围提示，避免直接拿默认值解释私有新建。把提醒移到 166–174 行的公共提交位置，覆盖原 217–254 行跳过的绑定分支。PersonalAgentManagementView.swift:206 进入 personal 配置，AgentConfigView.swift:221、462–495、1110 保留独立两档、精简隐藏和放宽确认。外部提醒本身不增加确认或改变授权。
+- **目录和交互**。普通创建 AgentCreateView.swift:457、普通和 PA 设置 AgentConfigView.swift:522 共用 RuntimePicker，PA 创建 PersonalAssistantSetup.swift:348–380 现有单独 Picker。AgentModels.swift:512–535 已提供内置可用性与外部 ready_for_main。共用菜单可移除重复筛选，保留自定义名称和选中项，未就绪选项显示原因并禁用。仅全不可用时直接给出所属电脑和恢复方法。保留原模型强度复核、失效保存组合、编辑禁用与切换确认。原键确认已有绑定不等同于允许新建不可用引擎。
+- **契约和证据**。delta 对应 ios-client.md:391–402 及首次配置场景，补充了原因出现的位置，保留 PA 两档和既有风险覆盖。frontend-experience-review 与 product-journey-review 设计复核认可在既有原生菜单和按钮附近表达变化，无需新增原型。design.md:68–73 已安排真实模拟器基线对照、禁用与切换、创建及配置、回环 IM 保存，沿用既有录屏要求。受控节点只证明给定目录和响应条件下的客户端行为。
+
+### 历史问题闭环
+
+R1-W1 与 R1-R1 已于 Round 2 关闭。此次仅消费既有权限结果，不改变请求键、统计或旧裁决。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R4-R1**　把“原键续办尊重现有绑定”具体纳入一条对照。PersonalAssistantSetup.swift:441、455–458 在全不可用时可能解析为 dsh 再发送 confirm_binding_id。personal-agent.ts:54、662–672 仍可能恢复已提交的外部引擎。复核此时按实际恢复的绑定展示提醒，普通新建继续按草稿判断。
+- **R4-R2**　私有态中英短句可直接点明“转给你名下的团队公开或项目级助手”，避免被读成内置引擎也会额外检查两名纯私有助手间的转发。复核时一起看提交按钮和相邻权限说明。
+
+### Author Resolutions
+
+R4-R1 与 R4-R2 同意。绑定中已有的外部引擎仍可能在续办时生效，提示同时覆盖该情况及当前新建草稿外部选择，不修改引擎和范围的提交逻辑。私有时明确目标是自己名下团队公开或项目级助手，不暗示私有转私有也有额外检查。
