@@ -245,9 +245,8 @@ describe('CliMainRuntime idle hibernation & SessionRehydration', () => {
       });
       await runtime.drainAgent('agent-rehyd');
 
-      // Wait for idle hibernation (60ms timeout)
-      await new Promise(r => setTimeout(r, 150));
-      expect(runtime.getSessionState('sess-r1')).toBe('hibernated');
+      // The idle timer starts asynchronous process teardown. Lose the session only after it finishes.
+      await expect.poll(() => runtime.getSessionState('sess-r1')).toBe('hibernated');
 
       // Simulate CLI underlying session disappearing from disk -> triggers SessionRehydration on wake!
       writeFileSync(failResumeFlag, '1', 'utf8');

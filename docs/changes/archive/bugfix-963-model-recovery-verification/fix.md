@@ -47,3 +47,7 @@
 | 架构 | pnpm --filter @nano/dsh-integration... run build 通过，final-contracts.log，test_runtime_dependency_contract.py 16/16。 |
 
 模型响应由本机 HTTP 桩控制，未接入真实外部模型，未实机合盖、部署、制作或发布首发包。没有改变用户可见协议或长期行为契约。
+
+## M1-fix 的 PR 验证补充
+
+[首轮 CI 后端第 1 分片](https://github.com/Mrchen116/nano-multiagent/actions/runs/49137280527/job/151153948176) 在 cli-dreaming-and-rehydration.test.ts:250 读到 idle_warm。ad74c8f63 引入的测试固定等待 150 ms。60 ms 仅触发休眠，hibernateSession 仍需等待驱动、网关关闭和清理完成，之后才写 hibernated。仅在测试命令内把子进程回收用的 ps 延后 160 ms，可复现同一断言（hibernate-ps-red.log）。无法确认该次 runner 慢在哪一步。独立增量审查核对测试是否等到实际休眠，再模拟底层会话丢失并验证重建，禁止变更产品计时和重建策略。
