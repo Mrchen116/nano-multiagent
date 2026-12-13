@@ -85,10 +85,10 @@ it('retains a Windows catalog refresh across a cold worker start',async()=>{
   expect((await read).current()).toBe(true);
 });
 
-it.each([false, true])('shares a superseding refresh while respecting the original caller deadline (expires=%s)', async expires => {
+it.each([[false,false],[false,true],[true,false],[true,true]])('shares a superseding node catalog within the original deadline (windows=%s, expires=%s)', async (windows,expires) => {
   vi.useFakeTimers();
   const f = fixture();
-  connectFixtureGateway(f).managedWindows = true;
+  connectFixtureGateway(f).managedWindows = windows;
   const old = deferred<any>(), fresh = deferred<any>();
   let freshSignal: AbortSignal | undefined;
   const request = vi.spyOn(f.ctx.gateway, 'request')
@@ -100,7 +100,7 @@ it.each([false, true])('shares a superseding refresh while respecting the origin
   const read = () => readNodeCapabilitiesRaw(f.ctx, 'n', 'o1');
   let firstError: unknown;
   const first = read().catch(error => { firstError = error; });
-  await vi.advanceTimersByTimeAsync(inspectionTimeouts(true).rpcMs - 10);
+  await vi.advanceTimersByTimeAsync(inspectionTimeouts(windows,true).rpcMs - 10);
   catalogReads(f.ctx).invalidateNode('n');
   await vi.advanceTimersByTimeAsync(0);
   const later = read();

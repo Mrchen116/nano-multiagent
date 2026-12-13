@@ -95,7 +95,23 @@ it('maps inspection error codes and cancels active inspections on disconnect and
   expect(sent.at(-1)).toEqual({type:'node.request.cancel',payload:{target_request_id:'closed'}});
 });
 
-it('waits for a cold Windows catalog beyond the ordinary nine-second deadline and attaches 60s deadline_at to Windows mutations',async()=>{
+it('reserves cold startup only for the node creation catalog on POSIX',async()=>{
+  vi.useFakeTimers();
+  const {rpc,connection,sent}=fixture();
+  const budget=inspectionTimeouts(false,true);
+  expect(budget.startupMs).toBeGreaterThan(budget.workerMs);
+  expect(budget.workerMs).toBe(7000);
+  expect(budget.nodeMs).toBeGreaterThan(budget.startupMs+budget.workerMs);
+  expect(budget.rpcMs).toBeGreaterThan(budget.nodeMs);
+  const result=rpc.request('node','node.capabilities.resolve',{request_id:'cold'});
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+budget.rpcMs}});
+  await vi.advanceTimersByTimeAsync(budget.nodeMs);
+  expect(sent).toHaveLength(1);
+  rpc.accept(connection,'node.capabilities',{request_id:'cold',capabilities:{tools:[]}});
+  expect(await result).toMatchObject({capabilities:{tools:[]}});
+});
+
+it('waits for a cold Windows catalog and attaches 60s deadline_at to Windows mutations',async()=>{
   vi.useFakeTimers();
   const {rpc,transport,connection,sent}=fixture();
   transport.windows=()=>true;

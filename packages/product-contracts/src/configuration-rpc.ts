@@ -100,8 +100,14 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
 const windowsInspectionStartupMs = 30 * 60_000;
 
 /** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
-export function inspectionTimeouts(windows: boolean) {
-  if (!windows) return {startupMs: 0, managedWorkerMs: 7_000, workerMs: 7_000, cleanupMs: 500, nodeMs: 8_000, rpcMs: 9_000};
+export function inspectionTimeouts(windows: boolean, nodeCatalog = false) {
+  if (!windows) {
+    // Only the pre-write creation catalog can spend extra time loading installed modules.
+    // The worker limit also bounds startup without progress and remains the entire save/preview budget.
+    const startupMs = nodeCatalog ? 20_000 : 0, workerMs = 7_000, cleanupMs = 500;
+    const nodeMs = startupMs + workerMs + 2 * cleanupMs;
+    return {startupMs, managedWorkerMs: workerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 1_000};
+  }
   const managedWorkerMs = 12 * 60_000, workerMs = 120_000, cleanupMs = 30_000;
   // A retry may wait for its cancelled predecessor to release, then reclaim its own worker.
   const nodeMs = windowsInspectionStartupMs + managedWorkerMs + 2 * cleanupMs + 5_000;

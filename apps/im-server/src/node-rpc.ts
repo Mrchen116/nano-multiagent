@@ -42,7 +42,7 @@ export class NodeRpc<Connection> {
       || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
     const slowReply = slowWindowsMutation || command === 'node.agent.signature.request';
     const carriesDeadline = inspection || slowReply || waitsForCliProbe;
-    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
+    const timeoutMs = inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);

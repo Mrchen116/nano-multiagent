@@ -28,6 +28,8 @@ export interface ConfigurationInspection {
   profilePatch?: unknown[];
   /** The node just created this default workspace for a new catalog candidate. */
   freshDefaultWorkspace?: true;
+  /** Read-only node creation catalog, distinct from validating a concrete save. */
+  nodeCatalog?: boolean;
   requestId?: string;
   deadlineAt?: number;
 }
@@ -121,7 +123,7 @@ export class ConfigurationInspector {
     const slot: WorkerSlot = {id:randomUUID()};
     const spare: Spare = {slot,launched:Promise.resolve()};
     this.spare = spare;
-    spare.launched = this.launch(slot, {}, undefined, [], () => {
+    spare.launched = this.launch(slot, {startupProgress:true}, undefined, [], () => {
       if (spare.releasing) throw cancelled();
     });
     spare.expiry = setTimeout(() => {void this.retireSpare(spare);}, this.options.spareIdleMs ?? 120_000).unref();
@@ -157,7 +159,7 @@ export class ConfigurationInspector {
     if (this.closed || signal?.aborted) return Promise.reject(cancelled());
     if (this.cleanupError && this.active) return Promise.reject(this.cleanupError);
     const key = createHash('sha256').update(JSON.stringify([this.generation, input.method, input.config, input.cwd,
-      input.providers, input.packageManager, input.profilePatch, fresh])).digest('hex');
+      input.providers, input.packageManager, input.profilePatch, fresh, !!input.nodeCatalog])).digest('hex');
     const now = Date.now();
     for (const [id, failure] of this.failures) if (failure.until <= now) this.failures.delete(id);
     const failed = this.failures.get(key);
@@ -291,7 +293,7 @@ export class ConfigurationInspector {
 
   private async run(flight: Flight, input: ConfigurationInspection, fresh: boolean, taken?: Spare, released?: Promise<void>): Promise<unknown> {
     const started = Date.now();
-    const budgets = inspectionTimeouts(process.platform === 'win32');
+    const budgets = inspectionTimeouts(process.platform === 'win32',input.nodeCatalog);
     const workerMs = this.options.timeoutMs ?? budgets.workerMs;
     const startupBudget = this.options.startupTimeoutMs ?? budgets.startupMs;
     const startupMs = startupBudget && installedProfile(input) ? startupBudget : 0;
