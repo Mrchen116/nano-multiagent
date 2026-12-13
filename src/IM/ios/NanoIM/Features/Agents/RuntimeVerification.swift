@@ -126,6 +126,7 @@ struct RuntimeFeedback: View {
     let intent: Intent
     let target: String
     var current: String? = nil
+    var startsNewSession = false
     let proceed: () -> Void
 
     private var applying: String {
@@ -138,7 +139,8 @@ struct RuntimeFeedback: View {
 
     private var hint: String {
         let preview = L("将验证 ", "Check that ") + target + L(" 能否回复，可能使用少量额度。", " can reply. This may use a small amount of credit.")
-        return intent == .create ? preview : preview + L("通过后可能中断当前处理。", " This may interrupt work in progress.")
+        let handoff = startsNewSession ? L("新引擎将从近期对话摘要开始，保留历史记录。", "The new engine starts from a recent summary. Your history is preserved.") : ""
+        return intent == .create ? preview : preview + handoff + L("通过后可能中断当前处理。", " This may interrupt work in progress.")
     }
 
     private var progress: String {

@@ -34,6 +34,7 @@ struct AgentWorkerPolicySection: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
@@ -92,6 +93,7 @@ struct AgentWorkerPolicySection: View {
                 error: error,
                 saved: saved,
                 scopeWidenMessage: scopeWidenMessage,
+                switchFeedback: switchFeedback,
                 onDiscard: onDiscard,
                 onSave: onSave,
                 onWorkersRefreshed: onWorkersRefreshed
@@ -141,6 +143,7 @@ struct AgentWorkerPolicyDetailView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
@@ -286,6 +289,7 @@ struct AgentWorkerPolicyDetailView: View {
                                         error: error,
                                         saved: saved,
                                         scopeWidenMessage: scopeWidenMessage,
+                                        switchFeedback: switchFeedback,
                                         onDiscard: onDiscard,
                                         onSave: onSave,
                                         onRefreshWorkers: (client != nil && !(nodeID ?? "").isEmpty)
@@ -323,6 +327,7 @@ struct AgentWorkerPolicyDetailView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }
@@ -490,6 +495,7 @@ struct AgentWorkerRuntimeModelsView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onRefreshWorkers: (() async -> Void)? = nil
@@ -809,6 +815,7 @@ struct AgentWorkerRuntimeModelsView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }

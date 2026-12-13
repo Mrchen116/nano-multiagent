@@ -67,6 +67,7 @@ struct AgentCreateView: View {
     @State private var pending = false
     @State private var created: AgentConfig?
     @State private var confirmWorkspace = false
+    @State private var workspaceReceipt: JSONValue?
     @State private var runtimeCheck = RuntimeCheck()
     @State private var workspaceConfirmed = false
     private var candidate: RuntimeCandidate { .init(node: selectedNode, draft: draft) }
@@ -401,11 +402,11 @@ struct AgentCreateView: View {
                 }.padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
             }
         }
-        .onChange(of: draft) { runtimeCheck.cancel(client) }
-        .onChange(of: selectedVariant) { runtimeCheck.cancel(client) }
-        .onChange(of: customWorkspace) { runtimeCheck.cancel(client) }
-        .onChange(of: selectedNode) { runtimeCheck.cancel(client) }
-        .onDisappear { runtimeCheck.cancel(client) }
+        .onChange(of: draft) { workspaceReceipt = nil; runtimeCheck.cancel(client) }
+        .onChange(of: selectedVariant) { workspaceReceipt = nil; runtimeCheck.cancel(client) }
+        .onChange(of: customWorkspace) { workspaceReceipt = nil; runtimeCheck.cancel(client) }
+        .onChange(of: selectedNode) { workspaceReceipt = nil; runtimeCheck.cancel(client) }
+        .onDisappear { workspaceReceipt = nil; runtimeCheck.cancel(client) }
         .capabilityToast($capabilityToast)
         .disabled(busy)
         .navigationTitle(L("新建助手", "New assistant")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
@@ -683,8 +684,15 @@ struct AgentCreateView: View {
         if !teamDiscoveryEnabled { payload["collaboration_scope"] = .string("owner_only") }
         payload["avatar_variant"] = .number(Double(selectedVariant))
         if draft.work_mode == "global" {
-            guard let receipt = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return }
-            payload["runtime_verification"] = receipt
+            // The node resolves the workspace before consuming the one-shot verification.
+            let prior = workspaceReceipt
+            workspaceReceipt = nil
+            if confirmed, let prior {
+                payload["runtime_verification"] = prior
+            } else {
+                guard let receipt = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return }
+                payload["runtime_verification"] = receipt
+            }
         }
         busy = true
         defer { busy = false; runtimeCheck.finish() }
@@ -692,7 +700,10 @@ struct AgentCreateView: View {
             created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload)
         }
         catch {
-            if let api = error as? APIError, api.code == "workspace_confirmation_required" { confirmWorkspace = true }
+            if let api = error as? APIError, api.code == "workspace_confirmation_required" {
+                workspaceReceipt = payload["runtime_verification"]
+                confirmWorkspace = true
+            }
             else if let api = error as? APIError, api.code == "agent_id_already_exists" || api.detail == "agent_id already exists" {
                 self.error = L("这个 ID 已被使用，请在名字下方换一个 ID。", "This ID is taken. Change the ID below the name.")
             }

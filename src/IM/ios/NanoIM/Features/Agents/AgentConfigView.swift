@@ -272,11 +272,7 @@ struct AgentConfigView: View {
                 }
             } footer: {
                 VStack(spacing: 0) {
-                    if changesEngine && !pending && !conflicted {
-                        RuntimeFeedback(client: client, check: runtimeCheck, intent: .change, target: targetEngine, current: currentEngine) {
-                            Task { await save(confirmedScopeWiden: true, confirmedRuntimeSwitch: true, allow: true) }
-                        }.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
-                    }
+                    switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
                     CrewdenSaveBar(
                         dirty: dirty && !pending && !conflicted,
                         canSave: canSave,
@@ -357,11 +353,18 @@ struct AgentConfigView: View {
         }
     }
 
+    private var switchFeedback: RuntimeFeedback? {
+        guard changesEngine && !pending && !conflicted else { return nil }
+        return RuntimeFeedback(client: client, check: runtimeCheck, intent: .change, target: targetEngine, current: currentEngine,
+            startsNewSession: (config?.main_runtime ?? "dsh") != draft.main_runtime) {
+                Task { await save(confirmedScopeWiden: true, allow: true) }
+            }
+    }
+
     private var runtimeSwitchMessage: String {
         let selection = currentEngine + " → " + targetEngine
-        let warning = global ? L("先验证能否回复，可能使用少量额度。通过后可能中断当前处理。", "A test reply may use a small amount of credit. Switching may interrupt ongoing work.") : ""
         let handoff = L("新引擎会从近期对话摘要开始。工作文件、记忆、技能和定时任务都会保留。", "The new engine starts with a summary of your recent conversation. Files, memories, skills and schedules are preserved.")
-        return [selection, warning, handoff].filter { !$0.isEmpty }.joined(separator: "\n")
+        return [selection, handoff].filter { !$0.isEmpty }.joined(separator: "\n")
     }
     private var protectDraft: Bool { dirty || pending || roleHasUnsavedChanges }
 
@@ -764,6 +767,7 @@ struct AgentConfigView: View {
                     error: error,
                     saved: saved,
                     scopeWidenMessage: scopeWidenMessage,
+                    switchFeedback: switchFeedback,
                     onDiscard: discardDraft,
                     onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) },
                     onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }
@@ -872,6 +876,7 @@ struct AgentConfigView: View {
                         error: error,
                         saved: saved,
                         scopeWidenMessage: scopeWidenMessage,
+                        switchFeedback: switchFeedback,
                         onDiscard: discardDraft,
                         onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
@@ -900,6 +905,7 @@ struct AgentConfigView: View {
                         error: error,
                         saved: saved,
                         scopeWidenMessage: scopeWidenMessage,
+                        switchFeedback: switchFeedback,
                         onDiscard: discardDraft,
                         onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
@@ -1041,7 +1047,6 @@ struct AgentConfigView: View {
                 Text(L("工具：", "Tools: ") + settings.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", "))
                 Text(L("已禁用技能：", "Disabled skills: ") + settings.skills.joined(separator: ", "))
                 Text(L("推理强度：", "Reasoning effort: ") + (settings.reasoning_effort.isEmpty ? L("默认", "Default") : reasoningLevelLabel(settings.reasoning_effort)))
-                Text(L("审批模式：", "Approval mode: ") + (settings.approval_mode.isEmpty ? L("继承", "Inherited") : settings.approval_mode))
                 Text(L("协作范围：", "Collaboration scope: ") + (settings.collaboration_scope == "owner_only" ? L("私有", "Private") : settings.collaboration_scope == "project" ? L("项目级", "Project") : L("团队公开", "Team public")))
                 ForEach(settings.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
                     Text("\(agentFeatureName(key)) · \(settings.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))")
@@ -1219,11 +1224,7 @@ struct AgentConfigView: View {
     @discardableResult
     private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false, allow: Bool = false) async -> AgentConfigSaveOutcome {
         guard let config, canSave else { return .failed }
-        if fromSubpage && changesEngine {
-            confirmRuntimeSwitch = true
-            return .needsRuntimeSwitch
-        }
-        if !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
+        if !global && !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
             confirmRuntimeSwitch = true
             return .needsRuntimeSwitch
         }
@@ -1364,6 +1365,7 @@ struct AgentToolsAndFeaturesView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
@@ -1468,6 +1470,7 @@ struct AgentToolsAndFeaturesView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }
@@ -1516,6 +1519,7 @@ struct AgentSkillsPickerView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
@@ -1618,6 +1622,7 @@ struct AgentSkillsPickerView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }
