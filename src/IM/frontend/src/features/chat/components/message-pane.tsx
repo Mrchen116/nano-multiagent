@@ -1229,6 +1229,12 @@ export function MessagePane({
     />
   ) : null;
 
+  const peer = kind === "direct-user" && selfUserId && !conversation.external_source
+    ? conversation.participants.find(p => p.type === "user" && !p.is_deleted
+        && !p.avatar_id?.startsWith("external:") && (p.user_id ?? p.id) !== selfUserId)
+    : undefined;
+  const directHuman = peer && visibleHumansById.get(peer.user_id ?? peer.id);
+  const humanProfile = directHuman && `/people/${encodeURIComponent(directHuman.user_id)}`;
   const directSignature = directAgent && signatures.get(directAgent.id);
   const showActivity = directAgent && globalAgentIds.includes(directAgent.id);
   const agentActivityTrigger = directAgent && (
@@ -1320,7 +1326,13 @@ export function MessagePane({
         )}
         {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
-          <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
+          <h2 className="chat-pane-title">
+            {humanProfile ? <Link to={humanProfile}>{conversation.title}</Link>
+              : isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}
+          </h2>
+          {humanProfile && directHuman?.signature && (
+            <Link to={humanProfile} className="chat-pane-signature" title={directHuman.signature}>{directHuman.signature}</Link>
+          )}
           {directAgent && directSignature && (
             <button type="button" className="chat-pane-signature" title={directSignature} aria-haspopup="dialog"
               onClick={event => openActorCard(directAgent, event.currentTarget)}>{directSignature}</button>
@@ -1576,7 +1588,6 @@ export function MessagePane({
             key={personAnchor.userId}
             anchor={personAnchor}
             contact={visibleHumansById.get(personAnchor.userId)!}
-            contacts={contacts ?? []}
             canMention={
               isGroup
               && !conversation.external_source

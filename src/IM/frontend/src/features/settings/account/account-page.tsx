@@ -47,6 +47,7 @@ export function AccountPage() {
   });
   // A draft belongs to the editor, so background query refreshes cannot replace it.
   const [draft, setDraft] = useState<string | null>(null);
+  const [signatureDraft, setSignatureDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [avatarFeedback, setAvatarFeedback] = useState<{
     kind: "ok" | "error";
@@ -70,7 +71,11 @@ export function AccountPage() {
   useEffect(() => () => releasePendingCropUrl(), [releasePendingCropUrl]);
 
   const profile = query.data;
-  useDesktopUnsavedForm(Boolean(draft !== null && draft !== (profile?.display_name ?? "")) || Boolean(cropState));
+  const signature = signatureDraft ?? profile?.signature ?? "";
+  const signatureChanged = signature.trim() !== (profile?.signature ?? "");
+  const signatureLength = [...signature.trim()].length;
+  const signatureValid = signatureLength <= 80 && !/[\r\n\u2028\u2029]/.test(signature);
+  useDesktopUnsavedForm((draft !== null && draft !== (profile?.display_name ?? "")) || signatureChanged || Boolean(cropState));
   useEffect(() => {
     if (!profile || profile.avatar_version === undefined) return;
     const current = useAuthStore.getState().user;
@@ -196,7 +201,7 @@ export function AccountPage() {
   };
 
   const name = draft ?? profile?.display_name ?? "";
-  const dirty = profile !== undefined && name.trim() !== profile.display_name;
+  const dirty = profile !== undefined && (name.trim() !== profile.display_name || signatureChanged);
   const valid = name.trim().length > 0;
   const mutation = useMutation({
     mutationFn: updateAccount,
@@ -217,7 +222,9 @@ export function AccountPage() {
             ? { avatar_version: updated.avatar_version }
             : {}),
         });
+      void client.invalidateQueries({ queryKey: ["person-profile", updated.user_id, updated.user_id] });
       setDraft(null);
+      setSignatureDraft(null);
       setSaved(true);
     },
   });
@@ -262,10 +269,11 @@ export function AccountPage() {
             aria-label="account-form"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!dirty || !valid || mutation.isPending) return;
+              if (!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending) return;
               setSaved(false);
               mutation.mutate({
                 display_name: name.trim(),
+                ...(signatureChanged ? { signature: signature.trim() } : {}),
                 default_entry_node_id: profile.default_entry_node_id,
                 locale: profile.locale,
               });
@@ -296,7 +304,7 @@ export function AccountPage() {
                       data-testid="account-avatar-trigger"
                       aria-label={avatarAction}
                       title={avatarAction}
-                      disabled={avatarBusy}
+                      disabled={avatarBusy || mutation.isPending}
                       onClick={openFilePicker}
                     >
                       <span data-testid="account-avatar">
@@ -326,7 +334,7 @@ export function AccountPage() {
                           type="button"
                           className="im-btn im-btn-danger-ghost"
                           data-testid="account-avatar-remove-btn"
-                          disabled={avatarBusy}
+                          disabled={avatarBusy || mutation.isPending}
                           onClick={() => {
                             setAvatarFeedback(null);
                             removeAvatarMutation.mutate();
@@ -378,6 +386,25 @@ export function AccountPage() {
                       : "settings.surface.nameRequired",
                   )}
                 </p>
+                <label className="settings-field" htmlFor="account-signature">
+                  {getCurrentLanguage() === "zh" ? "个性签名" : "Signature"}
+                </label>
+                <input
+                  id="account-signature"
+                  className="im-input"
+                  value={signature}
+                  disabled={mutation.isPending}
+                  aria-invalid={!signatureValid}
+                  aria-describedby="account-signature-hint"
+                  onChange={(event) => {
+                    setSignatureDraft(event.target.value);
+                    setSaved(false);
+                    mutation.reset();
+                  }}
+                />
+                <p id="account-signature-hint" className={`settings-field-hint ${!signatureValid ? "settings-error-text" : ""}`}>
+                  {getCurrentLanguage() === "zh" ? "选填，单行，团队可见" : "Optional, one line, visible to your team"} · {signatureLength}/80
+                </p>
                 <details className="settings-details">
                   <summary>{t("settings.account.identity.details")}</summary>
                   <dl className="settings-metadata">
@@ -412,6 +439,7 @@ export function AccountPage() {
                     disabled={!dirty || mutation.isPending}
                     onClick={() => {
                       setDraft(null);
+                      setSignatureDraft(null);
                       setSaved(false);
                       mutation.reset();
                     }}
@@ -421,7 +449,7 @@ export function AccountPage() {
                   <button
                     className="im-btn im-btn-primary"
                     type="submit"
-                    disabled={!dirty || !valid || mutation.isPending}
+                    disabled={!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending}
                   >
                     {t(
                       mutation.isPending

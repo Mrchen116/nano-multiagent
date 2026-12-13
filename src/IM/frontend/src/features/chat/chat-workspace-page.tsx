@@ -2584,7 +2584,6 @@ export function ChatWorkspacePage() {
           key={`group:${groupPersonAnchor.userId}`}
           anchor={groupPersonAnchor}
           contact={visibleHumansById.get(groupPersonAnchor.userId)!}
-          contacts={contactsQuery.data ?? []}
           canMention={
             !activeConversation.external_source
             && activeConversation.can_write !== false

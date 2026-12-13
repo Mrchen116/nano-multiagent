@@ -128,6 +128,25 @@ describe("account settings", () => {
     expect(input).toHaveAccessibleDescription(/请输入昵称/);
   });
 
+  it("trims, limits by code point and clears the optional signature", async () => {
+    const user = userEvent.setup();
+    mockAccountApi();
+    render(withMemoryRouter(createTestQueryClient(), <AccountPage />));
+    const field = await screen.findByLabelText("Signature");
+    const value = "🌱".repeat(80);
+    fireEvent.change(field, { target: { value: value + "!" } });
+    const save = () => screen.getByRole("button", { name: /save/i });
+    expect(save()).toBeDisabled();
+    fireEvent.change(field, { target: { value: " " + value + " " } });
+    await user.click(save());
+    await waitFor(() => expect(field).toHaveValue(value));
+    await user.clear(field);
+    await user.click(save());
+    await waitFor(() => expect(screen.queryByTestId("account-save-footer")).toBeNull());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")
+      .map(([, init]) => JSON.parse(init.body).signature)).toEqual([value, ""]);
+  });
+
   it("summarizes computers without duplicating their management and saves the profile", async () => {
     const user = userEvent.setup();
     mockAccountApi();

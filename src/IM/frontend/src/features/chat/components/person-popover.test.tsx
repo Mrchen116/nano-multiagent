@@ -35,7 +35,7 @@ const GROUP_CONV: Conversation = {
 
 const CONTACTS: Contact[] = [
   { user_id: "u-self", kind: "human", display_name: "Alex", username: "alex" },
-  { user_id: "u-lin", kind: "human", display_name: "Lin Xia", username: "linxia" },
+  { user_id: "u-lin", kind: "human", display_name: "Lin Xia", username: "linxia", signature: "On a walk" },
   {
     user_id: "pa-lin",
     kind: "agent",
@@ -121,12 +121,15 @@ describe("PersonPopover in MessagePane", () => {
     const quoteLink = container.querySelector(".chat-message-quote")!;
     expect(quoteLink.querySelector("button")).toBeNull();
 
+    expect(screen.queryByText("On a walk")).toBeNull();
     // Clicking the colleague's message avatar opens PersonPopover.
     await user.click(screen.getByRole("button", { name: "View Lin Xia’s card" }));
     const dialog = await screen.findByRole("dialog", { name: "Lin Xia" });
+    expect(within(dialog).getByText("On a walk")).toBeVisible();
+    expect(within(dialog).getByRole("link", { name: /Lin Xia/ })).toHaveAttribute("href", "/people/u-lin");
     expect(within(dialog).getByText("@linxia")).toBeVisible();
-    expect(within(dialog).getByRole("button", { name: /Lin PA/ })).toBeVisible();
-    expect(within(dialog).getByRole("link", { name: /QA Bot/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
+    expect(within(dialog).queryByText("Lin PA")).toBeNull();
+    expect(within(dialog).queryByText("QA Bot")).toBeNull();
 
     // Pre-type a draft, reopen via Markdown @mention chip, and click "@ Mention" to verify non-destructive append + wire tag!
     await user.keyboard("{Escape}");
@@ -150,6 +153,20 @@ describe("PersonPopover in MessagePane", () => {
         expect.any(String)
       )
     );
+  });
+
+  it("links the direct peer and drops the signature and link when contact visibility is lost", () => {
+    const client = createTestQueryClient();
+    const conversation: Conversation = { ...GROUP_CONV, type: "direct", direct_kind: "user-user", title: "Lin Xia",
+      participants: GROUP_CONV.participants.slice(0, 2), participant_ids: ["u-self", "u-lin"] };
+    const pane = (contacts: Contact[]) => withMemoryRouter(client,
+      <MessagePane conversation={conversation} messages={[]} selfUserId="u-self" contacts={contacts} mentionCandidates={[]} onSend={vi.fn()} />);
+    const view = render(pane(CONTACTS));
+    expect(screen.getByRole("link", { name: "Lin Xia" })).toHaveAttribute("href", "/people/u-lin");
+    expect(screen.getByText("On a walk")).toBeVisible();
+    view.rerender(pane(CONTACTS.slice(0, 1)));
+    expect(screen.queryByText("On a walk")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Lin Xia" })).toBeNull();
   });
 
   it("never renders a colleague card trigger for external unmapped surrogate senders", () => {
