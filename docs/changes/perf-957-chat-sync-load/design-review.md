@@ -73,3 +73,32 @@ Approved，0 CRITICAL / 0 WARNING。
 ### Recommendations
 
 无。
+
+## Round 3
+
+- reviewer 为独立 Codex 子代理 `/root/design`。target 为 `codex/perf-957-chat-sync-load@1deb19107` 加工作区 `design.md:7` 的 M1-sync 修订。
+- review_mode 为 delta。mode_reason 为实测后扩大 Web 合批范围到现有送达确认队列，明确查询与确认的连续帧时间窗口。公共接口、里程碑依赖和用户侧目标不变。
+- started_at 为 2026-12-13T20:29:05+09:00，completed_at 为 2026-12-13T20:29:42+09:00，duration 为 37 秒。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- 复核 `ux-inflight-only.log` 三组交替运行。20 条同根回复只合并在途请求时，每次确认 POST 均从基线 4 次增加到 20 次，服务进程写入从 2621440–2637824 增至 3702784 字节。确认次数与写量同向变化，足以支持修订，不能据此把写入差值全部归因于单一端点。
+- `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts:307`、`index.ts:42` 与 `features/chat/chat-api.ts:56` 已共用送达确认。沿用 `delivery-receipts.ts` 中当前用户的队列，首批立即发送，前台快速成功后只等待该批 50 ms 窗口的剩余部分，不因后续事件反复延长。其他用户和未请求回执的消息仍按原筛选条件处理，账号切换废弃旧队列。未改变每次至多 100 个 ID 的接口、临时失败重试或已读判定。对照 `delivery-receipts.test.ts` 的首条、去重、切换和重试场景，方案可验证。
+- `features/chat/chat-event-refresh.ts` 以同一查询为单位保留首读与尾读，`hooks/use-global-message-toast.ts:355,413` 和 `chat-workspace-page.tsx:1523,1623–1626` 共享列表调度。普通主线可抢先读，根详情与未读仍按原 120 ms 窗口处理。修订没有引入轮询或长期缓存。保留原 M1 完整 App 对照，独立验收仍需检查前台确认的请求数、逐人送达末态、消息及时性和资源变化。本轮未作实施验收。
+- retained_from: Round 2。此次调整限于 Web 突发调度，未改变权限、桌面与 iOS 方案、契约、跨端审查安排和迁移判断。
+
+### 历史问题闭环
+
+R1-C1、R1-W1、R1-W2 的 Author Resolutions 沿用 Round 2 的 closed 结论。双入口共用刷新已在本轮对照，跨端已读保护和实际产品入口验收要求仍适用。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。

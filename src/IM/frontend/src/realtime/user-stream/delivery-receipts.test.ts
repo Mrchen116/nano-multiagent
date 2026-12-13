@@ -35,14 +35,14 @@ it("sends the first receipt immediately and groups later frames even on a fast c
       await vi.advanceTimersByTimeAsync(5);
       receive(id);
     }
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(200);
     expect(post.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message_ids))
       .toEqual([["first"], ["second", "third"]]);
     receive("private");
     await vi.advanceTimersByTimeAsync(2);
     receive("pending");
     useAuthStore.getState().clear();
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(200);
     expect(post).toHaveBeenCalledTimes(3);
   } finally {
     useAuthStore.getState().clear();

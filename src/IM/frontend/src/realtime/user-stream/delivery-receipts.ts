@@ -22,7 +22,7 @@ async function flushDelivery(queue: DeliveryQueue) {
       if (response && (response.ok || (response.status >= 400 && response.status < 500 && ![401, 408, 429].includes(response.status)))) {
         // The first confirmation goes out immediately. Keep its IDs in the queue
         // for a short burst so fast loopback responses do not split every frame.
-        const remaining = 50 - (Date.now() - started);
+        const remaining = 100 - (Date.now() - started);
         if (response.ok && remaining > 0 && ids.length < 100 && document.visibilityState === "visible") {
           await new Promise(resolve => setTimeout(resolve, remaining));
         }
