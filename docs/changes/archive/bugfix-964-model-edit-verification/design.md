@@ -27,8 +27,8 @@
 
 | 审查编组 | 必须回答的问题 | 能力与所需证据 | 用户验收与缺口 |
 |---|---|---|---|
-| 独立全量审查 | 选择、错误、提交保护、所有消费者和 delta 是否一致，Web 操作能否看懂并纠错 | change-code-review 与 frontend-experience-review，完整差异、回环请求、浏览器实录和测试 | 尚未获得用户亲自验收，保留 active |
+| 独立全量审查 | 选择、错误、提交保护、所有消费者和 delta 是否一致，Web 操作能否看懂并纠错 | change-code-review 与 frontend-experience-review，完整差异、回环请求、浏览器实录和测试 | 用户审阅交付说明和验收证据链接后确认接受 964，未声明用户亲自操作设备 |
 
 ## 验证定位与契约
 
-回归见 apps/node/tests/model-{setup,probe}.test.ts、packages/dsh-integration/tests/model-setup.test.ts、models-page.test.tsx 和 ModelServiceContractsTests.swift。验证器真实调用本机受控 HTTP，不使用外部模型。用户确认后将 [节点规则](specs/gateway/agent-capabilities.md) 和 [客户端反馈](specs/im/agents-nodes.md) 归并到对应长期契约。
+回归见 apps/node/tests/model-{setup,probe}.test.ts、packages/dsh-integration/tests/model-setup.test.ts、models-page.test.tsx 和 ModelServiceContractsTests.swift。验证器真实调用本机受控 HTTP，不使用外部模型。用户确认后已将 [节点规则](specs/gateway/agent-capabilities.md) 和 [客户端反馈](specs/im/agents-nodes.md) 归并到对应长期契约。
