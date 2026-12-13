@@ -51,3 +51,5 @@
 ## M1-fix 的 PR 验证补充
 
 [首轮 CI 后端第 1 分片](https://github.com/Mrchen116/nano-multiagent/actions/runs/49137280527/job/151153948176) 在 cli-dreaming-and-rehydration.test.ts:250 读到 idle_warm。ad74c8f63 引入的测试固定等待 150 ms。60 ms 仅触发休眠，hibernateSession 仍需等待驱动、网关关闭和清理完成，之后才写 hibernated。仅在测试命令内把子进程回收用的 ps 延后 160 ms，可复现同一断言（hibernate-ps-red.log）。无法确认该次 runner 慢在哪一步。独立增量审查核对测试是否等到实际休眠，再模拟底层会话丢失并验证重建，禁止变更产品计时和重建策略。
+
+bd60c35ef 使用 Vitest 默认有界 expect.poll 观察 hibernated，保留 60 ms 的休眠触发、会话消失、重建通知与重建结果校验。正常与 ps 延迟 160 ms 的两轮各 2/2 通过，见 hibernate-normal.log 与 hibernate-ps-green.log。另在 7b9d222cf 的扩展验证中，Dreaming、runtime-profile 和 model-fallback-network 共 17 项通过（final-related.log），包括首轮高负载下超过原时限的记忆用例。
