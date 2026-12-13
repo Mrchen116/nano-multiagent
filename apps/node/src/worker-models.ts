@@ -571,13 +571,14 @@ const AUTH_ERROR_RE =
   /\b(auth(?:entication|orization)?\s*(?:required|failed|expired)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|please\s+log\s*in|invalid\s+api\s*key|missing\s+api\s*key|401)\b/i;
 
 function scrubProbeText(raw: string, secretValues?: readonly string[]): string {
-  let text = raw.replace(/\s+/g, ' ').trim();
+  // Collapsing whitespace first changes private paths and defeats exact redaction.
+  let text = raw;
   if (secretValues && secretValues.length > 0) {
     const registry = new SecretRedactionRegistry();
     registry.registerValues(secretValues);
     text = registry.redactText(text);
   }
-  text = text
+  text = text.replace(/\s+/g, ' ').trim()
     .replace(/\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})/gi, '$1[REDACTED]')
     .replace(/\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]');
   return text.length > 260 ? `${text.slice(0, 259)}…` : text;

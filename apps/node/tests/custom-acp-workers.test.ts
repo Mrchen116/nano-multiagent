@@ -62,11 +62,11 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const root = await mkdtemp(join(tmpdir(), 'nano-acp-path-'));
     tempDirs.push(root);
     const config = await makeNodeConfig(root);
-    const directory = join(root, 'private-bin');
+    const directory = join(root, 'private  bin');
     await mkdir(directory);
     await symlink(process.execPath, join(directory, 'test-only-acp'));
-    const save = (path: string) => config.upsertAcpWorker('acp:local', {
-      display_name: 'Local', command: 'test-only-acp', args: [FIXTURE], enable: true,
+    const save = (path: string, ...args: string[]) => config.upsertAcpWorker('acp:local', {
+      display_name: 'Local', command: 'test-only-acp', args: [FIXTURE, ...args], enable: true,
       env_updates: [{key:'PATH', value:path}],
     });
     await save(directory);
@@ -80,6 +80,11 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const missing = join(root, 'missing');
     await save(missing);
     expect((await manager.refresh()).find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(false);
+
+    await save(missing + ':' + directory, '--fail-with-env=PATH');
+    const handshake = await manager.refresh();
+    expect(handshake.find(item => item.runtime === 'acp:local')?.detail).toContain('[redacted]');
+    expect(/private +bin/.test(JSON.stringify([handshake, await readWorkerModelsCache(root)]))).toBe(false);
 
     // A valid executable with a missing interpreter fails after PATH lookup.
     await unlink(join(directory, 'test-only-acp'));
