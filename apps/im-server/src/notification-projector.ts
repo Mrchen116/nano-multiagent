@@ -10,6 +10,7 @@ const CANDIDATE_EVENT_TYPES = new Set([
   'message.sent',
   'message.completed',
   'permission.request',
+  'message.receipts_changed',
 ]);
 
 /** Fast O(1) check skipping delta, thinking, tool-call, heartbeat, and presence frames. */
@@ -233,11 +234,6 @@ function prefetchBatchSnapshot(
 
   if (convIds.size > 0) {
     const convJson = JSON.stringify([...convIds]);
-    const externalAgents = new Set<string>();
-    for (const c of all(db, 'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))', convJson)) {
-      snapshot.conversations.set(c.id, c);
-      if (c.external_source && c.config_agent_id) externalAgents.add(c.config_agent_id);
-    }
     for (const p of all(
       db,
       `SELECT conversation_id, user_id, is_muted, unread_count
@@ -251,6 +247,13 @@ function prefetchBatchSnapshot(
         is_muted: Boolean(p.is_muted),
         unread_count: Number(p.unread_count ?? 0),
       });
+    }
+    // A receipt only reconciles the viewer's badge, even when replayed.
+    if (frames.every(f => f.event_type === 'message.receipts_changed')) return snapshot;
+    const externalAgents = new Set<string>();
+    for (const c of all(db, 'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))', convJson)) {
+      snapshot.conversations.set(c.id, c);
+      if (c.external_source && c.config_agent_id) externalAgents.add(c.config_agent_id);
     }
     for (const m of all(
       db,
@@ -307,6 +310,13 @@ function projectSingleHint(
   const participant = cid ? snapshot.participants.get(`${cid}\0${viewerId}`) : undefined;
   const isMuted = participant?.is_muted ?? false;
   const conversationUnread = participant?.unread_count ?? 0;
+  if (eventType === 'message.receipts_changed') {
+    return {
+      eligible: false, dedupe_key: `receipt:${frame.event_id}`, ...replayedField,
+      conversation_id: cid, is_muted: isMuted, conversation_unread: conversationUnread,
+      mentions_viewer: false, target_route: buildConversationRoute(cid),
+    };
+  }
   const members = (cid ? snapshot.membersByConv.get(cid) : undefined) ?? [];
   const convType: 'direct' | 'group' | undefined =
     conv?.type === 'group' ? 'group' : conv?.type === 'direct' ? 'direct' : undefined;

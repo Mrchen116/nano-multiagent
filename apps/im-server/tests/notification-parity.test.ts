@@ -5,6 +5,7 @@ import type WebSocket from 'ws';
 import { describe, expect, it } from 'vitest';
 import type { UserStreamNotificationHint } from '@nano/product-contracts';
 import type { Connection } from '../src/gateway.js';
+import { projectReplayNotificationHints } from '../src/notification-projector.js';
 import { createServer } from '../src/server.js';
 
 interface RecordedFrame {
@@ -221,6 +222,14 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         kind: 'human_message',
         is_muted: false,
         mentions_viewer: false,
+      });
+
+      const receipt = app.im.messaging.event('team-grp', null, 'message.receipts_changed', {});
+      const lastHint = (stream: {frames: RecordedFrame[]}) => stream.frames.at(-1)?.notification_hint;
+      expect(lastHint(ownerStream)).toMatchObject({eligible:false, is_muted:true, conversation_unread:1});
+      expect(lastHint(bobStream)).toMatchObject({eligible:false, is_muted:false, conversation_unread:0});
+      expect(projectReplayNotificationHints(db, 'carol', [receipt])[0]).toMatchObject({
+        eligible:false, replayed:true, conversation_id:'team-grp', conversation_unread:1,
       });
 
       // 5) publishAgent dual-event shares identical dedupe_key and backfills slim message.completed
