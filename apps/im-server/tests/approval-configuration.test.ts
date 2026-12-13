@@ -14,7 +14,7 @@ it('locks new DSH agents to Codex and preserves existing strategies through the 
   const app = Fastify();
   app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.message}));
   registerControlRoutes(app, ctx);
-  ctx.gateway.request = async (_node, _action, payload) => ({status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: payload.agent});
+  ctx.gateway.request = async (_node, action, payload) => action === 'node.capabilities.resolve' ? {capabilities:{models:['model']}} : ({status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: payload.agent});
   const patch = (profile_version: number, fields: Record<string, unknown>) => app.inject({method: 'PATCH', url: '/im/v1/agents/a/config', payload: {display_name: 'Agent', collaboration_scope: 'team', profile_version, ...fields}});
   try {
     const create = (approval_mode: string | null) => app.inject({method: 'POST', url: '/im/v1/nodes/n/agents',

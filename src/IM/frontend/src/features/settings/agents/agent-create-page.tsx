@@ -1,3 +1,4 @@
+import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { useAuthStore } from "../../auth/auth-store";
 import { randomUuid } from "../../../random-uuid";
 import { AgentCover } from "./agent-cover";
@@ -205,7 +206,6 @@ export function AgentCreatePage() {
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<CreateAgentFormState>(() => ({
     ...EMPTY_DRAFT,
-    collaboration_scope: isSoloPersonalOnly ? "owner_only" : EMPTY_DRAFT.collaboration_scope,
     avatar_variant: avatarVariantFor(randomUuid()),
   }));
   // Each name edit owns one suggestion. Manual input permanently releases it.
@@ -326,7 +326,9 @@ export function AgentCreatePage() {
   const nodeStatus = (selectedNode?.status ?? "unknown").toLowerCase();
   const isNodeOnline = nodeStatus === "online";
   const configurationError = nodesQuery.isError || createStateQuery.isError;
-  const canCreate = !!capabilities && isNodeOnline && !configurationError && !createStateQuery.isFetching;
+  const selectedEngine = selectMainRuntime(modelOptions.map(model => model.name), platformDefaultModel,
+    mainRuntimes, draft.main_runtime ?? "dsh", draft.default_model);
+  const canCreate = !!selectedEngine && !!capabilities && isNodeOnline && !configurationError && !createStateQuery.isFetching;
   const resolvedDefaultWorkspacePath = draft.agent_id.trim() && capabilities?.default_workspace_template
     ? capabilities.default_workspace_template.replace("{agent_id}", draft.agent_id.trim())
     : null;
@@ -342,16 +344,12 @@ export function AgentCreatePage() {
 
     if (!capabilitiesEditedRef.current) {
       setDraft((current) => {
-        const hasDsh = capabilities.model_options.length > 0 || Boolean(capabilities.platform_default_model);
-        const readyCli = (capabilities.main_runtimes ?? capabilities.worker_runtimes ?? []).find(
-          (item) => item.runtime !== "dsh" && item.ready_for_main === true,
+        const automatic = selectMainRuntime(
+          capabilities.model_options.map(model => model.name), capabilities.platform_default_model,
+          capabilities.main_runtimes ?? capabilities.worker_runtimes,
         );
-        const autoMainRuntime =
-          !hasDsh && (current.main_runtime ?? "dsh") === "dsh" && readyCli
-            ? readyCli.runtime
-            : (current.main_runtime ?? "dsh");
-        const baseCurrent = autoMainRuntime !== (current.main_runtime ?? "dsh")
-          ? { ...current, ...patchForMainRuntimeChange(current, autoMainRuntime) }
+        const baseCurrent = automatic && !current.main_runtime
+          ? { ...current, ...patchForMainRuntimeChange(current, automatic.main_runtime), ...automatic }
           : current;
         const workspaceNames = capabilities.tools.filter((tool) => tool.source_group === "workspace").map((tool) => tool.name);
         const toolDefaults = defaultNames(capabilities.tools, baseCurrent.work_mode);
@@ -554,6 +552,9 @@ export function AgentCreatePage() {
   } else if (hasSubmitted && !isNodeOnline) {
     footerStatusClass = "im-agent-footer-status error";
     footerStatusText = `${nodeLabel}: ${nodeStatus}`;
+  } else if (capabilities && isNodeOnline && !createStateQuery.isFetching && !selectedEngine) {
+    footerStatusClass = "im-agent-footer-status error";
+    footerStatusText = zh ? "这台电脑的主引擎不可用。请连接模型、登录本机引擎或换一台电脑。" : "Main engine unavailable. Connect an API model, sign in to a local engine, or switch computers.";
   } else if (mutation.isPending) {
     footerStatusText = t("agents.detail.saving");
   }
@@ -808,7 +809,7 @@ export function AgentCreatePage() {
               <AgentModelField
                 draft={draft}
                 models={availableModels}
-                platformDefaultModel={platformDefaultModel}
+                platformDefaultModel={availableModels.some(model => model.name === platformDefaultModel) ? platformDefaultModel : null}
                 mainRuntimes={mainRuntimes}
                 onMainRuntimeChange={(nextRuntime) => {
                   setErrorMessage(null);

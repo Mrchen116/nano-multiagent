@@ -852,6 +852,10 @@
     border-radius: 999px;
     border: 1.5px solid #d4d4d8;
   }
+  html[data-crewden-desktop="true"] .onboarding-screen--solo .onboarding-layout:has(.onboarding-scope-field) {
+    height: min(720px, calc(100vh - 94px));
+  }
+  html[data-crewden-desktop="true"] .onboarding-screen--solo .onboarding-scope-field { grid-column: 1 / -1; }
   html[data-crewden-desktop="true"] .onboarding-screen--solo .onboarding-step3-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 14px;

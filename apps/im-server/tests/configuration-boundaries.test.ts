@@ -66,7 +66,7 @@ it('validates initial ROLE at creation and keeps retired instructions out of pub
   const app=Fastify(); registerControlRoutes(app,f.ctx);
   const requests:Record<string,any>[]=[];
   f.ctx.gateway.request=async (_node,command,payload) => {
-    if (command === 'node.capabilities.resolve') return {skills:[]};
+    if (command === 'node.capabilities.resolve') return {capabilities:{models:['model'],skills:[]}};
     requests.push(payload);
     return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:{...payload.agent,workspace_root:'/new'}};
   };

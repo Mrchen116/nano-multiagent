@@ -3,7 +3,7 @@ import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { isPersonalCollaborationScope, isMainAgentRuntime, type MainAgentRuntime } from '@nano/product-contracts';
+import { isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -15,7 +15,7 @@ import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from '
 import {isRecord} from './node-rpc-values.js';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.js';
-import { readNodeCapabilitiesRaw } from './agent-creation.js';
+import { readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import { changeCapability, definitionsForRole, sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -618,7 +618,6 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
-    const requestedMainRuntime: MainAgentRuntime = isMainAgentRuntime(input.main_runtime) ? input.main_runtime : 'dsh';
     const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
     const requestedReasoningEffort = typeof input.reasoning_effort === 'string' && input.reasoning_effort.trim() ? input.reasoning_effort.trim() : null;
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
@@ -690,6 +689,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           if(status===502 || status===503) fail(502,{code:'node_capabilities_unavailable',message:'Computer capabilities are temporarily unavailable. Retry shortly.'});
           throw error;
         }
+        const {main_runtime:requestedMainRuntime,default_model:defaultModel} =
+          requireMainRuntime(catalog,input.main_runtime,requestedDefaultModel);
         // Read the epoch after the catalog RPC, immediately before persisting the creation identity.
         const node=nodeBinding(targetNodeId);
         if(!node) {
@@ -718,7 +719,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
         const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
         const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
-        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:requestedDefaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
+        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:defaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
         for(const feature of paFeatures) {
           if (feature.key === 'computer_use' && !supportsComputerUse) continue;
           candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{features:paFeatures}).draft;

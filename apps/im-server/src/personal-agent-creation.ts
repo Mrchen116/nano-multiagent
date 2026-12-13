@@ -4,16 +4,18 @@ import {definitionsForRole, featureClosure, sanitizeStaticToolAllowlist} from '@
 import {all, one, fail, now, type Row} from './context.js';
 import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
-import {createAgent, requireCreationMode, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
+import {createAgent, requireCreationMode, nodeMainRuntime, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
 import {readConfigOperation} from './configuration-records.js';
 import {requireSettingsNodeOnline} from './agent-settings.js';
 
 const fields = {
   agent_id:'Required stable unique Agent ID. Keep it unchanged while recovering this request.',
-  display_name:'Required visible name.',description:'Short purpose description.',initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
+  display_name:'Required visible name.',description:'Optional private note. Never copy private notes to a public signature.',
+  signature_mode:'Omit for automatic signatures from name and ROLE on dsh or claude, otherwise blank. Only for an explicit public signature use manual and supply the owner-approved text in description (empty to clear).',
+  initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'Only global is available for new agents. If the owner explicitly requests single_thread, explain it is unavailable and do not create a substitute.',
-  main_runtime:'Main execution engine: dsh (built-in LLM API runtime, default), codex, claude, antigravity, or a node-configured custom ACP engine acp:<slug>.',
+  main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',
   default_model:'A model name from capabilities.models (for dsh) or main_runtime CLI models, or null to inherit default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
@@ -45,14 +47,16 @@ export class PersonalAgentCreation {
       const nodes=all(ctx.db,'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY node_id',binding.owner_id);
       const capabilities=await readNodeCreationCapabilities(ctx,id,binding.owner_id);
       // Recommend a valid dependency closure, using this computer's actual catalog.
-      const roleFeatures=definitionsForRole(false, undefined, 'global');
+      const choice=nodeMainRuntime(capabilities);
+      const runtime=choice?.main_runtime;
+      const roleFeatures=definitionsForRole(false, undefined, 'global', runtime);
       const features=featureClosure(Object.fromEntries(roleFeatures.map(feature=>{
         const available=capabilities.features.find((entry:Row)=>entry.key===feature.key);
         return [feature.key,!!available?.default_on && available.available!==false];
       })), roleFeatures);
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaultScope = isSoloPersonalOnly(ctx) ? 'owner_only' : 'team';
-      const defaults={main_runtime:'dsh',work_mode:'global',collaboration_scope:defaultScope,default_model:null,
+      const defaults={main_runtime:runtime ?? null,work_mode:'global',collaboration_scope:defaultScope,default_model:choice?.default_model ?? null,
         model_fallbacks:[],reasoning_effort:null,worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_denylist' as const,
         skills:[] as string[],
@@ -61,8 +65,9 @@ export class PersonalAgentCreation {
           'global',
           'root',
           capabilities.tools.filter((t:Row)=>t.source_group==='workspace').map((t:Row)=>t.name),
+          runtime,
         )};
-      return {node_id:id,recommended_node_id:binding.node_id,nodes,capabilities,configuration_fields:fields,defaults};
+      return {node_id:id,recommended_node_id:id,nodes,capabilities,configuration_fields:fields,defaults};
     }
     if(!['create','status'].includes(args.action))fail(422,'invalid_creation_action');
     if(typeof args.request_key!=='string'||!args.request_key.trim())fail(422,'request_key is required');

@@ -1,4 +1,4 @@
-import {inspectionTimeouts} from '@nano/product-contracts';
+import {inspectionTimeouts, selectMainRuntime, isMainAgentRuntime, type MainAgentRuntime} from '@nano/product-contracts';
 import {singleThreadCreationEnabled, changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
 import {isSoloPersonalOnly} from './identity.js';
@@ -220,6 +220,22 @@ function creationCapabilitiesResponse(id: string, r: NodeCapabilities): Row {
   };
 }
 
+/** Resolve the API and external engine directories supplied by the same target computer. */
+export function nodeMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null) {
+  const runtimes = catalog.worker_runtimes?.flatMap(item =>
+    isRecord(item) && isMainAgentRuntime(item.runtime)
+      ? [{runtime:item.runtime, ready_for_main:item.ready_for_main === true}] : []);
+  return selectMainRuntime(modelOptions(catalog.models).map(m=>m.name), catalog.platform_default_model, runtimes, requested, model);
+}
+
+/** Reject a fresh write before allocating a configuration operation or a PA binding. */
+export function requireMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null) {
+  const choice=nodeMainRuntime(catalog,requested,model);
+  if (!choice) fail(422,{code:'main_runtime_unavailable',
+    message:'No matching main engine on this computer. Configure an API model or sign in to a local engine, then refresh.'});
+  return choice;
+}
+
 /** Submit or recover one creation through the existing configuration owner.
  *
  * Args:
@@ -255,7 +271,11 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     if (!pending && !operationId) requireCreationMode(b.work_mode);
     const stored = pending && storedConfigurationCandidate(pending.candidate_json);
     const skills = b.skills ?? [];
-    const mainRuntime = b.main_runtime ?? 'dsh';
+    // A retry must compare with the accepted choice even if the computer has since changed.
+    const choice = stored
+      ? {main_runtime:b.main_runtime ?? stored.main_runtime ?? 'dsh', default_model:b.default_model ?? stored.default_model}
+      : requireMainRuntime(await readNodeCapabilitiesRaw(ctx,id,owner), b.main_runtime, b.default_model);
+    const mainRuntime = choice.main_runtime;
     let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
       main_runtime: mainRuntime,
@@ -270,7 +290,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       skills_selection_mode: b.skills_selection_mode ?? "explicit_denylist",
       tool_allowlist: b.tool_allowlist ?? [],
       collaboration_scope: isSoloPersonalOnly(ctx) ? 'owner_only' : (b.collaboration_scope ?? 'team'),
-      default_model: b.default_model ?? null,
+      default_model: choice.default_model ?? null,
       model_fallbacks: b.model_fallbacks ?? [],
       reasoning_effort: b.reasoning_effort ?? null,
       approval_mode: b.approval_mode ?? (stored?.approval_mode === "codex" ? "codex" : null),

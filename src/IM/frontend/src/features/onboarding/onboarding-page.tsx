@@ -1,3 +1,4 @@
+import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { useOnboardingUsage } from '../usage/usage-consent';
 import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
@@ -7,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Check, Copy, Plus } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  selectMainRuntime,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
   type CustomAcpWorkerRuntime,
@@ -69,6 +71,7 @@ export function OnboardingPage() {
     return () => window.removeEventListener('storage', onBinding);
   }, [targetKey]);
   const soloMode = isDesktopSoloMode();
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const [importingSoloModels, setImportingSoloModels] = useState(false);
   const [soloImportError, setSoloImportError] = useState<string | null>(null);
@@ -124,7 +127,7 @@ export function OnboardingPage() {
   const defaultOwnerName = (!user.display_name || user.display_name === '本机用户' || user.display_name === 'Local User') ? '' : user.display_name;
   const [ownerName, setOwnerName] = useState<string>(draft.ownerName ?? defaultOwnerName);
   const [avatar, setAvatar] = useState<number>(draft.avatar ?? avatarVariantFor(user.id));
-  const [scope, setScope] = useState<'team' | 'owner_only'>(soloMode || draft.collaborationScope === 'owner_only' ? 'owner_only' : 'team');
+  const [scope, setScope] = useState<'team' | 'owner_only'>(draft.collaborationScope === 'owner_only' ? 'owner_only' : 'team');
   const [viewStep, setViewStep] = useState<number | null>(null);
   const [installMethod, setInstallMethod] = useState<'agent' | 'manual'>('manual');
   const [copied, setCopied] = useState(false), [copyError, setCopyError] = useState(false);
@@ -154,6 +157,15 @@ export function OnboardingPage() {
   const node = state.data?.nodes.find(n => n.node_id === selectedId)
     ?? (!cliProxy && bindingTarget === null && !reconnectId ? state.data?.nodes.find(n => n.status === 'online') ?? state.data?.nodes[0] : undefined);
   const currentNodeId = node?.node_id;
+  const modelNode = useRef(draft.nodeId);
+  useEffect(() => {
+    if (!currentNodeId || modelNode.current === currentNodeId) return;
+    modelNode.current = currentNodeId;
+    setStep2Tab(null);
+    setCliRuntime(null);
+    setCliModel('');
+    setCliEffort('');
+  }, [currentNodeId]);
   useEffect(() => {
     if (!reconnectId || currentNodeId !== reconnectId) return;
     localStorage.setItem(targetKey, reconnectId);
@@ -225,7 +237,9 @@ export function OnboardingPage() {
     ...customAcpRuntimes.map(item => item.runtime as Exclude<MainAgentRuntime, 'dsh'>),
   ];
   const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
-  const hasApiModel = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
+  const apiChoice = selectMainRuntime(setup.data?.models.map(m => m.model) ?? [], setup.data?.default_model, mainRuntimes, 'dsh');
+  const hasApiModel = !!apiChoice;
+  const apiModel = apiChoice?.default_model ?? setup.data?.default_model;
   const hasReadyCli = readyCliRuntimes.length > 0;
   const cliProbeFailed = mainRuntimes.some(entry => entry.unready_reason === 'auth_probe_failed');
   const cliModelsUnavailable = mainRuntimes.some(entry =>
@@ -279,7 +293,7 @@ export function OnboardingPage() {
     const displayName = existingAgent?.display_name ?? name.trim();
     if (!node || !displayName) return;
     const samePendingDraft = personal.data?.creation?.request_key === requestKey;
-    const effectiveScope = soloMode
+    const effectiveScope = isSoloPersonalOnly
       ? 'owner_only'
       : existingAgent
         ? (existingAgent.collaboration_scope ?? personal.data?.creation?.collaboration_scope ?? (samePendingDraft && draft.collaborationScope ? scope : undefined))
@@ -302,6 +316,7 @@ export function OnboardingPage() {
       request_key: key, node_id: node.node_id, display_name: displayName,
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
+      ...(!useExternalCli && apiChoice?.default_model ? {default_model: apiChoice.default_model} : {}),
       ...(useExternalCli ? {
         main_runtime: effectiveMainRuntime,
         ...(cliModel.trim() ? { default_model: cliModel.trim() } : {}),
@@ -824,7 +839,7 @@ export function OnboardingPage() {
                 <label htmlFor="onboarding-name">{text('给助手起个名字', 'Name your assistant')}</label>
                 <input id="onboarding-name" value={name} onChange={e => { setNameTouched(true); setName(e.target.value); }} maxLength={80} />
               </div>
-              {soloMode ? (
+              {soloMode && (
                 <div className="onboarding-name-field">
                   <label htmlFor="onboarding-owner-name">{text('怎么称呼你', 'How should it call you?')}</label>
                   <input
@@ -835,7 +850,8 @@ export function OnboardingPage() {
                     maxLength={80}
                   />
                 </div>
-              ) : (
+              )}
+              {!isSoloPersonalOnly && (
                 <div className="onboarding-scope-field">
                   <span className="onboarding-scope-label">{text('协作范围', 'Collaboration scope')}</span>
                   <div className="onboarding-scope-segment" role="group" aria-label={text('协作范围', 'Collaboration scope')}>
@@ -861,7 +877,7 @@ export function OnboardingPage() {
                 {configured && !setup.isError ? '✓ ' : ''}
                 {effectiveMainRuntime !== 'dsh'
                   ? `${cliRuntimeName(effectiveMainRuntime, selectedCliEntry)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
-                  : setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}
+                  : setup.data?.models.find(model => model.model === apiModel)?.display_name || apiModel || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}

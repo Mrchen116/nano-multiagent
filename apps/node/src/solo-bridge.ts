@@ -10,6 +10,7 @@ import {
   definitionsForRole,
   effectiveCapabilityFeatures,
   featureClosure,
+  sanitizeStaticToolAllowlist,
   validateCapabilities,
   singleThreadCreationEnabled,
 } from '@nano/product-contracts/capabilities';
@@ -1512,9 +1513,10 @@ export async function prepareSoloAgentClone(
   const hasHeartbeatSchedule = Boolean(
     isRecord(sourceAgent.heartbeat) && Object.keys(sourceAgent.heartbeat).length > 0,
   );
-  const roleDefs = definitionsForRole(false, undefined, workMode);
+  const roleDefs = definitionsForRole(false, undefined, workMode, canonical.main_runtime);
   const effectiveDraftFeatures = effectiveCapabilityFeatures(
     {
+      main_runtime: canonical.main_runtime,
       features: rawFeaturesRecord,
       ...(toolAllowlist !== undefined ? { tool_allowlist: toolAllowlist } : {}),
       skills: canonical.skills ?? [],
@@ -1531,6 +1533,7 @@ export async function prepareSoloAgentClone(
   const resolvedFeatures = featureClosure(effectiveDraftFeatures, roleDefs);
   const capabilityBlocks = validateCapabilities(
     {
+      main_runtime: canonical.main_runtime,
       features: resolvedFeatures,
       ...(toolAllowlist !== undefined ? { tool_allowlist: toolAllowlist } : {}),
       skills: canonical.skills ?? [],
@@ -1581,13 +1584,17 @@ export async function prepareSoloAgentClone(
     description,
     collaboration_scope: input.collaboration_scope,
     work_mode: workMode,
-    ...(isExternalCli ? { main_runtime: canonical.main_runtime } : {}),
+    main_runtime: canonical.main_runtime,
     default_model: remappedDefaultModel,
     model_fallbacks: remappedFallbacks,
     reasoning_effort: canonical.reasoning_effort ?? null,
     skills_selection_mode: 'explicit_denylist' as const,
     skills: canonical.skills ?? [],
-    ...(toolAllowlist !== undefined ? { tool_allowlist: toolAllowlist } : {}),
+    // IM treats an omitted list as empty. Materialize only dependencies of enabled features.
+    tool_allowlist: toolAllowlist ?? sanitizeStaticToolAllowlist(
+      roleDefs.filter(feature => finalFeatures[feature.key]).flatMap(feature => feature.requires.tools),
+      workMode, 'root', [], canonical.main_runtime,
+    ),
     worker_policy: remappedWorkerPolicy,
     features: finalFeatures,
     workspace_root: workspaceRoot,

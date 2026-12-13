@@ -16,15 +16,17 @@ export function signatureView(db: DatabaseSync, profile: Row) {
 }
 
 /** Commit explicit publication intent in the same transaction as the owner's configuration. */
-export function storeSignatureChoice(db: DatabaseSync, c: ConfigurationCandidate, owner: string) {
-  if (!c.signature_mode || isPersonalAgent(db,c.agent_id)) return;
-  const manual = c.signature_mode === 'manual';
-  const text = manual ? c.description!.trim() : '';
+export function storeSignatureChoice(db: DatabaseSync, c: ConfigurationCandidate, owner: string, creating: boolean) {
+  if ((!creating && !c.signature_mode) || isPersonalAgent(db,c.agent_id)) return;
+  const automatic = c.work_mode === 'global' && ['dsh','claude'].includes(c.main_runtime ?? 'dsh');
+  const mode = c.signature_mode ?? (automatic ? 'auto' : 'manual');
+  // An engine without isolated generation starts blank, even when a private description exists.
+  const text = c.signature_mode === 'manual' ? c.description!.trim() : '';
   db.prepare(`INSERT INTO agent_signatures(agent_id,owner_id,mode,signature,status,generation) VALUES(?,?,?,?,?,?)
     ON CONFLICT(agent_id) DO UPDATE SET owner_id=excluded.owner_id,mode=excluded.mode,
     signature=CASE WHEN excluded.mode='auto' AND owner_id=excluded.owner_id THEN signature ELSE excluded.signature END,
     status=excluded.status,generation=excluded.generation,source_name=NULL,role_hash=NULL,attempts=0,retry_at=0`)
-    .run(c.agent_id,owner,c.signature_mode,text,manual ? (text ? 'ready':'empty') : 'pending',randomUUID());
+    .run(c.agent_id,owner,mode,text,mode === 'manual' ? (text ? 'ready':'empty') : 'pending',randomUUID());
 }
 
 /** Run optional work outside heartbeat processing. Only the node sees the ROLE text. */
