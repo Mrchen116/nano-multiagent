@@ -192,6 +192,12 @@ final class CrewdenParityUITests: XCTestCase {
         setup.tap()
         let submit = app.buttons["assistant.setup.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 30))
+        app.buttons["稍后"].tap()
+        XCTAssertTrue(setup.waitForExistence(timeout: 10))
+        setup.tap()
+        XCTAssertTrue(submit.waitForExistence(timeout: 30))
+        let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: submit)
+        wait(for: [ready], timeout: 30)
         capture("crewden-create-pa")
         submit.tap()
         let suggestion = app.buttons["找到第一步"]
@@ -200,6 +206,10 @@ final class CrewdenParityUITests: XCTestCase {
         suggestion.tap()
         XCTAssertTrue((app.textViews.firstMatch.value as? String)?.contains("第一步") == true)
         XCTAssertTrue(app.buttons["发送"].isEnabled)
+        // The first Back must lead to Chats, with no setup screen underneath the conversation.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.textFields["搜索聊天"].waitForExistence(timeout: 10))
+        XCTAssertFalse(submit.exists)
     }
     func testFindAndQuoteHistoricalMessage() throws {
         try launch()

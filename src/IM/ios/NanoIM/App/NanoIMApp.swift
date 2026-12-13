@@ -735,9 +735,9 @@ private struct RootTabs: View {
     let signOut: () -> Void
     @State private var avatarContacts: [String:Contact] = [:]
     @State private var selectedTab = 0
-    private struct ChatRoute: Hashable {
-        let conversationID: String
-        let requestID: UUID?
+    private enum ChatRoute: Hashable {
+        case assistantSetup
+        case conversation(String, requestID: UUID?)
     }
     @State private var chatPath: [ChatRoute] = []
     @State private var activeLinkSheet: InAppLinkSheet?
@@ -795,10 +795,26 @@ private struct RootTabs: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $chatPath) {
-                ChatListView(store: chat, currentUser: user, open: openChat)
-                    .navigationDestination(for: ChatRoute.self) { route in
-                        ConversationView(store: chat, conversationID: route.conversationID, openChat: openChat, openInbox: { chatPath = [] })
+                ChatListView(store: chat, currentUser: user, open: openChat) {
+                    chatPath = [.assistantSetup]
+                }
+                .navigationDestination(for: ChatRoute.self) { route in
+                    switch route {
+                    case .assistantSetup:
+                        // Replace setup in the same path. A separate dismissal can pop the new conversation.
+                        PersonalAssistantSetup(client: client, user: user) { id in
+                            guard chatPath.last == .assistantSetup else { return }
+                            openChat(id)
+                            Task { await chat.loadConversations() }
+                        }
+                        .navigationBarBackButtonHidden()
+                        .toolbar { ToolbarItem(placement: .cancellationAction) {
+                            Button(L("稍后", "Later")) { chatPath = [] }
+                        } }
+                    case .conversation(let id, _):
+                        ConversationView(store: chat, conversationID: id, openChat: openChat, openInbox: { chatPath = [] })
                     }
+                }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
             if teamDiscoveryEnabled {
@@ -1232,10 +1248,10 @@ private struct RootTabs: View {
         let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
         // Use a fresh route requestID when re-entering the same chat from nested pushed views (e.g. ChatInfoView -> Tasks)
         // so NavigationStack reliably pops back to the conversation timeline.
-        if chatPath.last?.conversationID == id && requestID == nil {
-            chatPath = [ChatRoute(conversationID: id, requestID: UUID())]
+        if case .conversation(id, _)? = chatPath.last, requestID == nil {
+            chatPath = [.conversation(id, requestID: UUID())]
         } else {
-            chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
+            chatPath = [.conversation(id, requestID: requestID)]
         }
     }
     private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {
