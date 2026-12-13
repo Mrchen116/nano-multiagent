@@ -376,8 +376,22 @@ jobs:
       - name: Exercise the two compiled Windows helpers
         if: runner.os == 'Windows'
         run: node --test apps/node/tests/windows-host-wire.test.mjs
-      - name: Check actual Axum route dispatch for all Desktop operations
-        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib
+      - name: Exercise native Windows host lifecycle outside installer jobs
+        if: runner.os == 'Windows' && (needs.changes.outputs.package_node != 'true' || needs.changes.outputs.package_win != 'true')
+        run: |
+          New-Item -ItemType Directory -Force dist/windows-build,dist/desktop-windows-build | Out-Null
+          Copy-Item apps/node/lib/GatewayHost.exe dist/windows-build/
+          Copy-Item apps/node/lib/DesktopGatewayHost.exe dist/desktop-windows-build/
+          if ('${{ needs.changes.outputs.package_node }}' != 'true') {
+            node --test apps/node/tests/windows-host.test.mjs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          if ('${{ needs.changes.outputs.package_win }}' != 'true') {
+            node --test apps/node/tests/desktop-windows-host.test.mjs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Check Desktop operations and integration tests
+        run: cargo test --manifest-path apps/desktop/Cargo.toml
       - name: Test native authentication against IM
         run: cargo test --manifest-path apps/desktop/Cargo.toml --test im_auth -- --ignored
       - name: Test native IPC, CLI, WebView boot and IM node updates

@@ -520,6 +520,8 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "platform-conformance",
         "CREWDEN_TEST_UNC_PARENT",
         "windows-worker-launch",
+        "desktop-windows-host.test.mjs",
+        "tests/windows-host.test.mjs",
         "windows-directory-recovery",
         "test_dreaming_protocol_migration",
     ):

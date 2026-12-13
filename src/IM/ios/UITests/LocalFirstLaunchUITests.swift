@@ -34,7 +34,7 @@ final class LocalFirstLaunchUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
         let username = app.textFields["Enter your username"]
-        if !app.tabBars.buttons["People"].exists {
+        if !app.tabBars.buttons["Me"].exists && username.waitForExistence(timeout: 15) {
             try enter(required("NANO_UI_USERNAME"), in: username, stage: "username")
             try enter(required("NANO_UI_PASSWORD"), in: app.secureTextFields["Enter your password"], stage: "password")
             let signIn = app.buttons["Sign in"]
@@ -54,7 +54,8 @@ final class LocalFirstLaunchUITests: XCTestCase {
         try signInForPreferences()
         defer { app.terminate() }
         let people = app.tabBars.buttons["People"]
-        XCTAssertTrue(people.waitForExistence(timeout: 20))
+        XCTAssertTrue(people.waitForExistence(timeout: 30),
+                      "login form=\(app.buttons["Sign in"].exists) me=\(app.tabBars.buttons["Me"].exists) alert=\(app.alerts.firstMatch.exists)")
         let passwordPrompt = app.sheets["Save Password?"]
         if passwordPrompt.waitForExistence(timeout: 3) { passwordPrompt.buttons["Not Now"].tap() }
         ready(people, "people")

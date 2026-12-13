@@ -699,7 +699,7 @@ def candidate_packages(paths: list[str]) -> dict[str, bool]:
             (
                 "packaging/windows-host/",
                 "apps/node/src/windows-",
-                "apps/node/tests/windows-",
+                "apps/node/tests/windows-host-wire.",
                 "scripts/render-windows-",
                 "scripts/contract-inventory/windows-host",
             )
@@ -709,6 +709,7 @@ def candidate_packages(paths: list[str]) -> dict[str, bool]:
             ("packaging/windows/", "scripts/build-windows-")
         ) or path in {
             ".github/workflows/windows-candidate.yml",
+            "apps/node/tests/windows-host.test.mjs",
             "tests/integration/windows-worker-launch.test.mjs",
             "scripts/migrate_role_memory.py",
             "scripts/migrate_dreaming_protocol.py",
@@ -734,6 +735,7 @@ def candidate_packages(paths: list[str]) -> dict[str, bool]:
             or path
             in {
                 ".github/workflows/desktop-candidate.yml",
+                "apps/im-server/src/desktop-downloads.ts",
                 "scripts/release-im-image.mjs",
                 "docker-compose.yml",
                 "scripts/render-desktop-local.ts",
@@ -774,6 +776,13 @@ def candidate_packages(paths: list[str]) -> dict[str, bool]:
                 ".npmrc",
                 ".pnpmfile.cjs",
                 "apps/im-server/src/install.ts",
+                "apps/im-server/src/official-release.ts",
+                "apps/im-server/src/node-updates.ts",
+                "packages/product-contracts/src/node-update.ts",
+                "packages/product-contracts/src/im-node-update-http.ts",
+                "packages/product-contracts/src/im-service-http.ts",
+                "apps/node/src/lifecycle.ts",
+                "apps/node/src/platform-io.ts",
                 "packages/dsh-integration/cordis.patch.yml",
                 "apps/node/src/cli.ts",
                 "apps/node/src/bootstrap.ts",
