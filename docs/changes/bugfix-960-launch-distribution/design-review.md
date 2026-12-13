@@ -60,3 +60,30 @@ Approved，0 CRITICAL / 0 WARNING。
 ### Issues 与 Recommendations
 
 无新增项。
+
+## Round 3
+
+### Metadata
+
+- reviewer target 为独立 Codex Agent `/root/design`，受审 `39eb02bb2`。
+- review_mode 为 full，mode_reason 为隔离候选实测新增首聊阻断，M1 扩展至 Node 模型路由，复核原需求和新增链路。
+- started_at 2026-12-14T01:17:15+09:00，completed_at 2026-12-14T01:17:58+09:00，duration 0:00:43。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- 复核 incident、design、M1 和两份契约增量。审计 05/06/13 的地址、同版同源、授权与平台边界维持 Round 1、2 的判断。两份 MODIFIED 未改。新增免密场景兑现 gateway/agent-capabilities.md:553–578 的成功验证后可用、配置持久化与 Gemini 密钥要求，符合 desktop-client.md:259 的首次回复承诺，无额外契约或迁移。
+- 隔离候选的 .e2e-960/evidence/http.log 在日本时间 01:14:08 记录个人助手创建 201，details.png 显示首条消息失败且运行路由引用未设置的 NANO_PROVIDER_*_KEY。对照 .e2e-960/model.log，01:13:20 有验证请求，01:14 没有推理请求，01:15:37 出现对照长请求。日志能证明对照请求到达，尚不能证明修复后的首聊成功。
+- apps/node/src/main.ts:82,587,597–598,621 复用启动环境，同时给个人助手运行分区同步模型快照并按配置重建路由。model-setup.ts:354–395 先生成 profiles，仅从探测副本移除环境引用，免密保存路径可能继续向 stage 传递该引用。providers.ts:204–222 在 false 与未设置时都产生环境占位。packages/dsh-integration/src/model-setup.ts:241–254 已保存本地记录，runtime-partitions.ts:423–439 同步快照。方案由 Node 同时校正当次保存和后续投影，复用已有记录与同步机制，保留未标记手写配置、真实密钥和 Gemini 校验。无需额外重启、DSH 修改或新凭据通道。
+- M1 单组和 Node shared 验证匹配影响范围。Runbook 要求 product-journey-review 检查实包、新装免密、真实 MLX 推理、界面回复、关闭统计接收服务后的业务与密钥回归。变更没有改写模型可读消息、工具或决策。原录屏计划与平台限制仍适用。本轮仅审查设计与既有现场，未操作服务或读取私有配置。
+
+### 历史问题闭环
+
+R1-W1、R1-W2 和 R1-R1 均已在 Round 2 关闭，本次无改动使其重新出现。
+
+### Issues 与 Recommendations
+
+无。
