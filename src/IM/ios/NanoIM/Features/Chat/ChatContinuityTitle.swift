@@ -6,6 +6,7 @@ private struct ChatContinuityTitle: ViewModifier {
     let title: String
     @Bindable var store: ChatStore
     let surface: ChatConnectionSurface
+    let signature: String?
     let titleAction: (() -> Void)?
     let loadEarlier: (() async -> Void)?
     @State private var showingDetails = false
@@ -34,7 +35,7 @@ private struct ChatContinuityTitle: ViewModifier {
                         VStack(spacing: 1) {
                             if let titleAction {
                                 Button(action: titleAction) { titleLabel }.buttonStyle(.plain)
-                                    .accessibilityHint(L("查看当前活动", "Show current activity"))
+                                    .accessibilityHint(L("查看详情", "View details"))
                             } else if let chat = headerChat, chat.type == "group" {
                                 let count = chat.participants.count
                                 HStack(spacing: 4) {
@@ -47,6 +48,9 @@ private struct ChatContinuityTitle: ViewModifier {
                                 .accessibilityAddTraits(.isHeader)
                             } else { titleLabel }
                             if let presentation { feedbackButton(presentation) }
+                            else if let signature {
+                                Text(signature).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: max(44, titleHeight + auxiliaryHeight + 2))
@@ -125,7 +129,7 @@ private struct ChatContinuityTitle: ViewModifier {
 
 extension View {
     func chatContinuityTitle(_ title: String, store: ChatStore, surface: ChatConnectionSurface,
-                             titleAction: (() -> Void)? = nil, loadEarlier: (() async -> Void)? = nil) -> some View {
-        modifier(ChatContinuityTitle(title: title, store: store, surface: surface, titleAction: titleAction, loadEarlier: loadEarlier))
+                             signature: String? = nil, titleAction: (() -> Void)? = nil, loadEarlier: (() async -> Void)? = nil) -> some View {
+        modifier(ChatContinuityTitle(title: title, store: store, surface: surface, signature: signature, titleAction: titleAction, loadEarlier: loadEarlier))
     }
 }
