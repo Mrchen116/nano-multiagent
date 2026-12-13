@@ -41,3 +41,30 @@ Issues Found · 0 CRITICAL / 1 WARNING
 
 - R1-W1 accepted。personal-agent.ts 的 effectiveInputScope 在精简态重写任何显式档位，原键续办允许缺省。design.md 接口与数据流增加同键与换机区分及回归。
 - R1-R1 accepted。团队暂停独立提示和重试，界面明确汇总范围与个人授权关系。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex 独立审查 /root/design955
+- target: 49eafdb71a78c230b98c657dcdfc8c389c7d1f4c
+- review_mode: closure
+- mode_reason: 83640e541..49eafdb71 仅细化 design.md 的两项数据流并记录上一轮裁决与答复，需求、接口、范围和 M1 不变。
+- retained_from: Round 1
+- started_at: 2026-12-13T18:53:56+09:00
+- completed_at: 2026-12-13T18:54:11+09:00
+- duration: 15s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R1-W1 · Author Resolution accepted · **closed**。design.md:25 限定原节点原键续办省略协作档位。核对 personal-agent.ts:625–628、647–651、716，未传档位时不会触发冲突，继续使用原绑定。换机新键经 662–668、699–704 的新建分支，在精简态显式私有、协作态保留原私有，避免默认公开。已明确三种回归场景。
+- R1-R1 · Author Resolution accepted · **closed**。design.md:26 将重开时的团队暂停、未保存提示及重试关闭和本人授权分开，并说明团队汇总不代替成员同意。与 usage-team.ts:27–44 暂停时关闭外观和保存后解除暂停的返回状态一致。
+- 其余证据沿用第一轮。批准仅针对设计，真实模拟器画面、请求及连续操作仍按 M1 验收。
+
+### Issues / Recommendations
+
+无新增项。
