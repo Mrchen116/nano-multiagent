@@ -298,9 +298,14 @@ it("creates a PA-owned direct chat when only the owner's observed chat matches t
   db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('dm_u1_u2','Bob','direct','o1','u1','company:default',?)").run(now);
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm_u1_u2','u1'),('dm_u1_u2','u2')").run();
   db.prepare("INSERT OR IGNORE INTO conversation_participation_history(conversation_id,user_id) VALUES('dm_u1_u2','u1')").run();
+  // A title matching the explicit user ID must not change the audience.
+  db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('trap','u2','group','o1','u1','company:default',?)").run(now);
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('trap','u_pa'),('trap','u1')").run();
   const selfDm = work.query({ node_id:"n",owner_id:"o1",node_epoch:1 } as any,
     {action:"resolve_target",agent_id:"pa",session_id:"s_pa",target:"user:u2",create:true});
   expect(selfDm.target).toBeTruthy();
   expect(selfDm.target).not.toBe('dm_u1_u2');
+  expect(one(db,"SELECT type FROM conversations WHERE id=?",selfDm.target)).toEqual({type:'direct'});
+  expect(one(db,"SELECT user_id FROM conversation_participants WHERE conversation_id=? AND user_id='u2'",selfDm.target)).toBeTruthy();
   expect(one(db,"SELECT user_id FROM conversation_participants WHERE conversation_id=? AND user_id='u_pa'",selfDm.target)).toBeTruthy();
 });

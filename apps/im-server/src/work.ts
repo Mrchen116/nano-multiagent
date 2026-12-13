@@ -273,6 +273,10 @@ export class Work {
       const allowCreate = p.create === true;
       if(personal) {
         const rawTarget = p.target.trim();
+        // Explicit addresses for PA-authored sends must never match a title or display name.
+        if (allowCreate && rawTarget.startsWith("user:")) {
+          return { target: s.resolveTarget(p.agent_id, rawTarget, true) };
+        }
         const target = rawTarget.replace(/^(conversation|user|agent):/, "");
         const isPrivatePa = (agent.collaboration_scope ?? "team") === "owner_only";
         if ([personal.owner_id, personal.owner_user_id, personal.conversation_id].includes(target)) {

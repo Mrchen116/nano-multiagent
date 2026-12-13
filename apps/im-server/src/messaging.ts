@@ -1415,7 +1415,8 @@ export class Messaging {
     const isProjectAgent = callerScope === "project";
     const personal=one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',agentId);
     if(personal && [personal.owner_id,personal.owner_user_id,`user:${personal.owner_user_id}`,`user:${personal.owner_id}`,personal.conversation_id,`conversation:${personal.conversation_id}`].includes(target))return personal.conversation_id;
-    const c = one(
+    const explicitUser = target.startsWith("user:");
+    const c = explicitUser ? undefined : one(
       this.db,
       "SELECT * FROM conversations WHERE id=?",
       target.replace(/^conversation:/, ""),
@@ -1440,7 +1441,9 @@ export class Messaging {
       return c.id;
     }
     const uid = target.replace(/^(?:user|agent):/, "");
-    const u = one(this.db, "SELECT * FROM users WHERE id=? OR username=?", uid, `agent:${uid}`);
+    const u = explicitUser
+      ? one(this.db, "SELECT * FROM users WHERE id=?", uid)
+      : one(this.db, "SELECT * FROM users WHERE id=? OR username=?", uid, `agent:${uid}`);
     if (!u || u.username.startsWith("shadow:") || u.username === "system") fail(404, "target not accessible");
     if (u.id === a.id) fail(422, "cannot create direct conversation with self");
     const targetProfile = u.username.startsWith("agent:")
