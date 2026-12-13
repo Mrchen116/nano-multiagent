@@ -221,8 +221,16 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
     const connections: unknown[] = [];
     const choices: unknown[] = [];
+    const accountWrites: unknown[] = [];
     const receiver = 'https://stats.example/im/v1/usage/ingest';
     globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/usage/consent')) {
+        if (init?.method === 'PATCH') accountWrites.push(init.body);
+        return Response.json({
+          available: true, receiver, enabled: false, suspended: false, policy_version: '1',
+          retention_days: 90, scope: 'current_server_account', generation: '',
+        });
+      }
       if (String(input).endsWith('/usage/preference')) {
         if (init?.method === 'POST') choices.push(JSON.parse(String(init.body)));
         return Response.json({available:true,receiver,decision:choices.length?(connect?'accepted':'declined'):'undecided',suspended:false});
@@ -246,6 +254,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     await userEvent.click(within(dialog).getByRole("button", { name: connect ? "聊天并运行自己的助手" : "直接聊天" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(choices).toEqual([{enabled:connect,receiver,context_epoch:1}]);
+    expect(accountWrites).toEqual([]);
     expect(connections).toEqual(connect ? [{ confirm_transfer: false }] : []);
   });
 
