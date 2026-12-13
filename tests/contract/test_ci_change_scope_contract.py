@@ -570,6 +570,11 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     "path",
     [
         "src/IM/frontend/src/features/people/people-directory-page.tsx",
+        "src/IM/frontend/src/features/chat/contacts-api.ts",
+        "src/IM/ios/NanoIM/Features/People/PeopleAPI.swift",
+        "src/IM/frontend/src/features/settings/agents/im-agent-config-api.ts",
+        "src/IM/frontend/src/features/settings/im-settings-api.ts",
+        "src/IM/ios/NanoIM/Client/IMClient.swift",
         "src/IM/ios/NanoIM/Features/Agents/AgentCreateView.swift",
         "src/IM/ios/NanoIM/Features/Me/UsageConsentSection.swift",
         "apps/im-server/src/personal-agent-creation.ts",

@@ -218,12 +218,14 @@ JOURNEYS = {
     "people": Journey(
         (
             WEB + "people/people-directory-page.tsx",
+            WEB + "chat/contacts-api.ts",
             AGENTS + "agent-directory.tsx",
             AGENTS + "agents-list-page.tsx",
             AGENTS + "agent-profile-page.tsx",
         ),
         (
             IOS + "People/PeopleView.swift",
+            IOS + "People/PeopleAPI.swift",
             IOS + "People/PersonProfileView.swift",
             IOS + "Agents/AgentsView.swift",
         ),
@@ -234,17 +236,23 @@ JOURNEYS = {
     "creation": Journey(
         (
             AGENTS + "agent-create-page.tsx",
+            AGENTS + "im-agent-config-api.ts",
+            WEB + "onboarding/onboarding-api.ts",
+            WEB + "personal-agent/personal-agent-api.ts",
             AGENTS + "agent-model-field.tsx",
             WEB + "onboarding/onboarding-page.tsx",
             WEB + "personal-agent/personal-agent-dialog.tsx",
         ),
         (
             IOS + "Agents/AgentCreateView.swift",
+            IOS + "Agents/AgentModels.swift",
             IOS + "Agents/PersonalAssistantSetup.swift",
             IOS + "Agents/WorkerRuntimeCatalog.swift",
         ),
         (
             CONTRACT + "worker-runtimes.ts",
+            CONTRACT + "im-control-catalog.ts",
+            CONTRACT + "im-control-http.ts",
             CONTRACT + "agent-signature.ts",
             CONTRACT + "im-onboarding-http.ts",
             CONTRACT + "im-personal-http.ts",
@@ -261,6 +269,7 @@ JOURNEYS = {
         (
             IOS + "Me/UsageConsentSection.swift",
             "src/IM/ios/NanoIM/Client/UsageTelemetry.swift",
+            "src/IM/ios/NanoIM/Client/IMClient.swift",
         ),
         (CONTRACT + "im-usage-http.ts", IM + "usage.ts", IM + "usage-team.ts"),
         WEB + "usage/usage.test.tsx",
@@ -269,12 +278,14 @@ JOURNEYS = {
     "settings": Journey(
         (
             AGENTS + "agent-detail-page.tsx",
+            AGENTS + "im-agent-config-api.ts",
             WEB + "personal-agent/personal-agent-settings.tsx",
         ),
         (IOS + "Agents/AgentConfigView.swift", IOS + "Agents/AgentModels.swift"),
         (
             CONTRACT + "im-control-http.ts",
             CONTRACT + "im-settings-http.ts",
+            CONTRACT + "im-control-catalog.ts",
             IM + "personal-agent-management.ts",
             IM + "control-routes.ts",
             "packages/dsh-integration/src/personal-security.ts",
@@ -285,7 +296,10 @@ JOURNEYS = {
         "src/IM/ios/Tests/AgentContractsTests.swift",
     ),
     "account": Journey(
-        (WEB + "settings/account/account-page.tsx",),
+        (
+            WEB + "settings/account/account-page.tsx",
+            WEB + "settings/im-settings-api.ts",
+        ),
         (IOS + "Me/MeView.swift", IOS + "Me/SettingsModels.swift"),
         (CONTRACT + "im-identity-http.ts", IM + "identity-routes.ts"),
         WEB + "settings/account/account-page.test.tsx",

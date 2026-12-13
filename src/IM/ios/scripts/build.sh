@@ -31,7 +31,7 @@ case "$MODE" in
     pnpm --dir "$IOS_ROOT/../../.." exec tsx "$IOS_ROOT/scripts/tests/contract-server.ts" \
       -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIMJourney NANO_IM_BUILD_REVISION="$BUILD_REVISION" \
       -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath "$BUILD_ROOT" \
-      -only-testing:NanoIMUITests/LocalFirstLaunchUITests/testTeamSearchDraftAndPreferences test
+      -only-testing:NanoIMUITests/LocalFirstLaunchUITests/testTeamSearchCreationAndPreferences test
     ;;
   archive)
     xcodebuild -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIM NANO_IM_BUILD_REVISION="$BUILD_REVISION" -destination 'generic/platform=iOS' -configuration Release -archivePath "$BUILD_ROOT/NanoIM.xcarchive" -derivedDataPath "$BUILD_ROOT" CODE_SIGNING_ALLOWED=NO archive

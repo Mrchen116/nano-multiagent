@@ -32,11 +32,13 @@ final class LocalFirstLaunchUITests: XCTestCase {
         try checkConsent()
     }
 
-    func testTeamSearchDraftAndPreferences() throws {
+    func testTeamSearchCreationAndPreferences() throws {
         try signInForPreferences()
         defer { app.terminate() }
         let people = app.tabBars.buttons["People"]
         XCTAssertTrue(people.waitForExistence(timeout: 20))
+        let passwordPrompt = app.sheets["Save Password?"]
+        if passwordPrompt.waitForExistence(timeout: 3) { passwordPrompt.buttons["Not Now"].tap() }
         people.tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -56,9 +58,15 @@ final class LocalFirstLaunchUITests: XCTestCase {
         name.tap()
         name.typeText("Atlas")
         XCTAssertEqual(app.textFields["Agent ID"].value as? String, "atlas")
+        let create = app.navigationBars.buttons["Create"]
+        let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: create)
+        wait(for: [ready], timeout: 10)
         capture("assistant-draft")
-        app.buttons["Cancel"].tap()
-        app.buttons["Discard"].tap()
+        create.tap()
+        XCTAssertTrue(app.staticTexts["Assistant created"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Atlas"].exists)
+        capture("assistant-created")
+        app.buttons["Close"].tap()
 
         openPreferences()
         let signature = app.textFields["Signature"]

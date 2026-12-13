@@ -4,6 +4,8 @@
 
 ## Changelog
 
+2026-12-14（M1）根据独立代码审查补入请求层入口。原生创建在既有隔离 IM 上进一步点击提交，使用与 IM 测试相同的合成节点目录与回执核实 Codex 引擎、自动签名意图和创建完成状态。仍不调用实际 CLI 或发行服务。
+
 ## 现状分析
 
 - 涉及范围为 scripts/check_platform_parity.py、ci_change_scope.py、ci.yml 和对应测试。当前 Web 的 native-sync 可由共享包满足，iOS 可由生成 JS 满足，豁免提前返回。

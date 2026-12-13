@@ -71,11 +71,11 @@ Web 的 `native-sync` 需要前端源码，iOS 需要原生 Swift 源码。仅�
 
 | 场景/端 | 判断 | 测试 | 理由 |
 |---|---|---|---|
-| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 仅调整桌面分栏，原生单栏仍按姓名搜索并打开同事主页，已核对 testTeamSearchDraftAndPreferences |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 仅调整桌面分栏，原生单栏仍按姓名搜索并打开同事主页，已核对 testTeamSearchCreationAndPreferences |
 
 CI 仍运行 Web 组件、Chromium 和 iOS 测试。创建与助手设置还触发后端测试，核对 PA 代建、主引擎与审批边界、实际模型请求中的工具说明、随包 Skill 和帮助。普通文档或聊天列表 PR 不新增原生旅程。既有全量选路沿用全量。路径和断言仅覆盖已登记场景，审查者仍须判断新语义和帮助是否一致。
 
-[原生旅程](../../src/IM/ios/UITests/LocalFirstLaunchUITests.swift) 用独立模拟器和临时 IM。按 iOS 开发说明安装依赖，指定全新模拟器的 `NANO_IOS_SIMULATOR_ID` 和独占的 `NANO_IOS_BUILD_ROOT` 后执行 `./src/IM/ios/scripts/build.sh journey`。用例通过界面找人、填写创建草稿、重试保存、开启并撤回统计，IM 核对实际请求和保存结果。首个资料保存注入 503，统计不发往正式接收方。代建与引擎由业务测试另验，不代表实机、真实订阅或发行通过。
+[原生旅程](../../src/IM/ios/UITests/LocalFirstLaunchUITests.swift) 用独立模拟器和临时 IM。按 iOS 开发说明安装依赖，指定全新模拟器的 `NANO_IOS_SIMULATOR_ID` 和独占的 `NANO_IOS_BUILD_ROOT` 后执行 `./src/IM/ios/scripts/build.sh journey`。用例通过界面找人、向仅提供 Codex 的合成节点提交创建、重试保存、开启并撤回统计，IM 核对实际请求和保存结果。首个资料保存注入 503，统计不发往正式接收方。节点目录和回执受控，代建与更多引擎组合由业务测试另验，不代表实机、真实订阅或发行通过。
 
 ### 随包内置 Skill 同步
 
