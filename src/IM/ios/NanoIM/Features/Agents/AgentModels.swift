@@ -151,6 +151,9 @@ struct AgentHeartbeat: Codable, Sendable, Equatable {
     }
 }
 
+// Both creation POSTs may wait for a cold node catalog, then a separate configuration write.
+let agentCreationRequestTimeout: TimeInterval = 80
+
 struct AgentDraft: Equatable, Sendable {
     var agent_id = ""
     var display_name = ""

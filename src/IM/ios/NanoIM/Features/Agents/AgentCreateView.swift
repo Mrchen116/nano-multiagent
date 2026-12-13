@@ -697,7 +697,7 @@ struct AgentCreateView: View {
         busy = true
         defer { busy = false; runtimeCheck.finish() }
         do {
-            created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload)
+            created = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/agents", body: payload, timeout: agentCreationRequestTimeout)
         }
         catch {
             if let api = error as? APIError, api.code == "workspace_confirmation_required" {
