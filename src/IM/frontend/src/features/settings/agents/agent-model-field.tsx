@@ -27,9 +27,7 @@ export function defaultModelLabel(external: boolean, model: string | null) {
   if (external) return model
     ? i18n.t("agents.form.access.mainRuntimeFollowEngineDefault", { model })
     : i18n.t("agents.form.access.mainRuntimeFollowEngineDefaultPlain");
-  return model
-    ? i18n.t("agents.form.access.modelPlatformDefault", { model })
-    : i18n.t("agents.form.access.modelPlatformDefaultPlain");
+  return model || "—";
 }
 
 function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
@@ -133,7 +131,7 @@ export function AgentModelField({
   const value = isExternalCli ? [] : (draft.model_fallbacks ?? []);
   const remaining = isExternalCli ? [] : availableFallbacks(models, primary, value);
 
-  const hasDshModels = models.length > 0 || Boolean(platformDefaultModel);
+  const hasDshModels = reasoningModels.length > 0;
   const showMainRuntimeSelector = Boolean(onMainRuntimeChange) && (cliEntries.size > 0 || isExternalCli);
 
   function updateAt(index: number, nextId: string) {
@@ -236,7 +234,7 @@ export function AgentModelField({
       <select
         id="default-model"
         className="im-input"
-        value={draft.default_model ?? ""}
+        value={isExternalCli ? draft.default_model ?? "" : primary ?? ""}
         disabled={disabled}
         onChange={event => {
           const model = event.target.value || null;
@@ -248,12 +246,10 @@ export function AgentModelField({
           });
         }}
       >
-        <option value="">
-          {defaultModelLabel(isExternalCli,activeDefaultModel)}
-        </option>
+        {isExternalCli && <option value="">{defaultModelLabel(true, activeDefaultModel)}</option>}
         {activeModels.map(model => (
           <option key={model.name} value={model.name}>
-            {model.name === activeDefaultModel
+            {isExternalCli && model.name === activeDefaultModel
               ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}`
               : modelLabel(model)}
           </option>

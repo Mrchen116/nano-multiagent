@@ -1,4 +1,4 @@
-import { selectMainRuntime } from '@nano/product-contracts/worker-runtimes';
+import { useAssistantModel } from './assistant-model';
 import { useAuthStore } from '../auth/auth-store';
 import { setupNode } from '../onboarding/onboarding-api';
 import { pendingMainRuntime, PersonalAgentPrivacyNote } from './personal-agent-privacy-note';
@@ -35,10 +35,8 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     enabled:!!target && !pendingRuntime && (!state.binding || !!state.creation),
     retry:false,
   });
-  // Preview only. IM still resolves the engine and reconciles any pending receipt.
-  const runtime = pendingRuntime ?? (setup.data && !setup.isError
-    ? selectMainRuntime(setup.data.models.map(m=>m.model), setup.data.default_model, setup.data.main_runtimes)?.main_runtime
-    : undefined);
+  const api = useAssistantModel(target, setup.isError ? undefined : setup.data);
+  const runtime = pendingRuntime ?? api.runtime;
   const createKey = useRef(randomUuid());
   const [avatar,setAvatar] = useState(() => avatarVariantFor(createKey.current));
   const refresh = () => cache.invalidateQueries({queryKey:['personal-agent']});
@@ -46,7 +44,8 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     await Promise.all([refresh(),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']}),cache.invalidateQueries({queryKey:['public-agents']})]);
     if(result.binding && result.binding.status !== 'pending' && !result.creation) onCreated(result.binding.conversation_id);
   };
-  const create = useMutation({mutationFn:()=>createPersonalAgent({request_key:createKey.current,node_id:nodeId,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
+  const create = useMutation({mutationFn:()=>createPersonalAgent({request_key:createKey.current,node_id:nodeId,
+    ...(api.model ? {main_runtime:'dsh',default_model:api.model} : {}),display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
   const recover = useMutation({mutationFn:()=>createPersonalAgent({request_key:state.creation!.request_key,node_id:state.binding!.node_id,display_name:state.binding!.display_name,collaboration_scope:state.creation?.collaboration_scope ?? state.binding?.collaboration_scope}),onSuccess:finish,onError:refresh});
   const engineUnavailable = ((create.error ?? recover.error) as {code?:string} | null)?.code === 'main_runtime_unavailable';
   const engineHelp = <p className="pa-error" role="alert">
@@ -60,6 +59,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <label>{text('名字','Name')}<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required/></label>{!name.trim()&&<p className="pa-error" role="status">{text('请填写助手名字。','Enter a name for your assistant.')}</p>}
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
+      {api.model && <label>{text('模型','Model')}<span>{api.field}</span></label>}
       {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>

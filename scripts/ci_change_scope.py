@@ -242,6 +242,7 @@ JOURNEYS = {
             AGENTS + "agent-model-field.tsx",
             WEB + "onboarding/onboarding-page.tsx",
             WEB + "personal-agent/personal-agent-dialog.tsx",
+            WEB + "personal-agent/assistant-model.tsx",
         ),
         (
             IOS + "Agents/AgentCreateView.swift",
