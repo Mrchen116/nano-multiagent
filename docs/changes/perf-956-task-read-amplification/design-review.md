@@ -49,3 +49,41 @@ Issues Found — 2 CRITICAL / 0 WARNING
 
 - R1-C1 accepted。探针未挂全应用，无法覆盖其它监听。补充真实登录、用户流、任务页与 XCUITest/模拟器应用旅程，见矩阵、Runbook、M1。
 - R1-C2 accepted。旧追加页不归查询缓存管理，200 也能发生撤权。增加权限和恢复时的分页失效、在途防回填及普通刷新保留尾页，见接口与数据流及 M1。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design956，独立 Gate 2 复审
+- target: `codex/perf-956-task-read-amplification`，`b258753fdd13202cc12943abc9670b446c7f8681`
+- review_mode: delta
+- mode_reason: 增加了分页失效决定和产品实测安排，影响限于已有场景的恢复、授权与验证方法，需求、共享接口和 M1 职责不变。
+- retained_from: Round 1
+- started_at: 2026-12-13T19:58:41+09:00
+- completed_at: 2026-12-13T19:59:05+09:00
+- duration: 0:00:24
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+核对 `fdc159ea1..b258753fd` 全部差异，只有本报告和设计修订。复审追加页与请求时序、五端矩阵、产品旅程、隔离交接及 M1 退出标准。R1 的卡片合批、IM 候选与投影、运行观察职责、契约、原型及迁移判断保留，相关实现基线与设计决定未变。本轮只判断设计可实施性，实测属于 M1。
+
+### 历史问题闭环
+
+- R1-C1 — Author Resolution accepted，**closed**。`design.md:46–56,74–84` 将探针对照与实际入口分开。临时私有群经 `apps/im-server/src/server.ts:218,517` 的正式服务装配，浏览器登录和真实用户流可覆盖 R1 所列组件外监听，并对照发起、实收、显示、断线、相邻消息及撤权。独立模拟器 App 操作覆盖详情、前后台、负责人变化，分列全图与 runtime HTTP 及 Gateway 并发 RPC，明确证据交接、资源回收和独立复核。可验证四个场景的关键结果。
+- R1-C2 — Author Resolution accepted，**closed**。`design.md:40,84` 明确恢复与权限变更会使追加页及游标失效，旧筛选和失效前分页回包不得回填。Web 的 `user-stream-runtime.ts:201–221,295–297` 有恢复与会话失效入口，iOS 的 `ChatStore.swift:881–928,1515` 有连接和成员变化路径可衔接任务视图。该决定覆盖 R1 的 200 过滤反例，普通刷新保留追加位置、首屏优先，且安排慢回包和正常轮询对照，无须逐轮重读所有页。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+R2 无需变更。按已审方案进入 M1。
