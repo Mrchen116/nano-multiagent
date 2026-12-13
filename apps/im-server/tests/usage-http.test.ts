@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from '../src/server.js';
 import { randomUUID } from 'node:crypto';
 const closers:(()=>Promise<void>)[]=[];
@@ -95,7 +95,17 @@ it('does not count reasoning as public response or tool and worker completion fr
  app.im.db.prepare("INSERT INTO agent_work_sessions VALUES('s','g','n','global_main',NULL,'{}'),('w','g','n','worker','s','{}')").run();
  const calls:any[]=[];const original=app.im.usage!.metric.bind(app.im.usage!);app.im.usage!.metric=((...args:any[])=>{calls.push(args);return (original as any)(...args);}) as any;
  const event={root_agent_id:'g',session_id:'s',turn_id:'t',seq:1,type:'turn_started',payload:{}};
+ app.im.usageFacts!.work('n','j',{...event,turn_id:'old',observed_at:new Date(Date.now()-60_000).toISOString()});
+ expect(calls).toEqual([]);
  app.im.usageFacts!.work('n','j',event);calls.length=0;
+ const query=vi.spyOn(app.im.db,'prepare');
+ try {
+  for(const type of ['text_delta','tool_end','model_selected']){
+   app.im.usageFacts!.work('n','j',{...event,type});
+  }
+  expect(query).not.toHaveBeenCalled();
+  expect(calls.map(call=>call[1])).toEqual(['other','custom']);
+ } finally {query.mockRestore();calls.length=0;}
  app.im.usageFacts!.work('n','j',{...event,seq:2,type:'message',payload:{role:'assistant',text:'',reasoning_content:'private'}});
  expect(calls.some(c=>c[1]==='first_response_samples')).toBe(false);
  app.im.usageFacts!.work('n','j',{...event,session_id:'w',seq:3,type:'worker_state',payload:{status:'starting'}});

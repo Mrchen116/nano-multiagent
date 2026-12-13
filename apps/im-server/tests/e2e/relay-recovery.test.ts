@@ -120,7 +120,7 @@ it.each(['direct', 'group'] as const)('confirms %s delivery from each real recip
   expect((await readMessage('alice')).receipts.every((receipt: any) => receipt.status === 'read')).toBe(true);
 });
 
-it.each(['turn_end','message_sent'])('ties direct handling to the exact running Inbox turn until %s', async finish => {
+it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']])('ties direct handling to the exact running Inbox turn until %s via %s', async (finish, transport) => {
   const receiver='http://127.0.0.1:1/im/v1/usage/ingest';
   const f = await start(undefined,{IM_USAGE_RECEIVER_URL:receiver,IM_USAGE_TOKEN:'test-write',IM_USAGE_ALLOW_PRIVATE_HTTP:'1'}), g = await bind(f);
   expect((await f.http('PATCH','/im/v1/usage/consent',{enabled:true,receiver,policy_version:'1'},f.tokens.alice)).status).toBe(200);
@@ -145,11 +145,32 @@ it.each(['turn_end','message_sent'])('ties direct handling to the exact running 
   let seq = 0;
   const append = async (type: string, payload: object) => {
     seq++;
-    const ack = await g.frames.send('agent.work.append', {node_id:g.node, journal_id:'handling', from_seq:seq,
-      events:[{seq, type, payload, event_id:'work-'+seq, root_agent_id:'global', session_id:'main',
-        ...(seq > 1 ? {turn_id:'1'} : {})}]});
+    const batch = {from_seq:seq,events:[{seq,type,payload,event_id:'work-'+seq,root_agent_id:'global',session_id:'main',
+      observed_at:new Date().toISOString(),...(seq > 1 ? {turn_id:'1'} : {})}]};
+    if(transport==='http'){
+      for(let i=0;i<2;i++){
+        const ack = await f.http('POST','/im/v1/gateway/work-sync/journals/handling/events',batch,g.runtime);
+        expect(ack.body).toMatchObject({through_seq:seq});
+      }
+      return;
+    }
+    const ack = await g.frames.send('agent.work.append', {node_id:g.node, journal_id:'handling', ...batch});
     expect(ack.payload, JSON.stringify(ack)).toMatchObject({through_seq:seq});
   };
+  if(transport==='http'){
+    const scope=await g.frames.send('agent.session.ensure',{node_id:g.node,agent_id:'global',session_id:'main',request_id:'scope'});
+    expect(scope.type).toBe('ack');
+    // These commit to Work, but neither retired sessions nor undated HTTP
+    // recovery in the active session are live executions.
+    const events=[
+      {type:'session_registered',session_id:'restored',payload:{scope:'global_main'}},
+      ...['restored','main'].flatMap(session_id=>['turn_started','turn_end'].map(type=>({
+        type,session_id,turn_id:'old',payload:{},...(session_id==='restored'?{observed_at:new Date().toISOString()}:{}),
+      }))),
+    ].map((event,i)=>({...event,seq:i+1,event_id:'old-'+i,root_agent_id:'global'}));
+    const history=await f.http('POST','/im/v1/gateway/work-sync/journals/archive/events',{from_seq:1,events},g.runtime);
+    expect(history.body).toMatchObject({through_seq:events.length});
+  }
   await append('session_registered', {scope:'global_main'});
   await append('turn_start', {origin:'inbox'});
   const read = (conversation_id: string, complete_message: boolean) => append('inbox_read_committed', {
@@ -175,6 +196,8 @@ it.each(['turn_end','message_sent'])('ties direct handling to the exact running 
     await expect.poll(()=>metrics().some(m=>m.runs_completed===1)).toBe(true);
     // The worker commits the reply milestone after the execution counter.
     await expect.poll(()=>metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
+    expect(metrics().reduce((n,m)=>n+(m.runs_started??0),0)).toBe(1);
+    expect(metrics().reduce((n,m)=>n+(m.first_response_samples??0),0)).toBe(finish==='message_sent'?1:0);
   } finally { stats.close(); }
   expect((await history()).agent_handling).toBeUndefined();
   await receipt('completed');

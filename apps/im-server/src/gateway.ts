@@ -47,6 +47,7 @@ export type Connection = {
   node_id: string;
   node_epoch: number;
   token: string;
+  connectedAt?: number;
   lastSeen: number;
   managedWindows?: boolean;
   agent_lifecycle_v1?: boolean;
@@ -1408,6 +1409,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       ...identity,
       socket,
       token: randomBytes(32).toString("base64url"),
+      connectedAt: Date.now(),
       lastSeen: Date.now(),
     };
     let registration = Promise.resolve();

@@ -25,9 +25,11 @@ export function useInstallation(enabled=true) {
       const saved=await setDesktopUsagePreference({enabled,receiver,context_epoch:epoch!});
       if(saved.suspended||saved.receiver!==receiver||saved.decision!==(enabled?'accepted':'declined'))
         throw Error('Installation preference unconfirmed');
-      cache.setQueryData<Preference>(key,saved);
+      // Structural sharing may replace the response object. Keep the exact
+      // cached identity so a later withdrawal still invalidates this action.
+      const confirmed=cache.setQueryData<Preference>(key,saved);
       pauseUsage(scope,false);
-      return saved;
+      return confirmed;
     },
     onError:()=>void query.refetch(),
   });

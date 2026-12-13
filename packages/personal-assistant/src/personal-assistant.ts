@@ -31,6 +31,7 @@ interface Options {
   uploadAttachment?: AttachmentUploader;
   flushConversation?: (config: AgentConfiguration, binding: SessionBinding, conversationId?: string) => Promise<void>;
   clockNow?: () => number;
+  onWork?(): void;
 }
 
 const MAX_REVIEW_BATCH = 20;
@@ -519,6 +520,22 @@ export class PersonalAssistant {
     return this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation});
   }
 
+  private async ownerReplyPosition({sessionId,callId}: ProductCall) {
+    const {store,inbox,runtime}=this.options;
+    const mirrored=store.toolCall(sessionId,callId);
+    if (mirrored && typeof mirrored.data.turn==='number') return {turn:mirrored.data.turn,seq:mirrored.seq};
+    // The CLI can dispatch the product call before its Work page is mirrored.
+    // Only ask for the unresolved tail, never scan old turns or retry delivery.
+    const afterSeq=inbox.workCut(sessionId)?.throughSeq ?? -1;
+    try {
+      const evidence=await runtime.request('session.publication',{sessionId,afterSeq,callId,readIds:[]});
+      return evidence.durable ? evidence.call : undefined;
+    } catch {
+      // IM has already accepted the reply. A missing position cannot undo it.
+      return undefined;
+    }
+  }
+
   private isScopeRestricted(error: unknown): boolean {
     const e = error as { code?: unknown; detail?: { code?: unknown }; message?: string } | undefined;
     return e?.detail?.code === 'collaboration_scope_restricted'
@@ -729,7 +746,18 @@ export class PersonalAssistant {
           ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
         if(typeof response.payload.message_id !== 'string') throw new Error('Missing actual delivery receipt');
         const result={status:'sent',target,message_id:response.payload.message_id,conversation_id:response.payload.conversation_id};
-        inbox.settlePublication(operationId,'confirmed',result);
+        // Only an acknowledged owner reply with a durable call position can
+        // settle the corresponding Inbox turn. Work needs the receipt, not the text.
+        const source = !incident && call.sessionId === binding.sessionId && await this.ownerReplyPosition(call);
+        if (source) {
+          const receipt={call_id:call.callId,message_id:response.payload.message_id};
+          inbox.settlePublicationWithWork(operationId,'confirmed',result,{
+            event_id:binding.sessionId+':publication:'+operationId,root_agent_id:binding.agentId,
+            session_id:binding.sessionId,turn_id:String(source.turn),observed_at:new Date(this.now()).toISOString(),
+            type:'message_sent',payload:receipt,
+          },source.seq);
+          this.options.onWork?.();
+        } else inbox.settlePublication(operationId,'confirmed',result);
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {
