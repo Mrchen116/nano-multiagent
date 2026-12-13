@@ -24,7 +24,7 @@ import {reportAgentDeletion, requireDeletionOperation, resumableAgentDeletions} 
 import { AgentLifecycles, lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { conversationAccess, conversationReaderIds, conversationRowAccess, directAgentOwners, qualifiedUser, readableConversationIds } from './conversation-access.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import type { AgentHealthSummary, ChatMessage } from '@nano/product-contracts';
+import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
 import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
 import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
@@ -98,14 +98,22 @@ export class Gateway {
     });
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
+    const runtimeReads = new Map<string, { connection: Connection; read: Promise<TaskExecutionState> }>();
     this.tasks = new TaskGraphService(ctx.db,ctx.messaging,undefined,{
       now:ctx.now,
       runtime:async agentId=>{
         const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',agentId);
         const connection=agent&&this.nodes.get(agent.node_id);
         if(!connection||!this.valid(connection))return {state:'offline'};
-        const result=await this.request(agent.node_id,'task.execution.state',{agent_id:agentId});
-        return {state:result.state==='running'||result.state==='idle'?result.state:'unknown'};
+        const pending = runtimeReads.get(agentId);
+        if (pending?.connection === connection) return pending.read;
+        const read = this.request(agent.node_id, 'task.execution.state', {agent_id:agentId})
+          .then(({ state }): TaskExecutionState => ({state: state === 'running' || state === 'idle' ? state : 'unknown'}))
+          .finally(() => {
+            if (runtimeReads.get(agentId)?.connection === connection) runtimeReads.delete(agentId);
+          });
+        runtimeReads.set(agentId, {connection, read});
+        return read;
       },
       inspect:async input=>{
         const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',input.agent_id);
