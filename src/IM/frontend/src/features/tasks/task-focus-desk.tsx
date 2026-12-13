@@ -17,6 +17,7 @@ import {
   taskChatPath,
   taskGraphUrl,
   useTaskFocus,
+  refreshTaskQueries,
   applyTaskOperations,
   createTaskGraph,
   type TaskFocusGoalItem,
@@ -80,10 +81,22 @@ export function TaskFocusDesk({
     setSearchInput(queryText);
   }, [queryText]);
 
+  const viewerId = useAuthStore(s => s.user?.id);
+  const pageGeneration = useRef(0);
   useEffect(() => {
-    setAppendedPages({});
-    setSectionCursors({});
-  }, [scope, assigneeType, assigneeId, conversationFilter, queryText]);
+    const reset = () => {
+      pageGeneration.current++;
+      setAppendedPages({});
+      setSectionCursors({});
+    };
+    reset();
+    window.addEventListener("im:task-access-reset", reset);
+    window.addEventListener("online", reset);
+    return () => {
+      window.removeEventListener("im:task-access-reset", reset);
+      window.removeEventListener("online", reset);
+    };
+  }, [viewerId, scope, assigneeType, assigneeId, conversationFilter, queryText]);
 
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
@@ -130,7 +143,6 @@ export function TaskFocusDesk({
     if (writableChats.length > 0) setTargetChatId(writableChats[0]!.id);
   }, [writableChats, targetChatId, conversationFilter]);
 
-  const viewerId = useAuthStore(s => s.user?.id);
   const contactsQuery = useQuery({
     queryKey: ["contacts", viewerId],
     queryFn: ({signal}) => listContacts("", undefined, signal),
@@ -147,13 +159,8 @@ export function TaskFocusDesk({
     [scope, assigneeType, assigneeId, conversationFilter, queryText],
   );
 
-  const focusQuery = useTaskFocus(focusOptions);
+  const focusQuery = useTaskFocus(completedOpen ? { ...focusOptions, section: "completed" } : focusOptions);
   const focus = focusQuery.data;
-
-  const completedQuery = useTaskFocus(
-    useMemo(() => ({ ...focusOptions, section: "completed" as const }), [focusOptions]),
-    completedOpen,
-  );
 
   function updateParams(mutator: (next: URLSearchParams) => void) {
     const next = new URLSearchParams(params);
@@ -166,7 +173,8 @@ export function TaskFocusDesk({
     const extra = (appendedPages[section] ?? []) as T[];
     const byKey = new Map<string, T>();
     for (const item of [...base, ...extra]) {
-      byKey.set(`${item.graph_id}:${item.node_id ?? item.root_node_id}`, item);
+      const key = `${item.graph_id}:${item.node_id ?? item.root_node_id}`;
+      if (!byKey.has(key)) byKey.set(key, item);
     }
     return [...byKey.values()];
   };
@@ -175,7 +183,7 @@ export function TaskFocusDesk({
   const stashed = mergeItems(focus?.stashed ?? [], "stashed");
   const active = mergeItems(focus?.active ?? [], "active");
   const goals = mergeItems(focus?.goals ?? [], "goals");
-  const completedItems = mergeItems(completedQuery.data?.completed ?? [], "completed");
+  const completedItems = mergeItems(focus?.completed ?? [], "completed");
 
   const counts = focus?.counts ?? { needs_you: 0, stashed: 0, active: 0, goals: 0, completed: 0 };
   const actionCount = counts.needs_you + counts.active;
@@ -184,15 +192,15 @@ export function TaskFocusDesk({
   const completedNextCursor =
     sectionCursors.completed !== undefined
       ? sectionCursors.completed
-      : completedQuery.data?.next_cursors.completed ?? null;
+      : focus?.next_cursors.completed ?? null;
 
   async function loadMoreSection(section: TaskFocusSection) {
-    const baseCursor =
-      section === "completed" ? completedQuery.data?.next_cursors.completed : focus?.next_cursors[section];
+    const baseCursor = focus?.next_cursors[section];
     const cursor = sectionCursors[section] !== undefined ? sectionCursors[section] : baseCursor;
     if (!cursor) return;
+    const generation = pageGeneration.current;
     const more = await getTaskFocus({ ...focusOptions, section, cursor });
-    if (!more) return;
+    if (!more || generation !== pageGeneration.current) return;
     setAppendedPages(prev => ({ ...prev, [section]: [...(prev[section] ?? []), ...(more[section] ?? [])] }));
     setSectionCursors(prev => ({ ...prev, [section]: more.next_cursors[section] }));
   }
@@ -203,7 +211,7 @@ export function TaskFocusDesk({
     if (!trimmed || !targetChatId) return;
     setBusyCardKey("quick-capture");
     try {
-      await createTaskGraph({
+      const created = await createTaskGraph({
         title: trimmed,
         conversation_id: targetChatId,
         mode: "none",
@@ -214,7 +222,7 @@ export function TaskFocusDesk({
       if (lens !== "actions") {
         updateParams(next => next.delete("lens"));
       }
-      await client.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(client, created.graph_id);
       showToast(t("tasks.focus.toastCaptured", { title: trimmed }));
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("tasks.writeFailed"));
@@ -233,7 +241,7 @@ export function TaskFocusDesk({
     setBusyCardKey(key);
     try {
       await applyTaskOperations(item, operations);
-      await client.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(client, item.graph_id);
       showToast(toastMsg);
       after?.();
     } catch (err) {
@@ -1057,7 +1065,7 @@ export function TaskFocusDesk({
                     {t("tasks.focus.collapse")}
                   </button>
                 </div>
-                {completedQuery.isPending ? (
+                {focusQuery.isPlaceholderData ? (
                   <div className="tasks-calm-zero" role="status">
                     {t("tasks.loading")}
                   </div>
