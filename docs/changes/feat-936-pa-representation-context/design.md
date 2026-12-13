@@ -145,3 +145,7 @@ IM 在 `pa.input.context` 已鉴权的绑定上组装请求级 `review_for`。�
 保留每条 sender.represents 与独立引用、线程归属。删除来源说明内的私聊示例和动作指令，仅说明普通委托、权限、职责、可信来源与高风险本人确认。在 global-mode.ts 共享真实 send_message 描述中说明 user:<id> 可主动开启私聊，无需已有会话。仅限具备该工具的调用者，沿用已有权限、受众审核、#723 出站授权、外部主引擎既有审核差异和本人代发限制。检查外部引擎的实际工具投影。无需迁移。
 
 G1 追加 change-merge 集成检查，agent-context-review 核对实际请求的工具、身份、审核和回执，product-journey-review 检查 S9 及首次直接联系，结合原始聊天和审查记录复核跨主人、引用、伪造与越权，失效证据补测。其余 S1–S8 逐项判断原证据有效性。
+
+### S9 首次联系的身份校正
+
+c408dcdda 的真实 Web 首轮中，conversations(list/info) 对只有主人加入的群报告 is_member=true、can_write=true，PA 尝试向该群发消息，IM 以 destination_not_accessible 拒绝。既有接收者身份原则也要求发件侧看到自己准确的权限。Work 在普通 PA 工具 list/info 的当前页，按实际 PA 账号是否在返回成员中区分观察与参与。只继承 PA 参与时的成员、可写标志，不改变 owner_can_read、本人代发、原会话读取、审批或发信权限。工具说明指明标志对应当前发言身份，已知用户和助手可用其成员账号寻址。无存储或协议新字段。M1 补互为观察者的双向权限回归、原场景和同阵容复测，G1 核实实际模型请求与发件受众。
