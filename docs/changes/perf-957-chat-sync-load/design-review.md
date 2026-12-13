@@ -102,3 +102,32 @@ R1-C1、R1-W1、R1-W2 的 Author Resolutions 沿用 Round 2 的 closed 结论。
 ### Recommendations
 
 无。
+
+## Round 4
+
+- reviewer 为独立 Codex 子代理 `/root/design`。target 为 `codex/perf-957-chat-sync-load@b69576de6` 的 design.md Changelog，比较 Round 3 审查的 50 ms 前台确认窗口。
+- review_mode 为 delta。mode_reason 为单一窗口调整可能影响连续消息的送达反馈，需核实请求、写入与时间差。无接口或里程碑变化。
+- started_at 为 2026-12-13T20:38:35+09:00，completed_at 为 2026-12-13T20:39:41+09:00，duration 为 66 秒。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- `design.md:7` 与 `src/IM/frontend/src/realtime/user-stream/delivery-receipts.ts:15–31` 的 100 ms 仅用于前台、成功且未满批的送达确认，以该批发出时刻为起点，扣除已耗时。首批即发，后到消息进入现有队列。100 ms 表示主动合批窗口，网络、重试及浏览器调度仍会影响实际耗时。读取窗口保持 50 ms，消息呈现、已读、身份清理和失败重试规则均未变。
+- `ux-cold-final.log` 的 50 ms 候选三轮确认 9/6/7 次，写入 2949120/2768896/2834432 字节，基线均为 4 次和 2637824 字节。复核 `apps/im-server/ux-cold.mjs` 和 `ux-warm.mjs`，暖组通过同源请求预建发送连接。`ux-cold-100.log` 三轮基线到候选均为 4 → 3 次、2637824 → 2572288 字节，`ux-warm-100.log` 两侧均为 2 次、2506752 字节。两种条件 12 轮均记录接收者已确认计数 20、角标末态 21。各轮到达间隔不同，不能把写量变化全归因于窗口。
+- 时间代价。冷组首批确认到达距突发开始中位 21 → 18 ms。末批确认 POST 与最后发送 POST 在服务端到达时间的差值中位，冷组 20 → 90 ms，暖组 105 → 25 ms。分散到达时后续确认可能多等几十毫秒，合批未作为消息呈现的前置条件。此观察只衡量请求到达间隔，不能证明发送端气泡没有延迟。原跨端验收与逐人状态核对仍需执行。
+- retained_from: Round 3。职责、访问边界、查询与恢复设计、契约和审查安排未受本次调参影响。此次设计判断不覆盖工作区并行 iOS 改动或实施验收。
+
+### 历史问题闭环
+
+R1-C1、R1-W1、R1-W2 沿用 Round 2 的 closed 结论，Round 3 无遗留问题。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- R4-R1 报告时分别列出冷暖组的后续确认等待与角标、消息可见时间，避免把请求到达时间当作逐人回执的显示时间。
