@@ -43,4 +43,6 @@
   .onboarding-create-footer .onboarding-usage { order:-1; flex-basis:100%; margin:0; }
 }
 .desktop-bind-card .onboarding-usage { margin-top:12px; }
-.usage-consent .usage-preference + .usage-preference { margin-top:12px; }
+.usage-notice { flex-basis:100%; padding-left:22px; color:var(--im-text-muted); font-size:13px; line-height:1.5; }
+.onboarding-create-footer .onboarding-usage:has(.usage-notice) { order:-1; flex-basis:100%; margin:0; }
+.usage-disclosure { max-height:150px; overflow-y:auto; }

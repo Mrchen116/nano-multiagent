@@ -18,9 +18,9 @@ beforeEach(()=>{ localStorage.clear();setLanguage('zh');consent={...state};rejec
     if(String(url).endsWith('/usage/consent')){
       if(init?.method==='PATCH'){
         if(rejectSave)return Response.json({detail:'unavailable'},{status:503});
-        const {scope,enabled}=JSON.parse(init.body);
-        if(scope==='team')Object.assign(consent,{team_enabled:enabled});
-        else consent={...consent,enabled,generation:'new-generation'};
+        const {enabled}=JSON.parse(init.body);
+        consent={...consent,enabled,generation:enabled?'new-generation':''};
+        if('team_enabled' in consent)Object.assign(consent,{team_enabled:enabled});
       }
       return Response.json(consent);
     }
@@ -113,8 +113,8 @@ it('keeps the onboarding selection as a draft until assistant creation', async (
 
 const preferencePath = '/desktop/v1/usage/preference';
 const installation = {available:true, receiver:'https://app.example.test/im/v1/usage/ingest', decision:'undecided', suspended:false};
-function desktop() {
-  setDesktopBootContextForTest({imOrigin:'https://team.example', contextEpoch:7, platform:'win32-x64'});
+function desktop(solo=false) {
+  setDesktopBootContextForTest({imOrigin:'https://team.example', contextEpoch:7, platform:'win32-x64', workspaceMode:solo?'solo':'remote'});
   const server = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (url, init) => {
     if (url === preferencePath) {
@@ -150,42 +150,80 @@ it.each([true,false])('stores the submitted desktop draft (%s) once without auth
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
-it('shows a retry for unsaved desktop choices and keeps team and personal choices independent',async()=>{
-  desktop();
-  Object.assign(consent,{team_enabled:false,team_suspended:false});
+it('shows the owner notice before a single selection and retries an incomplete desktop save',async()=>{
+  desktop(true);
+  Object.assign(consent,{receiver:installation.receiver,team_enabled:false,team_suspended:false});
   render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
-  const box = await screen.findByRole('checkbox',{name:'这台电脑上的使用统计'});
-  await waitFor(()=>expect(box).toBeEnabled());
-  rejectSave=true;
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
+  const box=screen.getByRole('checkbox',{name:'帮助改进 Crewden'});
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  expect(screen.getByText(/成员人数.*不含名单.*不会替成员/)).toBeVisible();
+  expect(screen.queryByText(/90 天/)).toBeNull();
+  fireEvent.click(screen.getByText('了解详情'));
+  expect(screen.getByText(/90 天/)).toBeVisible();
+  const save=fetchMock.getMockImplementation()!;
+  let failIm=true;
+  fetchMock.mockImplementation((url,init)=>failIm&&init?.method==='PATCH'?Promise.resolve(Response.json({},{status:503})):save(url,init));
   fireEvent.click(box);
   await screen.findByRole('alert');
-  expect(screen.queryByText('已关闭')).toBeNull();
-  rejectSave=false;
+  expect(screen.queryByText('已开启')).toBeNull();
+  failIm=false;
   fireEvent.click(screen.getByText('重试'));
-  await waitFor(()=>expect(box).toBeChecked());
-  fireEvent.click(screen.getByRole('checkbox',{name:'团队汇总统计'}));
-  await waitFor(()=>expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH'&&JSON.parse(init.body).scope==='team')).toBe(true));
-  await waitFor(()=>expect(screen.getByRole('checkbox',{name:'团队汇总统计'})).toBeChecked());
-  expect(screen.queryByRole('checkbox',{name:'当前团队的个人使用统计'})).toBeNull();
+  await screen.findByText('已开启');
   expect(box).toBeChecked();
+  const patches=fetchMock.mock.calls.filter(([,init])=>init?.method==='PATCH');
+  expect(patches).toHaveLength(2);
+  expect(JSON.parse(patches[1][1].body)).toEqual({enabled:true,receiver:installation.receiver,policy_version:'1'});
+  expect(patches[1][1].headers.get('x-crewden-usage-installation')).toBe('1');
+  expect(consent).toMatchObject({enabled:true,team_enabled:true});
+  fireEvent.click(box);
+  await screen.findByText('已关闭');
+  expect(consent).toMatchObject({enabled:false,team_enabled:false});
+});
+
+it('never expands a prior personal grant by rendering or by onboarding',async()=>{
+  Object.assign(consent,{enabled:true,team_enabled:false});
+  render(withMemoryRouter(createTestQueryClient(),<><UsageConsentCard/><Creation/></>));
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeChecked());
+  expect(screen.getByText(/尚未包含团队/)).toBeVisible();
+  fireEvent.click(screen.getByText('创建个人助手'));
+  expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH')).toBe(false);
+});
+
+it('does not offer team reporting to an invited administrator',async()=>{
+  useAuthStore.setState({user:{...useAuthStore.getState().user!,team_role:'admin'}});
+  render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
+  expect(screen.queryByText(/成员人数/)).toBeNull();
+  expect(screen.getByText(/产品使用统计/)).toBeVisible();
+});
+
+it('limits a mismatched owner receiver to this installation',async()=>{
+  desktop();
+  Object.assign(consent,{team_enabled:false});
+  render(withMemoryRouter(createTestQueryClient(),<Creation/>));
+  expect(await screen.findByText(/接收方不同/)).toBeVisible();
+  fireEvent.click(screen.getByText('创建个人助手'));
+  await waitFor(()=>expect(fetchMock.mock.calls.some(([url,init])=>url===preferencePath&&init.method==='POST')).toBe(true));
+  expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH')).toBe(false);
 });
 
 it('only reports to the host after acceptance, with the current session and epoch',async()=>{
   desktop();
   render(withMemoryRouter(createTestQueryClient(),<Host/>));
-  const box=await screen.findByRole('checkbox',{name:'这台电脑上的使用统计'});
-  await waitFor(()=>expect(box).toBeEnabled());
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeEnabled());
+  const box=screen.getByRole('checkbox',{name:'帮助改进 Crewden'});
   const events=()=>fetchMock.mock.calls.filter(([url])=>url==='/desktop/v1/usage/event').map(([,init])=>{
     expect(init.headers.get('Authorization')).toBe('Bearer test');
     return JSON.parse(init.body);
   });
   expect(events()).toEqual([]);
   fireEvent.click(box);
-  await screen.findByText('本机统计已开启');
+  await screen.findByText('已开启');
   fireEvent.click(screen.getByText('有帮助'));
   await waitFor(()=>expect(events()).toEqual([{kind:'entered',context_epoch:7},{kind:'feedback_helpful',context_epoch:7}]));
   fireEvent.click(box);
-  await screen.findByText('本机统计已关闭');
+  await screen.findByText('已关闭');
   expect(screen.queryByText('遇到问题')).toBeNull();
   expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(false);
 });
@@ -194,10 +232,10 @@ it('retains independent withdrawal for a previous account grant on desktop',asyn
   desktop();
   consent={...state,enabled:true,generation:'prior'};
   render(withMemoryRouter(createTestQueryClient(),<UsageConsentCard/>));
-  const account=await screen.findByRole('checkbox',{name:'当前团队的个人使用统计'});
-  expect(account).toBeChecked();
+  await waitFor(()=>expect(screen.getByRole('checkbox')).toBeChecked());
+  const account=screen.getByRole('checkbox',{name:'帮助改进 Crewden'});
   fireEvent.click(account);
   await screen.findByText('已关闭');
   expect(account).not.toBeChecked();
-  expect(fetchMock.mock.calls.some(([url,init])=>url===preferencePath&&init.method==='POST')).toBe(false);
+  expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH'&&!JSON.parse(init.body).enabled)).toBe(true);
 });

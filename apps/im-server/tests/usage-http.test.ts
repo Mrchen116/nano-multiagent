@@ -178,7 +178,7 @@ it('keeps installation counters separate, rejects identifiers and merges late re
  expect(JSON.stringify(result)).not.toContain(row.id);
 });
 
-it('requires separate owner consent and sends only team totals to the configured receiver',async()=>{
+it('saves owner consent and anonymous team totals together without enrolling members',async()=>{
  const batches:any[]=[];
  const sink=createHttpServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;
   batches.push(JSON.parse(body));res.end('{}');});
@@ -186,17 +186,24 @@ it('requires separate owner consent and sends only team totals to the configured
  closers.push(()=>new Promise<void>(resolve=>sink.close(()=>resolve())));
  const receiver='http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest';
  const {app,headers,owner}=await fixture(receiver);
- const patch=(enabled:boolean,auth=headers)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers:auth,payload:{scope:'team',enabled,receiver,policy_version:'1'}});
+ const patch=(enabled:boolean,auth=headers)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers:{...auth,accept:'application/json; usage=2'},payload:{enabled,receiver,policy_version:'1'}});
  const url='/im/v1/usage/consent';
  expect((await app.inject({url,headers})).json()).not.toHaveProperty('team_enabled');
  expect((await app.inject({url,headers:{...headers,accept:'application/json; usage=2'}})).json().team_enabled).toBe(false);
+ await app.im.usage!.consent(owner,true);
+ const previous=await app.inject({url,headers:{...headers,accept:'application/json; usage=2'}});
+ expect(previous.json()).toMatchObject({enabled:true,team_enabled:false});
+ expect(batches).toEqual([]);
+ expect((await app.inject({url,method:'PATCH',headers,payload:{scope:'team',enabled:true,receiver,policy_version:'1'}})).statusCode).toBe(422);
  const response=await patch(true);
  expect(response.statusCode,response.body).toBe(200);
- expect(response.json()).toMatchObject({enabled:false,team_enabled:true});
+ expect(response.json()).toMatchObject({enabled:true,team_enabled:true});
  await expect.poll(()=>batches.length).toBe(1);
  expect(batches[0].records[0]).toMatchObject({kind:'team',initial:1,members:1,dau:0,wau:0});
  const member=await registerActiveUser(app.im.identity,'newcomer','test-password','Sensitive');
- expect((await patch(false,{authorization:'Bearer '+member.access_token})).statusCode).toBe(403);
+ expect(app.im.usage!.state(member.user.owner_id).generation).toBe('');
+ expect((await patch(false,{authorization:'Bearer '+member.access_token})).json()).not.toHaveProperty('team_enabled');
+ expect((await app.inject({url,headers:{...headers,accept:'application/json; usage=2'}})).json().team_enabled).toBe(true);
  const u=app.im.usage!;
  const grant=await u.consent(owner,true);
  u.activity(owner,{kind:'active',generation:grant.generation,client_id:randomUUID(),platform:'web',version:'test'},'team');
@@ -209,7 +216,7 @@ it('requires separate owner consent and sends only team totals to the configured
  for(const payload of batches)expect((await app.inject({url:'/im/v1/usage/ingest',method:'POST',headers:{authorization:'Bearer test-write'},payload})).statusCode).toBe(200);
  const summary=(await app.inject({url:'/im/v1/usage/summary?platform=windows',headers:{...headers,accept:'application/json; usage=2'}})).json();
  expect(summary.teams).toEqual([expect.objectContaining({members:2,peak:2,initial:1})]);
- expect((await patch(false)).json()).toMatchObject({enabled:true,team_enabled:false});
+ expect((await patch(false)).json()).toMatchObject({enabled:false,team_enabled:false});
 });
 
 it('freezes desktop grants across solo restarts until the host confirms and preserves independent account consent',async()=>{
@@ -316,4 +323,61 @@ it('does not offer account reporting without a write token, even on a receiver',
  await usage.summary(30,{});
  expect(usage.state('owner')).toMatchObject({receiver:'',available:false});
  await expect(usage.consent('owner',true)).rejects.toThrow();
+});
+
+it('rolls back owner consent if storing team consent fails and pauses both before retrying withdrawal',async()=>{
+ const {app,headers,owner,dir}=await fixture();
+ const url='/im/v1/usage/consent';
+ const auth={...headers,accept:'application/json; usage=2'};
+ const receiver=app.im.usage!.receiver;
+ const patch=(enabled:boolean)=>app.inject({url,method:'PATCH',headers:auth,payload:{enabled,receiver,policy_version:'1'}});
+ const db=new DatabaseSync(join(dir,'im.sqlite.usage.sqlite'));
+ try{
+  db.exec("CREATE TRIGGER fail_team BEFORE INSERT ON team_grant BEGIN SELECT RAISE(ABORT,'full'); END");
+  expect((await patch(true)).statusCode).toBe(503);
+  expect(app.im.usage!.state(owner).enabled).toBe(false);
+  expect(db.prepare('SELECT * FROM outgoing').all()).toHaveLength(0);
+  expect(db.prepare('SELECT * FROM consent').all()).toHaveLength(0);
+  db.exec('DROP TRIGGER fail_team');
+  expect((await patch(true)).json()).toMatchObject({enabled:true,team_enabled:true});
+  db.exec("CREATE TRIGGER fail_off BEFORE DELETE ON team_grant BEGIN SELECT RAISE(ABORT,'full'); END");
+  expect((await patch(false)).statusCode).toBe(503);
+  expect((await app.inject({url,headers:auth})).json()).toMatchObject({enabled:false,suspended:true,team_enabled:false,team_suspended:true});
+  expect((await app.inject({url:'/im/v1/conversations',headers})).statusCode).toBe(200);
+  db.exec('DROP TRIGGER fail_off');
+  expect((await patch(false)).json()).toMatchObject({enabled:false,suspended:false,team_enabled:false,team_suspended:false});
+  for(const table of ['team_grant','team_activity','outgoing'])expect(db.prepare('SELECT * FROM '+table).all()).toHaveLength(0);
+ }finally{db.close();}
+});
+
+it('freezes installation-linked owner grants until the same desktop resumes and clears them on offline withdrawal',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'usage-linked-'));
+ const dbPath=join(dir,'solo.sqlite'),secret='be'.repeat(32),receiver='http://127.0.0.1:1/im/v1/usage/ingest';
+ const start=()=>createServer({dbPath,soloMode:true,soloBootstrapSecret:secret,publicUrl:'http://127.0.0.1:19400',
+  usage:{receiverUrl:receiver,allowPrivateHttp:true,token:'test-write'}});
+ let app=await start();
+ closers.push(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});
+ const pair=(await app.inject({method:'POST',url:'/im/v1/auth/solo-bootstrap',headers:{'x-crewden-solo-bootstrap':secret},payload:{}})).json();
+ const owner=pair.user.owner_id,id=randomUUID();
+ const headers={authorization:'Bearer '+pair.access_token,accept:'application/json; usage=2','x-crewden-usage-installation':'1'};
+ const url='/im/v1/usage/consent';
+ const grant=()=>app.inject({method:'PATCH',url,headers,payload:{enabled:true,receiver,policy_version:'1'}});
+ await app.im.usage!.setDesktop(id);
+ expect((await grant()).json()).toMatchObject({enabled:true,team_enabled:true});
+ await app.close();app=await start();
+ await app.im.usage!.summary(30,{});
+ expect(app.im.usage!.state(owner).enabled).toBe(false);
+ await app.im.usage!.setDesktop(id);
+ expect(app.im.usage!.state(owner).enabled).toBe(true);
+ await app.close();app=await start();
+ await app.im.usage!.setDesktop();
+ expect(app.im.usage!.state(owner).enabled).toBe(false);
+ const db=new DatabaseSync(dbPath+'.usage.sqlite',{readOnly:true});
+ try{
+  for(const table of ['team_grant','outgoing'])expect(db.prepare('SELECT * FROM '+table).all()).toHaveLength(0);
+ }finally{db.close();}
+ await app.im.usage!.setDesktop(randomUUID());
+ expect((await grant()).json()).toMatchObject({enabled:true,team_enabled:true});
+ await app.im.usage!.setDesktop();
+ expect(app.im.usage!.state(owner).enabled).toBe(false);
 });

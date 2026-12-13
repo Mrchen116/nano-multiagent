@@ -4160,6 +4160,7 @@ async fn handle_im_http_proxy(
         "accept",
         "accept-language",
         "idempotency-key",
+        "x-crewden-usage-installation",
         "if-none-match",
     ] {
         if let Some(val) = headers.get(header_name) {

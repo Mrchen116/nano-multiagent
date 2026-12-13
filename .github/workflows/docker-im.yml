@@ -190,7 +190,7 @@ jobs:
           wait_health "http://127.0.0.1:18012/health"
 
           check_usage() {
-            echo "Checking independent team consent and statistics delivery on port $1"
+            echo "Checking owner consent and statistics delivery on port $1"
             PORT="$1" TOKEN="$2" MEMBERS="$3" node --input-type=module <<'JS'
           import assert from "node:assert/strict";
           const {PORT, TOKEN, MEMBERS, IM_USAGE_RECEIVER_URL: receiver} = process.env;
@@ -207,8 +207,8 @@ jobs:
           assert.equal(before.receiver, receiver);
           assert.equal(before.enabled, false);
           assert.equal(before.team_enabled, false);
-          const after = await call("consent", {scope:"team", enabled:true, receiver, policy_version:"1"});
-          assert.equal(after.enabled, false);
+          const after = await call("consent", {enabled:true, receiver, policy_version:"1"});
+          assert.equal(after.enabled, true);
           assert.equal(after.team_enabled, true);
           for (let i = 0; i < 30; i++) {
             const {teams} = await call("summary?channel=compose-smoke");

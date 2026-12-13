@@ -39,7 +39,15 @@ async function backgroundUsage<T>(request:{path:string;init:RequestInit;decode(v
   return request.decode(await response.json());
 }
 export const getUsageConsent=(signal?:AbortSignal)=>backgroundUsage(usageHttp.consent.request({}),signal);
-export const setUsageConsent=(consent:UsageConsent,enabled:boolean,scope?:'team')=>backgroundUsage(usageHttp.setConsent.request({body:{enabled,...(scope?{scope}:{}),receiver:consent.receiver,policy_version:consent.policy_version}}),AbortSignal.timeout(3000));
+export function setUsageConsent(consent:UsageConsent,enabled:boolean,linkInstallation=false){
+  const request=usageHttp.setConsent.request({body:{enabled,receiver:consent.receiver,policy_version:consent.policy_version}});
+  if(linkInstallation&&enabled){
+    const headers=new Headers(request.init.headers);
+    headers.set('x-crewden-usage-installation','1');
+    request.init.headers=headers;
+  }
+  return backgroundUsage(request);
+}
 export const getUsageSummary=(filters:{days:string;channel?:string;version?:string;platform?:string},signal?:AbortSignal)=>{
   const request=usageHttp.summary.request({query:filters});
   const headers=new Headers(request.init.headers);
