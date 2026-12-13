@@ -211,7 +211,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'send_message',
-    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
+    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
     inputSchema: {
       type: 'object',
       properties: {
