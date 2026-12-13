@@ -84,7 +84,7 @@ struct AgentCreateView: View {
         if isExternalCli {
             return L("跟随引擎默认", "Engine default") + (activeDefaultModel.map { " · " + modelLabel($0) } ?? "")
         }
-        return L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+        return activeDefaultModel.map(modelLabel) ?? "—"
     }
     private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
 
@@ -457,6 +457,7 @@ struct AgentCreateView: View {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
                               computer: nodes.first { $0.id == selectedNode }?.name ?? selectedNode) {
                     draft.switchMainRuntime(to: $0)
+                    if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
                 if isExternalCli {
                     Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
@@ -471,7 +472,7 @@ struct AgentCreateView: View {
 
             Menu {
                 Picker(L("主模型", "Primary model"), selection: Binding(
-                    get: { draft.default_model },
+                    get: { !isExternalCli && draft.default_model.isEmpty ? activeDefaultModel ?? "" : draft.default_model },
                     set: { next in
                         guard next != draft.default_model else { return }
                         draft.default_model = next
@@ -480,7 +481,7 @@ struct AgentCreateView: View {
                         draft.model_fallbacks.removeAll { $0 == effective }
                     }
                 )) {
-                    Text(defaultModelLabel).tag("")
+                    if isExternalCli { Text(defaultModelLabel).tag("") }
                     if !draft.default_model.isEmpty && !models.contains(where: { $0.name == draft.default_model }) {
                         Text(draft.default_model + L("（当前不可用）", " (unavailable)")).tag(draft.default_model)
                     }
@@ -637,6 +638,9 @@ struct AgentCreateView: View {
             if let previous = draftCatalogNode, previous != requested {
                 selectionEdited = false
                 draft.worker_policy = nil
+                draft.default_model = ""
+                draft.reasoning_effort = ""
+                draft.model_fallbacks = []
                 draft.skills = []
                 draft.skills_selection_mode = "explicit_denylist"
                 proactiveDisabledInGlobal = false

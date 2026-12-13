@@ -424,3 +424,23 @@ it('resets inherited model and effort only on runtime change and blocks an unava
   await expect(update(3,{main_runtime:'dsh'})).rejects.toMatchObject({statusCode:422});
   expect(f.appliedIntents).toHaveLength(2);
 });
+
+it('recovers an engine-only switch to DSH after losing its first receipt', async () => {
+  const f = setup();
+  insertManagedAgent(f, {agentId:'managed'});
+  f.db.prepare("UPDATE agent_profiles SET main_runtime='codex',default_model=NULL WHERE agent_id='managed'").run();
+  let receipt: any;
+  let available = false;
+  f.ctx.gateway.request = async (_node, method, args) => {
+    if (method === 'node.capabilities.resolve') return {capabilities:{models:['api'],platform_default_model:'api'}};
+    if (method === 'agent.config.apply') {
+      receipt = {status:'applied',operation_id:args.operation_id,candidate_fingerprint:args.candidate_fingerprint,agent:args.agent};
+    }
+    return available ? receipt : null;
+  };
+  const update = () => f.call({action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,
+    expected_profile_version:1,changes:{main_runtime:'dsh'}});
+  await expect(update()).rejects.toMatchObject({statusCode:503});
+  available = true;
+  await expect(update()).resolves.toMatchObject({status:'updated',agent:{main_runtime:'dsh',profile_version:2}});
+});

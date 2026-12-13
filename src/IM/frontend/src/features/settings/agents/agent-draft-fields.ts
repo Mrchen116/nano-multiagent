@@ -1,3 +1,4 @@
+import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { filterToolsForMainRuntime, sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
 import type { AgentWorkerPolicy, CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
 
@@ -33,11 +34,13 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
   draft: T,
   nextRuntime: MainAgentRuntime,
   personal = false,
+  capabilities?: CapabilitySnapshot,
 ): Partial<NodeAgentCreateRequest> {
   if (nextRuntime === "dsh") {
     return {
       main_runtime: "dsh",
-      default_model: null,
+      default_model: selectMainRuntime(capabilities?.model_options.map(m => m.name) ?? [],
+        capabilities?.platform_default_model, undefined, "dsh")?.default_model ?? null,
       reasoning_effort: null,
     };
   }

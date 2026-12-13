@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: bugfix-960
+> 对齐: bugfix-962
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -1515,6 +1515,11 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 - **WHEN** 手动新建、首次创建个人助手或主 PA 代建，含重新选择电脑
 - **THEN** 默认使用有有效 API 模型的内置引擎，否则使用目标电脑首个主引擎就绪的外部 CLI 或自定义 ACP，无就绪项时不推荐且阻止创建。换电脑重新读取选择，不带入原电脑的模型与推理配置。
 - **AND** PA 的 options 以 defaults.main_runtime 表达推荐，无可用项为 null。明确指定或跨团队克隆的主引擎在目标不可用时拒绝，不隐式改选。复用已受理操作不重新选择。
+
+#### Scenario: 内置主模型显示与保存
+- **WHEN** 在 Web、桌面或 iOS 新建助手、首次创建个人助手或配置主模型
+- **THEN** 内置主引擎只提供电脑实际配置的 API 模型。仅一个时直接显示它，多个时提供具体选择。预选目录中有效的电脑首选模型，否则预选第一项。外部 CLI 与 ACP 保留跟随引擎默认。
+- **AND** 内置引擎新建时保存具体模型，PA 代建的 defaults.default_model 也返回具体模型。之后电脑调整默认模型不改变已保存的主模型。
 
 #### Scenario: 公开签名与简述独立
 - **WHEN** 普通助手经界面、PA 或跨团队复制新建，含提供私人简述

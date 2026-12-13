@@ -75,7 +75,7 @@ Web IM 是默认浏览器入口；macOS / Windows Desktop 客户端复用同一�
 - **免 LLM API 首次引导与主运行引擎（`main_runtime`）**：除内置引擎 `dsh`（需配置 LLM API）外，每个 Global、PA 与 SingleThread 主 Agent 均可选用本机已安装并登录的外部 CLI（`codex`、`claude`、`antigravity`）作为主运行引擎，也支持已就绪的自定义 ACP。默认优先选有可用 API 模型的内置引擎，否则选目标电脑第一个就绪的外部引擎。没有可用引擎时，先配置模型服务、登录或检查本机引擎，或换一台电脑。
 - **随时热切换**：在配置页（Web / Desktop / iOS）或通过 PA `agent_management` 可随时在 `dsh` 与就绪外部 CLI 之间热切换主运行引擎（界面保存前弹窗确认）；切换时为每个会话独立写入精简交接摘要并开启新上下文（单会话模式下各私聊/群聊严格隔离不串话），工作区文件、`ROLE.md`、正式记忆、Skills、定时任务与已绑定凭据完整保留。
 - **能力与权限边界**：外部 CLI 主 Agent 沿用各 CLI 原生审批模式，并由 Nano 宿主机强制执行外部事件/无人值守门禁与人工审批卡；外部 CLI 主 Agent 禁用原生 Subagent（长任务统一经 `delegate_worker` 派工），且不适用 DSH 专属能力（原生轨迹、无摘要换窗/`/compact`、DSH 工作区插件、DSH Workflow/PTC、备用模型链 `model_fallbacks` 与消息点 `session.fork`）。使用 `dsh` 引擎的既有 Agent 全部能力与体验保持零变化。
-- Agent 的 `default_model` 决定新回复主模型，未选时回退所属引擎默认模型（DSH 回退 Gateway 平台默认模型，支持配置有序 `model_fallbacks` 备用链与粘性切换，自动任务如 Heartbeat/Cron 也共用同一备用链）。
+- Agent 的 `default_model` 决定新回复主模型，内置引擎新建时保存所选电脑目录中的具体模型，之后电脑修改默认模型不影响该助手。外部引擎可跟随引擎默认。内置引擎支持配置有序 `model_fallbacks` 备用链与粘性切换，自动任务如 Heartbeat/Cron 也共用同一备用链。
 - 修改模型后，既有会话历史完整保留并在下一轮切换生效。
 - `llm.providers[].models[]` 可声明可选 `context_window`；未声明或非法时采用默认上限。
 - 判断“我的 Agent 当前使用哪个模型”时，读取 Agent 当前配置或 live snapshot，不要引用示例占位值。
