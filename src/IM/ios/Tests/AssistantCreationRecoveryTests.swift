@@ -129,7 +129,11 @@ extension AssistantCreationRecoveryTests {
         XCTAssertEqual(draft.default_model, "x")
         XCTAssertEqual(draft.reasoning_effort, "")
         draft.default_model = "gone"
-        draft.revalidateModel(in: caps, saved: saved)
+        var latest = saved
+        latest.display_name = "Renamed on desktop"
+        draft.rebaseUneditedFields(from: saved, onto: latest)
+        draft.revalidateModel(in: caps, saved: latest)
+        XCTAssertEqual(draft.display_name, "New name")
         XCTAssertEqual(draft.default_model, "")
         XCTAssertEqual(draft.main_runtime, "codex")
     }

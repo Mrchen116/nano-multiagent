@@ -984,6 +984,9 @@ struct AgentConfigView: View {
                                 if let config {
                                     draft.rebaseUneditedFields(from: config.draft, onto: currentConfig.draft)
                                 }
+                                if let capabilities, ready {
+                                    draft.revalidateModel(in: capabilities, saved: currentConfig.draft)
+                                }
                                 self.config = currentConfig; conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenOutlineFull)
