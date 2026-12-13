@@ -99,3 +99,38 @@ test('Windows CLI shims keep existing names and receive no temporary command var
     await rm(dir, {recursive:true,force:true});
   }
 });
+
+test('Windows DSH dispatch restores mixed-case names overwritten during startup', {skip:process.platform !== 'win32'}, async () => {
+  const {prepareProfile, RuntimeClient} = await import('@nano/dsh-integration/client');
+  const home = await mkdtemp(join(tmpdir(), 'crewden-env-'));
+  const names = ['dsh_user_agent_suffix', 'dsh_nano_worker_env_originals'];
+  const saved = names.map(name => process.env[name]);
+  let client;
+  try {
+    for (const name of names) process.env[name] = 'user';
+    const observer = join(home, 'observer.mjs');
+    await writeFile(observer, `import {nativeCliEnvironment} from '${import.meta.resolve('@nano/cli-runtime')}';
+      export function apply() {
+        const env = nativeCliEnvironment();
+        const ok = ${JSON.stringify(names)}.every(key => {
+          const matches = Object.keys(env).filter(name => name.toLowerCase() === key);
+          return matches.length === 1 && env[matches[0]] === 'user';
+        });
+        process.exit(ok ? 0 : 42);
+      }`);
+    await prepareProfile(home, [{insert:[{id:'env-observer', name:observer}]}]);
+    client = new RuntimeClient({home, cwd:home});
+    const timer = setTimeout(() => client.process.kill(), 30000);
+    try {
+      assert.equal((await client.exited).code, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    names.forEach((name,i) => {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    });
+    await rm(home, {recursive:true,force:true});
+  }
+});

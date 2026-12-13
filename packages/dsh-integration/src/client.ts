@@ -8,7 +8,7 @@ import { dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { staleRuntimeMessage } from './input-evidence.js';
 import { RpcError, RpcPeer, type RpcFailureSource } from './rpc.js';
-import { mergeCliEnvironment, nativeCliEnvironment } from './local-workers/cli-environment.js';
+import { cliEnvironmentKey, mergeCliEnvironment, nativeCliEnvironment } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -148,11 +148,15 @@ export class RuntimeClient {
     // DSH also writes its profile suffix after launch. Carry only differences, never
     // the full node environment, and restore a user's own value of the carrier too.
     const native = nativeCliEnvironment();
-    const keys = new Set([...Object.keys(native), ...Object.keys(bootEnv), 'DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']);
+    const keys = new Set([...Object.keys(native), ...Object.keys(bootEnv)]);
     const originals = Object.fromEntries([...keys]
-      .filter(key => native[key] !== bootEnv[key] || key === 'DSH_USER_AGENT_SUFFIX' || key === 'DSH_NANO_WORKER_ENV_ORIGINALS')
+      .filter(key => native[key] !== bootEnv[key])
       .map(key => [key, native[key] ?? null]));
-    bootEnv.DSH_NANO_WORKER_ENV_ORIGINALS = JSON.stringify(originals);
+    for (const name of ['DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']) {
+      const key = cliEnvironmentKey(native, name);
+      originals[key] = native[key] ?? null;
+    }
+    bootEnv[cliEnvironmentKey(bootEnv, 'DSH_NANO_WORKER_ENV_ORIGINALS')] = JSON.stringify(originals);
     preload.unshift('--import', new URL('../lib/cli-environment-preload.js', import.meta.url).href);
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
       cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: bootEnv,

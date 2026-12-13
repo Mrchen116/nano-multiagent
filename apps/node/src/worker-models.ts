@@ -3,7 +3,7 @@
 import { type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   cliWorkerRuntimes,
@@ -854,7 +854,7 @@ export async function probeAcpV1Models(
               outcome: 'not_found',
               default_model: null,
               models: [],
-              detail: `无法启动命令 ${executable}（${spawnErrCode}）`,
+              detail: `无法启动引擎（${spawnErrCode}）`,
             });
             return;
           }
@@ -1397,17 +1397,20 @@ export class WorkerModelCatalogManager {
         }
         const run = (async () => {
           const mergedEnv = mergeCliEnvironment(env, launch.env);
+          const secretValues = Object.values(launch.env);
+          // Spawn failures and stderr can name just the selected PATH entry.
+          if (privatePath !== undefined) secretValues.push(executable, ...privatePath.split(delimiter));
           const outcome = probeCustomFn
             ? await probeCustomFn(launch, executable, mergedEnv, acpTimeoutMs).catch(
                 (error): AcpModelProbeOutcome => ({
                   outcome: 'handshake_failed',
                   default_model: null,
                   models: [],
-                  detail: scrubProbeText(error instanceof Error ? error.message : String(error), Object.values(launch.env)),
+                  detail: scrubProbeText(error instanceof Error ? error.message : String(error), secretValues),
                 }),
               )
             : await probeAcpV1Models(executable, launch.args, mergedEnv, acpTimeoutMs, {
-                secretValues: Object.values(launch.env),
+                secretValues,
                 mode: launch.mode ?? undefined,
               });
           this.cache.runtimes[runtime] = {
@@ -1417,7 +1420,7 @@ export class WorkerModelCatalogManager {
             checked_at: now().toISOString(),
             config_fingerprint: fingerprint,
             probe_outcome: outcome.outcome,
-            ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, Object.values(launch.env)) } : {}),
+            ...(outcome.detail ? { probe_detail: scrubProbeText(outcome.detail, secretValues) } : {}),
           };
           if (outcome.outcome === 'ready') {
             this.fresh.add(runtime);

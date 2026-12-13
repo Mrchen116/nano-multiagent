@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mergeCliEnvironment } from './cli-environment.js';
+import { cliSearchPath, mergeCliEnvironment } from './cli-environment.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedAcpWorkerLaunchConfig, WorkerModelOption, WorkUsage } from '@nano/product-contracts';
 import { CliProcess, acknowledged } from './cli-process.js';
@@ -135,7 +135,11 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   const proc = new CliProcess(executable, args, options.cwd, {
     env: mergeCliEnvironment(options.runtimeEnv ?? {}, customEnv),
     ignoreNonJsonStdout: !isAntigravity,
-    redact,
+    // A process error can include the executable selected from one private PATH entry.
+    redact: customEnv && cliSearchPath(customEnv) ? text => {
+      const message = text.replaceAll(executable, () => displayName);
+      return redact ? redact(message) : message;
+    } : redact,
     onStdoutLine: isAntigravity
       ? (line) =>
           line.startsWith('Open the following link to authenticate')

@@ -1,11 +1,16 @@
 type Originals = Record<string, string | null>;
 let originals: Originals = {};
 
+/** Find a key using the target OS's environment name semantics. */
+export function cliEnvironmentKey(env: NodeJS.ProcessEnv, name: string, platform = process.platform) {
+  return platform === 'win32' ? Object.keys(env).find(k => k.toUpperCase() === name.toUpperCase()) ?? name : name;
+}
+
 /** Apply explicit launch settings with the target OS's environment key semantics. */
 export function mergeCliEnvironment(base: NodeJS.ProcessEnv, overrides: NodeJS.ProcessEnv = {}, platform = process.platform) {
   const env = { ...base };
   for (const [name, value] of Object.entries(overrides)) {
-    const key = platform === 'win32' ? Object.keys(env).find(k => k.toUpperCase() === name.toUpperCase()) ?? name : name;
+    const key = cliEnvironmentKey(env, name, platform);
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
@@ -33,7 +38,5 @@ export function setCliEnvironmentOriginals(values: Originals) {
 
 /** Read the effective executable search path from a plain spawn environment. */
 export function cliSearchPath(env: NodeJS.ProcessEnv): string {
-  return (process.platform === 'win32'
-    ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1]
-    : env.PATH) ?? '';
+  return env[cliEnvironmentKey(env, 'PATH')] ?? '';
 }

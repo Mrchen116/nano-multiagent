@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,8 +77,17 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     const catalog = await manager.refresh();
     expect(catalog.find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(true);
     expect(JSON.stringify([await discover(), catalog, await readWorkerModelsCache(root)])).not.toContain(directory);
-    await save(join(root, 'missing'));
+    const missing = join(root, 'missing');
+    await save(missing);
     expect((await manager.refresh()).find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(false);
+
+    // A valid executable with a missing interpreter fails after PATH lookup.
+    await unlink(join(directory, 'test-only-acp'));
+    await writeFile(join(directory, 'test-only-acp'), '#!/does/not/exist\n', {mode:0o755});
+    await save(missing + ':' + directory);
+    const failed = await manager.refresh();
+    expect(failed.find(item => item.runtime === 'acp:local')?.ready_for_main).toBe(false);
+    expect(JSON.stringify([failed, await readWorkerModelsCache(root)]).includes(directory)).toBe(false);
   });
 
   it('allows a cold ACP session beyond eight seconds and reports the timed-out phase on retry', async () => {

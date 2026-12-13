@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
-import { mergeCliEnvironment, nativeCliEnvironment } from '../src/local-workers/cli-environment.js';
+import { cliEnvironmentKey, mergeCliEnvironment, nativeCliEnvironment } from '../src/local-workers/cli-environment.js';
 import { cwd, details, fakeCli, frames, mcp, onEnd, onReport, turnTotals } from './helpers/local-worker-cli.js';
 
 it('preserves user names on direct launch and applies Windows overrides case-insensitively', () => {
@@ -13,6 +13,9 @@ it('preserves user names on direct launch and applies Windows overrides case-ins
   expect(env.DSH_NANO_WORKER_ENV_ORIGINALS).toBe('not a Crewden payload');
   expect(mergeCliEnvironment({Path:'host'}, {PATH:'engine'}, 'win32')).toEqual({Path:'engine'});
   expect(mergeCliEnvironment({Path:'host'}, {PATH:'engine'}, 'linux')).toEqual({Path:'host',PATH:'engine'});
+  for (const name of ['DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']) {
+    expect(cliEnvironmentKey({[name.toLowerCase()]:'user'}, name, 'win32')).toBe(name.toLowerCase());
+  }
 });
 
 it('passes the native CLI settings through the real DSH launch boundary', async () => {
