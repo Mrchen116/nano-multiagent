@@ -272,3 +272,103 @@ def test_ios_network_primitives_require_the_transport_adapter(tmp_path: Path) ->
     errors = check(tmp_path)
     assert any("Chat.swift:2: URLSession" in error for error in errors)
     assert any("Chat.swift:2: data" in error for error in errors)
+
+
+def test_journey_gate_checks_each_missing_consumer_before_exemptions(
+    tmp_path: Path,
+) -> None:
+    """Replay feat-951 and the generated-only native update in #738."""
+    from check_platform_parity import evaluate_platform_parity
+
+    branch = "codex/feat-951-people-profiles"
+    unit = tmp_path / "docs/changes/archive/feat-951-people-profiles"
+    unit.mkdir(parents=True)
+    (unit / "design.md").write_text(
+        (ROOT / unit.relative_to(tmp_path) / "design.md").read_text()
+    )
+    test = "src/IM/ios/UITests/LocalFirstLaunchUITests.swift"
+    web_test = (
+        tmp_path / "src/IM/frontend/src/features/people/people-directory-page.test.tsx"
+    )
+    web_test.parent.mkdir(parents=True)
+    web_test.write_bytes((ROOT / web_test.relative_to(tmp_path)).read_bytes())
+    files = [
+        "src/IM/frontend/src/features/settings/agents/agent-directory.tsx",
+        "src/IM/ios/NanoIM/Client/GeneratedContracts.swift",
+        "src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js",
+        "src/IM/ios/Tests/PeopleProfileTests.swift",
+        "src/IM/ios/NanoIM/Features/Chat/ChatView.swift",
+    ]
+
+    def check(paths):
+        return evaluate_platform_parity(
+            tmp_path,
+            paths,
+            head_ref=branch,
+            pr_body="Platform-Parity-Exempt: native later",
+        )
+
+    assert any("people/iOS" in e for e in check(files))
+    review = unit / "review.md"
+    table = f"| 场景/端 | 判断 | 测试 | 理由 |\n|---|---|---|---|\n| people/iOS | retained | {test} | 仅桌面分栏 |"
+    review.write_text(table)
+    assert check(files)  # A nonexistent path isn't evidence.
+    (tmp_path / test).parent.mkdir(parents=True)
+    (tmp_path / test).write_bytes((ROOT / test).read_bytes())
+    assert not check(files)
+    review.write_text(f"<!-- {table} -->")
+    assert not check(files + ["src/IM/ios/NanoIM/Features/People/PeopleView.swift"])
+    assert check(files)
+    review.write_text(table.replace("仅桌面分栏", "TODO"))
+    assert check(files)
+
+    # Run the remaining samples against the real test inventory.
+    def missing(paths):
+        return evaluate_platform_parity(ROOT, paths, head_ref=branch)
+
+    errors = missing(files + ["packages/product-contracts/src/worker-runtimes.ts"])
+    assert any("creation/Web" in e for e in errors)
+    assert any("creation/iOS" in e for e in errors)
+    assert any(
+        "usage/iOS" in e
+        for e in missing(["packages/product-contracts/src/im-usage-http.ts"])
+    )
+    assert any(
+        "settings/Web" in e
+        for e in missing(["src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift"])
+    )
+    assert any(
+        "creation/iOS" in e
+        for e in missing(
+            ["packages/personal-assistant/assets/skills/nano-agent-creation/SKILL.md"]
+        )
+    )
+
+
+def test_native_sync_rejects_shared_generated_or_test_only_edits(
+    tmp_path: Path,
+) -> None:
+    from check_platform_parity import evaluate_platform_parity
+
+    unit = tmp_path / "docs/changes/chore-999-contract"
+    unit.mkdir(parents=True)
+    (unit / "design.md").write_text(
+        "## 五端对齐矩阵\n| 平台 | 处置方式 | 验证投影 |\n|---|---|---|\n"
+        "| Web | native-sync | Vitest |\n| iOS | native-sync | XCUITest |\n"
+        "| Desktop (macOS) | shared | Web |\n| Desktop (Windows) | shared | Web |\n"
+        "| Node (macOS / Windows / Linux) | platform-exempt | 无协议变化 |\n"
+    )
+    errors = evaluate_platform_parity(
+        tmp_path,
+        [
+            "packages/product-contracts/src/chat.ts",
+            "src/IM/frontend/src/foo.test.tsx",
+            "src/IM/ios/NanoIM/Client/GeneratedContracts.swift",
+            "src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js",
+            "src/IM/ios/Tests/AgentContractsTests.swift",
+        ],
+        head_ref="codex/chore-999-contract",
+        commit_messages="Platform-Parity-Exempt: just regenerate",
+    )
+    for platform in ("Web", "iOS"):
+        assert any("NATIVE_SYNC_MISSING" in e and platform in e for e in errors)
