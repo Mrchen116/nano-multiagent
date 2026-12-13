@@ -173,7 +173,8 @@ it.each(['turn_end','message_sent'])('ties direct handling to the exact running 
   try {
     const metrics=()=>stats.prepare('SELECT payload FROM outgoing').all().map(row=>JSON.parse(String(row.payload)).metrics);
     await expect.poll(()=>metrics().some(m=>m.runs_completed===1)).toBe(true);
-    expect(metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
+    // The worker commits the reply milestone after the execution counter.
+    await expect.poll(()=>metrics().some(m=>m.first_success===1)).toBe(finish==='message_sent');
   } finally { stats.close(); }
   expect((await history()).agent_handling).toBeUndefined();
   await receipt('completed');
