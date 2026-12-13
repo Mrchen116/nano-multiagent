@@ -21,6 +21,7 @@
 | 场景/端 | 判断 | 测试 | 理由 |
 |---|---|---|---|
 | creation/Web | retained | src/IM/frontend/src/features/settings/agents/cli-main-runtime.test.tsx | 原创建入口使用相同的请求和回执，未增加字段或改变引擎选择，连同 onboarding-page.test.tsx 复测草稿与重试，真实 Web 对照确认一次进入私聊。 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | AgentModels.swift 只新增两个创建入口共用的等待时限，已有助手目录和保存流程不变。复审已核对边界，补跑编辑、草稿、失败禁存和恢复等 49 项均通过。 |
 
 ## Findings 与关闭
 
