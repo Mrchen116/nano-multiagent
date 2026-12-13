@@ -789,6 +789,11 @@ export class ToolReferences {
       return body;
     }
     if (method === 'send_message' || method === 'send_user_message') {
+      // A direct address is not a conversation ID. Return the actual chat for follow-up reads.
+      if (body.status === 'sent' && typeof body.conversation_id === 'string' &&
+          typeof body.target === 'string' && /^(user|agent):[^:]+$/.test(body.target)) {
+        body.target = body.conversation_id;
+      }
       if ('target' in body) body.target = this.targetRef(agent, body.target);
       if ('conversation_id' in body) body.conversation_id = this.conversationRef(agent, String(body.conversation_id));
       if (typeof body.target === 'string' && splitThreadTarget(body.target.replace(/^conversation:/, '')).base === body.conversation_id) delete body.conversation_id;

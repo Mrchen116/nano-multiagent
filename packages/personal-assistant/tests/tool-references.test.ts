@@ -391,3 +391,14 @@ it('addresses each same-name PA principal separately, even in a quoted message',
     expect(projected.sender.represents.id).not.toBe(projected.sender.id);
   } finally { store.close(); }
 });
+
+it.each(['user:person', 'agent:helper'])('returns the delivered chat as a reusable target for %s', target => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    const refs = store.toolReferences;
+    const receipt = refs.result('alice', 'send_message', {
+      status: 'sent', target, conversation_id: 'c_actual_direct_conversation', message_id: 'sent-message',
+    }) as {target: string};
+    expect(refs.resolveTarget('alice', receipt.target)).toBe('c_actual_direct_conversation');
+  } finally { store.close(); }
+});
