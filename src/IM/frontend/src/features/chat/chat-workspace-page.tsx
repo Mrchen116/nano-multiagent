@@ -533,11 +533,14 @@ export function ChatWorkspacePage() {
     void saveConversationsCache(selfUserId, conversationsQuery.data, gen);
   }, [selfUserId, isOnlineAuth, conversationsQuery.data, conversationsQuery.dataUpdatedAt]);
 
+  // Hydration uses timestamp zero. After the first online result React Query
+  // preserves the data reference across identical polls.
+  const hasOnlinePaSnapshot = personalAgent.dataUpdatedAt > 0;
   useEffect(() => {
-    if (!selfUserId || !isOnlineAuth || !personalAgent.data || personalAgent.dataUpdatedAt === 0) return;
+    if (!selfUserId || !isOnlineAuth || !personalAgent.data || !hasOnlinePaSnapshot) return;
     const gen = getChatCacheGeneration(selfUserId);
     void savePersonalAgentCache(selfUserId, personalAgent.data, gen);
-  }, [selfUserId, isOnlineAuth, personalAgent.data, personalAgent.dataUpdatedAt]);
+  }, [selfUserId, isOnlineAuth, personalAgent.data, hasOnlinePaSnapshot]);
 
   const localConversations = useLocalUnreadFeedback(conversationsQuery.data ?? []);
 
