@@ -12,7 +12,7 @@ import {requireSettingsNodeOnline} from './agent-settings.js';
 const fields = {
   agent_id:'Required stable unique Agent ID. Keep it unchanged while recovering this request.',
   display_name:'Required visible name.',description:'Optional private note. Never copy private notes to a public signature.',
-  signature_mode:'Omit for automatic signatures from name and ROLE on dsh or claude, otherwise blank. Only for an explicit public signature use manual and supply the owner-approved text in description (empty to clear).',
+  signature_mode:'Omit for automatic signatures from name and ROLE on every Global main engine. Only for an explicit public signature use manual and supply the owner-approved text in description (empty to clear).',
   initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'Only global is available for new agents. If the owner explicitly requests single_thread, explain it is unavailable and do not create a substitute.',
   main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',

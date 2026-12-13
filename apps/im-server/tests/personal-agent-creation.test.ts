@@ -190,8 +190,7 @@ it.each(['codex','claude','antigravity','acp:local','dsh'])('recommends and subm
   await f.call({...f.create,configuration:input});
   expect(f.intents[0].agent.main_runtime).toBe(runtime);
   const row=f.db.prepare("SELECT * FROM agent_profiles WHERE agent_id='english-coach'").get()!;
-  const automatic=api||runtime==='claude';
-  expect(signatureView(f.db,row)).toMatchObject({signature:'',signature_source:automatic?'auto':'manual'});
+  expect(signatureView(f.db,row)).toMatchObject({signature:'',signature_source:'auto'});
   const requests:unknown[]=[];
   f.ctx.gateway.request=async(_,method,args)=>{
     expect(method).toBe('node.agent.signature.request');
@@ -199,8 +198,8 @@ it.each(['codex','claude','antigravity','acp:local','dsh'])('recommends and subm
     return {signature:'帮你练习日常会话'};
   };
   await new SignatureJobs(f.ctx).observe(f.ctx.gateway.nodes.get('n')!,{'english-coach':'a'.repeat(64)});
-  expect(requests).toEqual(automatic?[{agent_id:'english-coach',display_name:'English coach',role_hash:'a'.repeat(64)}]:[]);
-  expect(signatureView(f.db,row).signature).toBe(automatic?'帮你练习日常会话':'');
+  expect(requests).toEqual([{agent_id:'english-coach',display_name:'English coach',role_hash:'a'.repeat(64)}]);
+  expect(signatureView(f.db,row).signature).toBe('帮你练习日常会话');
 });
 
 it('leaves no recommendation or create intent without an engine and rejects an unconfigured explicit DSH',async()=>{

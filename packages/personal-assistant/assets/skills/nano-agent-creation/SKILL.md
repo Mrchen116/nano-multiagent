@@ -19,7 +19,7 @@ description: "仅主 PA：主人明确要求创建长期独立 Agent，或正在
    - 文件夹怎么分、命名规则等内部工作方式留给新 Agent 自己处理，不必提前替主人写死。
 2. **技术配置默认沿用 `options.defaults`，不逐项盘问。** 调用 `action="options"` 取得本人在线电脑与 `defaults`（`node_id` 省略时推荐并使用你所在电脑；选定电脑不可用时说明原因，不能静默换机；换电脑后重新取得其选项，不沿用另一电脑的模型、路径或工具目录）。工作模式、主运行引擎（`main_runtime`）、主/备用模型与推理强度、Skills、工具、运行 Features、Worker 策略和工作目录默认直接采用 `defaults`：
    - 目标电脑有 API 模型时优先用内置引擎，否则采用 `ready_for_main=true` 的本机引擎（含自定义 ACP）。`defaults.main_runtime=null` 时先停止，提示接入 API、登录或检查本机引擎，也可请主人选另一台电脑。明确指定的引擎不可用时不要代换。
-   - `description` 仅作私人简述。默认省略 `signature_mode`，内置与 Claude 按名字和 ROLE 自动更新公开签名，其他引擎仅手填。只有主人明确给出公开签名时才传 `signature_mode="manual"`，此时 `description` 只填获准公开的原文，清空传空串。不要将私人简述当签名。
+   - `description` 仅作私人简述。默认省略 `signature_mode`，所有主引擎按名字和已保存的 ROLE 自动更新公开签名，手写或清空后停止自动更新。只有主人明确给出公开签名时才传 `signature_mode="manual"`，此时 `description` 只填获准公开的原文，清空传空串。不要将私人简述当签名。
    - 暂时只能创建全局助手。主人明确要求单线程（single_thread）时，说明暂不可用，不擅自创建全局助手。
    - 内置助手默认采用 Codex 审批规则。审批策略不可选择，不传 `approval_mode`。
    - 选用外部 CLI 作为 `main_runtime` 时，不设置 `model_fallbacks`、`approval_mode`、`plugin_management` 或 `dsh` 后台 Worker，并了解外部 CLI 主 Agent 禁用原生 Subagent（长任务统一通过 `delegate_worker` 派工）且不支持原生 DSH 轨迹与工作区插件；

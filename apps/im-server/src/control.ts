@@ -141,7 +141,6 @@ export function normalizeMainRuntimeTransition(
   },
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
-  if (candidate.signature_mode === 'auto' && target !== 'dsh' && target !== 'claude') fail(422,'automatic signature unavailable for this runtime');
   if (target === 'dsh') {
     if (options.previousRuntime !== 'dsh') {
       const enablePluginManagement =

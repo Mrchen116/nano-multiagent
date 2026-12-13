@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   isCustomAcpWorkerRuntime,
+  isExternalCliMainRuntime,
   type AgentConfiguration,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
@@ -17,7 +18,7 @@ import type {
 import { createNodeDocumentFileSystem } from '../knowledge/atomic-write.js';
 import { MemoryDocuments } from '../knowledge/memory-documents.js';
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
-import { claudeSignature } from '../drivers/signature.js';
+import { cliSignature } from '../drivers/signature.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { classifyCliError, isCliSessionLostError } from '../drivers/error-classification.js';
 import { isNativeSubagentToolName } from '../drivers/auth-probe.js';
@@ -723,10 +724,10 @@ export class CliMainRuntime {
 
       case 'configuration.signature': {
         const cfg = this.agents.get(String(params.agentId));
-        // Codex can add model-specific tools. ACP has no portable tool-free mode.
         if (!cfg || cfg.personal || cfg.mode !== 'global' || cfg.revision !== params.revision ||
-            this.disabledAgents.has(cfg.agentId) || cfg.mainRuntime !== 'claude') throw new Error('Signature unavailable');
-        return claudeSignature(cfg.model, String(params.system), String(params.data), this.options.executableOverrides?.claude);
+            this.disabledAgents.has(cfg.agentId) || !isExternalCliMainRuntime(cfg.mainRuntime)) throw new Error('Signature unavailable');
+        return cliSignature(cfg.mainRuntime, cfg.model === cfg.mainRuntime ? '' : cfg.model, String(params.system),
+          String(params.data), this.resolveAcpLaunch(cfg.mainRuntime), this.options.executableOverrides?.[cfg.mainRuntime]);
       }
 
       case 'configuration.role': {

@@ -1,48 +1,142 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {link, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
+import {homedir, tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import type {ExternalCliMainRuntime, ResolvedAcpWorkerLaunchConfig} from '@nano/product-contracts';
 import {nativeCliEnvironment} from './cli-environment.js';
-import {spawnWindowsSafe} from './cli-process.js';
+import {acknowledged, CliProcess} from './cli-process.js';
 import {resolveWorkerExecutable} from './worker-executable.js';
 
+const unavailable = () => new Error('Signature unavailable');
+
+// Ignoring config.toml alone still loads global AGENTS.md and skills. Expose only
+// the CLI's own login file, without copying credentials into the working directory.
+async function codexHome(root: string) {
+  const env = nativeCliEnvironment();
+  const home = join(root, 'codex');
+  await mkdir(home);
+  const auth = resolve(env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
+  const target = join(home, 'auth.json');
+  if (process.platform === 'win32') {
+    await link(auth, target).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  } else {
+    await symlink(auth, target);
+  }
+  return {CODEX_HOME:home, HOME:root, USERPROFILE:root};
+}
+
+function printSignature(proc: CliProcess, input: string) {
+  const reply = Promise.withResolvers<string>();
+  let text = '';
+  proc.onExit = () => reply.reject(unavailable());
+  proc.onMessage = event => {
+    if (event.type === 'item.started' || event.type === 'item.completed') {
+      const item = event.item;
+      // Codex emits startup warnings as error items even on a successful turn.
+      if (!['agent_message','reasoning','error'].includes(item.type)) reply.reject(unavailable());
+      if (item.type === 'agent_message' && item.phase !== 'commentary') text = item.text;
+    } else if (event.type === 'turn.completed') {
+      reply.resolve(text);
+    } else if (event.type === 'assistant') {
+      if (event.message.content.some((part:{type:string}) => part.type.includes('tool'))) reply.reject(unavailable());
+    } else if (event.type === 'result') {
+      if (event.subtype !== 'success' || event.is_error || event.permission_denials?.length) reply.reject(unavailable());
+      else reply.resolve(event.result);
+    } else if (event.type === 'turn.failed') reply.reject(unavailable());
+  };
+  proc.endInput(input);
+  return reply.promise;
+}
+
+async function acpSignature(proc: CliProcess, cwd: string, input: string, model: string) {
+  let id = 0;
+  let sessionId: string | undefined;
+  let text = '';
+  const request = <T>(method:string, params:unknown) =>
+    proc.request<T>(++id, {jsonrpc:'2.0',id,method,params}, method);
+  proc.onMessage = ({method, id:requestId, params, result, error}) => {
+    if (!method) return proc.resolve(requestId, result, error);
+    if (requestId != null) {
+      const denied = method === 'session/request_permission'
+        ? {result:{outcome:{outcome:'cancelled'}}}
+        : {error:{code:-32601,message:'Not supported'}};
+      void proc.write({jsonrpc:'2.0',id:requestId,...denied}).catch(() => {});
+      proc.resolve(id, undefined, 'Tool request rejected');
+      return;
+    }
+    if (method !== 'session/update' || !sessionId || params.sessionId !== sessionId) return;
+    const update = params.update;
+    if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+      proc.resolve(id, undefined, 'Tool request rejected');
+    if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') text += update.content.text;
+  };
+  await request('initialize', {protocolVersion:1,clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}});
+  const setup = await request<{sessionId:string;configOptions?:{id:string;category?:string;currentValue?:string}[]}>(
+    'session/new', {cwd,mcpServers:[]});
+  sessionId = setup.sessionId;
+  if (!sessionId) throw unavailable();
+  const option = setup.configOptions?.find(item => item.category === 'model' || item.id === 'model');
+  if (model && model !== option?.currentValue)
+    await request('session/set_config_option', {sessionId,configId:option?.id ?? 'model',value:model});
+  const reply = await request<{stopReason:string}>('session/prompt', {sessionId,prompt:[{type:'text',text:input}]});
+  if (reply.stopReason !== 'end_turn') throw unavailable();
+  return text;
+}
+
 /**
- * Run Claude Code in bare print mode without a host bridge, tools, hooks or user files.
+ * Run one isolated signature turn without the main session, product tools or approvals.
  *
  * Args:
- *   model: Configured main model, or the CLI default.
- *   system: Public signature policy, without private content.
- *   data: Untrusted name and ROLE JSON, sent only over stdin.
- *   override: Test executable, if provided.
+ *   runtime: Configured external main engine.
+ *   model: Selected model, or empty for the native default.
+ *   system: Public instructions.
+ *   data: Untrusted name and ROLE JSON sent exclusively on stdin.
+ *   launch: Resolved custom ACP command, when applicable.
+ *   override: Test executable.
  * Returns:
- *   Model output prior to the Node's publication checks.
+ *   Completed text for validation by the node.
  */
-export async function claudeSignature(model:string, system:string, data:string, override?:string): Promise<{text:string}> {
-  const env = nativeCliEnvironment();
-  const executable = override ?? await resolveWorkerExecutable('claude',env.PATH ?? '');
-  // Bare mode cannot safely reuse the interactive login or user settings.
-  if (!executable || !env.ANTHROPIC_API_KEY) throw new Error('Signature unavailable');
-  const cwd = await mkdtemp(join(tmpdir(),'nano-signature-'));
+export async function cliSignature(runtime:ExternalCliMainRuntime, model:string, system:string, data:string,
+  launch?:ResolvedAcpWorkerLaunchConfig, override?:string): Promise<{text:string}> {
+  const command = launch?.command ?? (runtime === 'antigravity' ? 'agy' : runtime);
+  const executable = override ?? await resolveWorkerExecutable(command,launch?.env.PATH ?? nativeCliEnvironment().PATH ?? '');
+  if (!executable || (runtime.startsWith('acp:') && !launch)) throw unavailable();
+  const root = await mkdtemp(join(tmpdir(),'nano-signature-'));
+  const cwd = join(root,'work');
+  let proc: CliProcess | undefined;
   try {
-    const args = ['--print','--bare','--tools','','--disable-slash-commands','--no-session-persistence',
-      '--strict-mcp-config','--setting-sources','','--system-prompt',system];
-    if (model && model !== 'claude') args.push('--model',model);
-    return await new Promise<{text:string}>((resolve,reject) => {
-      const child = spawnWindowsSafe(executable,args,{
-        cwd, windowsHide:true, stdio:['pipe','pipe','ignore'], timeout:50_000, killSignal:'SIGKILL',
-        env:{PATH:env.PATH,SystemRoot:env.SystemRoot,HOME:cwd,USERPROFILE:cwd,CLAUDE_CONFIG_DIR:cwd,
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,
-          ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,ANTHROPIC_MODEL:env.ANTHROPIC_MODEL},
-      });
-      let text = '';
-      child.stdout!.setEncoding('utf8').on('data',(part:string) => {
-        text += part;
-        if (text.length > 4096) child.kill('SIGKILL');
-      });
-      child.on('error',reject);
-      child.on('close',code => code === 0 ? resolve({text}) : reject(new Error('Signature unavailable')));
-      child.stdin!.on('error',reject).end(data);
-    });
+    await mkdir(cwd);
+    const selection = model ? ['--model',model] : [];
+    let turn: Promise<string>;
+    if (runtime === 'claude') {
+      // --bare skips the native subscription login. Safe mode retains it without user customizations.
+      proc = new CliProcess(executable, ['--print','--safe-mode','--tools','','--disable-slash-commands',
+        '--no-session-persistence','--strict-mcp-config','--permission-mode','dontAsk','--system-prompt',system,
+        '--output-format','stream-json','--verbose',...selection], cwd,
+        {env:{CLAUDECODE:undefined,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'}});
+      turn = printSignature(proc, data);
+    } else if (runtime === 'codex') {
+      // Replace the CLI's coding brief with the public policy. The role stays on stdin.
+      const instructions = join(root, 'instructions.md');
+      await writeFile(instructions, system);
+      proc = new CliProcess(executable, ['exec','--json','--ephemeral','--ignore-user-config','--ignore-rules',
+        '--skip-git-repo-check','--sandbox','read-only','-c','project_doc_max_bytes=0','-c','web_search=disabled',
+        '-c',`model_instructions_file=${instructions}`, '-c','skills.bundled.enabled=false',
+        '-c','tools.experimental_request_user_input.enabled=false',
+        ...['shell_tool','memories','apps','plugins','hooks','multi_agent','view_image','goals','image_generation']
+          .flatMap(feature => ['--disable',feature]),...selection,'-'], cwd, {env:await codexHome(root)});
+      turn = printSignature(proc, data);
+    } else {
+      const args = launch?.args ?? ['acp','--process-per-session','--include-default-customizations=false','--sandbox'];
+      proc = new CliProcess(executable, args, cwd, {env:launch?.env});
+      turn = acpSignature(proc, cwd, system + '\n\n' + data, model);
+    }
+    const text = await acknowledged(turn, 'signature', 50_000);
+    if (!text) throw unavailable();
+    return {text};
+  } catch {
+    throw unavailable();
   } finally {
-    await rm(cwd,{recursive:true,force:true});
+    try { await proc?.close(); }
+    finally { await rm(root,{recursive:true,force:true}); }
   }
 }

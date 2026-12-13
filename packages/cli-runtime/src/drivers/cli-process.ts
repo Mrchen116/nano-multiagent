@@ -191,6 +191,11 @@ export class CliProcess {
     if (!this.closing) this.onExit(error);
   }
 
+  /** Send one plain-text prompt to a print-mode CLI and signal EOF. */
+  endInput(text: string) {
+    this.child.stdin.end(text);
+  }
+
   async write(value: unknown) {
     if (this.ended) throw this.failure ?? new Error('Worker process is closing');
     await new Promise<void>((resolve, reject) =>
