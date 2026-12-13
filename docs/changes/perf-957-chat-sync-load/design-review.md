@@ -1,0 +1,47 @@
+# perf-957 设计审查
+
+## Round 1
+
+- reviewer 为独立 Codex 子代理 `/root/design`，target 为 `codex/perf-957-chat-sync-load@aea8027cd` 的 design.md 与 motivation.md，基线 `de5964070`。
+- review_mode 为 full。mode_reason 为首次审查，覆盖完整需求与生产入口。
+- started_at 为 2026-12-13T19:56:08+09:00，completed_at 为 2026-12-13T19:57:54+09:00，duration 为 106 秒。
+
+### Verdict
+
+Issues Found，1 CRITICAL / 2 WARNING。
+
+### Coverage 与证据
+
+- 现状与目标。核对原始 IM-Load-Audit 与本轮 before.log。5/30 个私聊、100/300 个群同步分别为 113/613/1813/5413 次 SQL，50/60 条普通消息为 477/567 次。M1 同机对照、SQL 减半、资源与真实时延同时检查有依据。没有崩溃或线上容量结论。
+- 服务端与权限。`apps/im-server/src/server.ts:343–344,513` 装配 Messaging、Gateway 与路由。`messaging.ts:331–446,1973` 确有重复授权、逐会话投影和逐条边界读取。`conversation-access.ts:107–157` 区分历史读者、只读 owner、归档禁写、私有/项目和管理权限。批量取本请求事实再交原函数裁决可保留这些区别。`message-records.ts:208–258,274–315` 将查看者回执与摘要折叠分别留在已有投影，另须保留 `messaging.ts:203` 到 `node-updates.ts:172` 的真实更新等待判断。未改 Agent 工具、执行、Prompt 或模型可见信息的选择规则。
+- 回执。`messaging.ts:1813–1829,1845` 的回执与定向已读分开发送。`gateway.ts:276–289,383–395,464–492` 可在授权后按用户生成实时和重放提示。`packages/product-contracts/src/im-chat-frames.ts:234–240,272` 允许既有可选字段。`apps/desktop/src/host_server.rs:747` 启动守护进程，`notifications.rs:256–290,1489–1522` 可复用计数、静音、观察和游标保护。只改回执更新并保留无提示回退及恢复全量校准，职责合理，未侵入令牌和任务图范围。
+- 客户端。`app/router.tsx:102–103` 挂载聊天页，全局事件入口另见 R1-W1。`NanoIM/App/NanoIMApp.swift:283` 创建 ChatStore，`ChatStore.swift:730–749,1561–1597,1633–1647` 的逐帧读取与已读投影需要设计中的尾批及失效保护。保留 `ThreadView.swift:271` 订阅的打开话题刷新合理，测量应区分打开话题本身与附加补读。
+- 契约与交付。核对 `docs/specs/im/` 的 auth-tenancy、conversations-messages（逐人回执与 830–832 的话题未读）、desktop-client（116–124）、web-chat-ux、ios-client（179–185、371）。不变性由现有契约覆盖，换用同等权威的定向同步也可满足，no spec delta 适当。无迁移、无新视觉操作决策，按无可感知差异的性能优化不做原型或录屏合理。须证明原旅程仍成立，见 R1-C1。
+
+### 历史问题闭环
+
+首次审查，无历史问题。
+
+### Issues
+
+#### R1-C1 · CRITICAL · 跨组件结果遗漏产品旅程审查
+
+`design.md:36–48,64,70` 仅选 change-code-review。桌面由全量同步改为消费服务端新投影，真实链路经过 IM 广播、Rust 流、角标桥接（`apps/desktop/src/tray.rs:541`），另有多端话题已读与断线恢复。浏览器单端、cargo test 与 ChatStateTests 各自通过仍可能漏掉真实接线、跨端校准或额外提醒。按 Gate 2 应在同组加入 product-journey-review，明确隔离 IM 与受审客户端构建、代表性真实入口、跨端阅读及恢复的观测和原始证据交接。桌面用实际客户端观察回执期间的角标和同步请求，iOS 原生话题结果用模拟器 App 观察，可复用同一旅程与已有证据。无需把每个规模重复跑遍所有平台。
+
+#### R1-W1 · WARNING · 页面之外还存在逐事件列表刷新
+
+`design.md:10,30,70` 只覆盖聊天页的两组定时器。`src/IM/frontend/src/app/App.tsx:29` 同时装载 `features/chat/hooks/use-global-message-toast.ts:350–353,405–409`。有提示的完成帧与符合提醒资格的话题回复会直接失效同一会话列表，当前正在看会话也会走后者。只并页面内读取会留下逐条请求，孤立页面测试会漏计。明确这两个入口如何共用或分工刷新，并保留聊天页未挂载时的更新与提醒。以完整 App 收到带真实提示的连续回复核对实际请求和末态。
+
+#### R1-W2 · WARNING · Web 同会话较新已读与旧批次的先后未收口
+
+`design.md:30` 对 Web 只列切换、卸载和撤权。另一端读完话题时，`chat-workspace-page.tsx:1499–1515` 立即更新根和未读列表，同会话先发的未读、根详情或消息页若随后到达，仍可在 1533–1542、1170–1172 写回旧计数。已读帧未必再伴随回执变化（`messaging.ts:1813–1829,1947–1963`），不能依赖下次事件修正。将较新已读优先明确应用于 Web 的合并读取，并验证在途读取期间另一端读完一根，迟到结果不复活该根且另一根仍正常更新。
+
+### Recommendations
+
+无额外建议。
+
+### Author Resolutions
+
+- R1-C1 accepted。审查安排与 Runbook 增列 product-journey-review，实测完整浏览器、编译的桌面宿主通知中心及模拟器 App，核对跨端阅读与恢复。系统绘制未改。
+- R1-W1 accepted。完整 App 对照已复现 22 次列表 GET。现状、决策 4 和 M1 增列全局监听，保留非聊天页行为。
+- R1-W2 accepted。决策 4 和 M1 明确覆盖在途页与根、列表及另一根，已读后不能复活。
