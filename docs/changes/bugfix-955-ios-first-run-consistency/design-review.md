@@ -221,3 +221,30 @@ Approved · 0 CRITICAL / 0 WARNING · 三态裁决 pass，仅针对补充设计�
 ### Author Resolutions
 
 R6 同意。保留原 DisclosureGroup 和“稍后”按钮。按界面实测记录菜单收起与再次打开的行为，不断言系统内部重建原因。
+
+## Round 7
+
+### Metadata
+
+- reviewer: Codex 独立审查 /root/design955
+- target: aadca9e5bdb81b50beda7b5545bc6e8324528d42
+- review_mode: delta
+- mode_reason: 仅补充原 PA 下发回执缺失时的条件提醒。
+- retained_from: Round 4、Round 6，原权限、导航和续办写入不变。
+- started_at: 2026-12-14T00:09:45+09:00
+- completed_at: 2026-12-14T00:10:11+09:00
+- duration: 26s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING · 三态裁决 pass，仅针对设计。
+
+### Coverage 与证据
+
+- personal-agent.ts:54–55、653–672 在缺少已提交配置时返回 dsh 占位，续办先恢复旧操作。pa-binding-recovery.test.ts:93–123、142–160 覆盖丢回执后 503、pending 与原绑定及私聊恢复。该测试未指定 Codex，不能替代本次实际引擎复验。
+- R4-R1 延伸场景已纳入设计。与 953 的 b1596814f 中 personal-agent-privacy-note.tsx 的 pendingMainRuntime 一致，优先使用 creation 明确值，绑定只以外部引擎作确证。未知时复用提交前中英条件提醒，区分公开回复和私有转发，正常内置新建仍无提示，不新增确认或改写原请求。
+- M1 复验须使原外部操作丢回执，重开时内置可用并默认选中，核对条件提醒、同键恢复后的绑定、实际引擎和私聊。沿用原生截图及 IM 收据。无新增问题或建议。
+
+### Author Resolutions
+
+R7 同意。隔离节点已记录 Codex 实际下发及丢失回执，IM 确认 503 后，重开为 dsh 占位且 creation 未给引擎。保留原数据库与受控回执，使用修正后客户端续办并比对绑定及会话。
