@@ -24,13 +24,13 @@ Node 不依赖 DSH 内部实现。cli-runtime 保持零 DSH 依赖，dsh-integra
 
 ## 架构总览
 
-节点进程收到的用户环境与 gateway.environment 合成原生启动基线。直接启动的外部进程使用该基线。DSH 启动只携带发生覆盖的旧值和新增键的缺失标志，委派外部引擎时恢复到同一基线。最后叠加指定 ACP 的显式变量。签名仅做专项隔离。节点入口之前由 OS 或启动器提供的变量视为基线，不能根据名字推断归属。
+节点进程收到的用户环境与 gateway.environment 中的用户配置（含受管代理）合成原生启动基线。bootstrap 写入且 Desktop 禁止用户编辑的 NANO_OWNER_CONFIG_ROOT 属于内部目录。直接启动的外部进程使用该基线。DSH 启动只携带发生覆盖的旧值和新增键的缺失标志，委派外部引擎时恢复到同一基线。最后叠加指定 ACP 的显式变量。签名仅做专项隔离。节点入口之前由 OS 或启动器提供的变量视为基线，不能根据名字推断归属。
 
 ## 关键决策
 
-1. 在节点写配对路径时保留其原值，只在实际运行服务时设置，避免管理进程启动 Gateway 前污染基线。直接探测也用恢复后的环境。显式配置的空字符串保留，缺失单独表示。Windows 覆盖按不区分大小写处理，POSIX 区分大小写。
+1. 管理进程和探测取用户配置时不叠加内部 owner 目录，避免 Gateway 启动前丢失用户同名值。NodeConfiguration.ownerRoot 继续使用完整配置。实际服务写入内部 owner 目录和浏览器配对路径时记录原值，供直启和委派恢复，DSH 自身仍获得正确的工作流目录。显式配置的空字符串保留，缺失单独表示。Windows 覆盖按不区分大小写处理，POSIX 区分大小写。
 2. RuntimeClient 构造完成启动覆盖后记录 provider、内部 .env、DSH_HOME、遥测、检查进程键和 DSH 写入的 DSH_USER_AGENT_SUFFIX 等差异，含恢复载体同名原值。只在受控 DSH 启动时读取本次差量，预加载时取走载体，存于进程内，直接启动不解析用户同名字符串。不得在 argv、工具、日志或持久化介质里写恢复值。保持 DSH 对工具的原生过滤。锁定 dsh-subprocess 0.2.2-rc.5 过滤 GIT_CONFIG_KEY_n 会遗留计数和值，沿用仅针对该组的临时处理，升级后用未补丁的真实 Bash 和 Git 验证配置完整或一致剔除，再移除临时处理。
-3. 认证及模型探测移除颜色、更新和 Python 输出覆盖。自定义 ACP 的 PATH 同时用于可执行发现、执行及签名，读取已解析配置而不把秘密字典发给 IM。普通 ACP 不改 SSH、BROWSER、输出、更新或临时目录；保留独立探测 cwd、MCP 文件等产品自己创建的资源清理。Windows 批处理保留安全引用，对临时指令变量避让同名并在执行前清掉。
+3. 认证及模型探测移除颜色、更新和 Python 输出覆盖。自定义 ACP 的 PATH 同时用于可执行发现、执行及签名，读取已解析配置而不把秘密字典发给 IM。对显式 ACP PATH，探测实际运行前由节点按该路径解析命令。桌面发现结果、能力目录和明文缓存只使用已公开命令名作为位置提示，不带私密目录；配置指纹包含 PATH，改变搜索路径将使缓存失效，文件不存在时不沿用 ready。普通 ACP 不改 SSH、BROWSER、输出、更新或临时目录；保留独立探测 cwd、MCP 文件等产品自己创建的资源清理。Windows 批处理保留安全引用，对临时指令变量避让同名并在执行前清掉。
 4. 自动签名保留临时 cwd、stdin 数据隔离、拒绝工具和会话持久化。Codex 临时 HOME、USERPROFILE 和 CODEX_HOME 仅引用原登录文件，隔离用户规则与 Skill。Claude 延用 safe mode、原生订阅登录和禁用自动记忆，移除与隔离无关的流量、嵌套环境改写。ACP 新会话不提供 MCP、文件或终端能力，拒绝权限。保留用户决定的既有协议差异。
 
 ## 接口与数据流
@@ -65,7 +65,7 @@ cli-runtime 持有外部启动环境的进程内差量及合并语义。Node 在
 
 ## Runbook for Reviewer
 
-无常驻服务。使用本树 pnpm install --frozen-lockfile 和 pnpm --filter @nano/node... run build。用临时 owner、config、工作区、模拟 CLI 可执行文件和无真实凭据的哨兵执行 Node CLI 本地刷新，观察真实登录及模型探测进程；通过实际 DSH 执行委派并检查受控外部进程，主引擎和签名覆盖真实本地子进程。读取 .tmp/963 下同版本输出或独立复跑。检查现有 signature、local-worker、worker-models、model-connection-retry、CLI 主引擎和运行时契约。仅观测变量在进程入口是否命中，不授权外发登录或调用付费模型，不使用生产目录。终止测试子进程，清理独占目录。无需 IM 界面或真实模型决策。
+无常驻服务。使用本树 pnpm install --frozen-lockfile 和 pnpm --filter @nano/node... run build。用临时 owner、config、工作区、模拟 CLI 可执行文件和无真实凭据的哨兵执行 Node CLI 本地刷新，观察真实登录及模型探测进程；通过实际 DSH 执行委派并检查受控外部进程，主引擎和签名覆盖真实本地子进程。覆盖新装 owner 目录自动生成时用户同名变量存在与缺失、私密 PATH 才可找到的命令、变更路径后的可用性，检查启动结果、公开目录和磁盘缓存无私密目录。读取 .tmp/963 下同版本输出或独立复跑。检查现有 signature、local-worker、worker-models、model-connection-retry、CLI 主引擎和运行时契约。仅观测变量在进程入口是否命中，不授权外发登录或调用付费模型，不使用生产目录。终止测试子进程，清理独占目录。无需 IM 界面或真实模型决策。
 
 ## Milestones
 
