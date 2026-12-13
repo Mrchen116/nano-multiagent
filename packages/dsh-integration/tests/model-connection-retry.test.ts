@@ -293,7 +293,8 @@ it('keeps Dreaming on its original step through connection loss and permits canc
       if (inputId === 'maintain' && !hasResult('save-once')) {
         call = { name: 'bash', id: 'save-once', input: {
           description: 'Save and commit a lesson before the connection fails',
-          command: "printf 'Remember once\\n' >> recovery.md && git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery",
+          command: 'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
+            "printf 'Remember once\\n' >> recovery.md && git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery",
         } };
       } else if (phase !== 'recovered') {
         res.writeHead(502, { 'content-type': 'application/json' });

@@ -135,12 +135,13 @@ export class RuntimeClient {
     const preload = watchOwner ? ['--import', new URL('./inspection-owner-watch.js', import.meta.url).href] : [];
     if (options.inspectionWorker?.startupProgress) preload.push('--import', new URL('./inspection-startup-progress.js', import.meta.url).href);
     // DSH captures its credential and proxy environment before serving the first RPC.
-    const bootEnv = {...process.env, ...options.env, ...cliEnvironmentRestoration(options.env)};
-    // DSH strips KEY names from tool environments. A leftover count breaks every Git
-    // command, so keep the launcher's indexed overrides (including values) out as a unit.
-    for (const key of Object.keys(bootEnv)) {
-      if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/i.test(key)) delete bootEnv[key];
+    // DSH scrubs KEY names from tools, which would leave Git with an invalid count.
+    // Shadow the full group here so native CLI workers can restore it together.
+    const overrides = { ...options.env };
+    for (const key of Object.keys({ ...process.env, ...overrides })) {
+      if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/i.test(key)) overrides[key] = undefined;
     }
+    const bootEnv = { ...process.env, ...overrides, ...cliEnvironmentRestoration(overrides) };
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
       cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
       env: { ...bootEnv, DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',

@@ -1,4 +1,5 @@
-const restoreKey = 'NANO_WORKER_ENV_ORIGINALS';
+// DSH_* stays private to the runtime when DSH builds a tool's environment.
+const restoreKey = 'DSH_NANO_WORKER_ENV_ORIGINALS';
 const runtimeOnly = /^(NANO_|DSH_)/;
 
 /** Capture only the native environment entries a DSH launch is about to shadow. */

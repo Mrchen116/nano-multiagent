@@ -21,9 +21,19 @@ it('restores CLI settings shadowed by DSH and strips runtime-only keys', () => {
 it('passes the native CLI settings through the real DSH launch boundary', async () => {
   vi.stubEnv('ANTHROPIC_BASE_URL', 'http://cli.test');
   vi.stubEnv('ROUTER_ONLY_TOKEN', undefined);
+  vi.stubEnv('GIT_CONFIG_COUNT', '1');
+  vi.stubEnv('GIT_CONFIG_KEY_0', 'nano.fixture');
+  vi.stubEnv('GIT_CONFIG_VALUE_0', 'native');
   const preload = `import {writeFileSync} from 'node:fs';
-    const original = JSON.parse(process.env.NANO_WORKER_ENV_ORIGINALS);
-    writeFileSync('observed',JSON.stringify([process.env.ANTHROPIC_BASE_URL, original.ANTHROPIC_BASE_URL, original.ROUTER_ONLY_TOKEN]));
+    import {execFileSync} from 'node:child_process';
+    import {nativeCliEnvironment} from '${import.meta.resolve('@nano/cli-runtime')}';
+    const original = nativeCliEnvironment();
+    const git = execFileSync('git', ['config', '--get', 'nano.fixture'], {env: original, encoding: 'utf8'});
+    writeFileSync('observed', JSON.stringify({
+      router: process.env.ANTHROPIC_BASE_URL, native: original.ANTHROPIC_BASE_URL,
+      routerTokenInCli: 'ROUTER_ONLY_TOKEN' in original, git: git.trim(),
+      indexedInDsh: Object.keys(process.env).some(k => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)),
+    }));
     process.exit(0);`;
   const runtime = new RuntimeClient({
     home: cwd,
@@ -32,14 +42,13 @@ it('passes the native CLI settings through the real DSH launch boundary', async 
       NODE_OPTIONS: `--import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`,
       ANTHROPIC_BASE_URL: 'http://router.test',
       ROUTER_ONLY_TOKEN: 'temporary',
+      GIT_CONFIG_COUNT: '0',
     },
   });
   expect((await runtime.exited).code).toBe(0);
-  expect(JSON.parse(await readFile(join(cwd, 'observed'), 'utf8'))).toEqual([
-    'http://router.test',
-    'http://cli.test',
-    null,
-  ]);
+  expect(JSON.parse(await readFile(join(cwd, 'observed'), 'utf8'))).toEqual({
+    router: 'http://router.test', native: 'http://cli.test', routerTokenInCli: false, git: 'native', indexedInDsh: false,
+  });
 });
 
 it('binds Codex review, steering and confirmed interruption to the original thread and turn', async () => {
