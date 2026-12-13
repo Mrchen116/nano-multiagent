@@ -3,7 +3,8 @@
 ## 范围与版本
 
 - 需求与方案见同目录 motivation.md、design.md。范围为维护者门禁、验证脚本、CI 和相关测试。
-- executed_base 为 82e605000，首轮审查 fdf9ee368，修正后 validated_at 为 5f3313964。独立代码审查者为 review，首轮 full，复审 closure/delta。
+- validated_at: `5f3313964`
+- executed_base 为 82e605000，首轮审查 fdf9ee368。独立代码审查者为 review，首轮 full，复审 closure/delta。
 - effective_base 为 82e605000，effective_through 为 5f3313964。交付前同步时 develop 未推进，复核 #737–743 新装、统计和引擎保证。收尾仅移动归档与补充证据。
 - 整体结论为 Approved。
 
