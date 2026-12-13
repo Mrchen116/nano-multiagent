@@ -133,6 +133,9 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     options.hostMcp,
   );
   const proc = new CliProcess(executable, args, options.cwd, {
+    signal: options.signal,
+    onActivity: options.onActivity,
+    onSpawn: options.onSpawn,
     env: mergeCliEnvironment(options.runtimeEnv ?? {}, customEnv),
     ignoreNonJsonStdout: !isAntigravity,
     // A process error can include the executable selected from one private PATH entry.
@@ -257,7 +260,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         ? `${displayName} turn interrupted`
         : outcome?.error
           ? outcome.error
-          : lastAssistantText || `${displayName} turn ${outcome?.stopReason ?? state}`;
+          : lastAssistantText || (options.verification && state === 'completed' ? '' : `${displayName} turn ${outcome?.stopReason ?? state}`);
     settleOpenTools(state);
     events.end(turnId, state, cleanText(replyText), buildTurnUsage());
   }
@@ -321,6 +324,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         };
         const call = rawCall.toolCallId;
         if (
+          options.verification ||
           !sessionId ||
           msgParams?.sessionId !== sessionId ||
           !events.active ||
@@ -553,27 +557,25 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     };
     let setup: SessionSetup;
     if (options.sessionId) {
-      if (initialized?.agentCapabilities?.sessionCapabilities?.resume) {
-        setup = await request<SessionSetup>('session/resume', {
-          sessionId: options.sessionId,
-          cwd: options.cwd,
-          mcpServers,
-          ...meta,
-        });
-        if (setup?.sessionId !== options.sessionId) {
-          throw new Error(`${displayName} returned a different or empty session id`);
+      const restore = { sessionId: options.sessionId, cwd: options.cwd, mcpServers, ...meta };
+      const capabilities = initialized?.agentCapabilities;
+      const methods = [
+        ...(capabilities?.sessionCapabilities?.resume ? ['session/resume'] : []),
+        ...(capabilities?.loadSession ? ['session/load'] : []),
+      ];
+      let restored: SessionSetup | undefined;
+      for (const method of methods) {
+        try {
+          const loaded = await request<SessionSetup>(method, restore);
+          restored = method === 'session/load' ? { sessionId: options.sessionId, ...loaded } : loaded;
+          break;
+        } catch (error) {
+          // Only a missing method permits a second protocol choice. Auth, network and model failures stand.
+          if ((error as { code?: unknown }).code !== -32601) throw error;
         }
-      } else if (initialized?.agentCapabilities?.loadSession === true) {
-        const loaded = await request<SessionSetup | undefined>('session/load', {
-          sessionId: options.sessionId,
-          cwd: options.cwd,
-          mcpServers,
-          ...meta,
-        });
-        setup = { ...(loaded ?? {}), sessionId: loaded?.sessionId ?? options.sessionId };
-      } else {
-        throw new Error(`${displayName} does not support session/resume`);
       }
+      if (!restored) throw new Error(`${displayName} does not support session/resume or session/load`);
+      setup = restored;
     } else {
       setup = await request<SessionSetup>('session/new', {
         cwd: options.cwd,
@@ -582,7 +584,8 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       });
       if (!setup?.sessionId) throw new Error(`${displayName} returned an empty session id`);
     }
-    if (!setup?.sessionId) throw new Error(`${displayName} returned an empty session id`);
+    if (!setup?.sessionId || (options.sessionId && setup.sessionId !== options.sessionId))
+      throw new Error(`${displayName} returned a different or empty session id`);
     sessionId = setup.sessionId;
     if (mode) {
       const availableModes = setup.modes?.availableModes;
@@ -679,6 +682,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   }
 
   return {
+    get ended() { return proc.ended; },
     sessionId,
     async send(text: string): Promise<string | void> {
       if (isAntigravity && Buffer.byteLength(text, 'utf8') > ANTIGRAVITY_MAX_INPUT_BYTES) {

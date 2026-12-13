@@ -36,6 +36,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
+import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
@@ -285,6 +286,7 @@ export function AgentCreatePage() {
         workspaceMode === "custom" && existingConfirmationRequired && existingConfirmed
     };
   }, [draft, existingConfirmationRequired, existingConfirmed, isSoloPersonalOnly, modelOptions, capabilities, workspaceMode]);
+  const check = useRuntimeVerification(selectedNodeId, JSON.stringify(normalizedDraft));
   const validationErrors = useMemo(() => validateDraft(normalizedDraft, t), [normalizedDraft, t]);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const hasStaleReasoning = !isExternalCli && isStaleReasoningEffort(
@@ -379,6 +381,7 @@ export function AgentCreatePage() {
 
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const mutation = useMutation({
+    onSettled: () => check.cancel(),
     mutationFn: ({node, input}: {node: string; input: CreateAgentFormState}) => createNodeAgent(node, input),
     onSuccess: async (created) => {
       setApplyPending(false);
@@ -638,8 +641,18 @@ export function AgentCreatePage() {
           }
         }
         setWorkspaceError(null);
-        mutation.mutate({node: selectedNodeId, input: !supportsSignatureGeneration(normalizedDraft) && normalizedDraft.signature_mode === "auto"
-          ? {...normalizedDraft, signature_mode: undefined} : normalizedDraft});
+        if (check.busy) return;
+        const input = !supportsSignatureGeneration(normalizedDraft) && normalizedDraft.signature_mode === "auto"
+          ? {...normalizedDraft, signature_mode: undefined} : normalizedDraft;
+        // A workspace acknowledgement continues the same creation before ticket consumption.
+        const previous = mutation.variables;
+        if (input.confirm_existing_workspace && previous?.node === selectedNodeId &&
+            previous.input.runtime_verification && !previous.input.confirm_existing_workspace &&
+            JSON.stringify({...previous.input, runtime_verification:undefined, confirm_existing_workspace:true}) === JSON.stringify(input)) {
+          mutation.mutate({node:selectedNodeId, input:{...input, runtime_verification:previous.input.runtime_verification}});
+        } else if (input.work_mode === "global") {
+          void check.start(input, runtime_verification => mutation.mutate({node: selectedNodeId, input:{...input, runtime_verification}}));
+        } else mutation.mutate({node: selectedNodeId, input});
       }}
     >
       <header className="im-agent-panel-header">
@@ -1013,7 +1026,9 @@ export function AgentCreatePage() {
         </fieldset>
       </div>
       <footer className="im-agent-detail-footer im-create-footer">
-        {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
+        {normalizedDraft.work_mode === "global" && canCreate && !applyPending && (!footerStatusText || check.busy)
+          ? <RuntimeFeedback check={check} target={runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel)} intent="create"/>
+          : footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
           <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
           {applyPending && errorMessage && mutation.variables ? (
@@ -1024,7 +1039,7 @@ export function AgentCreatePage() {
               }}>
               {zh ? "重新确认" : "Retry confirmation"}
             </button>
-          ) : <button className="im-settings-action im-settings-action-primary" type="submit" disabled={invalidSignature(draft.description) || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
+          ) : <button className="im-settings-action im-settings-action-primary" type="submit" disabled={check.busy || invalidSignature(draft.description) || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
             {mutation.isPending ? t("agents.redesign.creating") : t("agents.create.submit")}
           </button>}
         </div>

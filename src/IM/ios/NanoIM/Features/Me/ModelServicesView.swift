@@ -83,7 +83,10 @@ struct ModelServicesView: View {
     @State private var confirmLeave = false
     @Environment(\.scenePhase) private var scenePhase
 
-    init(client: IMClient, nodeID: String, nodeName: String? = nil) {
+    private let onVerified: ((String) -> Void)?
+
+    init(client: IMClient, nodeID: String, nodeName: String? = nil, onVerified: ((String) -> Void)? = nil) {
+        self.onVerified = onVerified
         self.client = client; self.nodeID = nodeID
         _state = State(initialValue: ModelServicesState(client: client, nodeID: nodeID, nodeName: nodeName))
     }
@@ -105,21 +108,28 @@ struct ModelServicesView: View {
                 }
             } footer: {
                 if state.draft != nil && state.dirty && !state.pending && !state.conflict {
-                    CrewdenSaveBar(
-                        dirty: true,
-                        canSave: state.canWrite,
-                        busy: state.busy || state.pending,
-                        saveTitle: saveTitle,
-                        busyTitle: L("保存中…", "Saving…"),
-                        onDiscard: { confirmLeave = true },
-                        onSave: { Task { await state.save() } }
-                    )
+                    VStack(spacing: 0) {
+                        Text(state.draft?.provider == nil ? L("试答所选模型可能使用少量额度。", "Testing selected models may use a small amount of credit.") : L("改名不试答。修改模型只测改动项，改连接测试全部，试答可能使用少量额度。", "Renaming skips testing. Only changed models are tested unless connection settings change. Tests may use a small amount of credit."))
+                            .font(.caption).foregroundStyle(NanoTheme.muted).padding(.vertical, 6)
+                        CrewdenSaveBar(
+                            dirty: true,
+                            canSave: state.canWrite,
+                            busy: state.busy || state.pending,
+                            saveTitle: saveTitle,
+                            busyTitle: L("保存中…", "Saving…"),
+                            onDiscard: { confirmLeave = true },
+                            onSave: { Task { await state.save() } }
+                        )
+                    }.background(NanoTheme.surface)
                 }
             }
+            .onChange(of: state.verifying) { if state.verifying { proxy.scrollTo("model-feedback", anchor: .top) } }
+            .onChange(of: state.verifiedSetupID) { _, value in if let value { onVerified?(value) } }
             .onChange(of: state.error) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
             .onChange(of: state.readError) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
             .onChange(of: state.notice) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
         }
+        .onDisappear { state.cancelVerification() }
         .navigationTitle(state.draft == nil ? L("模型服务", "Model services") : state.draft?.provider == nil ? L("添加模型服务", "Add model service") : L("编辑模型服务", "Edit model service"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(state.draft != nil)
@@ -146,7 +156,9 @@ struct ModelServicesView: View {
             Button(L("放弃并返回", "Discard and go back"), role: .destructive) { state.closeEditor() }
             Button(L("继续编辑", "Keep editing"), role: .cancel) {}
         } message: {
-            if state.pending || state.busy {
+            if state.verifying {
+                Text(L("返回将取消验证，不保存修改。","Going back cancels verification without saving."))
+            } else if state.pending || state.busy {
                 Text(L("节点上的验证可能继续。返回列表后仍需重读结果，不能立即再次保存。", "Verification may continue on the node. Reload its result before saving again."))
             }
         }
@@ -314,7 +326,20 @@ struct ModelServicesView: View {
         if state.pending || state.busy {
             CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    if state.busy {
+                    if state.verifying {
+                        if state.canContinue {
+                            Text(L("验证超时或此服务不支持标准验证。尚未保存。继续后，使用此服务的助手可能无法回复。","Verification timed out or is unsupported. Nothing saved yet. Assistants using this service may not reply if you continue."))
+                            Button(L("仍然保存","Save anyway")) { Task { await state.confirmSave(allow: true) } }
+                        } else {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text(L("正在验证模型能否回复…","Checking for a model reply…"))
+                            }
+                        }
+                        Button(L("取消验证","Cancel verification")) { state.cancelVerification() }
+                    } else if state.applying {
+                        Text(state.savingUnverified ? L("正在保存，尚未验证…","Saving without verification…") : L("已验证，正在保存…","Verified. Saving…"))
+                    } else if state.busy {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(NanoTheme.accent)
                             Text(L("正在提交…", "Submitting…")).font(.subheadline.weight(.medium))
@@ -334,12 +359,12 @@ struct ModelServicesView: View {
                         Text(L("保存完成前，原有服务继续可用。", "Existing services remain available until changes are saved."))
                             .font(.caption).foregroundStyle(NanoTheme.muted)
                     }
-                    if !state.busy {
+                    if !state.busy && !state.verifying {
                         HStack(spacing: 8) {
                             Button(L("重读操作结果", "Reload operation result")) { Task { await state.load() } }
                                 .buttonStyle(.crewdenSecondary)
                                 .disabled(state.reading)
-                            if state.shouldPoll {
+                            if state.shouldPoll && !state.applying {
                                 Button(L("停止等待", "Stop waiting")) { state.stopWaiting() }
                                     .buttonStyle(.crewdenOutline)
                             }

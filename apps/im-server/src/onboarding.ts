@@ -46,7 +46,7 @@ function setupStatus(value: Row) {
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
     ...(Array.isArray(value.main_runtimes) ? { main_runtimes: value.main_runtimes } : {}),
-    ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
+    ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message', 'phase', 'unverified']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
     ...(value.error ? { error: error(value.error) } : {}),
   };
 }
@@ -76,9 +76,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     };
     owned();
     const input = body(req);
-    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
-    const payload = fields(input, ['action', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
+    if (!['status', 'save', 'verify_save', 'confirm_save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
+    const payload = fields(input, ['action', 'operation_id', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
+    if (input.allow_unverified === true) payload.allow_unverified = true;
+    if (['verify_save','confirm_save'].includes(input.action) && !payload.operation_id) fail(422,'missing operation id');
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.some((m: unknown) => !m || typeof m !== 'object' || Array.isArray(m))) fail(422, 'models must be an array');
       payload.models = input.models.map((model: Row) => {
@@ -101,12 +103,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       });
     }
     const connection = ctx.gateway.nodes.get(nodeId);
-    if (['save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
+    if (['save','verify_save','confirm_save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
     const usageBefore=ctx.usage?.factState(user.owner_id);
     const result = await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
     const usageState=ctx.usage?.factState(user.owner_id);
     const operation=result.operation;
-    if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation&&['save','login'].includes(input.action)&&operation?.id){
+    if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation&&['save','verify_save','login'].includes(input.action)&&operation?.id){
       if(usageSetups.size>=128)usageSetups.delete(usageSetups.keys().next().value!);
       usageSetups.set(operation.id,{owner:user.owner_id,generation:usageState.generation,kind:input.action==='login'?'subscription':'api'});
     }
@@ -119,7 +121,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (connection && ctx.gateway.nodes.get(nodeId) === connection && revision) {
       catalogs.observeModelRevision(connection, revision);
     }
-    if (['save','remove'].includes(input.action) && !result.error && !result.error_code) {
+    if (['save','verify_save','confirm_save','remove'].includes(input.action) && !result.error && !result.error_code) {
       if (!revision) catalogs.invalidateNode(nodeId);
       if (input.action === 'save' && (!result.operation || result.operation.state === 'succeeded')) {
         if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation){

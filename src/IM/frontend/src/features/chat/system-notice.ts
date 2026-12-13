@@ -30,8 +30,11 @@ export function formatSystemNotice(
       || (typeof notice.agent_id === "string" && notice.agent_id.trim())
       || "";
     if (!agent) return null;
-    const reason = failureCategoryLabel(t, notice.failure_category);
-    return t("chat.messagePane.failureNotice.preview", { agent, reason });
+    const reason = notice.retry_state === "recovered" ? t("chat.messagePane.failureNotice.retryDone")
+      : notice.retry_state === "retrying" ? t("chat.messagePane.failureNotice.retrying")
+      : notice.retry_interrupted ? t("chat.messagePane.failureNotice.interrupted")
+      : failureCategoryLabel(t, notice.failure_category);
+    return isDirectChat ? reason : t("chat.messagePane.failureNotice.preview", { agent, reason });
   }
   if (
     notice?.kind !== "self_evolution_review" ||

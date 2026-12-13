@@ -35,6 +35,8 @@ export type AgentConfigurationFields = {
 
 /** Durable intent identity is separate from the transport request identity. */
 export interface ConfigurationIntent {
+  runtime_verification?: {ticket:string;allow_unverified?:boolean};
+  authorization_deadline?:number;
   /** One-time creation input, never a saved Agent configuration field. */
   initial_role?: string;
   operation_id: string;

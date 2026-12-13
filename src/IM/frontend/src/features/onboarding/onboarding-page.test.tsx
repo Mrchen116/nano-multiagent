@@ -1,3 +1,8 @@
+vi.mock('../settings/agents/im-agent-config-api',async original=>({
+ ...await original<typeof import('../settings/agents/im-agent-config-api')>(),
+ verifyRuntime: vi.fn(async () => ({status:'verified',ticket:'verified'})),
+}));
+import { verifyRuntime } from '../settings/agents/im-agent-config-api';
 import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -40,7 +45,7 @@ it('keeps failed model validation on the model step and never stores the entered
  await screen.findByLabelText('API Key');
  await userEvent.type(screen.getByLabelText('API Key'), 'private-key-example');
  expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent(/deepseek-chat/i);
- vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, operation: { id: 'op', state: 'failed', error: {code:'network_unreachable',message:'failed'} } });
+ vi.mocked(setupNode).mockImplementation(async (_, input) => ({ ...modelStatus, operation: { id: input.operation_id!, state: 'failed', error: {code:'network_unreachable',message:'failed'} } }));
  await userEvent.click(screen.getByRole('button', { name: 'Verify and continue' }));
  const alert = await screen.findByRole('alert');
  await userEvent.click(within(alert).getByRole('button',{name:'Configure network proxy'}));
@@ -151,10 +156,12 @@ it('explains assistant-status failure and retries without losing the name or cre
 });
 
 it('continues to naming only after the first model connection has succeeded', async () => {
- vi.mocked(setupNode).mockImplementation(async (_node,input)=> input.action==='save' ? {
+ vi.mocked(setupNode).mockImplementation(async (_node,input)=> input.action==='verify_save' ? {
+   ...modelStatus, operation:{id:input.operation_id,state:'testing',phase:'verified'}
+ } : input.action==='confirm_save' ? {
    ...modelStatus,revision:'r2',default_model:'deepseek-chat',models:[{provider:'deepseek',model:'deepseek-chat'}],
    services:[{provider:'deepseek',display_name:'DeepSeek',source:'deepseek',native:true,credential_stored:true,models:[{name:'deepseek-chat',id:'deepseek-chat'}]}],
-   operation:{id:'verified',state:'succeeded'},
+   operation:{id:input.operation_id,state:'succeeded'},
  } : modelStatus);
  mount();
  await screen.findByLabelText('API Key');
@@ -163,8 +170,19 @@ it('continues to naming only after the first model connection has succeeded', as
  await userEvent.type(screen.getByLabelText('API Key'),'private-test-key');
  await userEvent.click(screen.getByRole('button',{name:'Verify and continue'}));
  await screen.findByRole('heading',{name:'Name your personal assistant'});
- expect(setupNode).toHaveBeenCalledWith('device',expect.objectContaining({action:'save',source:'deepseek',api_key:'private-test-key',models:[expect.objectContaining({id:'deepseek-chat'})]}));
+ expect(setupNode).toHaveBeenCalledWith('device',expect.objectContaining({action:'verify_save',source:'deepseek',api_key:'private-test-key',models:[expect.objectContaining({id:'deepseek-chat'})]}));
  expect(createPersonalAgent).not.toHaveBeenCalled();
+ const setup = vi.mocked(setupNode).mock.calls.map(([,body]) => body).filter(body => body.action !== 'status');
+ expect(setup.map(body=>body.action)).toEqual(['verify_save','confirm_save']);
+ expect(setup[1].operation_id).toBe(setup[0].operation_id);
+ vi.mocked(createPersonalAgent).mockResolvedValue(pa);
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ await waitFor(()=>expect(createPersonalAgent).toHaveBeenCalledTimes(1));
+ expect(verifyRuntime).toHaveBeenCalledTimes(1);
+ expect(verifyRuntime).toHaveBeenCalledWith('device', expect.objectContaining({
+   action:'verify',default_model:'deepseek-chat',setup_operation_id:setup[0].operation_id,
+ }));
+ expect(createPersonalAgent).toHaveBeenCalledWith(expect.objectContaining({default_model:'deepseek-chat', runtime_verification:{ticket:'verified'}}));
 });
 
 it('keeps an API draft when switching to subscription authorization and back', async () => {

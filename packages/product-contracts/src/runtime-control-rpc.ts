@@ -50,7 +50,7 @@ const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.
 const record = z.looseObject({kind:id});
 const providerSnapshot = z.object({providers,records:z.record(id,record.nullable())});
-const setupCandidate = z.object({id,providers,provider:id,model:id.optional(),models:ids.optional(),login:bool.optional(),api_key:text.optional()});
+const setupCandidate = z.object({id,providers,provider:id,model:id.optional(),models:ids.optional(),reasoning_efforts:z.record(id,id).optional(),login:bool.optional(),api_key:text.optional()});
 const changed = z.object({kind:id,name:id});
 const prepareResult = z.object({ready:bool,error_code:text.optional(),message:text.optional(),blocks:z.array(capabilityBlock).optional()});
 const withdrawn = z.object({withdrawn:z.array(z.object({sessionId:id,inputId:id.optional(),toolCallId:id.optional()}))});
@@ -113,7 +113,7 @@ export const hostControl = {
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
   'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
-  'session.handoff.snapshot':rpc(input({...agent,...session,maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
+  'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
   'configuration.features':rpc(dataObject,z.never()),
   'schedule.enabled':rpc(dataObject,z.never()),
   'trajectory.prepare':rpc(input({...observer,rootAgentId:id,rootSessionId:id,...session,ownerId:id,nodeId:id,nodeEpoch:count}),z.object({version:id,initialCatalog:dataObject.optional()})),
@@ -174,6 +174,8 @@ const resolvedModel = z.object({id,reasoning:resolvedReasoning.optional()});
 
 export const modelControl = {
   'model.probe.ready':rpc(none,none),
+  'model.setup.verify':rpc(input({...operation,...modelRoute.shape,deadlineAt:z.number()}),z.object({code:id.optional()})),
+  'model.setup.cancelVerify':rpc(input(operation),none),
   'model.setup.catalog':rpc(none,z.array(z.object({provider:id,display_name:text,models:z.array(z.object({id,name:text.optional()}))}))),
   'model.setup.discover':rpc(input({base_url:id,protocol:modelProtocol,api_key:text.optional()}),z.object({models:z.array(discoveredModel)})),
   'model.setup.snapshot':rpc(none,providerSnapshot),

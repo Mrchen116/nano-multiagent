@@ -19,6 +19,11 @@ it('uses isolated real DSH for all candidate models and removes its private home
       probeBundles = JSON.parse(manifest).dsh.profile.bundles;
     }
     if (hanging) return;
+    if (body.model === 'temporary') {
+      res.writeHead(503, {'content-type': 'application/json'});
+      res.end(JSON.stringify({error:{message:'busy'}}));
+      return;
+    }
     if (body.model === 'kimi-k2') {
       res.writeHead(403, {'content-type': 'application/json'});
       res.end(JSON.stringify({error:{message:'sensitive-body'}}));
@@ -45,10 +50,14 @@ it('uses isolated real DSH for all candidate models and removes its private home
     expect(failure).toMatchObject({code:'access_denied', failed_model:'kimi-k2', http_status:403});
     expect(failure.message).toContain('kimi-k2');
     expect(failure.message).not.toMatch(/sensitive-body|probe-key|authentication/i);
+    await expect(probeModels({...candidate, models:['temporary','two'], providers: {
+      'test-service': {...candidate.providers['test-service'], models:[{id:'temporary'},{id:'two'}], retryPolicy:{mode:'normal',maxRetries:2}},
+    }}, new AbortController().signal)).rejects.toMatchObject({http_status:503});
+    expect(calls.slice(3).map(call=>call.model)).toEqual(['temporary']);
     hanging = true;
     const abort = new AbortController();
     const cancelled = probeModels(candidate, abort.signal).then(() => undefined, error => error);
-    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(4);}
+    try {await expect.poll(() => calls.length, {timeout: 10_000}).toBe(5);}
     finally {abort.abort();}
     expect(await cancelled).toBeInstanceOf(Error);
     expect(await homes()).toEqual(before);

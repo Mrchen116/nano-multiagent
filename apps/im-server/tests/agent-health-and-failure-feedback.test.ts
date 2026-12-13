@@ -181,6 +181,11 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       .all() as { relay_task_id: string }[];
     expect(retryRelays).toHaveLength(1);
 
+    // A newer healthy report is sent first on reconnect. Late relay failures still update the card.
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    await app.im.gateway.handle(conn as never, 'agent.health.report', {
+      node_id:'node-1',agent_id:'pa',state:'healthy',occurred_at:at(20_000),
+    });
     // Retry fails once -> updates notice in place without creating a second notice
     await app.im.gateway.handle(conn as never, 'node.delivery_receipt', {
       node_id: 'node-1',
@@ -188,6 +193,7 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       delivery_status: 'failed',
       failure_category: 'rate_limited',
       detail: '429 rate limited',
+      occurred_at:at(10_000),
     });
     const afterRetryFail = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_owner');
     expect((afterRetryFail.system_notice as Record<string, unknown>).retry_state).toBe('failed');
@@ -196,16 +202,25 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       db.prepare("SELECT COUNT(*) AS n FROM agent_failure_notices WHERE source_message_id=?").get(pubReceipt.message_id),
     ).toEqual({ n: 1 });
 
-    // Owner retries again and succeeds -> notice converges to 'recovered' and health returns to 'healthy'
+    expect(one(db, 'SELECT state FROM agent_health WHERE agent_id=?', 'pa')!.state).toBe('healthy');
+    // Conversely, a new failure cannot be hidden by an older successful retry.
+    await app.im.gateway.handle(conn as never, 'agent.health.report', {
+      node_id:'node-1',agent_id:'pa',state:'degraded',failure_category:'network_error',occurred_at:at(40_000),
+    });
     app.im.messaging.retryFailedProcessing(ownerUser, 'c_dm', noticeRow.notice_message_id);
     const updatedNoticeRow = one(db, 'SELECT * FROM agent_failure_notices WHERE notice_message_id=?', noticeRow.notice_message_id)!;
     await app.im.gateway.handle(conn as never, 'node.delivery_receipt', {
       node_id: 'node-1',
       relay_task_id: updatedNoticeRow.active_retry_relay_id,
+      occurred_at:at(30_000),
       delivery_status: 'completed',
     });
     const recoveredView = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_owner');
     expect((recoveredView.system_notice as Record<string, unknown>).retry_state).toBe('recovered');
+    expect(one(db, 'SELECT state FROM agent_health WHERE agent_id=?', 'pa')!.state).toBe('degraded');
+    await app.im.gateway.handle(conn as never, 'agent.health.report', {
+      node_id:'node-1',agent_id:'pa',state:'healthy',occurred_at:at(50_000),
+    });
     const healthRow = one(db, 'SELECT state, consecutive_failures FROM agent_health WHERE agent_id=?', 'pa')!;
     expect(healthRow.state).toBe('healthy');
     expect(healthRow.consecutive_failures).toBe(0);

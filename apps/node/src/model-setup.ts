@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { NodeConfiguration } from './configuration.js';
-import { projectReasoningEfforts, providerProfiles } from './providers.js';
+import { defaultReasoning, projectReasoningEfforts, providerProfiles } from './providers.js';
 import { diagnosticToSetupError, probeModels, type ProbeResult } from './model-probe.js';
 import {
   GEMINI_REASONING_EFFORT_LEVELS,
@@ -32,7 +32,7 @@ interface PublicError {
   failed_model?: string;
   dependencies?: { agent_id: string; display_name: string }[];
 }
-interface Operation { id: string; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
+interface Operation { id: string; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
 interface CatalogEntry { provider: string; display_name?: string; models: { id: string; name?: string; contextWindow?: number; maxTokens?: number; inputModalities?: string[]; reasoning?: ModelDefinition['reasoning'] }[] }
 export interface DiscoveredModel { id: string; name?: string; context_window?: number; max_tokens?: number; input?: ('text' | 'image')[] }
 export type SetupRequest = NodeParams<'node.setup.request'>;
@@ -136,12 +136,27 @@ export class ModelSetup {
   private committing = false;
   private catalogError = false;
   private restored?: () => void;
+  private confirmation?: () => void;
+  private verified?: {id:string; revision:string; models:string[]; expires:number};
+  /** Consume the matching setup check once during the same onboarding flow. */
+  consumeVerification(id:string, model:string, effort?:string): boolean {
+    const checked = this.verified;
+    if (!checked || checked.id !== id || checked.revision !== this.configuration.modelRevision ||
+        checked.expires <= Date.now() || !checked.models.includes(model)) return false;
+    // Setup probes use the registered model's default effort. An explicit override needs its own reply.
+    const selected = this.configuration.value.llm.providers.flatMap(p => p.models).find(m => m.name === model);
+    if (!selected) return false;
+    const expected = defaultReasoning(selected);
+    if (effort !== (expected === 'none' ? 'off' : expected)) return false;
+    this.verified = undefined;
+    return true;
+  }
   private readonly unsubscribe: () => void;
   constructor(
     private readonly configuration: NodeConfiguration,
     private readonly runtime: Runtime,
     private readonly probe: (
-      candidate: { provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string },
+      candidate: { provider: string; providers: Record<string, unknown>; models: string[]; reasoning_efforts?: Record<string,string>; api_key?: string },
       signal: AbortSignal,
     ) => Promise<ProbeResult | void> = probeModels,
     private readonly mainRuntimes?: {
@@ -172,13 +187,23 @@ export class ModelSetup {
     try {
       if (input.action === 'refresh_cli') {
         mainRuntimesSnapshot = await this.mainRuntimes?.refresh();
+      } else if (input.action === 'confirm_save') {
+        if (!this.confirmation || this.operation?.id !== input.operation_id ||
+            (this.operation.phase === 'unverified' && input.allow_unverified !== true)) {
+          throw new ModelSetupError('conflict', 'The verification is no longer valid. Verify again.');
+        }
+        this.operation.phase = 'applying';
+        this.confirmation();
+        this.confirmation = undefined;
       } else if (input.action === 'cancel') {
-        if (!this.committing) this.abort?.abort();
-        if (this.pending && !this.committing) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+        if (!this.committing && (!input.operation_id || input.operation_id === this.operation?.id)) {
+          this.abort?.abort();
+          if (this.pending) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+        }
       } else if (input.action === 'discover') {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
         discoveredModels = await this.discover(input);
-      } else if (['save', 'remove', 'login'].includes(input.action)) {
+      } else if (['save', 'verify_save', 'remove', 'login'].includes(input.action)) {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
         this.start(input, catalog);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
@@ -345,8 +370,9 @@ export class ModelSetup {
     const names = new Set(providers.flatMap(item => item.models.map(model => model.name)));
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
     this.configuration.assertModelUpdate(next, input.revision!);
-    const operation: Operation = { id: randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
+    const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.operation = operation;
+    this.verified = undefined;
     this.abort = new AbortController();
     this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.abort = undefined; this.committing = false; });
   }
@@ -367,32 +393,60 @@ export class ModelSetup {
       }
     }
   }
+  private async awaitConfirmation(operation:Operation, signal:AbortSignal):Promise<void> {
+    signal.throwIfAborted();
+    let cancel!: () => void;
+    const ready = new Promise<void>((resolve,reject) => {
+      this.confirmation = resolve;
+      cancel = () => reject(signal.reason);
+    });
+    operation.phase = operation.unverified ? 'unverified' : 'verified';
+    signal.addEventListener('abort', cancel, {once:true});
+    const timer = setTimeout(() => this.abort?.abort(), 90_000);
+    try { await ready; }
+    finally {
+      clearTimeout(timer);
+      this.confirmation = undefined;
+      signal.removeEventListener('abort',cancel);
+    }
+  }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
+    let tested: string[] = [];
+    const efforts = (models: ModelDefinition[]) => Object.fromEntries(models.flatMap(model => {
+      const effort = defaultReasoning(model);
+      return effort ? [[model.id ?? model.name, effort === 'none' ? 'off' : effort]] : [];
+    }));
     try {
       const profiles = providerProfiles(next).providers;
       if (input.action === 'login') {
-        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
+        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
+        tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
         this.applyResolvedNativeReasoning(provider, result.resolved_models);
         await this.configuration.persistModels(next, input.revision, { apply: async () => { signal.throwIfAborted(); this.committing = true; }, rollback: async () => { await this.runtime.request('model.setup.finish', { commit: false }); } });
       } else {
         const credential = await this.runtime.request('model.setup.credential', { provider: provider.name }) as Credential;
         const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
+        const saving = input.action === 'save' || input.action === 'verify_save';
+        if (saving && previous && !input.api_key?.trim() && (previous.api_key || storedKey || previous.credential_stored) &&
+            (previous.base_url ? new URL(previous.base_url).origin : '') !== (provider.base_url ? new URL(provider.base_url).origin : '')) {
+          invalid('Enter an API key for the new address. The previous key cannot be sent to a different origin.');
+        }
         const previousKey = previous?.api_key || storedKey;
         const realKey = input.api_key?.trim() || previousKey;
-        if (input.action === 'save' && provider.protocol === 'google-generative-ai' && !realKey) {
+        if (saving && provider.protocol === 'google-generative-ai' && !realKey) {
           invalid('Enter an API key for Gemini API');
         }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
-        if (input.action === 'save') {
+        if (saving) {
           if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
           // stage writes the same key as the probe. A running child cannot inherit a newly named env var.
           if (key) delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv;
         }
-        if (input.action === 'save') {
+        if (saving) {
           if (credential.preserve) invalid('This service uses subscription authorization');
           const targets = verificationTargets(provider, previous, realKey !== previousKey);
           if (targets.length) {
@@ -402,12 +456,20 @@ export class ModelSetup {
               provider: provider.name,
               providers: { [provider.name]: profile },
               models: targets.map(model => model.id ?? model.name),
+              reasoning_efforts: efforts(targets),
               api_key: key,
-            }, signal);
-            if (probeResult?.resolved_models) {
+            }, signal).catch(error => {
+              if (previous || input.action !== 'verify_save' || !(error instanceof ModelSetupError) ||
+                  !['verification_timeout','verifier_prepare_timeout'].includes(error.code)) throw error;
+              operation.unverified = true;
+              operation.error = publicError(error);
+            });
+            tested = targets.map(model => model.name);
+            if (probeResult && 'resolved_models' in probeResult && probeResult.resolved_models) {
               this.applyResolvedNativeReasoning({ ...provider, models: targets }, probeResult.resolved_models);
             }
           }
+          if (input.action === 'verify_save' && tested.length) await this.awaitConfirmation(operation,signal);
         }
         signal.throwIfAborted();
         await this.configuration.persistModels(next, input.revision, {
@@ -415,7 +477,7 @@ export class ModelSetup {
             signal.throwIfAborted();
             this.committing = true;
             this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
-            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(input.action === 'save' && key ? { api_key: key } : {}) });
+            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -431,7 +493,11 @@ export class ModelSetup {
       }
       // Commit is already durable; finish only drops the subprocess's in-memory rollback record.
       await this.runtime.request('model.setup.finish', { commit: true }).catch(() => {});
-      this.operation = { id: operation.id, state: 'succeeded' };
+      if (!operation.unverified && (input.action === 'verify_save' || input.action === 'login')) {
+        this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
+          models:tested};
+      }
+      this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
     } catch (error) {
       if (loginTested) await this.runtime.request('model.setup.finish', { commit: false }).catch(() => {});
       this.operation = signal.aborted ? { id: operation.id, state: 'cancelled' } : { id: operation.id, state: 'failed', error: publicError(error), message: publicError(error).message };

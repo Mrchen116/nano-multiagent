@@ -5,6 +5,7 @@ import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
+  verifyRuntimeMock: vi.fn(),
   getNodeCreateStateMock: vi.fn(),
   getNodeApprovalRulesMock: vi.fn(),
   createNodeAgentMock: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
   getNodeApprovalRules: apiMocks.getNodeApprovalRulesMock,
   createNodeAgent: apiMocks.createNodeAgentMock,
+  verifyRuntime: apiMocks.verifyRuntimeMock,
   listNodes: apiMocks.listNodesMock,
   listAgentSummaries: apiMocks.listAgentSummariesMock,
   nodePromptPreview: apiMocks.nodePromptPreviewMock,
@@ -49,6 +51,7 @@ function renderCreatePage() {
 }
 
 beforeEach(() => {
+  apiMocks.verifyRuntimeMock.mockResolvedValue({status:"verified",ticket:"verified"});
   apiMocks.getNodeApprovalRulesMock.mockResolvedValue({inherited_approval_rules: "codex"});
   apiMocks.listAgentSummariesMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([
@@ -194,9 +197,11 @@ describe("agent create workspace selection", () => {
         expect.objectContaining({
           workspace_root: "/srv/existing",
           confirm_existing_workspace: true,
+          runtime_verification: {ticket:"verified"},
         }),
       );
     });
+    expect(apiMocks.verifyRuntimeMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows the owning Agent for a workspace assignment conflict", async () => {

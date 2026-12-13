@@ -18,6 +18,7 @@ import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fie
 import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AgentSettingsComparison } from "./agent-settings-comparison";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -35,6 +36,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
+import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -67,7 +69,7 @@ import {
   promptPreview,
   isConfigApplyPendingError,
   refreshNodeWorkers,
-  updateAgentConfig
+  reconnectRuntime, type RuntimeVerification, updateAgentConfig
 } from "./im-agent-config-api";
 
 type AgentConfigFormState = AgentConfig & {signatureIntent?: SignatureIntent};
@@ -1119,7 +1121,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
   const location = useLocation();
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
   const [applyPending, setApplyPending] = useState(false);
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -1170,6 +1173,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
+  const reconnectDisabled = !canManageRole || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
   const settingsReason = confirmationPending && (!settings.reason || settings.reason === 'refreshingEditable') ? 'pending' : settings.reason;
 
   const capabilities = detailQuery.data?.capabilities;
@@ -1260,6 +1264,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
+  const [reconnecting, setReconnecting] = useState(false);
+  const [resetResult, setResetResult] = useState<string | null>(null);
+  const [switched, setSwitched] = useState<string | null>(null);
+  const check = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([activeSection, draft, roleEditor.content, detailQuery.data?.config.profile_version, deleting, closed]));
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(activeNodeIdForRefresh),
     onSuccess: (res) => {
@@ -1284,8 +1292,17 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     },
   });
   const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
+  function recoveryError(code?: string | null) {
+    switch (code) {
+      case "agent_busy": return zh ? "助手还有工作在进行，请等它完成后重试。" : "The assistant is still working. Wait for it to finish and retry.";
+      case "runtime_verification_expired": return zh ? "验证已过期，请重新验证。" : "Verification expired. Verify again.";
+      case "runtime_verification_failed": return zh ? "未能验证回复，请检查模型设置后重试。" : "Could not verify a reply. Check the model settings and retry.";
+      case "agent_unavailable": return zh ? "请确认助手已启用且电脑在线，再重试。" : "Check that the assistant is enabled and the computer is online, then retry.";
+      default: return zh ? "请检查工作记录后重试。" : "Check the work record and retry.";
+    }
+  }
   const mutation = useMutation({
-    mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean }) => {
+    mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean; runtime_verification?: RuntimeVerification }) => {
       if (settings.readOnly || confirmationPending || deleting || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
       const {
         updated_at: _updatedAt,
@@ -1308,7 +1325,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         description: signatureIntent?.mode === "manual" && !personal ? signatureIntent.text.trim() : next.description,
       });
     },
-    onSuccess: async (updated) => {
+    onSettled: () => check.cancel(),
+    onSuccess: async (updated, next) => {
+      setSwitched(next.runtime_verification
+        ? (zh ? "已切换至 " : "Switched to ") + runtimeLabel(updated, mainRuntimes, platformDefaultModel)
+          + (next.runtime_verification.allow_unverified ? (zh ? "（未验证）" : " (unverified)") : "") : null);
       setConfirmingScopeWiden(false);
       setConfirmingRuntimeSwitch(false);
       setApplyPending(false);
@@ -1332,7 +1353,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       void queryClient.invalidateQueries({ queryKey: ["chat"] });
       void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
     },
-    onError: (error) => {
+    onError: (error, next) => {
       setSaved(false);
       if (isConfigApplyPendingError(error)) {
         setApplyPending(true);
@@ -1350,6 +1371,25 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       if (capabilityEditor.reject(error)) { setErrorMessage(null); return; }
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
+      const code = error instanceof AgentConfigRequestError ? error.code : null;
+      if (code === "capability_usage_unavailable") {
+        setErrorMessage(zh
+          ? "暂时无法确认助手正在使用哪些功能。修改未保存，请稍后再试。"
+          : "Couldn't check which features are in use. Changes not saved. Try saving again shortly.");
+        return;
+      }
+      if (status === 409 && (code === "profile_version_conflict" || detail === "profile_version conflict")) {
+        setErrorMessage(zh ? "本次修改未保存，请核对最新设置。" : "Changes not saved. Review the latest settings.");
+        return;
+      }
+      if (next.runtime_verification) {
+        const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
+        const reason = recoveryError(code);
+        setErrorMessage(status && status < 500
+          ? (zh ? `切换未生效，仍使用 ${current}。` : `Switch declined. Still using ${current}. `) + reason
+          : (zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check."));
+        return;
+      }
       setErrorMessage(
         status === 409 && !(error instanceof AgentConfigRequestError && error.code === "agent_node_offline")
           ? t("agents.form.access.reasoning.saveConflict", { detail: `${status}: ${detail}` })
@@ -1363,6 +1403,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     const retryInterval = window.setInterval(() => {
       void detailQuery.refetch().then((result) => {
         if (result.isSuccess && !result.data.pendingOperation) {
+          const requested = mutation.variables;
+          if (requested?.runtime_verification) {
+            const confirmed = result.data.config;
+            if (result.data.ready && confirmed.profile_version > requested.profile_version &&
+                (confirmed.main_runtime ?? "dsh") === (requested.main_runtime ?? "dsh") &&
+                (confirmed.default_model ?? null) === requested.default_model) {
+              setSwitched((zh ? "已切换至 " : "Switched to ") + runtimeLabel(confirmed, mainRuntimes, platformDefaultModel));
+              setErrorMessage(null);
+              markSaved();
+            } else {
+              setErrorMessage(zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check.");
+            }
+          }
           // A delayed save receipt returns the published mode, never the local intent.
           const saved = result.data.config;
           setDraft(current => {
@@ -1396,7 +1449,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       });
     },
     onSuccess: async ({ id: conversationId }) => {
-      setErrorMessage(null);
+      setChatError(null);
       await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
       navigate(`/chat/${conversationId}`);
     },
@@ -1404,7 +1457,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       // R9-2: surface the failure prominently instead of swallowing it. Older
       // builds left the user staring at an unresponsive button after a 404 on
       // /im/v1/users; that "broken-feeling" silence is now an explicit banner.
-      setErrorMessage(
+      setChatError(
         error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "Open direct chat failed"
       );
     }
@@ -1464,7 +1517,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
 
   function handleDiscard() {
     capabilityEditor.cancelChecks();
-    roleEditor.discard();
+    // The role document is versioned and saved independently of the configuration.
+    if (!versionConflict) roleEditor.discard();
     setConfirmingRuntimeSwitch(false);
     setConfirmingScopeWiden(false);
     setSaved(false);
@@ -1547,7 +1601,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   let footerStatusClass = "im-agent-footer-status";
   let footerStatusText = t("agents.detail.noChanges");
   if (versionConflict) {
-    footerStatusClass = "im-agent-footer-status error";
     footerStatusText = t("agents.settings.conflict");
   } else if (errorMessage) {
     footerStatusClass = "im-agent-footer-status error";
@@ -1558,7 +1611,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       ? t("agents.form.access.reasoning.staleError")
       : t("agents.form.errors.required");
   } else if (confirmationPending) {
-    footerStatusText = t("agents.form.access.reasoning.applyPending");
+    footerStatusText = mutation.variables?.runtime_verification
+      ? (zh ? "等待电脑确认切换结果，请稍后刷新核实。" : "Waiting for confirmation. Refresh settings shortly to check.")
+      : t("agents.form.access.reasoning.applyPending");
   } else if (mutation.isPending || roleEditor.saving) {
     footerStatusClass = "im-agent-footer-status";
     footerStatusText = t("agents.detail.saving");
@@ -1570,39 +1625,70 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     footerStatusText = t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")});
   } else if (saved && !isDirty) {
     footerStatusClass = "im-agent-footer-status saved";
-    footerStatusText = t("agents.detail.saved");
+    footerStatusText = switched ?? t("agents.detail.saved");
   } else if (isDirty) {
     footerStatusClass = "im-agent-footer-status dirty";
     footerStatusText = t("agents.detail.unsavedChanges");
   }
+  const savedConfig = detailQuery.data!.config;
+  const globalEngine = personal || draft.work_mode === "global";
+  const switchEngine = globalEngine && (switchingMainRuntime || (savedConfig.default_model ?? null) !== normalizedDraft.default_model);
+  const current = runtimeLabel(savedConfig, mainRuntimes, platformDefaultModel);
+  const target = runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel);
+  function reconnect() {
+    setResetResult(null);
+    void check.start(savedConfig, async receipt => {
+      try {
+        const result = await reconnectRuntime(agentId, receipt);
+        setResetResult(result.ok
+          ? (zh ? "连接已重置，下次收到消息时将重新连接。" : "Connection reset. The next message will reconnect.")
+          : (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(result.message));
+      } catch (error) {
+        setResetResult(error instanceof AgentConfigRequestError && error.status < 500
+          ? (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(error.code)
+          : (zh ? "尚未确认重连结果，请刷新设置并检查连接。" : "Reset not confirmed. Refresh settings and check the connection."));
+      } finally {
+        check.cancel();
+        setReconnecting(false);
+      }
+    });
+  }
   const showSaveBar = editing && protectedEdit;
-  const saveBlocked = saving || applyPending || !isDirty
+  const saveBlocked = check.busy || saving || applyPending || !isDirty
     || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setHasAttemptedSave(true);
     setErrorMessage(null);
     if (!editing || saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
     setSaved(false);
-    if (roleEditor.dirty) {
-      try { await roleEditor.save(); }
-      catch { return; }
-    }
-    const currentSavedRuntime = detailQuery.data?.config.main_runtime ?? "dsh";
-    const nextRuntime = normalizedDraft.main_runtime ?? "dsh";
-    if (configDirty && currentSavedRuntime !== nextRuntime) {
+    if (!globalEngine && configDirty && switchingMainRuntime) {
       setConfirmingRuntimeSwitch(true);
       return;
     }
-    const currentSavedScope = detailQuery.data?.config.collaboration_scope ?? "team";
-    if (configDirty && currentSavedScope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
+    submitConfig();
+  }
+  function submitConfig(widen = false) {
+    if (!normalizedDraft || saveBlocked) return;
+    if (!widen && configDirty && savedConfig.collaboration_scope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
       setConfirmingScopeWiden(true);
       return;
     }
-    if (configDirty) mutation.mutate(normalizedDraft);
-    else markSaved();
+    setConfirmingScopeWiden(false);
+    setResetResult(null);
+    setReconnecting(false);
+    const apply = async (receipt?: RuntimeVerification) => {
+      if (roleEditor.dirty) {
+        try { await roleEditor.save(); }
+        catch { check.cancel(); return; }
+      }
+      if (configDirty) mutation.mutate({ ...normalizedDraft, ...(widen ? {confirm_scope_widen:true} : {}), ...(receipt ? {runtime_verification:receipt} : {}) });
+      else markSaved();
+    };
+    if (switchEngine) void check.start(normalizedDraft, apply);
+    else void apply();
   }
 
   const scheduled = (key: string) => key === "heartbeat" || key === "cron_scheduling";
@@ -1666,16 +1752,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
         {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
-        {errorMessage ? (
-          <p
-            data-testid={openDirectChatMutation.isError ? "open-chat-error" : "agent-save-error"}
-            role="alert"
-            className="im-agent-footer-status error"
-            aria-live="polite"
-          >
-            {errorMessage}
-          </p>
-        ) : null}
+        {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
       </header>
@@ -1745,6 +1822,23 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
 
         <section className="im-agent-card" tabIndex={-1} data-group="model">
           <div><h3 className="im-agent-card-title">{zh?"模型与推理":t("agents.redesign.model")}</h3></div>
+          {globalEngine && <>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
+              {!closed && !deleting && !switchEngine && !reconnecting &&
+                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={reconnectDisabled || mutation.isPending} onClick={() => { setReconnecting(true); setResetResult(null); }}>
+                  {zh ? "重新连接" : "Reconnect"}
+                </button>}
+            </div>
+            {resetResult && <p role="status" className="im-agent-field-help">{resetResult}</p>}
+            {reconnecting && !switchEngine && <div className="space-y-2">
+              <RuntimeFeedback check={check} intent="reconnect" target={current}/>
+              {!check.busy && <div className="flex items-center gap-3">
+                <button type="button" disabled={reconnectDisabled} className="im-btn im-btn-muted" onClick={reconnect}>{zh ? "验证并重新连接" : "Verify and reconnect"}</button>
+                <button type="button" className="text-sm" onClick={() => { check.cancel(); setReconnecting(false); }}>{t("common.cancel")}</button>
+              </div>}
+            </div>}
+          </>}
           <AgentModelField
             draft={draft}
             models={availableModels}
@@ -1993,26 +2087,44 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             paddingBottom: isMobile ? "calc(14px + env(safe-area-inset-bottom, 0px))" : "14px"
           }}
         >
-          <p className={footerStatusClass}>{footerStatusText}</p>
-          <div className="im-agent-footer-actions">
-            {isDirty && (
+          {switchEngine && !errorMessage && !confirmationPending && !versionConflict && !hasValidationErrors
+            ? <div className="min-w-0">
+                <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
+                {switchingMainRuntime && !check.status && <p className="text-xs text-slate-600">
+                  {zh ? "新引擎将从近期对话摘要开始，保留历史记录。" : "The new engine starts from a recent summary. Your history is preserved."}
+                </p>}
+              </div>
+            : <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>}
+          {versionConflict ? (
+            <AgentSettingsComparison
+              latest={savedConfig}
+              draft={normalizedDraft}
+              capabilities={capabilities}
+              disabled={readOnly || detailQuery.isFetching || mutation.isPending || check.busy}
+              onDiscard={handleDiscard}
+            />
+          ) : (
+            <div className="im-agent-footer-actions">
+              {isDirty && (
+                <button
+                  className="im-btn im-btn-muted"
+                  type="button"
+                  disabled={mutation.isPending || roleEditor.saving || applyPending || check.busy}
+                  onClick={handleDiscard}
+                >
+                  {t("agents.detail.discard")}
+                </button>
+              )}
               <button
-                className="im-btn im-btn-muted"
-                type="button"
-                disabled={mutation.isPending || roleEditor.saving || applyPending}
-                onClick={handleDiscard}
+                className="im-btn im-btn-primary"
+                type="submit"
+                disabled={saveBlocked}
               >
-                {t("agents.detail.discard")}
+                {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : switchEngine && check.status?.phase === "failed"
+                  ? (zh ? "重新验证并保存" : "Verify again and save") : zh ? "保存修改" : t("agents.detail.saveAgent")}
               </button>
-            )}
-            <button
-              className="im-btn im-btn-primary"
-              type="submit"
-              disabled={saveBlocked}
-            >
-              {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : zh ? "保存修改" : t("agents.detail.saveAgent")}
-            </button>
-          </div>
+            </div>
+          )}
         </footer>
       ) : null}
       {confirmingRuntimeSwitch && normalizedDraft && (
@@ -2031,6 +2143,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               <p className="m-0 text-sm text-slate-600">
                 {t("agents.form.behavior.runtimeSwitchBody")}
               </p>
+              <p className="mt-3 text-sm font-medium [overflow-wrap:anywhere]">{current} → {target}</p>
             </div>
             <footer className="chat-modal-footer bg-white">
               <button
@@ -2047,12 +2160,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                 disabled={mutation.isPending}
                 onClick={() => {
                   setConfirmingRuntimeSwitch(false);
-                  const currentSavedScope = detailQuery.data?.config.collaboration_scope ?? "team";
-                  if (currentSavedScope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
-                    setConfirmingScopeWiden(true);
-                    return;
-                  }
-                  mutation.mutate(normalizedDraft);
+                  submitConfig();
                 }}
               >
                 {t("agents.form.behavior.runtimeSwitchConfirm")}
@@ -2093,7 +2201,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                 className="chat-modal-btn-primary"
                 type="button"
                 disabled={mutation.isPending}
-                onClick={() => mutation.mutate({ ...normalizedDraft, confirm_scope_widen: true })}
+                onClick={() => submitConfig(true)}
               >
                 {t("agents.form.behavior.widenScopeConfirm")}
               </button>

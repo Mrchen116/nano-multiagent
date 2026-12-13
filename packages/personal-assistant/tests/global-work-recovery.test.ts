@@ -336,3 +336,9 @@ it('settles another cold Agent while a peer is waiting for its historical child 
     expect(errors).toEqual([]);
   } finally {release(); await product.stop(); inbox.close(); store.close();}
 });
+
+it('projects only the dedicated CLI session reconstruction notice into Work', () => {
+  const event={seq:3,time:1,type:'system/notice',data:{kind:'session_rehydrated',message:'已新建引擎会话。'}};
+  expect(projectWorkEvent('main',event,[event])).toMatchObject({type:'message',payload:{role:'system',text:event.data.message}});
+  expect(projectWorkEvent('main',{...event,data:{message:'private details'}},[])).toBeUndefined();
+});

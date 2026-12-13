@@ -186,6 +186,7 @@ export interface SystemNotice {
   turn_id?: string | null;
   detail?: string | null;
   failed_at?: string;
+  retry_interrupted?: boolean;
   retry_state?: "failed" | "retrying" | "recovered";
   retry_count?: number;
   can_retry?: boolean;

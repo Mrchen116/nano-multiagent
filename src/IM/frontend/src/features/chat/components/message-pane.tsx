@@ -60,7 +60,7 @@ import {
   type TimelineItem
 } from "../chat-types";
 import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
-import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
+import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
@@ -1195,30 +1195,6 @@ export function MessagePane({
     return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id)?.health ?? null;
   }, [headerAgentHealth, kind, conversation.participants, contacts]);
 
-  const bannerAgents = useMemo<BannerAgentHealth[]>(() => {
-    if (kind !== "direct-agent" && kind !== "agent-network") return [];
-    const result: BannerAgentHealth[] = [];
-    for (const participant of conversation.participants) {
-      if (participant.type !== "agent" || participant.is_deleted) continue;
-      const contact = contacts?.find(c => c.kind === "agent" && c.agent_id === participant.id);
-      const status: "online" | "offline" = contact
-        ? (contact.status === "online" ? "online" : "offline")
-        : (kind === "direct-agent" ? nodeStatus : "offline");
-      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth ?? null : null);
-      const isOwner = Boolean(
-        selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
-      );
-      result.push({
-        agent_id: participant.id,
-        display_name: participant.display_name ?? contact?.display_name ?? participant.id,
-        status,
-        health,
-        isOwner,
-      });
-    }
-    return result;
-  }, [kind, conversation.participants, contacts, nodeStatus, headerAgentHealth, selfUserId]);
-
   const headerAvatar = hasHeaderAvatar ? (
     <ConversationAvatar
       chat={conversation}
@@ -1378,7 +1354,6 @@ export function MessagePane({
           </button>
         )}
       </header>
-      <AgentHealthBanner agents={bannerAgents} />
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
       {writeBlockedNotice}
@@ -1698,7 +1673,7 @@ export function MessagePane({
           renderSystemNotice={message => (
             <SystemNoticeBody
               message={message}
-              isDirectChat={!isGroup}
+              isDirectChat={kind === "direct-agent"}
               participants={conversation.participants}
               onActorClick={openActorCard}
               onRetryProcessing={onRetryProcessing}
@@ -2300,6 +2275,7 @@ function SystemNoticeBody({
     return (
       <AgentProcessingFailedNotice
         message={message}
+        isDirectChat={isDirectChat}
         onRetryProcessing={onRetryProcessing}
       />
     );

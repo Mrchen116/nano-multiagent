@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: feat-934
+> 对齐: feat-939
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -432,3 +432,9 @@ IM 持久化维护每个全局 Agent（以及配置为外部 CLI 主运行引擎
 - **WHEN** 节点识别并经 `agent.health.report` 上报 `cli_auth_required` 或 `cli_rate_limited`（附经脱敏的诊断详情）
 - **THEN** IM 持久化该 Agent 的 `degraded` 健康态与专属故障分类并经 `agent.status_changed` 推送至有权限客户端（非管理者视角仍剥离模型名与技术细节）
 - **AND** 当用户修复终端登录、限流解除后再次交互成功，或管理者热切换至其他可用主运行引擎成功完成处理时，节点上报 `healthy`，IM 实时收敛健康态并推送恢复事件
+
+### Requirement: 原请求的重试结局独立于当前助手健康
+
+#### Scenario: 重试中更换连接或停用
+- **WHEN** 原重试已完成、再次失败或被中断，包括尚未读取消息就被中断
+- **THEN** 仅对应尝试可以原地结束重试卡，中断可识别并可重试。其他消息成功不能替代原请求的成功，旧回执不能覆盖新尝试，停用再启用不遗留永久重试。

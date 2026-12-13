@@ -160,6 +160,14 @@ extension AssistantCreationRecoveryTests {
         pa.defaultModel = "a"
         pa.reconcile(caps.runtimeCatalog, apiModels: ["a", "b"], preferred: "b")
         XCTAssertEqual(pa.submission(for: .init())["default_model"], .string("a"))
+        let request = pa.candidate(setupOperationID: "verified").request("verification")
+        XCTAssertEqual(request["default_model"], .string("a"))
+        XCTAssertEqual(request["setup_operation_id"], .string("verified"))
+        pa.selectRuntime("codex")
+        pa.reasoningEffort = "high"
+        let cli = pa.candidate(setupOperationID: "verified").request("verification")
+        XCTAssertEqual(cli["reasoning_effort"], .string("high"))
+        XCTAssertNil(cli["setup_operation_id"])
     }
 
     func testPAOnANewComputerDropsInvalidRuntimeModelAndEffort() {

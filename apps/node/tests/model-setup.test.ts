@@ -43,9 +43,12 @@ it('probes away from live routes, supports duplicate wire IDs, edits blank-key c
   release(); await f.done();
   const provider = f.config.value.llm.providers[0]!;
   const reference = provider.models[0]!.name;
-  await f.save({provider: provider.name, api_key: '', base_url: 'http://localhost:2345/v1', models: [{id: 'shared-model', display_name: 'Renamed'}, {id: 'second'}]}); await f.done();
+  await f.save({provider: provider.name, api_key: '', base_url: 'http://localhost:1234/updated/v1', models: [{id: 'shared-model', display_name: 'Renamed'}, {id: 'second'}]}); await f.done();
   expect(f.probe.mock.calls.at(-1)?.[0].api_key).toBe('initial-secret');
   expect(f.config.value.llm.providers[0]?.models[0]?.name).toBe(reference);
+  await f.save({provider:provider.name, api_key:'', base_url:'http://localhost:2345/v1'});
+  await f.done('failed');
+  expect(f.probe).toHaveBeenCalledTimes(2);
   await f.save(); await f.done();
   expect(f.config.value.llm.providers).toHaveLength(2);
   expect(f.config.value.llm.providers[1]?.models[0]?.name).not.toBe(reference);
@@ -78,7 +81,7 @@ it('tests only changed IDs or capabilities and persists the entire service witho
   expect(f.probe).toHaveBeenCalledTimes(3);
 }));
 
-it.each([{base_url: 'http://localhost:2345/v1'}, {protocol: 'openai-responses'}, {api_key: 'rotated'}])(
+it.each([{base_url: 'http://localhost:1234/new/v1'}, {base_url: 'http://localhost:2345/v1', api_key: 'new-origin-key'}, {protocol: 'openai-responses'}, {api_key: 'rotated'}])(
   'checks every remaining model for a connection change %j', async change => fixture(async f => {
     const models = [{id: 'one'}, {id: 'two'}];
     await f.save({models}); await f.done();
@@ -176,6 +179,7 @@ it('opens legacy protocol defaults correctly and migrates an inline key without 
   expect(status.services[0]).toMatchObject({protocol: 'anthropic-messages', credential_stored: true, models: [{name: 'legacy-model', id: 'legacy-model'}]});
   await f.save({provider: 'anthropic', api_key: '', protocol: 'anthropic-messages', models: [{id: 'legacy-model'}]}); await f.done();
   expect(f.probe.mock.calls[0]?.[0].api_key).toBe('legacy-key');
+  expect(f.probe.mock.calls[0]?.[0].reasoning_efforts).toEqual({'legacy-model':'high'});
   expect(f.config.value.llm.providers[0]).not.toHaveProperty('api_key');
   expect(f.config.value.llm.providers[0]?.models[0]).toMatchObject({name: 'legacy-model', id: 'legacy-model', reasoning: {default: 'high', levels: ['high']}});
   expect(f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')?.[1].providers.anthropic).not.toHaveProperty('apiKeyEnv');
@@ -380,7 +384,7 @@ it('gates discover credential reuse to same-origin URLs, persists native resolve
 
   // Structured probe error carries diagnostic code, http_status, and failed_model without leaking secrets.
   f.probe.mockRejectedValueOnce(new ModelSetupError('model_not_found', 'Model not found', undefined, { http_status: 404, failed_model: 'ghost-model' }));
-  await f.save({ provider: provider.name, api_key: '', models: [{ id: 'ghost-model' }] });
+  await f.save({ provider: provider.name, api_key: '', base_url:provider.base_url, models: [{ id: 'ghost-model' }] });
   await f.done('failed');
   const failedStatus = await f.setup.handle({ action: 'status' });
   expect(failedStatus.operation?.error).toMatchObject({
@@ -432,4 +436,90 @@ it('registers all ChatGPT subscription models on login with the flagship model f
     default: 'medium',
     levels: ['low', 'medium', 'high'],
   });
+}));
+
+it('holds verified API edits for their own confirmation and rejects stale cancellation', async () => fixture(async f => {
+  await f.save({action:'verify_save', operation_id:'first'});
+  const phase = async () => (await f.setup.handle({action:'status'})).operation?.phase;
+  await expect.poll(phase).toBe('verified');
+  expect(f.config.value.llm.providers).toHaveLength(0);
+  await f.setup.handle({action:'cancel',operation_id:'first'});
+  await f.done('cancelled');
+  await f.save({action:'verify_save',operation_id:'second'});
+  await expect.poll(phase).toBe('verified');
+  await f.setup.handle({action:'cancel',operation_id:'first'});
+  await f.setup.handle({action:'confirm_save',operation_id:'second'});
+  await f.done();
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(f.config.value.llm.providers).toHaveLength(1);
+}));
+
+it('requires explicit consent for a timed out service check and never overrides authentication failure', async () => fixture(async f => {
+  f.probe.mockRejectedValueOnce(new ModelSetupError('verification_timeout','timeout'));
+  await f.save({action:'verify_save',operation_id:'slow'});
+  await expect.poll(async () => (await f.setup.handle({action:'status'})).operation?.phase).toBe('unverified');
+  await f.setup.handle({action:'confirm_save',operation_id:'slow'});
+  expect(f.config.value.llm.providers).toHaveLength(0);
+  await f.setup.handle({action:'confirm_save',operation_id:'slow',allow_unverified:true});
+  await f.done();
+  expect((await f.setup.handle({action:'status'})).operation?.unverified).toBe(true);
+  f.probe.mockRejectedValueOnce(new ModelSetupError('auth_failed','rejected'));
+  await f.save({action:'verify_save',operation_id:'failed'});
+  await f.done('failed');
+  await f.setup.handle({action:'confirm_save',operation_id:'failed',allow_unverified:true});
+  expect(f.config.value.llm.providers).toHaveLength(1);
+}));
+
+it('reuses a setup reply exactly once and binds short-lived proof to the live model route', async () => fixture(async f => {
+  const {RuntimeVerification} = await import('../src/runtime-verification.js');
+  const checks = new RuntimeVerification(f.config,f.runtime,f.setup);
+  await f.save({action:'verify_save',operation_id:'setup'});
+  await expect.poll(async () => (await f.setup.handle({action:'status'})).operation?.phase).toBe('verified');
+  await f.setup.handle({action:'confirm_save',operation_id:'setup'});
+  await f.done();
+  const probe = {action:'verify',verification_id:'next',main_runtime:'dsh',setup_operation_id:'setup'} as const;
+  const route = f.config.runtime({agent_id:'sample',workspace_root:f.home,work_mode:'global'});
+  const different=await checks.handle({...probe, verification_id:'effort', reasoning_effort:'high'});
+  expect(different.status).toBe('verified');
+  expect(f.runtime.request.mock.calls.filter(([m])=>m==='model.setup.verify')).toHaveLength(1);
+  f.runtime.request.mockClear();
+  const checked=await checks.handle(probe);
+  expect(checked.status).toBe('verified');
+  expect(f.runtime.request.mock.calls.filter(([m])=>m==='model.setup.verify')).toHaveLength(0);
+  expect(await checks.consume(route,{ticket:checked.ticket!})).toBe(true);
+  expect(await checks.consume(route,{ticket:checked.ticket!})).toBe(false);
+  const second=await checks.handle({...probe,verification_id:'second'});
+  expect(f.runtime.request.mock.calls.filter(([m])=>m==='model.setup.verify')).toHaveLength(1);
+  expect(await checks.consume({...route,model:'other'},{ticket:second.ticket!})).toBe(false);
+  f.runtime.request.mockResolvedValueOnce({code:'auth_failed'});
+  expect(await checks.handle(probe)).toEqual({status:'failed',code:'auth_failed'});
+  f.runtime.request.mockResolvedValueOnce({code:'verification_timeout'});
+  const timeout=await checks.handle(probe);
+  expect(timeout.status).toBe('timeout');
+  expect(await checks.consume(route,{ticket:timeout.ticket!})).toBe(false);
+}));
+
+it('only credits models actually verified in this edit and never overrides an edit timeout', async () => fixture(async f => {
+  await f.save(); await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+  const edit = {provider:provider.name, action:'verify_save', api_key:'', display_name:'Label'};
+  f.probe.mockClear();
+  await f.save({...edit,operation_id:'label'});
+  await f.done();
+  expect(f.probe).not.toHaveBeenCalled();
+  expect(f.setup.consumeVerification('label', provider.models[0]!.name)).toBe(false);
+  const models = [{id:'shared-model'}, {id:'second'}];
+  await f.save({...edit, operation_id:'add', models});
+  await expect.poll(async () => (await f.setup.handle({action:'status'})).operation?.phase).toBe('verified');
+  await f.setup.handle({action:'confirm_save',operation_id:'add'});
+  await f.done();
+  expect(f.probe.mock.calls.map(([input])=>input.models)).toEqual([['second']]);
+  expect(f.setup.consumeVerification('add', provider.models[0]!.name)).toBe(false);
+  expect(f.setup.consumeVerification('add', f.config.value.llm.providers[0]!.models[1]!.name)).toBe(true);
+  const revision = f.config.modelRevision;
+  f.probe.mockRejectedValueOnce(new ModelSetupError('verification_timeout','timeout'));
+  await f.save({...edit,operation_id:'rotate',models,api_key:'new-key'});
+  await f.done('failed');
+  expect(f.probe.mock.calls.at(-1)?.[0].models).toEqual(['shared-model','second']);
+  expect(f.config.modelRevision).toBe(revision);
 }));
