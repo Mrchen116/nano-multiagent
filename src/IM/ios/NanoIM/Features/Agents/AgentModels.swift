@@ -553,3 +553,21 @@ extension AgentCapabilities {
         runtime == "dsh" ? platform_default_model : runtimeCatalog.entry(runtime)?.default_model
     }
 }
+
+extension AgentDraft {
+    /// Refresh only unsaved choices. A temporarily missing catalog item must not rewrite stored settings.
+    mutating func revalidateModel(in value: AgentCapabilities, saved: AgentDraft? = nil) {
+        if let saved, saved.main_runtime == main_runtime, saved.default_model == default_model,
+           saved.reasoning_effort == reasoning_effort { return }
+        let options = value.models(for: main_runtime)
+        if !default_model.isEmpty, !options.contains(where: { $0.name == default_model }) {
+            default_model = ""
+            reasoning_effort = ""
+        }
+        let effective = default_model.isEmpty ? value.defaultModel(for: main_runtime) : default_model
+        let reasoning = options.first { $0.name == effective }?.reasoning
+        if reasoning?.kind != "selectable" || reasoning?.levels?.contains(reasoning_effort) != true {
+            reasoning_effort = ""
+        }
+    }
+}

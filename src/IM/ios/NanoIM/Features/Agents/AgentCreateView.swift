@@ -687,16 +687,8 @@ struct AgentCreateView: View {
 extension AgentDraft {
     mutating func applyCreationCapabilities(_ value: AgentCapabilities, preserveSelection: Bool) {
         switchMainRuntime(to: value.runtimeCatalog.resolve(main_runtime))
-        let options = value.models(for: main_runtime)
-        if !default_model.isEmpty, !options.contains(where: { $0.name == default_model }) {
-            default_model = ""
-            reasoning_effort = ""
-        }
+        revalidateModel(in: value)
         let effective = default_model.isEmpty ? value.defaultModel(for: main_runtime) : default_model
-        let reasoning = options.first { $0.name == effective }?.reasoning
-        if reasoning?.kind != "selectable" || reasoning?.levels?.contains(reasoning_effort) != true {
-            reasoning_effort = ""
-        }
         let availableModels = Set(value.models.map(\.name))
         model_fallbacks.removeAll { !availableModels.contains($0) || $0 == effective }
         if preserveSelection {

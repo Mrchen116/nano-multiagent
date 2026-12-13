@@ -112,6 +112,28 @@ extension AssistantCreationRecoveryTests {
 }
 
 extension AssistantCreationRecoveryTests {
+    func testEditingRechecksOnlyChangedRuntimeChoicesOnCatalogRefresh() {
+        let cli = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true, ready_for_main: true,
+                                           default_model: "x", models: [.init(id: "x", reasoning_efforts: ["medium"])])
+        let caps = AgentCapabilities(node_id: "air", models: [], skills: [], tools: [], features: [], main_runtimes: [cli])
+        var saved = AgentDraft()
+        saved.default_model = "api"
+        var draft = saved
+        draft.display_name = "New name"
+        draft.revalidateModel(in: caps, saved: saved)
+        XCTAssertEqual(draft.default_model, "api")
+        draft.switchMainRuntime(to: "codex")
+        draft.default_model = "x"
+        draft.reasoning_effort = "high"
+        draft.revalidateModel(in: caps, saved: saved)
+        XCTAssertEqual(draft.default_model, "x")
+        XCTAssertEqual(draft.reasoning_effort, "")
+        draft.default_model = "gone"
+        draft.revalidateModel(in: caps, saved: saved)
+        XCTAssertEqual(draft.default_model, "")
+        XCTAssertEqual(draft.main_runtime, "codex")
+    }
+
     func testPAOnANewComputerDropsInvalidRuntimeModelAndEffort() {
         var draft = AssistantCreationDraft(nodeID: "mini", name: "Atlas", mainRuntime: "codex", defaultModel: "x", reasoningEffort: "high")
         let cli = WorkerRuntimeCatalogItem(runtime: "claude", enabled: true, available: true, ready_for_main: true,

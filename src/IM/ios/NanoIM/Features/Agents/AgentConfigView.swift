@@ -1072,6 +1072,7 @@ struct AgentConfigView: View {
                 currentConfig = value.config
                 conflicted = true
             } else {
+                if let capabilities, value.ready { draft.revalidateModel(in: capabilities, saved: value.config.draft) }
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             }
             draft.fixed_tools = capabilities?.fixed_tools ?? []
@@ -1146,6 +1147,7 @@ struct AgentConfigView: View {
                 currentConfig = value; conflicted = true; saved = false
                 error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
             } else {
+                if let capabilities, snapshot.ready { draft.revalidateModel(in: capabilities, saved: current) }
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
             }
         } catch { self.error = agentError(error) }
