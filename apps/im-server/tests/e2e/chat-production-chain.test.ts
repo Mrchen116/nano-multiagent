@@ -45,7 +45,7 @@ it('preserves real SingleThread facts through relay and persistent chat history'
   const first = await read();
   expect(first.status, first.body).toBe(200);
   const reply = first.body.items.map((item: {message: {sender_type: string}}) => item.message).find((message: {sender_type: string}) => message.sender_type === 'agent');
-  expect(reply).toMatchObject({content: '已经核对。', delivery_status: 'completed', token_usage: {context_used: 12, output: 3}, tool_calls: [{id: 'read', input: {path: 'report.txt'}, status: 'completed', output: toolOutput}]});
+  expect(reply).toMatchObject({content: '已经核对。', delivery_status: 'completed', token_usage: {context_used: 12, output: 3}, tool_calls: [{id: 'read', input: {path: 'report.txt'}, status: 'completed', output: 'report.txt', detail: {content: toolOutput}}]});
   expect(reply.token_usage.total).toBeUndefined();
   await product.recover();
   expect((await read()).body.items).toEqual(first.body.items);

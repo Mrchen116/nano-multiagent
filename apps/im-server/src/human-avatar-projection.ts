@@ -1,3 +1,4 @@
+import {markContactsChanged} from './contact-changes.js';
 import type { DatabaseSync } from "node:sqlite";
 import { all, one, type ImContext, type Row } from "./context.js";
 import { conversationAccess } from "./conversation-access.js";
@@ -60,7 +61,7 @@ export function canReadUserAvatar(db: DatabaseSync, viewer: Row, target: Row | u
   if (viewer.id === target.id) return true;
   if (!accountEnabled(viewer)) return false;
   if (viewer.membership_status === "active" && target.membership_status === "active") return true;
-  if (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && target.membership_status !== "none") {
+  if (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && ['active','pending'].includes(target.membership_status)) {
     return true;
   }
   return hasSharedReadableConversation(db, viewer.id, target.id);
@@ -68,6 +69,7 @@ export function canReadUserAvatar(db: DatabaseSync, viewer: Row, target: Row | u
 
 /** Broadcast cursor-free `user.profile_updated` to currently connected human sessions eligible to see `user`. */
 export function broadcastUserProfileUpdated(ctx: ImContext, user: Row): void {
+  markContactsChanged(ctx.db);
   if (!ctx.gateway?.browsers?.size || isReservedRuntimeUsername(user.username)) return;
   const candidateIds = new Set<string>();
   for (const browser of ctx.gateway.browsers) {
@@ -82,13 +84,13 @@ export function broadcastUserProfileUpdated(ctx: ImContext, user: Row): void {
     }
     const viewer = one(
       ctx.db,
-      "SELECT id,username,membership_status,personal_space_enabled,is_company_admin FROM users WHERE id=?",
+      "SELECT id,username,membership_status,is_company_admin FROM users WHERE id=?",
       viewerId,
     );
     if (!viewer || isReservedRuntimeUsername(viewer.username) || !accountEnabled(viewer)) continue;
     if (
       (viewer.membership_status === "active" && user.membership_status === "active") ||
-      (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && user.membership_status !== "none") ||
+      (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && ['active','pending'].includes(user.membership_status)) ||
       hasSharedReadableConversation(ctx.db, viewer.id, user.id, { requireSubscribedAccess: true })
     ) {
       audience.push(viewerId);

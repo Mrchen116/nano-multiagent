@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
-import { useAuthStore } from "../../auth/auth-store";
-import { useTranslation } from "../../../i18n";
+import type { AgentPresence } from "../../chat/agent-presence";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
-type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status" | "health"> & { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
+type AgentListItem = AgentPresence &
+  Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name"> &
+  { signature?: string; owner_id?: string; role?: string; lifecycle_disabled?: boolean };
 
 /** Online when the agent's owning node reports online, degraded when online with latest turn degraded. */
 export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "degraded" | "offline" {
@@ -39,6 +40,7 @@ export interface AgentRowProps {
    *  arrives. */
   nodesPending?: boolean;
   statusBadge?: ReactNode;
+  team?: boolean;
   isActive: boolean;
   isMobile: boolean;
   onSelect: (agentId: string) => void;
@@ -50,11 +52,9 @@ export interface AgentRowProps {
  * identical; the right edge carries the owning-device label instead of a
  * standalone status dot — presence lives on the avatar badge only.
  */
-export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
-  const { t } = useTranslation();
-  const self = useAuthStore(s => s.user?.id);
+export function AgentRow({ agent, nodes, nodesPending = false, team = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
   const status = statusOf(agent, nodes);
-  const deviceLabel = nodesPending ? null : nodeLabelOf(agent, nodes);
+  const deviceLabel = team || nodesPending ? null : nodeLabelOf(agent, nodes);
 
   return (
     <button
@@ -87,15 +87,19 @@ export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isAc
           className={`m-0 flex items-center gap-1 min-w-0 font-semibold text-im-text ${isMobile ? "text-[15px]" : "text-[13px]"}`}
         >
           <span className="truncate text-im-text">{agent.display_name}</span>
-          {self && agent.owner_id === self && <small className="agent-mine shrink-0">{t("agents.mine")}</small>}
           {statusBadge}
         </p>
-        <p
-          className={`m-0 mt-[2px] truncate text-im-text-muted ${isMobile ? "text-[12.5px]" : "font-mono text-[11px]"}`}
-        >
-          <span className="text-im-text-muted">{agent.role === "personal" ? t("pa.label") : isMobile ? agent.description || agent.agent_id : agent.agent_id}</span>
-          {!isMobile && deviceLabel && <> · <span className="im-agent-row-device text-im-text-muted" title={deviceLabel}>{deviceLabel}</span></>}
-        </p>
+        {agent.role !== "personal" && agent.signature && (
+          <p className="m-0 truncate text-xs text-im-text-muted" title={agent.signature}>{agent.signature}</p>
+        )}
+        {team ? (
+          <p className="m-0 truncate text-xs text-im-text-muted">{agent.description}</p>
+        ) : !isMobile && agent.role !== "personal" && (
+          <p className="m-0 mt-[2px] truncate font-mono text-[11px] text-im-text-muted">
+            <span className="text-im-text-muted">{agent.agent_id}</span>
+            {deviceLabel && <> · <span className="im-agent-row-device text-im-text-muted" title={deviceLabel}>{deviceLabel}</span></>}
+          </p>
+        )}
       </div>
       {isMobile ? (
         <div className="flex flex-col items-end gap-[3px] shrink-0">

@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,7 @@ async function withOAuthServer(
     mailer: null,
     oauthClient: createMockOAuth(profiles),
   });
+  app.im.db.prepare('UPDATE team_settings SET public_application_enabled=?').run(Number(mode==='open'));
   try {
     await run({ app, origin, profiles });
   } finally {
@@ -53,8 +55,8 @@ describe('auth phase 1: OAuth login, verified-email linking, strict exchange bin
   it('supports Web & iOS OAuth login, enforces client_type binding, and keeps passwordless users fully functional in members/contacts', async () => {
     await withOAuthServer('open', async ({ app, origin, profiles }) => {
       // Seed company admin so we can verify passwordless OAuth user appears in company members & contacts
-      const admin = await app.im.identity.register('admin_root', 'adminpass123', 'Admin Root');
-      app.im.identity.initializeCompany(admin.user.id);
+      const admin = await registerActiveUser(app.im.identity, 'admin_root', 'adminpass123', 'Admin Root');
+      app.im.identity.updateTeamSettings(app.im.identity.user(admin.user.id)!,{public_application_enabled:true});
 
       profiles.set('code_google_1', {
         provider: 'google',
@@ -135,7 +137,7 @@ describe('auth phase 1: OAuth login, verified-email linking, strict exchange bin
       });
       expect(refreshed.statusCode).toBe(200);
 
-      expect((await app.inject({ method: 'POST', url: '/im/v1/company/join', headers: { authorization: `Bearer ${body.access_token}` }, payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/im/v1/company/join', headers: { authorization: `Bearer ${body.access_token}` }, payload: {} })).statusCode).toBe(410);
       const members = await app.inject({ method: 'GET', url: '/im/v1/company/members', headers: { authorization: `Bearer ${admin.access_token}` } });
       expect(members.json().members.some((m: { id: string }) => m.id === body.user.id)).toBe(true);
       expect((await app.inject({ method: 'POST', url: `/im/v1/company/members/${body.user.id}/approve`, headers: { authorization: `Bearer ${admin.access_token}` }, payload: {} })).statusCode).toBe(200);

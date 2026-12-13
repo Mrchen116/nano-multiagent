@@ -23,6 +23,7 @@ import {
   taskGraphUrl,
   useTaskActivity,
   useTaskGraph,
+  refreshTaskQueries,
   type TaskActivity,
   type TaskNode,
   type TaskStatus,
@@ -155,7 +156,7 @@ export function ConversationTasksPanel({
     setDetailError("");
     try {
       await fn();
-      await client.invalidateQueries({ queryKey: ["task-graphs"] });
+      await refreshTaskQueries(client, selectedRef?.graphId);
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : t("tasks.writeFailed"));
     } finally {
@@ -331,7 +332,7 @@ export function ConversationTasksPanel({
             onAct={runDetailAction}
             onDeletedRoot={() => {
               setSelectedRef(null);
-              void client.invalidateQueries({ queryKey: ["task-graphs"] });
+              void refreshTaskQueries(client, selectedRef?.graphId);
             }}
           />
         ) : (
@@ -547,9 +548,9 @@ export function ConversationTasksPanel({
         <TaskEditor
           target={editorTarget}
           onClose={() => setEditorTarget(null)}
-          onSaved={() => {
+          onSaved={id => {
             setEditorTarget(null);
-            void client.invalidateQueries({ queryKey: ["task-graphs"] });
+            void refreshTaskQueries(client, id);
           }}
         />
       )}

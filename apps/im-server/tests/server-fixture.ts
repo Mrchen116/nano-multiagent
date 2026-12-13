@@ -21,8 +21,17 @@ export async function createServerFixture(publicUrl = 'http://localhost') {
   }) as FastifyInstance & { im: ImContext };
   onTestFinished(() => app.close());
 
-  const register = (username: string, displayName = username) =>
-    app.im.identity.register(username, 'password-123', displayName);
+  let registration = Promise.resolve();
+  const register = (username: string, displayName = username) => {
+    const next = registration.then(async () => {
+      if (app.im.identity.isSetupRequired()) return app.im.identity.setupInitialAdmin({username,password:'password-123',displayName});
+      const owner = app.im.db.prepare('SELECT admin_id FROM company_initialization WHERE singleton=1').get()!.admin_id as string;
+      const invite = app.im.identity.createInvite(owner,{},publicUrl);
+      return app.im.identity.registerAccount({username,password:'password-123',displayName,inviteCode:invite.code});
+    });
+    registration = next.then(() => undefined);
+    return next;
+  };
   function request(
     token: string, method: NonNullable<InjectOptions['method']>, url: string,
     payload?: InjectOptions['payload'], headers?: InjectOptions['headers'],

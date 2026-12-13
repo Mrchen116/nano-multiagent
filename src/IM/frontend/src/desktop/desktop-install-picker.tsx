@@ -130,8 +130,8 @@ export function DesktopDualInstallPicker({
             <h3>{text("当前服务暂未发布该系统的 Desktop 安装包", "Desktop installer is not published for this OS yet")}</h3>
             <p>
               {text(
-                "可切换到「仅装轻量后台节点」接入这台电脑，或稍后重新检查。",
-                "Switch to the lightweight background node to connect this computer, or check again later.",
+                "可切换到「仅装轻量后台节点」接入此节点，或稍后重新检查。",
+                "Switch to the lightweight background node to connect this node, or check again later.",
               )}
             </p>
             <div className="desktop-action-row">
@@ -148,8 +148,8 @@ export function DesktopDualInstallPicker({
             <h3>{text("已在 Crewden Desktop 中发起连接", "Connecting in Crewden Desktop")}</h3>
             <p>
               {text(
-                "请在打开的桌面客户端窗口中登录并确认绑定这台电脑；完成后可直接在桌面端继续对话。",
-                "Sign in inside the Crewden Desktop window to confirm this computer, then continue right in Desktop or here.",
+                "请在打开的桌面客户端窗口中登录并确认绑定此节点；完成后可直接在桌面端继续对话。",
+                "Sign in inside the Crewden Desktop window to confirm this node, then continue right in Desktop or here.",
               )}
             </p>
             <div className="desktop-action-row">

@@ -1,26 +1,47 @@
 import SwiftUI
 
+/// Keep an untouched picker distinct from a deliberate choice when membership changes.
+struct NewGroupVisibility {
+    let hasPrivateAgent: Bool
+    let hasProjectAgent: Bool
+    var isLocked: Bool { hasPrivateAgent || hasProjectAgent }
+    let displayed: String
+    let requested: String?
+
+    init(contacts: [Contact], user: AuthUser, choice: String?) {
+        hasPrivateAgent = contacts.contains { $0.kind == "agent" && $0.collaboration_scope == "owner_only" }
+        hasProjectAgent = contacts.contains { $0.kind == "agent" && $0.collaboration_scope == "project" }
+        let personal = !contacts.isEmpty && contacts.allSatisfy { contact in
+            if contact.kind == "human" { return contact.user_id == user.id }
+            if let owner = contact.owner_id { return owner == user.owner_id }
+            return contact.owner_user_id == user.id
+        }
+        requested = hasPrivateAgent || hasProjectAgent ? "private" : choice
+        displayed = requested ?? (personal ? "private" : "public")
+    }
+}
+
 struct NewChatView: View {
     let client: IMClient
-    let userID: String
+    let user: AuthUser
     let completed: (Conversation) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var directory = ContactDirectoryPages()
     @State private var selectedContacts: [Contact] = []
     @State private var group = false
-    @State private var visibility = "public"
+    @State private var visibilityChoice: String?
     @State private var title = ""
     @State private var search = ""
     @State private var error: String?
     @State private var busy = false
     @State private var confirmCrossGroupShare = false
     private var filtered: [Contact] {
-        directory.items.filter { $0.user_id != userID }
+        directory.items.filter { $0.user_id != user.id }
             .sorted { $0.display_name.localizedStandardCompare($1.display_name) == .orderedAscending }
     }
-    private var hasPrivateAgentSelected: Bool { selectedContacts.contains { $0.kind == "agent" && $0.collaboration_scope == "owner_only" } }
-    private var hasProjectAgentSelected: Bool { selectedContacts.contains { $0.kind == "agent" && $0.collaboration_scope == "project" } }
-    private var lockPrivate: Bool { hasPrivateAgentSelected || hasProjectAgentSelected }
+    private var visibility: NewGroupVisibility {
+        NewGroupVisibility(contacts: selectedContacts, user: user, choice: visibilityChoice)
+    }
     private var hasHumanSelected: Bool { selectedContacts.contains { $0.kind != "agent" } }
 
     var body: some View {
@@ -38,15 +59,18 @@ struct NewChatView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "person.2.fill").foregroundStyle(Color("GroupAvatarInk"))
                             TextField(L("群名称（可选）", "Group name (optional)"), text: $title).font(.headline)
-                            Picker(L("可见范围", "Visibility"), selection: Binding(get: { lockPrivate ? "private" : visibility }, set: { visibility = $0 })) {
+                            Picker(L("可见范围", "Visibility"), selection: Binding(get: { visibility.displayed }, set: { visibilityChoice = $0 })) {
                                 Text(L("公开", "Public")).tag("public")
                                 Text(L("私密", "Private")).tag("private")
-                            }.pickerStyle(.menu).tint(NanoTheme.ink).font(.footnote).disabled(lockPrivate)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 138)
+                            .disabled(visibility.isLocked)
                         }
-                        if hasPrivateAgentSelected {
+                        if visibility.hasPrivateAgent {
                             Text(L("已选私有助手，群聊仅你与名下助手可参与，固定为私密群。", "Groups with a private assistant stay private for you and your own assistants only."))
                                 .font(.caption2).foregroundStyle(NanoTheme.muted)
-                        } else if hasProjectAgentSelected {
+                        } else if visibility.hasProjectAgent {
                             Text(L("已选项目级助手，群聊固定为私密群；同群同事可与该助手私聊并查看其工作记录。", "Groups with a project assistant stay private; group members can message the assistant directly and view its Work."))
                                 .font(.caption2).foregroundStyle(NanoTheme.muted)
                         }
@@ -81,6 +105,14 @@ struct NewChatView: View {
                 }
             }
             .contactDirectory(directory, client: client, search: search)
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+                guard note.object as? IMClient === client else { return }
+                selectedContacts = note.contactDelta?.updateExisting(selectedContacts) ?? []
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserProfileUpdate.notification)) { note in
+                guard note.object as? IMClient === client, let update = note.userInfo?["update"] as? UserProfileUpdate else { return }
+                for index in selectedContacts.indices { update.apply(to: &selectedContacts[index]) }
+            }
             .refreshable { await directory.reload(client, kind: nil, search: search) }
             .listStyle(.plain).scrollContentBackground(.hidden).background(NanoTheme.surface)
             .scrollDismissesKeyboard(.interactively).disabled(busy)
@@ -116,7 +148,7 @@ struct NewChatView: View {
             Section {
                 ForEach(members) { contact in
                     let isSelected = selectedContacts.contains { $0.id == contact.id }
-                    let incompatible = group && !isSelected && ((contact.kind != "agent" && hasPrivateAgentSelected) || (contact.kind == "agent" && contact.collaboration_scope == "owner_only" && hasHumanSelected))
+                    let incompatible = group && !isSelected && ((contact.kind != "agent" && visibility.hasPrivateAgent) || (contact.kind == "agent" && contact.collaboration_scope == "owner_only" && hasHumanSelected))
                     ChatContactRow(contact: contact, selected: group ? isSelected : nil, disabledReason: incompatible ? (contact.kind != "agent" ? L("已选私有助手，暂不可与外部同事同群", "Unavailable while a private assistant is selected") : L("已选外部同事，暂不可加入私有助手", "Unavailable while a teammate is selected")) : nil) {
                         guard !incompatible else { return }
                         if !group { Task { await create(with: [contact]) } }
@@ -134,8 +166,7 @@ struct NewChatView: View {
         busy = true; error = nil; defer { busy = false }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let groupTitle = trimmedTitle.isEmpty ? selected.map(\.display_name).joined(separator: L("、", ", ")) : trimmedTitle
-        let effectiveVisibility = lockPrivate ? "private" : visibility
-        do { let chat = try await client.createConversation(title: group ? groupTitle : selected.first?.display_name ?? "", type: group ? "group" : "direct", participants: selected.map(\.actor), userID: userID, visibility: effectiveVisibility, confirmProjectContextShare: confirmProjectContextShare); completed(chat) }
+        do { let chat = try await client.createConversation(title: group ? groupTitle : selected.first?.display_name ?? "", type: group ? "group" : "direct", participants: selected.map(\.actor), userID: user.id, visibility: group ? visibility.requested : nil, confirmProjectContextShare: confirmProjectContextShare); completed(chat) }
         catch {
             if (error as? APIError)?.code == "project_agent_cross_group_confirmation_required" {
                 confirmCrossGroupShare = true

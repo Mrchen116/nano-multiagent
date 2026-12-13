@@ -160,10 +160,142 @@ final class AppLocalBootstrapTests: XCTestCase {
         try await reopened.close()
     }
 
-    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
+    func testPairDeepLinkRequiresConfirmationWhenSignedInAndPreservesWorkspaceOnFailedRedeem() async throws {
+        let base = try XCTUnwrap(root)
+        let alice = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "zh",
+                             membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
+        let soloOwner = AuthUser(id: "u_solo", username: "local", display_name: "我", owner_id: "u_solo", locale: "zh",
+                                 membership_status: "active", is_company_admin: true, owned_node_ids: ["n1"],
+                                 created_at: "now", is_solo_owner: true, team_role: "owner",
+                                 team: .init(name: "我的团队", active_member_count: 1, invite_enabled: false,
+                                             public_application_enabled: false, pending_request_count: 0))
+
+        let transport = PairRedeemTestTransport(initialUser: alice, pairedUser: soloOwner)
+        let vaults = VaultRegistry()
+        let initialVault = vaults.store(for: origin)
+        try initialVault.save(StoredSession(refresh_token: "alice-rt", user: alice))
+
+        let location = ChatStorageLocation.directory(base.appendingPathComponent("partition-pair"))
+        let repo = try ChatRepository.open(ChatPartition(origin: origin, userID: alice.id), location: location,
+                                           legacyAttemptRoot: base.appendingPathComponent("legacy-pair"))
+        let ctx = try await repo.writeContext()
+        let cachedRow = try JSONDecoder().decode(Conversation.self, from: Data("""
+            {"id":"cached-team","title":"Team","participants":[],"participant_ids":["alice"],"type":"group",
+             "owner_id":"alice","creator_id":"alice","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}
+            """.utf8))
+        _ = try await repo.applySnapshot([cachedRow], maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+        try await repo.close()
+
+        let session = Session(baseURL: origin, transport: transport, credentials: initialVault,
+                              sendAttempts: SendAttemptStore(directory: base.appendingPathComponent("legacy-pair")))
+        let client = IMClient(baseURL: origin, session: session)
+        let controller = ChatStorageController(client: client, opener: { partition, loc in
+            try ChatRepository.open(partition, location: loc, legacyAttemptRoot: base.appendingPathComponent("legacy-pair"))
+        }) { _ in location }
+        let model = AppModel(
+            client: client,
+            storage: controller,
+            transportOverride: transport,
+            credentialsFactory: { [vaults] url in vaults.store(for: url) }
+        )
+        models.append(model)
+        await model.bootstrapLocal()
+        XCTAssertEqual(model.user?.id, "alice")
+        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+
+        // 1. Cross-server `crewden://pair` deep link MUST stage confirmation before switching or redeeming!
+        let badLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-EXPIRED-0000"))
+        model.handleIncomingURL(badLink)
+        XCTAssertEqual(model.pendingPairSwitch?.origin.absoluteString, "http://192.168.1.20:18011")
+        XCTAssertEqual(model.pendingPairSwitch?.code, "CRWD-EXPIRED-0000")
+        XCTAssertEqual(model.client.baseURL, origin, "Must not switch origin before user confirms")
+        let preConfirmCalls = await transport.redeemCalls
+        XCTAssertEqual(preConfirmCalls, 0)
+
+        // 2. Confirming with an expired/invalid pairing code fails BEFORE switching — preserving Alice's session & local chat!
+        await model.confirmPendingPairSwitch()
+        XCTAssertEqual(model.client.baseURL, origin)
+        XCTAssertEqual(model.user?.id, "alice")
+        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+        XCTAssertNotNil(try initialVault.load())
+        XCTAssertNotNil(model.pairAlertError)
+        XCTAssertNotEqual(model.pairAlertError, "pairing code has expired")
+
+        // 3. Valid pairing code redeems via HTTPTransport first, then switches origin and stores the new ProgramSession!
+        let goodLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-VALID-8888-9999"))
+        model.handleIncomingURL(goodLink)
+        XCTAssertNotNil(model.pendingPairSwitch)
+        await model.confirmPendingPairSwitch()
+        let targetOrigin = URL(string: "http://192.168.1.20:18011")!
+        XCTAssertEqual(model.client.baseURL, targetOrigin)
+        XCTAssertEqual(model.user?.id, "u_solo")
+        XCTAssertEqual(try vaults.store(for: targetOrigin).load()?.refresh_token, "paired-rt")
+        model.chat?.stop()
+    }
+
+    func testTeamInviteRequiresCrossServerConfirmationAndCancelPreservesTheCurrentPartition() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        let displayed = try XCTUnwrap(model.chat)
+        displayed.drafts["cached"] = "keep this draft"
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        XCTAssertEqual(model.pendingInviteSwitch?.origin, URL(string: "https://crew.example.test"))
+        XCTAssertEqual(model.pendingInviteSwitch?.code, "INVITE-123")
+        XCTAssertEqual(model.client.baseURL, origin)
+        XCTAssertEqual(model.user?.id, "alice")
+        model.pendingInviteSwitch = nil
+        XCTAssertTrue(model.chat === displayed)
+        XCTAssertEqual(displayed.drafts["cached"], "keep this draft")
+        XCTAssertEqual(displayed.conversations.map(\.id), ["cached"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0, "An unconfirmed invitation must not send credentials or disturb the existing session")
+        displayed.stop()
+    }
+
+    func testPendingRefreshEntersChatOnlyAfterApprovalAndSuspensionCannotRedeem() async throws {
+        let (model, transport) = try await makeModel(membershipStatus: "pending")
+        await model.bootstrapLocal()
+        XCTAssertFalse(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNil(model.chat)
+        await transport.setMembership("rejected")
+        await model.refreshUser()
+        XCTAssertEqual(model.user?.membership_status, "rejected")
+        XCTAssertNil(model.chat)
+        let beforeCrossOrigin = await transport.requests
+        await model.redeemTeamInvite("https://other.example.test/register?invite=OTHER")
+        let afterCrossOrigin = await transport.requests
+        XCTAssertEqual(afterCrossOrigin, beforeCrossOrigin, "Rejected-account recovery cannot contact a different service")
+        await transport.setMembership("active")
+        await model.refreshUser()
+        XCTAssertTrue(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNotNil(model.chat)
+        await transport.setMembership("suspended")
+        await model.refreshUser()
+        XCTAssertNil(model.chat)
+        let beforeSuspended = await transport.requests
+        await model.redeemTeamInvite("INVITE")
+        let afterSuspended = await transport.requests
+        XCTAssertEqual(afterSuspended, beforeSuspended)
+    }
+
+    func testConfirmedTeamInviteSurvivesTheAlertBindingDismissal() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        let confirmed = try XCTUnwrap(model.pendingInviteSwitch)
+        model.pendingInviteSwitch = nil
+        await model.confirmInviteSwitch(confirmed)
+        XCTAssertEqual(model.client.baseURL, confirmed.origin)
+        XCTAssertEqual(model.inviteRegistration?.code, "INVITE-123")
+        XCTAssertNil(model.user)
+        let previewCalls = await transport.previewCalls
+        XCTAssertEqual(previewCalls, 1)
+    }
+
+    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true, membershipStatus: String? = nil) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
-                            membership_status: enabled ? "active" : "inactive", is_company_admin: false, owned_node_ids: [], created_at: "now")
+                            membership_status: membershipStatus ?? (enabled ? "active" : "suspended"), is_company_admin: false, owned_node_ids: [], created_at: "now")
         let location = ChatStorageLocation.directory(base.appendingPathComponent("partition"))
         let repository = try ChatRepository.open(ChatPartition(origin: origin, userID: user.id), location: location,
                                                  legacyAttemptRoot: base.appendingPathComponent("legacy"))
@@ -183,23 +315,77 @@ final class AppLocalBootstrapTests: XCTestCase {
             if let openGate { await openGate.enter() }
             return try ChatRepository.open(partition, location: location, legacyAttemptRoot: base.appendingPathComponent("legacy"))
         }) { _ in location }
-        let model = AppModel(client: client, storage: controller)
+        let model = AppModel(client: client, storage: controller, transportOverride: transport,
+                             credentialsFactory: { _ in LockedMemoryCredentials() })
         models.append(model)
         return (model, transport)
     }
 }
 
 private actor BootstrapTransport: HTTPTransport {
-    private let user: AuthUser
+    private var user: AuthUser
+    func setMembership(_ status: String) { user.membership_status = status }
     private(set) var requests = 0
+    private(set) var previewCalls = 0
     init(user: AuthUser) { self.user = user }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests += 1
         let data: Data
-        if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
+        if request.url!.path.hasSuffix("/invite-preview") {
+            previewCalls += 1
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            data = Data(#"{"valid":true,"team_name":"Other Crew"}"#.utf8)
+        } else if request.url!.path.hasSuffix("/logout") {
+            data = Data("{}".utf8)
+        } else if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
             data = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         } else if request.url!.path.hasSuffix("/me") { data = try wireFixture(user) }
         else { throw URLError(.notConnectedToInternet) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+private final class VaultRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stores: [URL: LockedMemoryCredentials] = [:]
+    func store(for origin: URL) -> LockedMemoryCredentials {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = stores[origin] { return existing }
+        let created = LockedMemoryCredentials()
+        stores[origin] = created
+        return created
+    }
+}
+
+private actor PairRedeemTestTransport: HTTPTransport {
+    private let initialUser: AuthUser
+    private let pairedUser: AuthUser
+    private(set) var redeemCalls = 0
+    init(initialUser: AuthUser, pairedUser: AuthUser) {
+        self.initialUser = initialUser
+        self.pairedUser = pairedUser
+    }
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let path = request.url!.path
+        if path == "/im/v1/auth/pair-redeem" {
+            redeemCalls += 1
+            let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
+            let code = body?["code"] as? String ?? ""
+            if code == "CRWD-VALID-8888-9999" {
+                let data = try TokenPair(access_token: "paired-at", refresh_token: "paired-rt", user: pairedUser).responseFixture()
+                return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let err = Data(#"{"code":"pairing_code_expired","detail":"pairing code has expired"}"#.utf8)
+            return (err, HTTPURLResponse(url: request.url!, statusCode: 410, httpVersion: nil, headerFields: nil)!)
+        }
+        if path == "/im/v1/auth/logout" {
+            return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if path.hasSuffix("/refresh") {
+            let data = try TokenPair(access_token: "alice-at", refresh_token: "alice-rt", user: initialUser).responseFixture()
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        throw URLError(.notConnectedToInternet)
     }
 }

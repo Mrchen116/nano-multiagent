@@ -9,7 +9,7 @@ import { chatRelayHttp } from '../../../../../packages/product-contracts/src/im-
 const client = resolve(import.meta.dirname, '../../NanoIM/Client');
 const user = identityHttp.me.response.parse({
   id:'person', username:'reader', display_name:'Reader', owner_id:'person', locale:'en',
-  default_entry_node_id:null, owned_node_ids:[], created_at:'2026-01-01', membership_status:'active', is_company_admin:false,
+  default_entry_node_id:null, owned_node_ids:[], created_at:'2026-01-01', membership_status:'active', team_role:'member', is_company_admin:false,
 });
 const program = identityHttp.login.session.program.parse({ access_token:'a',refresh_token:'r',user });
 const browser = identityHttp.login.session.browser.parse({ access_token:'a',user });

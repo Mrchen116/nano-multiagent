@@ -42,7 +42,7 @@ describe("InitialSetupPage and setup_required routing", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonResponse({
-          registration_mode: "closed",
+          registration_mode: "closed", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -65,7 +65,7 @@ describe("InitialSetupPage and setup_required routing", () => {
 
     // When auth config cache already marks setup_required, client-side "/" also redirects to "/setup" without extra fetches.
     setAuthConfigCacheForTest({
-      registration_mode: "closed",
+      registration_mode: "closed", team_name: "Test Crew", public_application_enabled: true,
       email_enabled: false,
       email_verification_required: false,
       password_reset_mode: "admin",
@@ -84,7 +84,7 @@ describe("InitialSetupPage and setup_required routing", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonResponse({
-          registration_mode: "open",
+          registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -111,7 +111,7 @@ describe("InitialSetupPage and setup_required routing", () => {
           return jsonResponse({ detail: "unavailable" }, 503);
         }
         return jsonResponse({
-          registration_mode: "invite",
+          registration_mode: "invite", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -123,6 +123,7 @@ describe("InitialSetupPage and setup_required routing", () => {
         const body = JSON.parse(String(init?.body ?? "{}"));
         expect(body.username).toBe("root");
         expect(body.display_name).toBe("Root Admin");
+        expect(body.team_name).toBe("root的团队");
         return jsonResponse(
           {
             access_token: "acc-admin-1",
@@ -136,8 +137,7 @@ describe("InitialSetupPage and setup_required routing", () => {
               owned_node_ids: [],
               created_at: "2026-12-09T00:00:00Z",
               membership_status: "active",
-              personal_space_enabled: true,
-              is_company_admin: true,
+              team_role: "admin" as const, is_company_admin: true,
             },
           },
           201,
@@ -186,7 +186,7 @@ describe("InitialSetupPage and setup_required routing", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonResponse({
-          registration_mode: "open",
+          registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",
@@ -224,7 +224,7 @@ describe("InitialSetupPage and setup_required routing", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonResponse({
-          registration_mode: "open",
+          registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin",

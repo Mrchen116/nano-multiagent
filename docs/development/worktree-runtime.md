@@ -72,18 +72,20 @@
 
 | 固定角色 | 职责 | 主模型 / 推理档位 |
 |---|---|---|
-| P · 产品与体验（`daily-product`） | 整理目标、范围和可观察验收标准 | `codexOAuth:gpt-6.2-sol` / `high` |
-| E · 工程交付（`daily-engineering`） | 完成交办、自测、交付可检查产物 | `codexOAuth:gpt-6.2-sol` / `high` |
-| Q · 独立质量（`daily-quality`） | 依据原始要求和真实产物独立核实 | `codexOAuth:gpt-6.2-sol` / `high` |
-| PA · 个人助手（产品生成 ID） | 服务测试主人、读取允许的来源、跟进明确交办 | `codexOAuth:gpt-6.2-sol` / `high` |
+| Personal Agent（产品生成 ID） | 服务测试主人、读取允许的来源、协调日常事务 | `codexOAuth:gpt-6.2-sol` / `high` |
+| 家庭健康助手（`daily-family`，项目级） | 整理家庭资料、复诊准备与关怀事项 | `codexOAuth:gpt-6.2-sol` / `high` |
+| 禅（`daily-zen`，团队公开） | 负责 Nano 产品判断、设计取舍与工程交付 | `codexOAuth:gpt-6.2-sol` / `high` |
+| Nano Growth（`daily-growth`，项目级） | 分析用户采用、上手路径与传播效果 | `codexOAuth:gpt-6.2-sol` / `high` |
 
-四者均为 Global 模式，显式选择 Codex 审核规则，无备用主模型；独立工具/PA 审核模型为 `codexOAuth:gpt-6-luna`。审核执行代码优先使用受支持的 `low`，不继承主 Agent 的 effort，也没有额外的模板审核 effort 参数。隔离 owner 配置明确开启 Auto、不跳过权限；权限路由和 PA 对外披露仍遵循[产品审核规则](../operations/auto-permissions.md)。开发侧独立 code reviewer/product reviewer 的模型由各自 skill 派发适配决定，产品内的 Q 不能替代它们。
+四者均为 Global 模式，显式选择 Codex 审核规则，无备用主模型；独立工具/PA 审核模型为 `codexOAuth:gpt-6-luna`。审核执行代码优先使用受支持的 `low`，不继承主 Agent 的 effort，也没有额外的模板审核 effort 参数。隔离 owner 配置明确开启 Auto、不跳过权限；权限路由和 PA 对外披露仍遵循[产品审核规则](../operations/auto-permissions.md)。开发侧独立 code reviewer/product reviewer 的模型由各自 skill 派发适配决定。
 
 启动会准备：
 
-- 测试主人 `nano`（密码 `nano1234`）、主人 + P/E/Q 的私密“研发日常”群，以及通过正式产品流程创建的 PA 和主人私聊。PA 默认可观察该群，不作为该群成员。
-- 各自 workspace 和共享的虚构“轻记待办”项目资料（背景、反馈、检查清单）。P 接收普通群交办，E/Q 被 @ 时处理；heartbeat 默认关闭，需要验证时在本轮副本开启。
-- `.e2e-daily.json`，列出实际角色 ID、模型/effort、审核规则、群/PA 入口与项目位置；不包含 token。只有全部 seed 完成才报告 ready，不发送初始化消息、不制造聊天历史或任务，不调用 LLM。
+- 测试主人 `nano`（密码 `nano1234`）、主人与三位专业助手的私密“日常协作”群，以及通过正式产品流程创建的 PA 和主人私聊。PA 默认可观察该群，不作为该群成员。
+- 各自 workspace 和共享的虚构 Nano 日常试用资料（背景、访谈、核对问题）。可按需在群里 @ 对应助手；heartbeat 默认关闭，需要验证时在本轮副本开启。
+- `.e2e-daily.json`，列出实际角色 ID、协作范围、模型/effort、审核规则、群/PA 入口与项目位置；不包含 token。只有全部 seed 完成才报告 ready，不发送初始化消息、不制造聊天历史或任务，不调用 LLM。
+
+模板 v2 使用以上四位。前瞻等待和 24 小时主动性专项在各自副本中临时让 Nano Growth 承担质量职责，并调整到团队公开；前瞻等待的工程工作由禅承担。
 
 工作区与 owner 根均按本轮 node_id 隔离。同一目录先 down 再 up 也恢复新的基线，旧文件和 Skill 仅作为排障证据保留，不被新实例继承；不同需求不得共用运行中的目录。停止沿用 `e2e-down.sh`，其保留的配置、密钥和状态仍为本地运行证据，不提交仓库。
 

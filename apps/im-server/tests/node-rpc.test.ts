@@ -119,3 +119,37 @@ it('waits for a cold Windows catalog beyond the ordinary nine-second deadline an
   expect(await create).toMatchObject({status:'applied'});
   rpc.close();
 });
+
+it.each([false, true])('lets ACP setup and refresh complete after thirty seconds (Windows=%s)', async (windows) => {
+  vi.useFakeTimers();
+  const {rpc,transport,connection,sent} = fixture();
+  transport.windows = () => windows;
+  const requests = [
+    rpc.request('node', 'node.setup.request', {request_id: 'setup-slow', action: 'refresh_cli'}),
+    rpc.request('node', 'node.workers.refresh', {request_id: 'refresh-slow'}),
+    rpc.request('node', 'node.acp_workers.upsert', {request_id: 'upsert-slow', runtime_id: 'acp:slow', display_name:'Slow', command:'slow', args:[]}),
+  ];
+  const pending = requests.map(request => request.catch(error => error));
+  expect(sent).toHaveLength(3);
+  for (const frame of sent) expect(frame.payload).toMatchObject({deadline_at:Date.now()+60_000});
+  await vi.advanceTimersByTimeAsync(35_000);
+  for (const [type, request_id] of [['node.setup', 'setup-slow'], ['node.workers.refresh.result', 'refresh-slow'], ['node.acp_workers.upsert.result', 'upsert-slow']]) {
+    expect(rpc.accept(connection, type, {request_id, revision:'r1', worker_runtimes:[], models:[], services:[], catalog:[]})).toBe(true);
+  }
+  const results = await Promise.all(pending);
+  expect(results.every(result => !(result instanceof Error))).toBe(true);
+  rpc.close();
+});
+
+it('keeps the relay correlation alive for slow signature completions',async()=>{
+  vi.useFakeTimers();
+  const {rpc,sent,connection}=fixture();
+  const reply=rpc.request('node','node.agent.signature.request',{
+    request_id:'signature',agent_id:'a',display_name:'A',role_hash:'a'.repeat(64),
+  });
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+60_000}});
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(rpc.accept(connection,'node.agent.signature',{request_id:'signature',signature:'规划日程'})).toBe(true);
+  expect(await reply).toMatchObject({signature:'规划日程'});
+  rpc.close();
+});

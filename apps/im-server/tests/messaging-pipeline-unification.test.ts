@@ -222,9 +222,9 @@ it("fixes personal-space cross-owner observation, external shadow owner_direct, 
   // 1) Cross-owner dual-agent DM observable by both personal-space company owners (human id === owner_id in production)
   db.prepare("INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at,membership_status,personal_space_enabled) VALUES('o2','bob-owner','BobOwner','o2',?,'active',1)").run(now);
   db.prepare("UPDATE users SET personal_space_enabled=1 WHERE owner_id IN ('o1','o2')").run();
-  db.prepare("UPDATE agent_profiles SET space_id='personal:o1' WHERE agent_id='a'").run();
+  db.prepare("UPDATE agent_profiles SET space_id='company:default' WHERE agent_id='a'").run();
   db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('b1','agent:b_ext','BobAgent','o2',?,'active')").run(now);
-  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,work_mode,collaboration_scope,created_at,updated_at) VALUES('b_ext','o2','n','BobAgent','personal:o2','global','team',?,?)").run(now, now);
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,work_mode,collaboration_scope,created_at,updated_at) VALUES('b_ext','o2','n','BobAgent','company:default','global','team',?,?)").run(now, now);
   db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('dm_cross','Cross','direct','o1','a1','company:default',?)").run(now);
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm_cross','a1'),('dm_cross','b1')").run();
   expect(readableConversationIds(db, ctx.identity.user("o1")!).has("dm_cross")).toBe(true);

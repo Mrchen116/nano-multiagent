@@ -164,9 +164,10 @@ it('creates one private PA through the existing configuration operation and reco
  const {registerPersonalAgentRoutes}=await import('../src/personal-agent.js');
  const {ctx,db}=fixture();ctx.gateway.broadcast=vi.fn();ctx.messaging=new Messaging(ctx);ctx.personal=new PersonalAgents(ctx);
  db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('n','o1',1)").run();
+ ctx.gateway.browsers.add({userId:'u2',ready:true} as never);
  const candidates:any[]=[];ctx.gateway.relayMessage=vi.fn();
  ctx.gateway.request=async(_node,method,payload)=>{
-   if(method==='node.capabilities.resolve')return {capabilities:{tools:[{name:'read',default_on:true},{name:'task_graph',default_on:true},{name:'send_message',default_on:false}]}};
+   if(method==='node.capabilities.resolve')return {capabilities:{models: ['model'], tools:[{name:'read',default_on:true},{name:'task_graph',default_on:true},{name:'send_message',default_on:false}]}};
    expect(method).toBe('agent.create');candidates.push(payload.agent);
    return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:{...payload.agent,workspace_root:'/private/pa',workspace_is_default:true}};
  };
@@ -176,6 +177,11 @@ it('creates one private PA through the existing configuration operation and reco
   const response=await app.inject({method:'POST',url:'/im/v1/personal-agent',payload});
   expect(response.statusCode,response.body).toBe(201);
   const state=response.json();expect(state.binding.status).toBe('active');
+  expect(ctx.gateway.broadcast).toHaveBeenCalledWith(['u2'], expect.objectContaining({
+    event_type:'contacts.changed',contact_delta:{upserts:[expect.objectContaining({
+      agent_id:state.binding.agent_id,display_name:'小航',role:'personal'
+    })],removed_user_ids:[]}
+  }));
   expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?').get(state.binding.conversation_id)).toEqual({n:0});
   expect(candidates[0].tool_allowlist).toEqual(expect.arrayContaining(['read','task_graph','agent_creation','agent_management','plugin_manager','cordis_inspect_list','cordis_inspect_query']));
   expect(candidates[0].tool_allowlist).not.toContain('personal_sources');
@@ -186,7 +192,7 @@ it('creates one private PA through the existing configuration operation and reco
   expect(candidates[0]).not.toHaveProperty('custom_prompt');
   expect(candidates[0].skills_selection_mode).toBe("explicit_denylist");
   expect(candidates[0].personal_agent.bindingId).toBe(state.binding.binding_id);
-  expect(ctx.messaging.conversation(state.binding.conversation_id,'u1').space_id).toBe('personal:o1');
+  expect(ctx.messaging.conversation(state.binding.conversation_id,'u1').space_id).toBe('company:default');
   expect(ctx.messaging.createConversation(ctx.identity.user('u1')!,{title:'Own PA',type:'direct',participants:[{type:'agent',id:state.binding.agent_id}]}).id).toBe(state.binding.conversation_id);
   expect(ctx.messaging.resolveTarget(state.binding.agent_id,'user:u1')).toBe(state.binding.conversation_id);
   expect(()=>ctx.messaging.conversation(state.binding.conversation_id,'u2')).toThrow();
@@ -213,7 +219,7 @@ it('reuses warmed CatalogReads without a second cold resolve and maps pre-persis
  ctx.gateway.request = async (_node, method, payload) => {
    if (method === 'node.capabilities.resolve') {
      capResolveCalls++;
-     return {capabilities: {tools: [{name: 'read', default_on: true}], skills: [{name: 'memo', default_on: true}]}};
+     return {capabilities: {models:['model'],tools: [{name: 'read', default_on: true}], skills: [{name: 'memo', default_on: true}]}};
    }
    return {status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: {...payload.agent, workspace_root: '/private/pa', workspace_is_default: true}};
  };
@@ -312,8 +318,8 @@ it.each([false,true])('recovers a delayed PA rename while preserving a custom ch
 it('lets colleagues contact the public PA identity while keeping owner history inaccessible and blocking unreviewed streams',()=>{
  const {ctx,db,service,principal,args}=personalFixture();
  db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
- db.prepare("UPDATE agent_profiles SET space_id='personal:o1',work_mode='global' WHERE agent_id='a'").run();
- db.prepare("UPDATE conversations SET space_id='personal:o1' WHERE id='chat'").run();
+ db.prepare("UPDATE agent_profiles SET space_id='company:default',work_mode='global' WHERE agent_id='a'").run();
+ db.prepare("UPDATE conversations SET space_id='company:default' WHERE id='chat'").run();
  const external=ctx.messaging.createConversation(ctx.identity.user('u2')!,{title:'Ask Alice’s PA',type:'direct',participants:[{type:'agent',id:'a'}]});
  expect(external.space_id).toBe('company:default');
  expect(external.participants.find((p:any)=>p.type==='agent').role).toBe('personal');
@@ -330,8 +336,8 @@ it('lets colleagues contact the public PA identity while keeping owner history i
 it('lets the owner create a private colleague group containing their PA without sharing its owner DM',()=>{
  const {ctx,db}=personalFixture();
  db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
- db.prepare("UPDATE agent_profiles SET space_id='personal:o1',work_mode='global' WHERE agent_id='a'").run();
- db.prepare("UPDATE conversations SET space_id='personal:o1' WHERE id='chat'").run();
+ db.prepare("UPDATE agent_profiles SET space_id='company:default',work_mode='global' WHERE agent_id='a'").run();
+ db.prepare("UPDATE conversations SET space_id='company:default' WHERE id='chat'").run();
  const owner=ctx.identity.user('u1')!;
  const group=ctx.messaging.createConversation(owner,{title:'Coordination',type:'group',visibility:'private',participants:[{type:'agent',id:'a'},{type:'user',id:'u2'}]});
  expect(group.space_id).toBe('company:default');

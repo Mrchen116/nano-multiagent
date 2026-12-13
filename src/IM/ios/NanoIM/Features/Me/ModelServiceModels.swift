@@ -79,6 +79,7 @@ struct DiscoveredModel: Decodable, Sendable, Identifiable, Equatable {
 struct ModelServiceModel: Codable, Sendable, Equatable {
     // Model IDs remain editable; row identity must survive editing and removing adjacent rows.
     var editorID = UUID()
+    private var editingManualID = false
     var id: String
     var display_name: String?
     var context_window: Int?
@@ -87,6 +88,19 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
+
+    /// Only the original catalog choice supplied defaults. An intermediate typed ID did not.
+    mutating func editID(_ value: String, catalog: ModelServiceCatalog?) {
+        let oldID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        id = value
+        guard !editingManualID, oldID != value.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        editingManualID = true
+        guard let original = catalog?.models.first(where: { $0.id == oldID }) else { return }
+        if display_name == original.name { display_name = nil }
+        if context_window == original.contextWindow { context_window = nil }
+        if max_tokens == original.maxTokens { max_tokens = nil }
+        if input == original.inputModalities { input = nil }
+    }
 
     private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
 
@@ -392,6 +406,7 @@ extension IMClient {
 @MainActor @Observable final class ModelServicesState {
     let client: IMClient
     let nodeID: String
+    let nodeName: String
     var status: ModelServiceSetupStatus?
     var draft: ModelServiceDraft?
     var originalDraft: ModelServiceDraft?
@@ -411,7 +426,9 @@ extension IMClient {
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
 
-    init(client: IMClient, nodeID: String) { self.client = client; self.nodeID = nodeID }
+    init(client: IMClient, nodeID: String, nodeName: String? = nil) {
+        self.client = client; self.nodeID = nodeID; self.nodeName = nodeName ?? nodeID
+    }
     var dirty: Bool { draft != originalDraft }
     var pending: Bool { trackedID != nil || uncertainSubmission || status?.operation?.running == true }
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
@@ -486,7 +503,7 @@ extension IMClient {
             )
             try Task.checkCancellation()
             if let issue = result.error {
-                discoverError = formatModelServiceError(issue)
+                discoverError = formatModelServiceError(issue, computer: nodeName)
                 return
             }
             let models = result.discovered_models ?? []
@@ -525,7 +542,7 @@ extension IMClient {
             }
             guard let operation = result.operation else {
                 uncertainSubmission = true; needsReview = true
-                notice = L("电脑尚未确认结果。请重读状态，草稿已保留。", "The computer has not confirmed the result. Reload status; your draft is preserved.")
+                notice = L("节点尚未确认结果。请重读状态，草稿已保留。", "The node has not confirmed the result. Reload status; your draft is preserved.")
                 return
             }
             trackedID = operation.id; trackedAction = input.action; stoppedWaiting = false
@@ -542,7 +559,7 @@ extension IMClient {
             // The node keeps only the latest operation, so the old result cannot be fetched again.
             self.trackedID = nil; trackedAction = nil; stoppedWaiting = false
             needsReview = true; comparison = nil
-            notice = L("电脑已开始后续操作，无法再确认本次结果。草稿已保留，请读取最新配置并核对后继续。", "The computer has moved on to another operation, so this result can no longer be confirmed. Your draft is preserved; read and review the latest configuration before continuing.")
+            notice = L("节点已开始后续操作，无法再确认本次结果。草稿已保留，请读取最新配置并核对后继续。", "The node has moved on to another operation, so this result can no longer be confirmed. Your draft is preserved; read and review the latest configuration before continuing.")
             return
         }
         guard !operation.running else { return }
@@ -553,7 +570,7 @@ extension IMClient {
         case "failed":
             error = operation.error ?? .init(code: "connection_failed", message: L("连接验证失败，请检查地址、模型和密钥后重试。", "Connection verification failed. Check the URL, models and key, then retry."))
         case "cancelled":
-            notice = L("电脑已取消操作。草稿已保留，未保存修改。", "The computer cancelled the operation. Your draft is preserved; changes were not saved.")
+            notice = L("节点已取消操作。草稿已保留，未保存修改。", "The node cancelled the operation. Your draft is preserved; changes were not saved.")
         default: return
         }
         self.trackedID = nil; trackedAction = nil; stoppedWaiting = false
@@ -561,7 +578,7 @@ extension IMClient {
 
     func stopWaiting() {
         stoppedWaiting = true
-        notice = L("已停止本页等待。电脑上的验证可能仍在进行；重读终态前不能再次保存。", "This page stopped waiting. Verification may continue on the computer; reload its final state before saving again.")
+        notice = L("已停止本页等待。节点上的验证可能仍在进行；重读终态前不能再次保存。", "This page stopped waiting. Verification may continue on the node; reload its final state before saving again.")
     }
 
     func keepDraft() {
@@ -580,7 +597,7 @@ extension IMClient {
     }
 }
 
-func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
+func formatModelServiceError(_ error: ModelServiceSetupError, computer: String = L("运行助手的电脑", "the host computer")) -> String {
     let statusTag = error.http_status.map { " (HTTP \($0))" } ?? ""
     let modelZh = error.failed_model.map { "「\($0)」" } ?? ""
     let modelEn = error.failed_model.map { " \"\($0)\"" } ?? ""
@@ -600,23 +617,23 @@ func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
     case "upstream_server_error":
         return L("上游模型服务暂时异常\(statusTag)。请稍后重试，草稿与原配置保留。", "The upstream model service returned a server error\(statusTag). Retry shortly.")
     case "network_unreachable":
-        return L("这台电脑无法连接到模型服务地址。请检查域名、网络或代理设置后重试，草稿与原配置保留。", "Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.")
+        return L("「\(computer)」无法连接模型服务。请检查 API 地址，或在这台电脑的 Crewden 桌面端打开「模型服务 → 配置网络代理」后重试。草稿和原配置已保留。", "Cannot reach the model service from \(computer). Check the API URL or open Model services → Configure network proxy in Crewden Desktop on that computer, then retry. Your draft and settings are preserved.")
     case "empty_response":
         return L("模型\(modelZh)未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model\(modelEn) returned no text response. Check that it supports text replies and retry.")
     case "discovery_unsupported":
         return L("当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。", "Automatic model listing is not supported for this protocol. Enter model IDs manually.")
     case "verifier_unavailable":
-        return L("本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。", "The local model verifier stopped or could not start. Retry or check the runtime on this computer.")
+        return L("模型验证器未能启动或已退出。请重试或检查此节点的运行环境。", "The local model verifier stopped or could not start. Retry or check the runtime on this node.")
     case "verifier_prepare_timeout":
-        return L("本机准备模型服务超时。请检查这台电脑的运行环境后重试。", "This computer timed out preparing the model service. Check the local runtime and retry.")
+        return L("准备模型服务超时。请检查此节点的运行环境后重试。", "This node timed out preparing the model service. Check the local runtime and retry.")
     case "verification_timeout":
-        return L("模型验证超时。请确认这台电脑可以访问模型服务后重试。", "Model verification timed out. Check that the service is reachable from this computer and retry.")
+        return L("模型验证超时。请确认此节点可以访问模型服务后重试。", "Model verification timed out. Check that the service is reachable from this node and retry.")
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
     case "in_use":
         return L("此服务或模型仍被助手或工具审批使用，请先更换对应模型。", "This service or model is used by assistants or tool approval. Switch those models first.")
     case "busy":
-        return L("这台电脑正在处理另一项模型修改，请等待完成后重读状态。", "The computer is processing another model change. Wait for it to finish and reload status.")
+        return L("此节点正在处理另一项模型修改，请等待完成后重读状态。", "The node is processing another model change. Wait for it to finish and reload status.")
     case "conflict":
         return L("模型配置已更新，请读取最新配置并与草稿核对后再保存。", "Model configuration changed. Read the latest version and compare it with your draft before saving.")
     default:

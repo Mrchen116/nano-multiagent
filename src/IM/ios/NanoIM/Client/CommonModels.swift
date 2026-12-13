@@ -26,6 +26,8 @@ func localizedAgentFailureReason(_ category: String?) -> String {
     case "model_unavailable": return L("模型服务暂时不可用", "Model service temporarily unavailable")
     case "auth_failed": return L("模型鉴权失败", "Model authentication failed")
     case "rate_limited": return L("模型请求频率受限", "Model rate limit reached")
+    case "cli_auth_required": return L("本机 CLI 登录已失效", "Local CLI sign-in expired")
+    case "cli_rate_limited": return L("本机 CLI 触发订阅限流", "Local CLI subscription rate-limited")
     case "context_overflow": return L("对话上下文超出上限", "Context length exceeded")
     case "network_error": return L("模型网络连接异常", "Model network connection failed")
     default: return L("处理时发生内部异常", "Internal runtime error")
@@ -49,6 +51,12 @@ struct Contact: Codable, Identifiable, Sendable, Hashable {
     var role: String?
     var avatar_variant: Int?
     var avatar_version: String? = nil
+    var username: String? = nil
+    var signature: String? = nil
+    var visibleSignature: String? {
+        guard role != "personal", let signature, !signature.isEmpty else { return nil }
+        return signature
+    }
     var id: String { user_id }
     /// Three-state presence precedence: offline > degraded > online.
     var presenceStatus: AgentPresenceStatus {
@@ -108,6 +116,11 @@ struct APIError: Error, LocalizedError, Sendable {
             case "oauth_code_invalid": return L("登录凭据已失效，请重新发起第三方登录。", "Sign-in code expired. Please sign in again.")
             case "email_auth_disabled": return L("当前服务器未开启邮件服务，请联系管理员处理。", "Email service is not enabled on this server. Contact your administrator.")
             case "member_suspended": return L("该成员已被停用，请先恢复状态后再生成重置链接。", "This member is suspended. Restore membership before creating a reset link.")
+            case "pairing_code_invalid": return L("配对码无效，请核对后重试或在主电脑上重新生成。", "This pairing code is invalid. Check it or generate a new one on your host computer.")
+            case "pairing_code_expired": return L("该配对码已超过 10 分钟有效期，请在主电脑上重新生成。", "This pairing code has expired (10-minute limit). Generate a new one on your host computer.")
+            case "pairing_code_consumed": return L("该一次性配对码已被使用，请在主电脑上重新生成。", "This one-time pairing code has already been used. Generate a new one on your host computer.")
+            case "pairing_code_kind_mismatch": return L("该配对码仅用于连接其他节点，请在主电脑点击「添加我的手机」生成配对码。", "This code is for pairing an execution node. Click \"Add phone\" on your host computer to pair this device.")
+            case "solo_mode_required": return L("当前服务器不支持本机托管团队免密配对，请使用账号密码或邀请链接登录。", "Passwordless pairing is only supported on locally hosted teams. Sign in with your account or invite link.")
             default: break
             }
         }

@@ -1,3 +1,4 @@
+import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -6,7 +7,7 @@ import type { MessageSearchResult } from '../chat-api';
 import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
-import { Avatar, ConversationAvatar, agentPresenceStatus, type AvatarStatus } from "./avatar";
+import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -41,6 +42,7 @@ export interface ConversationSidebarProps {
   conversations: Conversation[];
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
+  joinRequestsEntry?: ReactNode;
   emptyLabel?: string;
   savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
@@ -53,6 +55,9 @@ export interface ConversationSidebarProps {
   onDiscover?(): void;
   onNewGroup(): void;
   onNewChat?(): void;
+  soloMode?: boolean;
+  onInviteOrPair?(): void;
+  onJoinTeam?(): void;
   contacts?: Contact[];
   onStartDirectChat?(contact: Contact): void | Promise<void>;
   onOpenPeopleDirectory?(): void;
@@ -132,6 +137,7 @@ export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
   personalAgentEntry,
+  joinRequestsEntry,
   emptyLabel,
   savedChats = [],
   selfUserId = null,
@@ -144,6 +150,9 @@ export function ConversationSidebar({
   onDiscover,
   onNewGroup,
   onNewChat,
+  soloMode = false,
+  onInviteOrPair,
+  onJoinTeam,
   contacts,
   onStartDirectChat,
   onOpenPeopleDirectory,
@@ -159,7 +168,13 @@ export function ConversationSidebar({
   onStartDistill
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
-  const [filter, setFilter] = useState<FilterKey>(initialSearch?.filter ?? "all");
+  const visibleFilters = useMemo(
+    () => (soloMode ? FILTER_ORDER.filter((key) => key !== "direct-user") : FILTER_ORDER),
+    [soloMode],
+  );
+  const [filter, setFilter] = useState<FilterKey>(() =>
+    soloMode && initialSearch?.filter === "direct-user" ? "all" : (initialSearch?.filter ?? "all"),
+  );
   const [search, setSearch] = useState(initialSearch?.query ?? "");
   const [searchActive, setSearchActive] = useState(Boolean(initialSearch?.query));
   const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
@@ -205,6 +220,7 @@ export function ConversationSidebar({
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [distillMode, filter, searchActive, searchMessages]);
 
+  const directory = useMentionDirectory();
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -226,7 +242,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -249,8 +265,8 @@ export function ConversationSidebar({
   };
 
   const previews = useMemo(() => new Map(searchConversations.map(c =>
-    [c.id, conversationPreview(c, t)]
-  )), [searchConversations, t]);
+    [c.id, conversationPreview(c, t, directory)]
+  )), [searchConversations, t, directory]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -340,7 +356,7 @@ export function ConversationSidebar({
         <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
           onClick={() => openContactChat(contact)}>
           <SidebarRowContents
-            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? agentPresenceStatus(contact.status, contact.health) : contact.status) : undefined} />}
+            avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}
@@ -364,7 +380,8 @@ export function ConversationSidebar({
       <header className="chat-sidebar-header">
         <div className="chat-sidebar-header-row" inert={searchActive}>
           <span className="chat-sidebar-title">{t("chat.list.header")}</span>
-          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} />
+          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onInviteOrPair={onInviteOrPair} onJoinTeam={onJoinTeam}
+            onGenerateSkill={distillMode ? undefined : onEnterDistillMode} />
         </div>
         {distillMode && (
           <div className="chat-sidebar-distill-actions">
@@ -435,9 +452,10 @@ export function ConversationSidebar({
           </button>
         </div>
       ) : null}
+      {joinRequestsEntry}
       {!searchActive && personalAgentEntry}
       <div className="chat-sidebar-filters" role="tablist">
-        {FILTER_ORDER.map((key) => (
+        {visibleFilters.map((key) => (
           <button
             key={key}
             type="button"
@@ -511,6 +529,7 @@ export function ConversationSidebar({
                     className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}`}
                     onClick={() => onSelect(c.id)}
                     onContextMenu={(event) => {
+                      if (!onEnterDistillMode) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });
@@ -574,13 +593,6 @@ export function ConversationSidebar({
           {!searchLoading && !searchError && searchResult?.next_cursor ? <li><button type="button" className="chat-search-more" onClick={loadMore}>{t('chat.list.loadMore')}</button></li> : null}
         </> : null}
       </ul>
-      {!distillMode && !searchActive && (
-        <footer className="chat-sidebar-secondary">
-          <button type="button" onClick={() => onEnterDistillMode?.()}>
-            {t("chat.list.generateSkill")}
-          </button>
-        </footer>
-      )}
     </aside>
   );
 }

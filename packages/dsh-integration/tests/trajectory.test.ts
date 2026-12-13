@@ -72,3 +72,49 @@ it.each([[false,false],[true,false],[false,true],[true,true]])('reads cold histo
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
   finally { if (client && client.process.exitCode === null) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
 }, 30_000);
+
+it('serves historicalTrajectoryBindings read-only after cold restart when the agent has switched off DSH', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-trajectory-hist-'));
+  let client: RuntimeClient | undefined;
+  let logs = '';
+  const binding = { sessionId: 'retired-dsh-root', agentId: 'eng', revision: '1', ownerId: 'owner', cwd: home };
+  const scope = { observerId: 'hist-viewer', rootAgentId: 'eng', rootSessionId: binding.sessionId, sessionId: binding.sessionId, ownerId: 'owner', nodeId: 'node', nodeEpoch: 1 };
+  try {
+    await prepareProfile(home);
+    client = new RuntimeClient({ home, cwd: home, onLog: value => { logs += value; } });
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize', {
+      protocol: 1,
+      agents: [{ agentId: 'eng', revision: '1', mode: 'global', provider: 'deepseek-official', model: 'deepseek-flash' }],
+      bindings: [binding],
+    });
+    await client.rpc.request('session.ensure', binding);
+    await client.rpc.request('session.submit', {
+      sessionId: binding.sessionId,
+      inputId: 'hist-msg',
+      mode: 'inject',
+      content: [{ type: 'text', text: 'Historical DSH turn before CLI switch' }],
+      source: { kind: 'system', actorId: 'owner', channel: 'test', messageId: 'hist-msg' },
+    });
+    await client.shutdown();
+
+    // Cold restart with zero active DSH agents (eng switched to cli-main) and only historicalTrajectoryBindings.
+    client = new RuntimeClient({ home, cwd: home, onLog: value => { logs += value; } });
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize', {
+      protocol: 1,
+      agents: [],
+      bindings: [],
+      historicalTrajectoryBindings: [binding],
+    });
+    const prepared = await client.rpc.request('trajectory.prepare', scope) as any;
+    expect(prepared.initialCatalog.result.ok).toBe(true);
+    expect(prepared.initialCatalog.result.value.items[0].sessionId).toBe(binding.sessionId);
+    // Reject forged ownerId or rootAgentId even for historical bindings.
+    await expect(client.rpc.request('trajectory.prepare', { ...scope, observerId: 'forged', ownerId: 'other-owner' }))
+      .rejects.toThrow('trajectory_scope_not_allowed');
+    await client.rpc.request('trajectory.close', { observerId: 'hist-viewer' });
+    await client.shutdown(); client = undefined;
+  } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
+  finally { if (client && client.process.exitCode === null) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+}, 30_000);

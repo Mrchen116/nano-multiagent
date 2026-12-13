@@ -59,8 +59,20 @@ async fn real_im_register_login_refresh_and_logout() {
             .header("cookie", cookie)
             .json(&body)
     };
+    let setup = client.post(format!("{origin}/im/v1/auth/setup"))
+        .json(&json!({"username":"owner","password":"owner-pass-123","display_name":"Owner"}))
+        .send().await.unwrap();
+    assert_eq!(setup.status(), 201);
+    let owner: Value = setup.json().await.unwrap();
+    let invite = client.post(format!("{origin}/im/v1/company/invites"))
+        .bearer_auth(owner["access_token"].as_str().unwrap()).json(&json!({}))
+        .send().await.unwrap();
+    assert!(invite.status().is_success());
+    let invite: Value = invite.json().await.unwrap();
     let credentials = json!({"username":"desktop-contract","password":"contract-pass-123","display_name":"Desktop contract"});
-    let registered = post("register", credentials.clone()).send().await.unwrap();
+    let mut registration = credentials.clone();
+    registration["invite_code"] = invite["code"].clone();
+    let registered = post("register", registration).send().await.unwrap();
     assert_eq!(registered.status(), 201);
     let registered: Value = registered.json().await.unwrap();
     assert!(registered["access_token"]

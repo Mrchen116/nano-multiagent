@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 #[cfg(test)]
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -125,13 +125,14 @@ impl DesktopUiBridge for NoopUiBridge {
 
 #[derive(Debug, Clone)]
 pub struct ActiveDaemonSession {
+    pub storage_key: String,
     pub im_origin: String,
     pub session: StoredSessionEntry,
 }
 
 impl ActiveDaemonSession {
     pub(crate) fn same_principal(&self, other: &Self) -> bool {
-        self.im_origin == other.im_origin && self.session.user_id == other.session.user_id
+        self.storage_key == other.storage_key && self.session.user_id == other.session.user_id
     }
 
     pub(crate) fn notification_link(&self, route: &str) -> url::Url {
@@ -143,7 +144,7 @@ impl ActiveDaemonSession {
     }
 
     pub(crate) fn notification_scope(&self) -> String {
-        sha256_hex(format!("{}\0{}", self.im_origin, self.session.user_id).as_bytes())
+        sha256_hex(format!("{}\0{}", self.storage_key, self.session.user_id).as_bytes())
     }
 }
 
@@ -1162,12 +1163,120 @@ fn deliver_os_notification(
 }
 
 struct SessionCursorTracker {
-    im_origin: String,
+    storage_key: String,
     user_id: String,
     locale: String,
     cursor: Option<u64>,
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
+    join_requests: JoinRequestTracker,
+}
+
+#[derive(Default)]
+struct JoinRequestTracker {
+    initialized: bool,
+    seen_ids: HashSet<String>,
+}
+
+impl JoinRequestTracker {
+    fn observe(&mut self, members: &[Value], focused: bool, locale: &str) -> Vec<DesktopNotificationRecord> {
+        let mut notifications = Vec::new();
+        for member in members {
+            let Some(id) = member["id"].as_str().filter(|id| !id.is_empty()) else { continue; };
+            if member["membership_status"].as_str() != Some("pending") { continue; }
+            if self.seen_ids.insert(id.to_owned()) && self.initialized && !focused {
+                let name = member["display_name"].as_str().filter(|name| !name.trim().is_empty())
+                    .or_else(|| member["username"].as_str()).unwrap_or("");
+                let zh = locale.starts_with("zh");
+                notifications.push(DesktopNotificationRecord {
+                    kind: "join_request".to_string(),
+                    title: if zh { "新的团队加入申请" } else { "New crew join request" }.to_string(),
+                    body: if zh { format!("{name} 申请加入团队") } else { format!("{name} requested to join your crew") },
+                    target_route: "/chat?join_requests=1".to_string(),
+                });
+            }
+        }
+        // Initial snapshots are a baseline, including after switching accounts.
+        self.initialized = true;
+        notifications
+    }
+}
+
+// A failed upgrade consumes a ticket, not the access token. Recheck the role
+// on each attempt without rotating the persisted session on every network error.
+async fn stream_credentials(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    retry_token: Option<String>,
+) -> Option<(String, Value)> {
+    if let Some(token) = retry_token {
+        if let Ok(response) = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
+            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
+        {
+            if response.status().is_success() {
+                if let Ok(user) = response.json::<Value>().await {
+                    return (user["id"] == active.session.user_id).then_some((token, user));
+                }
+            }
+        }
+        // A failed profile lookup must not consume the whole reconnect attempt.
+    }
+    let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
+    if session["user"]["id"] != active.session.user_id { return None; }
+    Some((session["access_token"].as_str()?.to_owned(), session["user"].clone()))
+}
+
+// Resident streams outlive access tokens. Retry a rejected read once through
+// the same serialized rotation as the WebView, then keep the new credential.
+async fn stream_read(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let response = request().bearer_auth(&*token).send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if let Some((fresh, _)) = stream_credentials(host, active, None).await {
+            *token = fresh;
+            return request().bearer_auth(&*token).send().await;
+        }
+    }
+    Ok(response)
+}
+
+async fn pending_join_requests(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+) -> Option<Vec<Value>> {
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let response = stream_read(host, active, token, || {
+            desktop_http::TEAM_MEMBERS.request(&host.http_client, &active.im_origin)
+                .query(&[("status", "pending"), ("cursor", cursor.as_str())])
+                .timeout(Duration::from_secs(8))
+        }).await.ok()?;
+        if !response.status().is_success() { return None; }
+        let page = response.json::<Value>().await.ok()?;
+        members.extend(page["members"].as_array()?.iter().cloned());
+        match page["next_cursor"].as_str().filter(|value| !value.is_empty()) {
+            Some(next) if next != cursor => cursor = next.to_owned(),
+            Some(_) => return None,
+            None => return Some(members),
+        }
+    }
+}
+
+async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
+    tracker: &mut SessionCursorTracker, token: &mut String) {
+    if let Some(members) = pending_join_requests(host, active, token).await {
+        let attention = host.ui_bridge.window_attention();
+        let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
+        for notification in notifications {
+            deliver_os_notification(host, active, &notification);
+        }
+    }
 }
 
 /// Spawn the resident Rust background `/im/ws/user` notification & badge daemon.
@@ -1190,50 +1299,67 @@ pub fn spawn_notification_daemon(
 
             let same_principal = tracker
                 .as_ref()
-                .map(|t| t.im_origin == active.im_origin && t.user_id == active.session.user_id)
+                .map(|t| t.storage_key == active.storage_key && t.user_id == active.session.user_id)
                 .unwrap_or(false);
             if !same_principal {
                 tracker = Some(SessionCursorTracker {
-                    im_origin: active.im_origin.clone(),
+                    storage_key: active.storage_key.clone(),
                     user_id: active.session.user_id.clone(),
                     locale: "zh".to_string(),
                     cursor: None,
                     notified_completed_messages: VecDeque::with_capacity(64),
                     notified_dedupe_keys: VecDeque::with_capacity(128),
+                    join_requests: JoinRequestTracker::default(),
                 });
             }
             let tracker_ref = tracker.as_mut().unwrap();
 
+            // Limit token reuse to this watch value. A switch also cancels
+            // the retry delay so the next team need not wait for the old one.
             tokio::select! {
                 changed = session_rx.changed() => {
                     host_state.notification_center.set_ws_connected(false);
-                    if changed.is_err() {
-                        return;
+                    if changed.is_err() { return; }
+                }
+                _ = async {
+                    let mut retry = StreamRetry::default();
+                    loop {
+                        run_single_session_stream(&host_state, &active, tracker_ref, &mut retry).await;
+                        host_state.notification_center.set_ws_connected(false);
+                        tokio::time::sleep(retry.delay()).await;
                     }
-                }
-                _ = run_single_session_stream(&host_state, &active, tracker_ref) => {
-                    host_state.notification_center.set_ws_connected(false);
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
+                } => return,
             }
         }
     });
 }
 
+fn receipt_badge_update(payload: &Value, hint: Option<&UserStreamNotificationHint>) -> Option<Value> {
+    let hint = hint?;
+    let cid = non_empty_str(&payload["conversation_id"])?;
+    if hint.conversation_id.as_deref() != Some(cid) {
+        return None;
+    }
+    Some(json!({
+        "conversation_id": cid,
+        "unread_count": hint.conversation_unread?,
+        "is_muted": hint.is_muted,
+    }))
+}
+
 async fn sync_conversations_and_cursor(
-    host: &crate::host_server::HostSharedState,
+    host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
-    access_token: &str,
+    access_token: &mut String,
 ) -> Option<u64> {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
     let http_client = &host.http_client;
     let im_origin = &active.im_origin;
-    if let Ok(res) = desktop_http::SYNC.request(http_client, im_origin)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    {
+    if let Ok(res) = stream_read(host, active, access_token, || {
+        desktop_http::SYNC.request(http_client, im_origin)
+    }).await {
+        if matches!(res.status().as_u16(), 401 | 403) { return None; }
         if res.status().is_success() {
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
@@ -1245,11 +1371,9 @@ async fn sync_conversations_and_cursor(
     }
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
-    if let Ok(conv_res) = desktop_http::CONVERSATIONS.request(http_client, im_origin)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    {
+    if let Ok(conv_res) = stream_read(host, active, access_token, || {
+        desktop_http::CONVERSATIONS.request(http_client, im_origin)
+    }).await {
         if conv_res.status().is_success() {
             if let Ok(conv_json) = conv_res.json::<Value>().await {
                 if let Some(list) = conv_json["items"]
@@ -1264,38 +1388,46 @@ async fn sync_conversations_and_cursor(
     None
 }
 
+#[derive(Default)]
+struct StreamRetry {
+    token: Option<String>,
+    ticket_after: Option<tokio::time::Instant>,
+}
+
+impl StreamRetry {
+    fn delay(&self) -> Duration {
+        let usual = Duration::from_secs(2);
+        let now = tokio::time::Instant::now();
+        self.ticket_after.filter(|at| *at > now).map_or(usual, |at| (at - now).min(usual))
+    }
+}
+
 async fn run_single_session_stream(
     host_state: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker,
+    retry: &mut StreamRetry,
 ) {
     let http_client = &host_state.http_client;
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
-    // 1. Exchange refresh_token for a fresh access_token via serialized host refresh lock
-    //    so background reconnects never race with WebView JTI rotation!
-    let Ok(refresh_json) =
-        crate::host_server::refresh_stored_session_serialized(host_state, &active.im_origin).await
-    else {
+    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry.token.take()).await else {
         return;
     };
-    let Some(access_token) = refresh_json["access_token"].as_str().map(str::to_string) else {
-        return;
-    };
-    let self_user_id = refresh_json["user"]["id"]
-        .as_str()
-        .unwrap_or(&active.session.user_id)
-        .to_string();
-    let user_locale = refresh_json["user"]["locale"].as_str().unwrap_or("zh");
-    tracker.locale = user_locale.to_string();
+    let self_user_id = active.session.user_id.clone();
+    tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
     ui.set_locale(&tracker.locale);
+    let can_review_join_requests = matches!(user["team_role"].as_str(), Some("owner" | "admin"));
+    if can_review_join_requests {
+        sync_join_requests(host_state, active, tracker, &mut access_token).await;
+    }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
     let synced_max = sync_conversations_and_cursor(
         host_state,
         active,
-        &access_token,
+        &mut access_token,
     )
     .await;
     let resume_cursor = match tracker.cursor {
@@ -1308,6 +1440,13 @@ async fn run_single_session_stream(
     };
 
     // 3. Mint WS ticket and connect to /im/ws/user
+    retry.token = Some(access_token.clone());
+    // IM limits tickets per session. Keep the HTTP snapshots current even
+    // while another upgrade would be rejected by the server.
+    if retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now()) {
+        return;
+    }
+    retry.ticket_after = None;
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
@@ -1315,6 +1454,15 @@ async fn run_single_session_stream(
     else {
         return;
     };
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        if let Some(seconds) = ticket_res.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+        {
+            retry.ticket_after = Some(tokio::time::Instant::now() + Duration::from_secs(seconds.min(60)));
+        }
+        return;
+    }
     if !ticket_res.status().is_success() {
         return;
     }
@@ -1362,7 +1510,12 @@ async fn run_single_session_stream(
     {
         return;
     }
+    retry.token = None;
     host_state.with_notification_session(active, || center.set_ws_connected(true));
+    if can_review_join_requests {
+        // Cover requests arriving between the baseline read and the WS handshake.
+        sync_join_requests(host_state, active, tracker, &mut access_token).await;
+    }
 
     let mut pending_agent_senders: HashMap<String, String> = HashMap::new();
     let mut pending_agent_cards: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1398,7 +1551,7 @@ async fn run_single_session_stream(
                         if let Some(latest_max) = sync_conversations_and_cursor(
                             host_state,
                             active,
-                            &access_token,
+                            &mut access_token,
                         )
                         .await
                         {
@@ -1423,6 +1576,9 @@ async fn run_single_session_stream(
 
                 // Synchronize unread badge and conversation mute/title cache
                 match event_type.as_str() {
+                    "team.join_requests_changed" if can_review_join_requests => {
+                        sync_join_requests(host_state, active, tracker, &mut access_token).await;
+                    }
                     "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
                     }
@@ -1430,6 +1586,15 @@ async fn run_single_session_stream(
                     | "conversation.deleted"
                     | "message.receipts_changed"
                     | "message.discarded" => {
+                        // A replay can lack the live-only conversation.read frame.
+                        // Without the viewer's count, use the same authoritative sync as membership changes.
+                        let receipt = event_type == "message.receipts_changed";
+                        if receipt {
+                            if let Some(update) = receipt_badge_update(&payload, frame_hint.as_ref()) {
+                                host_state.with_notification_session(active, || center.upsert_conversation(&update, ui.as_ref()));
+                                continue;
+                            }
+                        }
                         if event_type == "message.discarded" {
                             if let Some(mid) = non_empty_str(&payload["message_id"]) {
                                 pending_agent_senders.remove(mid);
@@ -1439,9 +1604,12 @@ async fn run_single_session_stream(
                         let _ = sync_conversations_and_cursor(
                             host_state,
                             active,
-                            &access_token,
+                            &mut access_token,
                         )
                         .await;
+                        if receipt {
+                            continue;
+                        }
                     }
                     "message.created" => {
                         let cid = payload["conversation_id"].as_str().unwrap_or("");
@@ -1492,7 +1660,7 @@ async fn run_single_session_stream(
                                     let _ = sync_conversations_and_cursor(
                                         host_state,
                                         active,
-                                        &access_token,
+                                        &mut access_token,
                                     )
                                     .await;
                                 }
@@ -1596,6 +1764,128 @@ async fn run_single_session_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    async fn isolated_session(origin: String) -> (
+        tempfile::TempDir, crate::host_server::RunningHostServer, ActiveDaemonSession,
+    ) {
+        use crate::config::{DesktopCliOptions, DesktopPaths, StoredSessionEntry};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {isolated_root:Some(tmp.path().to_owned()),..Default::default()}).unwrap();
+        let host = crate::host_server::start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let session = StoredSessionEntry {user_id:"owner".into(),owner_id:"owner".into(),username:"owner".into(),refresh_token:"valid-refresh".into(),updated_at:0,cached_user:None};
+        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(),session.clone());
+        let active = ActiveDaemonSession {storage_key:origin.clone(),im_origin:origin,session};
+        (tmp, host, active)
+    }
+
+    #[tokio::test]
+    async fn notification_reads_refresh_expired_access_and_reuse_the_rotation() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = rotations.clone();
+        let tickets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = tickets.clone();
+        let app = Router::new()
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
+            }))
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                if headers["authorization"] == "Bearer unavailable" {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
+            }))
+            .route("/im/v1/auth/refresh", post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({
+                "access_token":"fresh", "refresh_token":"rotated", "user":{
+                    "id":"owner", "owner_id":"owner", "username":"owner", "display_name":"Owner",
+                    "locale":"en", "membership_status":"active", "team_role":"owner", "is_company_admin":true,
+                    "default_entry_node_id":null, "owned_node_ids":[], "created_at":"2026-12-12T00:00:00Z"
+                }
+            })) } }))
+            .route("/im/v1/sync", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"items":[], "max_event_id":42})))
+            }))
+            .route("/im/v1/company/members", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"members":[{"id":"new-request","membership_status":"pending"}],"next_cursor":null})))
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
+        let mut token = "expired".to_string();
+        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, Some(42));
+        assert_eq!(token, "fresh");
+        sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
+        assert!(tracker.join_requests.seen_ids.contains("new-request"));
+        let (_, user) = stream_credentials(&host.state, &active, Some(token)).await.unwrap();
+        assert_eq!(user["team_role"], "admin");
+        assert_eq!(rotations.load(Ordering::SeqCst), 1);
+        let mut expired = "expired".to_owned();
+        sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
+        assert_eq!(expired, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
+        assert_eq!(renewed, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 3);
+        let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
+        for _ in 0..2 {
+            tracker.cursor = None;
+            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+            assert_eq!(tracker.cursor, Some(42));
+        }
+        assert_eq!(tickets.load(Ordering::SeqCst), 1);
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
+        server.abort();
+    }
+
+    #[test]
+    fn join_requests_notify_only_new_unfocused_ids_and_do_not_replay_after_reconnect() {
+        let pending = |id: &str| json!({"id":id,"username":id,"display_name":id,"membership_status":"pending"});
+        let mut tracker = JoinRequestTracker::default();
+        assert!(tracker.observe(&[pending("old")], false, "zh-CN").is_empty());
+        let notifications = tracker.observe(&[pending("old"), pending("new")], false, "zh-CN");
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].body, "new 申请加入团队");
+        assert_eq!(notifications[0].target_route, "/chat?join_requests=1");
+        assert!(tracker.observe(&[pending("old"), pending("new")], false, "zh-CN").is_empty());
+        assert!(tracker.observe(&[pending("focused")], true, "en").is_empty());
+        assert!(tracker.observe(&[pending("focused")], false, "en").is_empty());
+        assert!(tracker.observe(&[], false, "en").is_empty());
+        assert!(tracker.observe(&[pending("new")], false, "en").is_empty());
+        let mut other_principal = JoinRequestTracker::default();
+        assert!(other_principal.observe(&[pending("new")], false, "en").is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_request_snapshot_reads_every_pending_page_and_rejects_forbidden_reads() {
+        use axum::{extract::Query, http::HeaderMap, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/im/v1/company/members", get(|headers: HeaderMap, Query(query): Query<HashMap<String,String>>| async move {
+            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer admin") {
+                return (axum::http::StatusCode::FORBIDDEN, Json(json!({"detail":"forbidden"})));
+            }
+            assert_eq!(query.get("status").map(String::as_str), Some("pending"));
+            let (id, next) = if query.get("cursor").is_some_and(|cursor| cursor == "next") { ("second", Value::Null) } else { ("first", json!("next")) };
+            (axum::http::StatusCode::OK, Json(json!({"members":[{"id":id,"membership_status":"pending"}],"next_cursor":next})))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let members = pending_join_requests(&host.state, &active, &mut "admin".to_string()).await.unwrap();
+        assert_eq!(members.iter().map(|member| member["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["first","second"]);
+        assert!(pending_join_requests(&host.state, &active, &mut "ordinary-member".to_string()).await.is_none());
+        server.abort();
+    }
 
     #[test]
     fn classifies_canonical_im_ws_user_data_envelopes_and_respects_mute_and_focus() {
@@ -1919,6 +2209,31 @@ mod tests {
         assert_eq!(publish_card_created.title, "PA · Reply ready");
         assert_eq!(publish_card_created.body, "[Interactive card]");
         assert_eq!(publish_card_created.target_route, "/chat/c-group?thread=root-99");
+    }
+
+    #[test]
+    fn receipt_badge_is_viewer_scoped_and_requires_an_authoritative_count() {
+        let center = NotificationCenterState::default();
+        let ui = NoopUiBridge::default();
+        center.replace_conversations(&[
+            json!({"id":"one","unread_count":3}),
+            json!({"id":"two","unread_count":2}),
+            json!({"id":"watch","is_observer":true}),
+        ], &ui);
+        for (cid, muted, total) in [("one",false,3), ("watch",false,3), ("two",true,1)] {
+            let payload = json!({"conversation_id":cid});
+            let mut hint = parse_frame_notification_hint(&json!({"notification_hint":{
+                "conversation_id":cid, "eligible":false, "replayed":true, "dedupe_key":"receipt:8",
+                "is_muted":muted, "mentions_viewer":false, "conversation_unread":1, "target_route":"/chat"
+            }})).unwrap();
+            let update = receipt_badge_update(&payload, Some(&hint)).unwrap();
+            center.upsert_conversation(&update, &ui);
+            assert_eq!(center.unread(), total);
+            assert!(receipt_badge_update(&json!({"conversation_id":"other"}), Some(&hint)).is_none());
+            hint.conversation_unread = None;
+            assert!(receipt_badge_update(&payload, Some(&hint)).is_none());
+        }
+        assert!(receipt_badge_update(&json!({}), None).is_none());
     }
 
     #[test]

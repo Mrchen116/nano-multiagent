@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as chatListCache from "./chat-list-cache";
 import { ContactAvatarSource } from "../../app/providers";
 import { AppShell } from "../../app/shell/app-shell";
 import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
@@ -208,6 +209,24 @@ describe("IndexedDB v3 chat list cache, avatar recovery, shell gating, and PA bl
     expect(screen.getByTestId("shell-chat-unread")).toHaveTextContent("3");
     // ZERO remote network calls fired by AppShell, UserMenu, ContactAvatarSource, useUserTimezone, or ChatWorkspacePage!
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("writes the first online PA snapshot and changes, skipping identical refreshes", async () => {
+    useAuthStore.getState().setSession({ access_token: "live", user: ALICE }, true);
+    const pa = makePersonalAgentState();
+    const writes = vi.spyOn(chatListCache, "savePersonalAgentCache");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+      Response.json(String(input).includes("/personal-agent") ? pa : {items: [], next_cursor: null}));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ["personal-agent", ALICE.id];
+    client.setQueryData(key, structuredClone(pa), {updatedAt: 0});
+    const router = createMemoryRouter([{path:"/chat", element:<ChatWorkspacePage />}], {initialEntries:["/chat"]});
+    render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+    await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+    await act(() => client.refetchQueries({queryKey:key}));
+    pa.binding!.status = "unavailable";
+    await act(() => client.refetchQueries({queryKey:key}));
+    await waitFor(() => expect(writes.mock.calls.map(([, data]) => data.binding?.status)).toEqual(["active","unavailable"]));
   });
 
   it("suppresses PA sidebar retry notice on a single transient failure when PA data already exists, showing it after >= 2 failures", async () => {

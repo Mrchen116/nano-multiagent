@@ -175,7 +175,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
 
     /// Returns whether `user` owns/manages `contact`, matching `AgentProfileView`.
     static func canManageAgent(_ contact: Contact, user: AuthUser) -> Bool {
-        contact.owner_id != nil && (contact.owner_id == user.id || contact.owner_id == user.owner_id)
+        contact.isManaged(by: user)
     }
 
     /// Enforces `AgentProfileView`'s owner and `work_mode == "global"` guards, falling back to
@@ -187,7 +187,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
         case .profile:
             return .profile
         case .work:
-            return isGlobal ? .work : .profile
+            return contact.offersWork(to: user) ? .work : .profile
         case .channels:
             return owned ? .channels : .profile
         case .events:
@@ -259,13 +259,13 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             if pairBrowser {
                 return text("连接日常 Chrome", "Connect Daily Chrome")
             }
-            return text("节点管理", "Computers")
+            return text("节点管理", "Nodes")
 
         case .settingsModels:
             return text("模型服务", "Model services")
 
         case .settingsCompany:
-            return text("成员管理", "Company members")
+            return text("成员管理", "Team members")
 
         case .settingsPolicies:
             return text("用量与规则", "Usage & policies")

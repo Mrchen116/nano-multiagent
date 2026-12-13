@@ -127,7 +127,9 @@ export class Work {
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
-    const {ack, appliedRoots} = this.records.append(node, batch, historical);
+    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical);
+    for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
+    for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
     for (const root of appliedRoots) this.notifyUpdated(root, node);
     return ack;
   }
@@ -138,7 +140,7 @@ export class Work {
     if (!profile) return;
     const users = all(this.db,
       `SELECT u.* FROM users u WHERE u.id IN (SELECT value FROM json_each(?))
-       AND (u.personal_space_enabled=1 OR u.membership_status='active') AND ${humanUserSql('u')}`, JSON.stringify(connected),
+       AND u.membership_status='active' AND ${humanUserSql('u')}`, JSON.stringify(connected),
     ).filter(u => canViewAgentWork(this.db, u, profile)).map(u => u.id);
     this.ctx.gateway.broadcast(users, {
       op: "event", event_type: "agent.work.updated",

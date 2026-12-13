@@ -6,7 +6,7 @@ import { AgentRow, nodeLabelOf, statusOf } from "./agent-row";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 import { agentNode } from "../../../test/agent-settings-fixtures";
 
-const AGENT: AgentSummary = {
+const AGENT = {
   agent_id: "agent-1",
   owner_id: "owner-1",
   display_name: "Planner",
@@ -16,8 +16,9 @@ const AGENT: AgentSummary = {
   workspace_root: null,
   workspace_is_default: null,
   node_id: "node-1",
-  node_status: "online"
-};
+  node_status: "online" as const,
+  health: null
+} satisfies AgentSummary;
 
 const NODES: NodeSummary[] = [
   agentNode({ node_name: "mac-mini", last_heartbeat_at: "2026-08-18T00:00:00Z", agent_count: 1 })
@@ -161,20 +162,21 @@ describe("AgentRow on desktop", () => {
 });
 
 describe("AgentRow on mobile", () => {
-  it("shows the description line, keeps the chevron, and labels the device above it", () => {
+  it("keeps the owner's device without repeating the owner's name", () => {
     renderRow({ isMobile: true });
 
     const row = screen.getByRole("button", { name: "Planner" });
-    expect(within(row).getByText("Coordinates milestones")).toBeInTheDocument();
+    expect(within(row).queryByText("Coordinates milestones")).toBeNull();
     expect(within(row).getByText("mac-mini")).toBeInTheDocument();
     expect(within(row).getByText("›")).toBeInTheDocument();
     expect(within(row).queryByText("agent-1")).not.toBeInTheDocument();
   });
 
-  it("falls back to the agent id when the description is empty", () => {
-    renderRow({ isMobile: true, agent: { ...AGENT, description: "" } });
-
+  it("shows the manager and signature instead of device details on team rows", () => {
+    renderRow({ isMobile: true, team: true, agent: { ...AGENT, description: "Lin", signature: "QA checks" } });
     const row = screen.getByRole("button", { name: "Planner" });
-    expect(within(row).getByText("agent-1")).toBeInTheDocument();
+    expect(within(row).getByText("Lin")).toBeVisible();
+    expect(within(row).getByText("QA checks")).toBeVisible();
+    expect(within(row).queryByText("mac-mini")).toBeNull();
   });
 });

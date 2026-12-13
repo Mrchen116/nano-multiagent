@@ -8,7 +8,7 @@ import {
   type WorkerRuntimeCatalogItem,
   type WorkerRuntimeModelPolicy,
 } from "@nano/product-contracts/worker-runtimes";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ModelOption } from "./im-agent-config-api";
 
@@ -121,10 +121,15 @@ export function computeRevokedRuntimes(
   policy: AgentWorkerPolicy | null | undefined,
   catalog: readonly WorkerRuntimeCatalogItem[],
   serverRevoked?: readonly WorkerRuntime[],
+  mainRuntime: WorkerRuntime = "dsh",
 ): WorkerRuntime[] {
   if (!policy) return [];
   if (catalog.length > 0) {
     const enabledSet = new Set(catalog.filter((item) => item.enabled).map((item) => item.runtime));
+    if (mainRuntime !== "dsh") {
+      enabledSet.delete("dsh");
+      enabledSet.add(mainRuntime);
+    }
     return policy.allowed_runtimes.filter((rt) => !enabledSet.has(rt));
   }
   if (serverRevoked && serverRevoked.length > 0) {
@@ -141,13 +146,14 @@ export function validateWorkerPolicyDraft(
   zh: boolean,
   serverRevoked?: readonly WorkerRuntime[],
   agentDshDefaultModel?: string | null,
+  mainRuntime: WorkerRuntime = "dsh",
 ): string | null {
   if (workMode === "single_thread" || !policy) return null;
   const text = (cn: string, en: string) => (zh ? cn : en);
   if (!Array.isArray(policy.allowed_runtimes) || policy.allowed_runtimes.length === 0) {
     return text("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.");
   }
-  const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked);
+  const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked, mainRuntime);
   if (revoked.length > 0) {
     const names = revoked.map((rt) => runtimeDisplayName(rt, zh, catalog)).join(zh ? "、" : ", ");
     return text(
@@ -227,7 +233,9 @@ function cleanRuntimeModels(
 }
 
 export interface WorkerPolicyFieldProps {
+  compact?: boolean;
   workMode?: "global" | "single_thread";
+  mainRuntime?: WorkerRuntime;
   value: AgentWorkerPolicy | null | undefined;
   nodeCatalog: readonly WorkerRuntimeCatalogItem[];
   dshModelOptions: readonly ModelOption[];
@@ -244,7 +252,9 @@ export interface WorkerPolicyFieldProps {
 
 /** Progressive-disclosure engine & model policy control for Global/PA Agent creation and settings. */
 export function WorkerPolicyField({
+  compact = false,
   workMode = "global",
+  mainRuntime = "dsh",
   value,
   nodeCatalog,
   dshModelOptions,
@@ -258,14 +268,15 @@ export function WorkerPolicyField({
   refreshing = false,
   refreshError = null,
 }: WorkerPolicyFieldProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const helpId = useId();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
 
   const policy = value ?? null;
   const revokedRuntimes = useMemo(
-    () => computeRevokedRuntimes(policy, nodeCatalog, serverRevokedRuntimes),
-    [policy, nodeCatalog, serverRevokedRuntimes],
+    () => computeRevokedRuntimes(policy, nodeCatalog, serverRevokedRuntimes, mainRuntime),
+    [policy, nodeCatalog, serverRevokedRuntimes, mainRuntime],
   );
   const [expanded, setExpanded] = useState(false);
   const [openDrawer, setOpenDrawer] = useState<WorkerRuntime | null>(null);
@@ -277,17 +288,41 @@ export function WorkerPolicyField({
 
   if (workMode === "single_thread") return null;
 
-  const nodeEnabledItems = enabledCatalogItems(nodeCatalog);
+  const rawEnabledItems = enabledCatalogItems(nodeCatalog);
+  const nodeEnabledItems = (() => {
+    if (mainRuntime === "dsh") return rawEnabledItems;
+    const external = rawEnabledItems.filter((item) => item.runtime !== "dsh");
+    if (external.some((item) => item.runtime === mainRuntime)) return external;
+    const catalogSelf = nodeCatalog.find((item) => item.runtime === mainRuntime);
+    const selfItem: WorkerRuntimeCatalogItem = catalogSelf
+      ? { ...catalogSelf, enabled: true }
+      : {
+          runtime: mainRuntime,
+          enabled: true,
+          available: true,
+          resolved_path: null,
+          detail: "",
+          model_probe_status: "unprobed",
+          default_model: null,
+          models: [],
+          checked_at: null,
+        };
+    return [...external, selfItem];
+  })();
   const nodeEnabledRuntimes = nodeEnabledItems.map((item) => item.runtime);
   const effectiveAllowed: WorkerRuntime[] = policy ? policy.allowed_runtimes : nodeEnabledRuntimes;
   const effectiveDefault: WorkerRuntime = policy
     ? policy.default_runtime
-    : defaultWorkerRuntimeFor(nodeEnabledRuntimes);
+    : (mainRuntime !== "dsh" && nodeEnabledRuntimes.includes(mainRuntime)
+        ? mainRuntime
+        : defaultWorkerRuntimeFor(nodeEnabledRuntimes));
 
   // Show node-enabled runtimes plus any revoked runtimes currently referenced by the saved policy.
   const visibleRuntimes: WorkerRuntime[] = Array.from(
     new Set<WorkerRuntime>([...nodeEnabledRuntimes, ...(policy?.allowed_runtimes ?? [])]),
-  ).sort(compareWorkerRuntimes);
+  )
+    .filter((rt) => mainRuntime === "dsh" || rt !== "dsh")
+    .sort(compareWorkerRuntimes);
 
   const effectiveAgentDshDefault = agentDefaultModel || platformDefaultModel;
   const validationError = validateWorkerPolicyDraft(
@@ -297,6 +332,7 @@ export function WorkerPolicyField({
     zh,
     serverRevokedRuntimes,
     effectiveAgentDshDefault,
+    mainRuntime,
   );
   const hasModelOverrides = Boolean(policy?.runtime_models && Object.keys(policy.runtime_models).length > 0);
 
@@ -385,23 +421,31 @@ export function WorkerPolicyField({
     });
   }
 
-  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
+  const help = (
+    <p className="im-agent-field-help" id={helpId}>{t("agents.form.access.backgroundRuntimeHelp")}</p>
+  );
+  if (compact && !expanded && !policy && !offlineNotice && !validationError && !revokedRuntimes.length) {
+    return (
+      <div className="im-worker-policy-root">
+        <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
+          aria-expanded={false} aria-describedby={helpId} onClick={() => setExpanded(true)}>
+          <strong>{text("后台任务", "Background tasks")}</strong>
+          <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
+          <span>{text("自定义", "Customize")}</span>
+        </button>
+        {help}
+      </div>
+    );
+  }
+  const otherEngines = effectiveAllowed.filter(rt => rt !== effectiveDefault)
+    .map(rt => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
 
   return (
     <div className="im-worker-policy-root" data-testid="worker-policy-field">
-      <div className="im-worker-policy-header">
-        <div>
-          <span className="im-worker-policy-label">
-            {text("后台执行引擎与模型", "Background execution engines & models")}
-          </span>
-          <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
-            {text(
-              "仅对当前全局助手生效；默认跟随节点开放的全部引擎与各自默认模型，无需额外配置。",
-              "Applies to this Global assistant. By default it inherits all engines enabled on the node and their default models.",
-            )}
-          </p>
-        </div>
-      </div>
+      <span className="im-worker-policy-label">
+        {text("后台执行引擎与模型", "Background execution engines & models")}
+      </span>
+      {help}
 
       <div className={`im-worker-summary-bar${revokedRuntimes.length > 0 || validationError ? " has-warning" : ""}`}>
         <div className="im-worker-summary-main">
@@ -420,15 +464,17 @@ export function WorkerPolicyField({
           </div>
           <div className="im-worker-summary-meta">
             {text(
-              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
-              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
+              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 共 ${effectiveAllowed.length} 个引擎`,
+              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled`,
             )}
+            {otherEngines && text(` · 其他：${otherEngines}`, ` · Others: ${otherEngines}`)}
           </div>
         </div>
         <button
           type="button"
           className="im-worker-btn"
           aria-expanded={expanded}
+          aria-describedby={helpId}
           onClick={() => setExpanded((prev) => !prev)}
         >
           {expanded

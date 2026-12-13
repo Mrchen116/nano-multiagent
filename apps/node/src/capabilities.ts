@@ -113,13 +113,14 @@ export function projectCapabilities(
         source_group: projectSkillSourceGroup(skill.source),
         default_on: skill.source === "global" || (skill.source === "builtin" && isDefaultOnBuiltinSkill(skill.name, agent)),
       })),
-    fixed_tools: fixedTools(agent?.mode, agent?.personal ? 'personal' : 'root', catalog.tools.some(tool => tool.name === 'new_context')),
+    fixed_tools: fixedTools(agent?.mode, agent?.personal ? 'personal' : 'root', catalog.tools.some(tool => tool.name === 'new_context'), agent?.mainRuntime ?? 'dsh'),
     memory_mode: agent?.knowledge?.memoryMode ?? 'document',
     features: (() => {
       const roleFeatures = definitionsForRole(
         Boolean(agent?.personal),
         undefined,
         agent ? (agent.mode === 'global' ? 'global' : 'single_thread') : 'global',
+        agent?.mainRuntime ?? 'dsh',
       );
       return roleFeatures.filter(feature => feature.key !== 'dreaming' || agent?.knowledge?.memoryMode !== 'legacy').map((feature) => {
         const closure = featureClosure(Object.fromEntries(roleFeatures.map(item => [item.key, item.key === feature.key])), roleFeatures);

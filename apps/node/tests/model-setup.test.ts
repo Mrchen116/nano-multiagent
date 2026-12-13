@@ -186,6 +186,20 @@ it('persists custom reasoning_efforts, toggles off via null while preserving fix
   expect(f.config.value.llm.providers[0]?.models[0]?.reasoning).toBe('fixed');
 }));
 
+it('uses the verified loopback record immediately, including in a new assistant runtime', async () => fixture(async f => {
+  await f.save({api_key: ''});
+  await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+  expect(provider.credential_stored).toBe(false);
+  const staged = f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')![1];
+  expect(staged.api_key).toBe('nano-local-proxy');
+  expect(staged.providers[provider.name]).not.toHaveProperty('apiKeyEnv');
+  const saved = (await NodeConfiguration.read(f.path)).value.llm;
+  expect(providerProfiles(saved).providers[provider.name]).not.toHaveProperty('apiKeyEnv');
+  delete saved.providers[0]!.credential_stored;
+  expect(Object.values(providerProfiles(saved).env)).toContain('nano-local-proxy');
+}));
+
 it('enforces Gemini mandatory API key on create and edit (never injecting nano-local-proxy) and 4-level fixed reasoning rules', async () => fixture(async f => {
   // Gemini create without key fails even on localhost.
   const noKey = await f.save({
@@ -305,5 +319,49 @@ it('gates discover credential reuse to same-origin URLs, persists native resolve
     code: 'model_not_found',
     http_status: 404,
     failed_model: 'ghost-model',
+  });
+}));
+
+it('registers all ChatGPT subscription models on login with the flagship model first as default_model', async () => fixture(async f => {
+  f.runtime.request.mockImplementation(async (method: string, _value: any): Promise<any> => {
+    if (method === 'model.setup.catalog') {
+      return [
+        {
+          provider: 'openai-codex',
+          display_name: 'ChatGPT',
+          models: [
+            { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+            { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
+            { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+          ],
+        },
+      ];
+    }
+    if (method === 'model.setup.test') {
+      return {
+        resolved_models: [
+          { id: 'gpt-6.2-sol', reasoning: { default: 'medium', levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+          { id: 'gpt-6.2-astra', reasoning: { default: 'medium', levels: ['low', 'medium', 'high'] } },
+        ],
+      };
+    }
+    return {};
+  });
+
+  await f.setup.handle({
+    action: 'login',
+    revision: f.config.modelRevision,
+    provider: 'openai-codex',
+    model: 'gpt-6.2-sol',
+  });
+  await f.done();
+
+  const chatgptProvider = f.config.value.llm.providers.find(p => p.name === 'openai-codex')!;
+  expect(chatgptProvider.display_name).toBe('ChatGPT');
+  expect(chatgptProvider.models.map(m => m.id)).toEqual(['gpt-6.2-sol', 'gpt-5.6-luna', 'gpt-6.2-astra']);
+  expect(f.config.value.llm.default_model).toBe('openai-codex/gpt-6.2-sol');
+  expect(chatgptProvider.models.find(m => m.id === 'gpt-6.2-astra')?.reasoning).toEqual({
+    default: 'medium',
+    levels: ['low', 'medium', 'high'],
   });
 }));

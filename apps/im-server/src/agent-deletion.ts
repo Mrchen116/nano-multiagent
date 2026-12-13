@@ -1,3 +1,4 @@
+import {captureContactChanges} from './contact-changes.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
@@ -90,6 +91,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   db.prepare(`DELETE FROM agent_event_source_status WHERE source_id IN (
     SELECT source_id FROM agent_event_sources WHERE agent_id=? UNION SELECT source_id FROM agent_event_source_removals WHERE agent_id=?)`).run(id,id);
   db.prepare('DELETE FROM agent_event_deliveries WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_signatures WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM agent_event_recent WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM oauth_pending_states WHERE agent_id=?').run(id);
   db.prepare("UPDATE event_source_proposals SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
@@ -112,6 +114,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
   if (!['deleting','failed','deleted'].includes(input.state)) fail(422, 'invalid_agent_deletion_state');
   if (operation.state === 'deleted') return;
   if (operation.state === 'failed' && input.state !== 'deleted') return;
+  const publishContacts = input.state === 'deleted' ? captureContactChanges(ctx, {agentIds:[operation.agent_id]}) : undefined;
   const frames = transaction(ctx.db, () => {
     const conversations = input.state === 'deleted' ? purgeCenterExecution(ctx, operation.agent_id) : [];
     ctx.db.prepare('UPDATE agent_deletions SET state=?,error_detail=? WHERE operation_id=?')
@@ -122,6 +125,8 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
     return conversations.map(id=>ctx.messaging.event(id,null,'conversation.execution_cleanup',
       {conversation_id:id,execution_cleanup_revision:executionCleanupRevision(ctx,id)},'completed',false));
   });
+  publishContacts?.();
+  if (input.state === 'deleted') ctx.usageFacts?.snapshot(operation.agent_id);
   for (const frame of frames) {
     ctx.messaging.publishCommitted(frame);
   }

@@ -28,6 +28,37 @@ struct ModelServiceContractsTests {
         #expect(catalog.input == ["text", "image"])
     }
 
+    @Test func leavingCatalogClearsInheritedFieldsBeforeEncoding() throws {
+        let catalog = try #require(snapshot(revision: "r1").catalog.first)
+        var draft = ModelServiceDraft(catalog: catalog, revision: "r1")
+        let row = draft.models[0].editorID
+        draft.models[0].editID("text-mini", catalog: catalog)
+        #expect(draft.models[0].editorID == row)
+        let data = try JSONEncoder().encode(draft.payload)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let models = try #require(body["models"] as? [[String: Any]])
+        #expect(models.first?["id"] as? String == "text-mini")
+        #expect(models.first?.count == 1)
+    }
+
+    @Test func typedCatalogPrefixDoesNotOwnManualOverrides() throws {
+        let original = try #require(snapshot(revision: "r1").catalog.first)
+        let prefix = ModelServiceCatalog.Model(id: "text", name: "Team", contextWindow: 1000, maxTokens: 500, inputModalities: ["text"])
+        let catalog = ModelServiceCatalog(provider: original.provider, display_name: original.display_name, models: original.models + [prefix])
+        var draft = ModelServiceDraft(catalog: catalog, revision: "r1")
+        draft.models[0].display_name = "Team"
+        draft.models[0].context_window = 1000
+        draft.models[0].input = ["text"]
+        draft.models[0].editID("text", catalog: catalog)
+        draft.models[0].editID("text-private", catalog: catalog)
+        let saved = try #require(draft.payload.models?.first)
+        #expect(saved.id == "text-private")
+        #expect(saved.display_name == "Team")
+        #expect(saved.context_window == 1000)
+        #expect(saved.max_tokens == nil)
+        #expect(saved.input == ["text"])
+    }
+
     @MainActor @Test func conflictChoicesPreserveDraftOrReplaceEntireSelectedService() throws {
         let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
         state.status = try snapshot(revision: "old")
@@ -220,7 +251,7 @@ private actor ModelServiceTestTransport: HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
-            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
+            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
         } else {
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
             actions.append(input["action"]?.stringValue ?? "")

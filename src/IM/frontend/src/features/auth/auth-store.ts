@@ -19,9 +19,14 @@ function discardLegacyStoredAuth(): void {
 
 discardLegacyStoredAuth();
 
-/** Accept legacy company snapshots while distinguishing personal access from team approval. */
+/** Only active members may enter the team data plane. */
 export function accountEnabled(user: AuthUser | null | undefined): boolean {
-  return !!user && (user.account_status === "active" || !!user.personal_space_enabled || user.membership_status === "active");
+  return !!user && user.membership_status === "active";
+}
+
+/** Check whether an active member can manage the team. */
+export function isTeamAdmin(user: AuthUser | null | undefined): boolean {
+  return accountEnabled(user) && (user?.team_role === "owner" || user?.team_role === "admin");
 }
 
 interface AuthClearOptions {

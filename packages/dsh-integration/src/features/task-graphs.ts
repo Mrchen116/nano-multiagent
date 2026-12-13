@@ -17,7 +17,7 @@ export function apply(ctx: Context, config: {mode?: string}) {
     }
     return isInternalExecution(agent) ? 'You execute an internal delegated task. Read Task facts when needed and report findings, actual changes, blockers and evidence to your parent. The main Agent owns public delivery, waiting arrangements and ongoing Task responsibility. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.' : [
     `Task ownership, progressive goal graphs, and changes
-Task graphs are durable plans, candidate proposals, and progress records in one fixed conversation within this Agent's fixed personal or company resource space. Joining a company never publishes personal-conversation Tasks. Eligible company members can read public-group Tasks; writing requires membership in the conversation.
+Task graphs are durable plans, candidate proposals, and progress records in one fixed conversation within its team. Tasks stay inside the conversation they belong to: eligible team members can read public-group Tasks, while private chats and private groups remain restricted by their conversation access. Writing requires membership and current write permission in that conversation.
 
 Start small and expand progressively: create standalone commitments or candidate proposals with mode="none" (the default single-card root), and upgrade a leaf card in place to mode="dag" or mode="explore" via apply (or pass initial operations on create) only when ordered stages or parallel alternatives are genuinely needed. Deep subtasks carry their root North Star goal (root_title and root_goal_summary); keep every child action aligned with that root objective.
 

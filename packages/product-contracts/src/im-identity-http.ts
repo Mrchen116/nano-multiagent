@@ -7,15 +7,19 @@ function route<P extends RoutePath, M extends (typeof imHttpRoutes)[NoInfer<P>][
   return { method, url };
 }
 
-const membership = z.enum(['none', 'pending', 'active', 'suspended']);
+const membership = z.enum(['pending', 'active', 'rejected', 'suspended']);
 export const registrationModes = z.enum(['open', 'invite', 'closed']);
 export const oauthProviders = z.enum(['google', 'github']);
 export const passwordResetModes = z.enum(['email', 'admin']);
 export const oauthClients = z.enum(['web', 'ios']);
 
+export const teamRole = z.enum(['owner', 'admin', 'member']).nullable();
+export const teamSettings = z.object({name: z.string(), public_application_enabled: z.boolean()});
+export const teamProjection = teamSettings.extend({active_member_count: z.number().int().nonnegative(), invite_enabled: z.boolean(), pending_request_count: z.number().int().nonnegative()});
+
 const member = z.object({
   id: z.string(), username: z.string(), display_name: z.string(), avatar_version: z.string().nullable().optional(),
-  membership_status: membership.exclude(['none']), is_company_admin: z.boolean(),
+  membership_status: membership, team_role: teamRole, is_company_admin: z.boolean(),
   node_count: z.number().int().nonnegative(), agent_count: z.number().int().nonnegative(),
 });
 
@@ -23,9 +27,10 @@ const member = z.object({
 export const identityUser = z.object({
   id: z.string(), username: z.string(), display_name: z.string(), owner_id: z.string(), locale: z.string(),
   timezone: z.string().nullable().optional(), default_entry_node_id: z.string().nullable(), owned_node_ids: z.array(z.string()),
-  created_at: z.string(), membership_status: membership, personal_space_enabled: z.boolean().optional(),
+  created_at: z.string(), membership_status: membership, team_role: teamRole, team: teamProjection.optional(),
   account_status: membership.optional(), is_company_admin: z.boolean(), avatar_version: z.string().nullable().optional(),
   email: z.string().nullable().optional(), email_verified: z.boolean().optional(), has_password: z.boolean().optional(),
+  is_solo_owner: z.boolean().optional(),
 });
 
 const access = z.object({access_token: z.string().min(1), user: identityUser});
@@ -67,16 +72,87 @@ const registerBody = z.object({
 });
 
 const setupBody = z.object({
+  team_name: textField(1, 128).optional(),
   username: textField(1, 64),
   password: textField(1, 256),
   display_name: textField(0, 128).optional(),
   locale: textField(0, 8).optional(),
 });
 
+const soloBootstrapBody = z.object({
+  display_name: textField(0, 128).optional(),
+  locale: textField(0, 8).optional(),
+});
+
+const soloAccessPolicyBody = z.object({
+  allowed_origins: z.array(textField(1, 512)).max(32),
+  share_origin: textField(1, 512).nullable().optional(),
+  primary_host_node_id: textField(1, 128).nullable().optional(),
+});
+
+export const soloPairingKinds = z.enum(['client', 'node']);
+const createSoloPairingBody = z.object({
+  kind: soloPairingKinds,
+  share_origin: textField(1, 512),
+  label: textField(0, 128).optional(),
+});
+export const soloPairingResponse = z.object({
+  pairing_id: z.string(),
+  kind: soloPairingKinds,
+  code: z.string(),
+  share_origin: z.string(),
+  pair_url: z.string(),
+  ios_deep_link: z.string().nullable(),
+  desktop_deep_link: z.string().nullable(),
+  cli_command: z.string().nullable(),
+  qr_svg: z.string(),
+  expires_at: z.number(),
+});
+export type SoloPairingResponse = z.output<typeof soloPairingResponse>;
+
+const pairRedeemBody = z.object({
+  code: textField(4, 128),
+  device_name: textField(0, 128).optional(),
+  bind_desktop_node: z.boolean().optional(),
+});
+const pairRedeemSessions = {
+  browser: sessions.browser.extend({kind: soloPairingKinds.optional()}),
+  program: sessions.program.extend({kind: soloPairingKinds.optional()}),
+};
+
+export const soloDeviceKinds = z.enum(['host_node', 'paired_node', 'client_session']);
+export const soloDeviceItem = z.object({
+  device_id: z.string(),
+  kind: soloDeviceKinds,
+  name: z.string(),
+  status: z.enum(['online', 'offline', 'active']),
+  subtitle: z.string(),
+  created_at: z.number().nullable(),
+  last_seen_at: z.number().nullable(),
+  revocable: z.boolean(),
+});
+export type SoloDeviceItem = z.output<typeof soloDeviceItem>;
+export const soloDevicesResponse = z.object({items: z.array(soloDeviceItem)});
+export const revokeSoloDeviceResponse = z.object({revoked: z.literal(true), device_id: z.string()});
+
+const updateSoloTeamHostingBody = z.object({
+  invite_enabled: z.boolean().optional(),
+  rotate_invite: z.boolean().optional(),
+});
+export const soloTeamHostingResponse = z.object({
+  invite_enabled: z.boolean(),
+  team_hosting_enabled: z.boolean(),
+  invite_id: z.string().nullable(),
+  invite_code: z.string().nullable(),
+  invite_url: z.string().nullable(),
+  created_at: z.number().nullable(),
+});
+export type SoloTeamHostingState = z.output<typeof soloTeamHostingResponse>;
+
 const credential = z.object({refresh_token: z.string().min(1)});
-const actions = z.enum(['approve','suspend']);
+const actions = z.enum(['approve','reject','suspend']);
 const memberParams = z.object({user_id: z.string(), action: actions});
-const memberQuery = z.object({cursor:z.string().max(128).optional()});
+const memberQuery = z.object({status: membership.optional(), cursor:z.string().max(128).optional()});
 
 export const authConfigResponse = z.object({
   registration_mode: registrationModes,
@@ -85,6 +161,9 @@ export const authConfigResponse = z.object({
   password_reset_mode: passwordResetModes,
   oauth_providers: z.array(oauthProviders),
   setup_required: z.boolean().default(false),
+  solo_mode: z.boolean().optional(),
+  team_name: z.string(),
+  public_application_enabled: z.boolean(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -185,9 +264,21 @@ const createInviteBody = z.object({
 
 /** Bind Fastify registrations, request inputs and successful response decoders to identity operations. */
 export const identityHttp = {
+  teamSettings: {route: route('/im/v1/team/settings','GET'), response: teamSettings},
+  updateTeamSettings: {route: route('/im/v1/team/settings','PUT'), body: z.object({name: textField(1, 128).optional(), public_application_enabled: z.boolean().optional()}), response: teamSettings},
+  invitePreview: {route: route('/im/v1/auth/invite-preview','GET'), query: z.object({code:z.string().max(128)}), response:z.object({valid:z.boolean(),team_name:z.string(),inviter_display_name:z.string().optional()})},
+  redeemInvite: {route: route('/im/v1/team/redeem-invite','POST'), body:z.object({code:textField(1,128)}), response:identityUser},
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
   setup: {route: route('/im/v1/auth/setup','POST'), body: setupBody, session: sessions},
+  soloBootstrap: {route: route('/im/v1/auth/solo-bootstrap','POST'), body: soloBootstrapBody, session: {program: sessions.program}},
+  soloAccessPolicy: {route: route('/im/v1/auth/solo-access-policy','PUT'), body: soloAccessPolicyBody, response: z.object({ok:z.literal(true)})},
+  pairRedeem: {route: route('/im/v1/auth/pair-redeem','POST'), body: pairRedeemBody, session: pairRedeemSessions},
+  createSoloPairing: {route: route('/im/v1/solo/pairings','POST'), body: createSoloPairingBody, response: soloPairingResponse},
+  soloDevices: {route: route('/im/v1/solo/devices','GET'), response: soloDevicesResponse},
+  revokeSoloDevice: {route: route('/im/v1/solo/devices/:device_id/revoke','POST'), response: revokeSoloDeviceResponse},
+  soloTeamHosting: {route: route('/im/v1/solo/team-hosting','GET'), response: soloTeamHostingResponse},
+  updateSoloTeamHosting: {route: route('/im/v1/solo/team-hosting','PUT'), body: updateSoloTeamHostingBody, response: soloTeamHostingResponse},
   register: {route: route('/im/v1/auth/register','POST'), body: registerBody, session: sessions},
   login: {route: route('/im/v1/auth/login','POST'), body: loginBody, session: sessions},
   confirmPasswordReset: {route: route('/im/v1/auth/password-reset/confirm','POST'), body: confirmPasswordResetBody, response: z.object({ok:z.literal(true)})},
@@ -218,6 +309,11 @@ export type IdentityBodySchema<T> = Pick<z.ZodType<T>, 'safeParse'>;
 export type LoginInput = z.input<typeof loginBody>;
 export type RegisterInput = z.input<typeof registerBody>;
 export type SetupInput = z.input<typeof setupBody>;
+export type SoloBootstrapInput = z.input<typeof soloBootstrapBody>;
+export type SoloAccessPolicyInput = z.input<typeof soloAccessPolicyBody>;
+export type PairRedeemInput = z.input<typeof pairRedeemBody>;
+export type CreateSoloPairingInput = z.input<typeof createSoloPairingBody>;
+export type UpdateSoloTeamHostingInput = z.input<typeof updateSoloTeamHostingBody>;
 export type MemberAction = z.output<typeof actions>;
 
 /** Keep the response type attached to its encoded request as it passes through the client transport. */
@@ -244,6 +340,10 @@ function request<T>(endpoint: {url: string; method: string}, response: z.ZodType
 
 /** Encode the browser identity and team operations, retaining the decoder selected by each operation. */
 export const identityRequests = {
+  teamSettings() { const op=identityHttp.teamSettings; return request(op.route,op.response); },
+  updateTeamSettings(input: z.input<typeof identityHttp.updateTeamSettings.body>) { const op=identityHttp.updateTeamSettings; return request(op.route,op.response,{body:op.body.parse(input)}); },
+  invitePreview(code:string) { const op=identityHttp.invitePreview; return request(op.route,op.response,{path:imRequestPath(op.route.url,op.route.method,{query:{code}})}); },
+  redeemInvite(code:string) { const op=identityHttp.redeemInvite; return request(op.route,op.response,{body:{code}}); },
   config() {
     const op = identityHttp.config;
     return request(op.route, op.response);
@@ -334,9 +434,9 @@ export const identityRequests = {
     const op = identityHttp.join;
     return request(op.route, op.response, {body:{}});
   },
-  members(cursor: string) {
+  members(cursor: string, status?: z.output<typeof membership>) {
     const op = identityHttp.members;
-    return request(op.route, op.response, {path:imRequestPath(op.route.url, op.route.method, {query:{cursor}})});
+    return request(op.route, op.response, {path:imRequestPath(op.route.url, op.route.method, {query:{cursor,status}})});
   },
   changeMember(userId: string, action: MemberAction) {
     const op = identityHttp.changeMember;
@@ -361,5 +461,34 @@ export const identityRequests = {
     const op = identityHttp.revokeInvite;
     const path = op.route.url.replace(':invite_id', encodeURIComponent(inviteId));
     return request(op.route, op.response, {path, body:{}});
+  },
+  pairRedeem(input: PairRedeemInput) {
+    const op = identityHttp.pairRedeem;
+    return request(op.route, op.session.browser, {browser: true, body: op.body.parse(input)});
+  },
+  programPairRedeem(input: PairRedeemInput) {
+    const op = identityHttp.pairRedeem;
+    return request(op.route, op.session.program, {body: op.body.parse(input)});
+  },
+  createSoloPairing(input: CreateSoloPairingInput) {
+    const op = identityHttp.createSoloPairing;
+    return request(op.route, op.response, {body: op.body.parse(input)});
+  },
+  soloDevices() {
+    const op = identityHttp.soloDevices;
+    return request(op.route, op.response);
+  },
+  revokeSoloDevice(deviceId: string) {
+    const op = identityHttp.revokeSoloDevice;
+    const path = op.route.url.replace(':device_id', encodeURIComponent(deviceId));
+    return request(op.route, op.response, {path, body: {}});
+  },
+  soloTeamHosting() {
+    const op = identityHttp.soloTeamHosting;
+    return request(op.route, op.response);
+  },
+  updateSoloTeamHosting(input: UpdateSoloTeamHostingInput) {
+    const op = identityHttp.updateSoloTeamHosting;
+    return request(op.route, op.response, {body: op.body.parse(input)});
   },
 };

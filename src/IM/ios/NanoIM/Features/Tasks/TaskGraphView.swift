@@ -23,7 +23,8 @@ struct TaskDetailLoader: View {
                     onReference: onReference,
                     onOpenGraph: onOpenGraph,
                     showsDismissButton: showsDismissButton,
-                    actionConversationID: actionConversationID
+                    actionConversationID: actionConversationID,
+                    freshlyLoaded: true
                 )
             } else if let error {
                 VStack(spacing: 14) {
@@ -132,6 +133,8 @@ struct TaskGraphView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .nanoTaskGraphChanged)) { note in
             guard (note.object as? IMClient) === client || note.object == nil else { return }
+            let id = note.userInfo?["graph_id"] as? String ?? ""
+            guard phase == .active, visible, id.isEmpty || id == graphID else { return }
             Task { await load() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
@@ -616,11 +619,15 @@ struct TaskNodeView: View {
     var onOpenGraph: ((String, String?) -> Void)? = nil
     var showsDismissButton: Bool = true
     var actionConversationID: String? = nil
+    var freshlyLoaded = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.inAppLinkDirectory) private var inAppLinkDirectory
     @State private var updatedGraph: TaskGraph?
+    @State private var started = false
+    @State private var refreshing = false
+    @State private var refreshPending = false
     @State private var editing = false
     @State private var confirmDelete = false
     @State private var claimReason = ""
@@ -903,7 +910,6 @@ struct TaskNodeView: View {
                 NavigationStack {
                     TaskEditorView(client: client, graph: graph, node: node, parentID: nil, actionConversationID: actionConversationID) {
                         editing = false
-                        Task { await refresh() }
                     }
                 }
             }
@@ -922,11 +928,22 @@ struct TaskNodeView: View {
                 Button(L("取消", "Cancel"), role: .cancel) {}
                 Button(L("领取", "Claim")) { Task { await claim() } }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .nanoTaskGraphChanged)) { note in
+                guard (note.object as? IMClient) === client, scenePhase == .active, !busy, !editing else { return }
+                let id = note.userInfo?["graph_id"] as? String ?? ""
+                guard id.isEmpty || id == graph.graph_id else { return }
+                Task { await refresh() }
+            }
             .task(id: scenePhase == .active) {
                 guard scenePhase == .active else { return }
+                // The loader already fetched this snapshot. Resume and nested navigation still need a read.
+                let needsRead = started || !freshlyLoaded
+                started = true
+                if needsRead { await refresh() }
                 while !Task.isCancelled {
-                    await refresh()
                     try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { return }
+                    if !refreshing { await refresh() }
                 }
             }
             .navigationTitle(L("事项详情", "Task details"))
@@ -990,7 +1007,16 @@ struct TaskNodeView: View {
     }
 
     private func refresh() async {
-        guard !editing else { return }
+        guard !editing, scenePhase == .active else { return }
+        if refreshing { refreshPending = true; return }
+        refreshing = true
+        defer {
+            refreshing = false
+            if refreshPending {
+                refreshPending = false
+                Task { await refresh() }
+            }
+        }
         do {
             let fresh = try await client.taskGraph(graph.graph_id)
             try Task.checkCancellation()

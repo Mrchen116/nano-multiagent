@@ -1,5 +1,7 @@
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
+import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
+import { BUILTIN_MODEL_CATALOG } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
@@ -123,6 +125,10 @@ export class ModelSetup {
       candidate: { provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string },
       signal: AbortSignal,
     ) => Promise<ProbeResult | void> = probeModels,
+    private readonly mainRuntimes?: {
+      snapshot(): Promise<WorkerRuntimeCatalogItem[]>;
+      refresh(): Promise<WorkerRuntimeCatalogItem[]>;
+    },
   ) {
     this.unsubscribe = runtime.onNotification((method, value) => {
       if (method !== 'model.setup.notice') return;
@@ -133,12 +139,21 @@ export class ModelSetup {
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
   async handle(input: SetupRequest) {
-    this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return []; });
-    const catalog = await this.catalog;
+    // Serve static zero-DSH catalog for status / refresh_cli without ever waking a dormant DSH subprocess.
+    const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
+    const needsLiveDshCatalog = input.action !== 'status' && input.action !== 'refresh_cli';
+    let catalog: CatalogEntry[] = staticCatalog;
+    if (needsLiveDshCatalog) {
+      this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return staticCatalog; });
+      catalog = await this.catalog;
+    }
     let error: PublicError | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
+    let mainRuntimesSnapshot: WorkerRuntimeCatalogItem[] | undefined;
     try {
-      if (input.action === 'cancel') {
+      if (input.action === 'refresh_cli') {
+        mainRuntimesSnapshot = await this.mainRuntimes?.refresh();
+      } else if (input.action === 'cancel') {
         if (!this.committing) this.abort?.abort();
         if (this.pending && !this.committing) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
       } else if (input.action === 'discover') {
@@ -149,6 +164,9 @@ export class ModelSetup {
         this.start(input, catalog);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
+    if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
+      mainRuntimesSnapshot = await this.mainRuntimes.snapshot().catch(() => undefined);
+    }
     const llm = this.configuration.value.llm;
     return {
       revision: this.configuration.modelRevision,
@@ -171,6 +189,7 @@ export class ModelSetup {
       })),
       models: llm.providers.flatMap(provider => provider.models.map(model => ({ provider: provider.name, model: model.name, display_name: model.display_name ?? model.id ?? model.name }))),
       catalog,
+      ...(mainRuntimesSnapshot ? { main_runtimes: mainRuntimesSnapshot } : {}),
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
       ...(this.catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,
@@ -224,14 +243,21 @@ export class ModelSetup {
       provider = previous!;
     } else if (input.action === 'login') {
       if (input.provider !== 'openai-codex' || previous) invalid('Choose an unconfigured subscription service');
-      const selected = catalog.find(item => item.provider === 'openai-codex')?.models.find(model => model.id === input.model);
-      if (!selected) throw new ModelSetupError('invalid', 'Choose an available Codex model');
+      const codexCatalog = catalog.find(item => item.provider === 'openai-codex');
+      const selected = codexCatalog?.models.find(model => model.id === input.model);
+      if (!codexCatalog || !selected) throw new ModelSetupError('invalid', 'Choose an available ChatGPT model');
+      const orderedModels = [selected, ...codexCatalog.models.filter(model => model.id !== selected.id)];
       provider = {
-        name: 'openai-codex', native: true, models: [{
-          name: `openai-codex/${selected.id}`, id: selected.id,
+        name: 'openai-codex',
+        display_name: 'ChatGPT',
+        native: true,
+        models: orderedModels.map(entry => ({
+          name: `openai-codex/${entry.id}`,
+          id: entry.id,
+          ...(entry.name ? { display_name: entry.name } : {}),
           // Installed models inherit their native descriptors. Supplementary entries carry their own.
-          ...(selected.reasoning ? { context_window: selected.contextWindow, input: ['text', 'image'], reasoning: selected.reasoning } : {}),
-        }],
+          ...(entry.reasoning ? { context_window: entry.contextWindow, input: ['text', 'image'], reasoning: entry.reasoning } : {}),
+        })),
       };
     } else {
       if (previous?.name === 'openai-codex') invalid('Subscription services use the login flow');
@@ -342,8 +368,9 @@ export class ModelSetup {
         }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         if (input.action === 'save') {
-          if (realKey) { provider.credential_stored = true; delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv; }
-          else if (!provider.native) { provider.credential_stored = false; }
+          if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);
+          // stage writes the same key as the probe. A running child cannot inherit a newly named env var.
+          if (key) delete (profiles[provider.name] as Record<string, unknown>).apiKeyEnv;
         }
         if (input.action === 'save') {
           if (credential.preserve) invalid('This service uses subscription authorization');

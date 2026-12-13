@@ -129,11 +129,11 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     renderAgentChannels();
     await screen.findByText("当前配置已应用");
 
-    const addButton = screen.getByRole("button", { name: "连接通道" });
+    const addButton = screen.getByRole("button", { name: "添加连接" });
     expect(addButton).toBeEnabled();
     await user.click(addButton);
 
-    const dialog = screen.getByRole("dialog", { name: "添加通道" });
+    const dialog = screen.getByRole("dialog", { name: "添加连接" });
     expect(within(dialog).getByRole("button", { name: /飞书.*已添加/ })).toBeDisabled();
     await user.click(within(dialog).getByRole("button", { name: /微信/ }));
 
@@ -159,7 +159,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByText(/wxid_o••••3k92/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "连接通道" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加连接" })).toBeDisabled();
   });
 
   it("refreshes an expired QR code and cancels active setup on modal close", async () => {
@@ -185,8 +185,8 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     });
 
     renderAgentChannels();
-    await screen.findByText("还没有外部通道");
-    await user.click(screen.getByRole("button", { name: "连接通道" }));
+    await screen.findByText("还没有外部连接");
+    await user.click(screen.getByRole("button", { name: "添加连接" }));
     await user.click(screen.getByRole("button", { name: /微信/ }));
 
     expect(await screen.findByText("二维码已过期")).toBeInTheDocument();
@@ -222,7 +222,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
 
     renderAgentChannels();
     expect(await screen.findByText("登录已失效")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "连接通道" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加连接" })).toBeDisabled();
 
     // Feishu keeps Reconnect, while WeChat revoked card hides Reconnect and promotes Re-scan QR.
     expect(screen.getAllByRole("button", { name: "重新连接" })).toHaveLength(1);
@@ -310,7 +310,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(screen.queryByText(/通道已在其他地方更新/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/连接已在其他地方更新/)).not.toBeInTheDocument();
 
     // CR-F8: Passive unmount while QR dialog is open cancels the node login session.
     wechatSetupMocks.setupWeChatChannel.mockClear();

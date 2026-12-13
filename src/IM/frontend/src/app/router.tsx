@@ -1,12 +1,15 @@
+import { UsagePage } from '../features/usage/usage-page';
 import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
-import { Suspense } from "react";
+import { Suspense, type ReactElement } from "react";
 
 import { App } from "./App";
 import { isLegacyBrowserLookbehindError, lazyWithChunkRecovery } from "./lazy-chunk-recovery";
 import { AppRouteError } from "./route-error-fallback";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
+import { PairRedeemPage } from "../features/auth/pair-redeem-page";
 import { InitialSetupPage } from "../features/auth/initial-setup-page";
+import { JoinPage } from "../features/auth/join-page";
 import { RegisterPage } from "../features/auth/register-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
@@ -22,9 +25,11 @@ import { AgentProfilePage } from "../features/settings/agents/agent-profile-page
 import { AgentsListPage } from "../features/settings/agents/agents-list-page";
 import { NodesPage } from "../features/settings/nodes/nodes-page";
 import { PoliciesPage } from "../features/settings/policies/policies-page";
+import { RemoteAccessPage } from "../features/settings/remote-access/remote-access-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { PublicBlogPage } from '../features/home/public-blog-page';
+import { useSoloWorkspaceState } from "../desktop/solo-mode";
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
@@ -55,6 +60,16 @@ function ChatRouteError() {
   );
 }
 
+function SoloHiddenMembershipRoute({ children }: { children: ReactElement }) {
+  const { isSoloOwnerSession } = useSoloWorkspaceState();
+  return isSoloOwnerSession ? <Navigate to="/chat" replace /> : children;
+}
+
+function SoloHiddenTeamRoute({ children }: { children: ReactElement }) {
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
+  return isSoloPersonalOnly ? <Navigate to="/chat" replace /> : children;
+}
+
 export const appRoutes: RouteObject[] = [
   {
     element: <DesktopRouteAttentionLayout />,
@@ -65,10 +80,12 @@ export const appRoutes: RouteObject[] = [
   { path: "/blog", element: <PublicBlogPage /> },
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
   { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
-  { path: "/membership", element: <MembershipPage /> },
+  { path: "/membership", element: <SoloHiddenMembershipRoute><MembershipPage /></SoloHiddenMembershipRoute> },
   { path: "/setup", element: <InitialSetupPage /> },
+  { path: "/pair", element: <PairRedeemPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
+  { path: "/join", element: <JoinPage /> },
   { path: "/forgot-password", element: <ForgotPasswordPage /> },
   { path: "/reset-password", element: <ResetPasswordPage /> },
   { path: "/auth/oauth/complete", element: <OAuthCompletePage /> },
@@ -84,7 +101,7 @@ export const appRoutes: RouteObject[] = [
         children: [
       { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
       { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
-      { path: "people", element: <PeopleDirectoryPage /> },
+      { path: "people/:userId?", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
       { path: "tasks/:graphId", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
@@ -126,8 +143,10 @@ export const appRoutes: RouteObject[] = [
               }
             ]
           },
+          { path: "usage", element: <UsagePage /> },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
-          { path: "company", element: <CompanyMembersPage /> },
+          { path: "remote-access", element: <RemoteAccessPage /> },
+          { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
           {
             path: "policies",
             element: <PoliciesPage />

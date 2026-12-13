@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ describe('Credential Requests real Fastify HTTP 422/409 contract, absolute URL, 
       rmSync(dir, { recursive: true, force: true });
     });
 
-    const created = await ctx.identity.register('owner_http', 'Pass1234!', 'Owner HTTP');
+    const created = await registerActiveUser(ctx.identity, 'owner_http', 'Pass1234!', 'Owner HTTP');
     ctx.db.prepare("UPDATE users SET membership_status='active', personal_space_enabled=1 WHERE id=?").run(created.user.id);
     const token = created.access_token;
     const ownerUser = ctx.db.prepare('SELECT * FROM users WHERE id=?').get(created.user.id) as Record<string, unknown>;

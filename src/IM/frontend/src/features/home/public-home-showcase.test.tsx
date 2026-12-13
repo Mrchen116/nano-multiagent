@@ -148,7 +148,7 @@ describe('PublicHomePage interactive hero, 5 cohesive acts, bilingual media, and
     expect(within(heroFallback).getByRole('link', { name: /回看核心特性/ })).toHaveAttribute('href', '#capabilities');
     const defaultHero = screen.getByTestId('hero-default-actions');
     expect(within(defaultHero).getByRole('link', { name: '下载客户端' })).toHaveAttribute('href', '#download');
-    expect(within(defaultHero).getByRole('link', { name: '打开网页版' })).toHaveAttribute('href', '/register');
+    expect(within(defaultHero).getByRole('link', { name: '有邀请链接？加入团队' })).toHaveAttribute('href', '/join');
 
     expect(screen.queryByTestId('walkthrough-video')).not.toBeInTheDocument();
     expect(screen.getByTestId('walkthrough-fallback-figure')).toBeInTheDocument();
@@ -285,7 +285,7 @@ describe('PublicHomePage interactive hero, 5 cohesive acts, bilingual media, and
     expect(document.querySelector('link[rel="canonical"]')?.getAttribute('href')).toContain('/about');
 
     const defaultHero = screen.getByTestId('hero-default-actions');
-    expect(within(defaultHero).getAllByRole('link').filter(a => a.getAttribute('href') === '/register')).toHaveLength(1);
+    expect(within(defaultHero).getAllByRole('link').filter(a => a.getAttribute('href') === '/join')).toHaveLength(1);
     expect(within(defaultHero).getByRole('link', { name: /Download Crewden/i })).toHaveAttribute('href', '#download');
 
     act(() => {
@@ -315,9 +315,8 @@ describe('PublicHomePage interactive hero, 5 cohesive acts, bilingual media, and
         username: 'lin',
         display_name: 'Lin',
         role: 'member',
-        personal_space_enabled: true,
         membership_status: 'active',
-        is_company_admin: false,
+        team_role: "member" as const, is_company_admin: false,
       } as never,
       accessToken: 'tok',
       hydrated: true,

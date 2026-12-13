@@ -3,6 +3,130 @@ import Testing
 @testable import NanoIM
 
 struct AgentContractsTests {
+    @Test func signatureRequiresExplicitPublicationAndUsesUnicodeScalars() throws {
+        let legacy = #"{"agent_id":"a","owner_id":"u","display_name":"Agent","description":"private","tool_allowlist":[],"collaboration_scope":"team","model_fallbacks":[],"work_mode":"global","profile_version":8,"features":{}}"#
+        var config = try JSONDecoder().decode(AgentConfig.self, from: Data(legacy.utf8))
+        var draft = config.draft
+        #expect(config.signature == nil)
+        #expect(draft.payload(version: 8)["signature_mode"] == nil)
+        draft.signatureIntent = .manual("   Hi  ")
+        #expect(draft.payload(version: 8)["description"] == .string("Hi"))
+        #expect(draft.payload(personal: true)["signature_mode"] == nil)
+        #expect(draft.payload(personal: true)["description"] == .string("private"))
+        draft.signatureIntent = .manual("")
+        #expect(draft.payload(version: 8)["signature_mode"] == .string("manual"))
+        #expect(draft.payload(version: 8)["description"] == .string(""))
+        #expect(!config.matchesSignature(of: draft))
+        config.signature_source = "manual"
+        config.signature = ""
+        #expect(config.matchesSignature(of: draft))
+        draft.signatureIntent = .manual(String(repeating: "😀", count: 80))
+        #expect(draft.signatureIsValid)
+        draft.signatureIntent = .manual(String(repeating: "e\u{301}", count: 41))
+        #expect(!draft.signatureIsValid)
+        draft.signatureIntent = .manual("a\u{2028}b")
+        #expect(!draft.signatureIsValid)
+    }
+
+    @Test(arguments: ["dsh", "codex", "claude", "antigravity", "acp:studio"])
+    func globalSignatureChoiceIsIndependentOfRuntime(_ runtime: String) {
+        var draft = AgentDraft()
+        draft.main_runtime = runtime
+        #expect(draft.supportsAutomaticSignature)
+        #expect(draft.payload(creating: true)["signature_mode"] == .string("auto"))
+        #expect(draft.payload(version: 2)["signature_mode"] == nil)
+        #expect(draft.payload(creating: true, personal: true)["signature_mode"] == nil)
+
+        for text in ["Atlas API · SwiftUI", ""] {
+            draft.signatureIntent = .manual(text)
+            draft.switchMainRuntime(to: runtime == "codex" ? "claude" : "codex")
+            draft.switchMainRuntime(to: runtime)
+            let request = draft.payload(version: 2)
+            #expect(request["signature_mode"] == .string("manual"))
+            #expect(request["description"] == .string(text))
+            #expect(draft.payload(personal: true)["signature_mode"] == nil)
+        }
+
+        draft.signatureIntent = .auto
+        draft.switchMainRuntime(to: runtime == "codex" ? "acp:studio" : "codex")
+        #expect(draft.signatureIntent == .auto)
+        draft.switchMainRuntime(to: runtime)
+        #expect(draft.payload(version: 2)["signature_mode"] == .string("auto"))
+        #expect(draft.payload(version: 2, personal: true)["signature_mode"] == nil)
+        draft.work_mode = "single_thread"
+        #expect(!draft.supportsAutomaticSignature)
+        #expect(draft.payload(version: 2)["signature_mode"] == nil)
+        draft.signatureIntent = .manual("Manual")
+        #expect(draft.payload(creating: true)["signature_mode"] == .string("manual"))
+    }
+
+    @Test func signatureIntentSurvivesChangingComputerAndRebasing() {
+        var previous = AgentDraft()
+        previous.main_runtime = "claude"
+        var latest = previous
+        latest.main_runtime = "antigravity"
+        let acp = WorkerRuntimeCatalogItem(runtime: "acp:studio", enabled: true, available: true, ready_for_main: true)
+        let catalog = AgentCapabilities(node_id: "studio", models: [], skills: [], tools: [], features: [], main_runtimes: [acp])
+        for intent in [AgentDraft.SignatureIntent.manual(""), .manual("Atlas API"), .auto] {
+            var draft = previous
+            draft.signatureIntent = intent
+            draft.rebaseUneditedFields(from: previous, onto: latest)
+            #expect(draft.signatureIntent == intent)
+            draft.applyCreationCapabilities(catalog, preserveSelection: false)
+            #expect(draft.main_runtime == "acp:studio")
+            #expect(draft.signatureIntent == intent)
+        }
+    }
+
+    @Test func configurationSeparatesSchedulesAndCountsOnlyVisibleOptions() {
+        for name in ["heartbeat", "cron_scheduling"] {
+            #expect(AgentConfigEntry.automation.includesFeature(name))
+            #expect(!AgentConfigEntry.abilities.includesFeature(name))
+        }
+        #expect(AgentConfigEntry.abilities.includesFeature("dreaming"))
+        #expect(!AgentConfigEntry.automation.includesFeature("dreaming"))
+        let caps = AgentCapabilities(
+            node_id: "n", models: [],
+            skills: [.init(name: "nano-computer-use"), .init(name: "guide")],
+            tools: [.init(name: "read"), .init(name: "memory"), .init(name: "plugin_manager"),
+                    .init(name: "local", enabled: true, source_group: "workspace")],
+            features: []
+        )
+        var draft = AgentDraft()
+        draft.tool_allowlist = ["read", "missing", "plugin_manager"]
+        let tools = draft.toolOptions(capabilities: caps, personal: false)
+        #expect(tools.enabled.contains("local"))
+        #expect(tools.enabled.contains("send_message"))
+        #expect(!tools.enabled.contains("missing"))
+        #expect(tools.missing == ["missing"])
+        #expect(draft.skillOptions(capabilities: caps, personal: false).map(\.name) == ["guide"])
+        draft.switchMainRuntime(to: "claude")
+        let external = draft.toolOptions(capabilities: caps, personal: false)
+        #expect(!external.options.contains { $0.name == "local" || $0.name == "plugin_manager" })
+    }
+
+    @Test func revertedSelectionsStayCleanAndConflictPreservesUneditedFields() {
+        var baseline = AgentDraft()
+        baseline.skills = ["z", "a"]
+        baseline.tool_allowlist = ["write", "read"]
+        var draft = baseline
+        draft.skills.reverse()
+        draft.tool_allowlist.reverse()
+        #expect(draft.editableValues(capabilities: nil, personal: false) == baseline.editableValues(capabilities: nil, personal: false))
+        draft = baseline
+        draft.features["heartbeat"] = true
+        var server = baseline
+        server.display_name = "New name"
+        server.description = "New private description"
+        server.features["dreaming"] = true
+        server.skills.append("b")
+        draft.rebaseUneditedFields(from: baseline, onto: server)
+        #expect(draft.display_name == server.display_name)
+        #expect(draft.description == server.description)
+        #expect(draft.skills == server.skills)
+        #expect(draft.features == ["heartbeat": true, "dreaming": true])
+    }
+
     @Test func skillStatisticsKeepCumulativeCallsSeparateFromCoveredUTCDays() throws {
         let response = #"{"agent_id":"a","node_id":"n","node_online":true,"statistics_since":"2026-10-27T23:00:00Z","period_start":"2026-09-29","period_end":"2026-10-28","skills":[{"skill_id":"s","name":"s","source":"F1","state":"active","use_count":75,"statistics_since":"2026-10-27T23:00:00Z","session_refs":[],"recent_call_keys":[],"trend_buckets":[]}],"heatmap_data":[],"health":{"created_auto_total":0,"active_auto_total":0,"used_auto_total":0}}"#
         var usage = try JSONDecoder().decode(AgentSkillUsage.self, from: Data(response.utf8))
@@ -303,6 +427,50 @@ struct AgentContractsTests {
 
         draft.tool_approval_model = "deepseek:chat"
         #expect(draft.payload()["tool_approval_model"] == .string("deepseek:chat"))
+    }
+
+    @Test func cliMainRuntimeSwitchStripsDshFieldsAndHealthLabels() {
+        var draft = AgentDraft()
+        draft.display_name = "CLI Eng"
+        draft.default_model = "gpt-4o"
+        draft.model_fallbacks = ["gpt-4.1"]
+        draft.features = ["plugin_management": true, "dreaming": true]
+        draft.tool_allowlist = ["task_graph", "notes", "workflow", "bash", "edit", "subagent", "apply_patch"]
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh")
+
+        draft.switchMainRuntime(to: "codex")
+        #expect(draft.main_runtime == "codex")
+        #expect(draft.default_model.isEmpty)
+        #expect(draft.model_fallbacks.isEmpty)
+        #expect(draft.features["plugin_management"] == nil)
+        #expect(draft.features["dreaming"] == true)
+        #expect(draft.tool_allowlist == ["task_graph"])
+        #expect(draft.worker_policy == nil)
+
+        let payload = draft.payload(version: 2)
+        #expect(payload["main_runtime"] == .string("codex"))
+        #expect(payload["model_fallbacks"] == .array([]))
+        #expect(payload["approval_mode"] == nil)
+        #expect(payload["worker_policy"] == .null)
+
+        #expect(localizedAgentFailureReason("cli_auth_required") != localizedAgentFailureReason("execution_failed"))
+        #expect(localizedAgentFailureReason("cli_rate_limited") != localizedAgentFailureReason("execution_failed"))
+    }
+
+    @Test func customAcpMainRuntimeDraftAndDisplayNameResolution() throws {
+        let catalogItem = try JSONDecoder().decode(
+            WorkerRuntimeCatalogItem.self,
+            from: Data(#"{"runtime":"acp:my-agent","display_name":"My ACP","source":"custom_acp","enabled":true,"available":true,"resolved_path":"/usr/local/bin/my-acp","detail":"ready","model_probe_status":"ready","default_model":"acp-pro","models":[],"checked_at":null,"auth_status":"authenticated","ready_for_main":true,"unready_reason":null,"auth_checked_at":null}"#.utf8)
+        )
+        #expect(catalogItem.ready_for_main == true)
+        #expect(WorkerRuntimeOrder.displayName("acp:my-agent", catalog: [catalogItem]) == "My ACP")
+
+        var draft = AgentDraft()
+        draft.display_name = "ACP Main"
+        draft.switchMainRuntime(to: "acp:my-agent")
+        #expect(draft.main_runtime == "acp:my-agent")
+        let payload = draft.payload(version: 1)
+        #expect(payload["main_runtime"] == .string("acp:my-agent"))
     }
 }
 

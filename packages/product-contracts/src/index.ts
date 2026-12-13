@@ -2,17 +2,21 @@ import type { PersonalAgentIdentity } from './personal-agent.js';
 export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './agent-health.js';
+export * from './agent-signature.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
 export * from './credential-requests.js';
-import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
+import type { AgentWorkerPolicy, MainAgentRuntime, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
+export { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogEntry, type BuiltinModelCatalogModel } from './builtin-model-catalog.js';
 export interface SkillRoot {
   path: string;
   source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
   audience?: 'root_only' | 'shared' | 'computer_use';
 }
 export interface AgentConfiguration {
+  mainRuntime?: MainAgentRuntime;
+  mainRuntimeDisplayName?: string;
   workerRuntime?: WorkerRuntime;
   workerRuntimes?: WorkerRuntime[];
   workerPolicy?: AgentWorkerPolicy | null;

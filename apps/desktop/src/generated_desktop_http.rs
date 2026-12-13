@@ -10,6 +10,9 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
+        .route("/desktop/v1/usage/preference", post(usage::choose).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
+        .route("/desktop/v1/usage/event", post(usage::event).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_event_reply))))
         .route("/desktop/ws/read-history", get(handle_history_socket))
         .route("/desktop/v1/read-history/state", get(handle_history_state).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_read_history_state_reply))))
         .route("/desktop/v1/read-history/read", post(handle_history_read).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_read_history_read_reply))))
@@ -23,10 +26,20 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/updater/open-installer", post(handle_post_updater_open_installer).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
         .route("/desktop/v1/updater/dismiss", post(handle_post_updater_dismiss).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
         .route("/desktop/v1/server", put(handle_put_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/workspaces", get(handle_get_workspaces).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspaces_reply))))
+        .route("/desktop/v1/workspaces/manage", post(handle_post_workspaces_manage).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspaces_reply))))
         .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/solo/retry", post(handle_solo_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/solo/network", get(handle_get_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
+        .route("/desktop/v1/solo/network", put(handle_put_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
+        .route("/desktop/v1/solo/docker-export", post(handle_solo_docker_export).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_docker_export_reply))))
+        .route("/desktop/v1/solo/docker-export/reveal", post(handle_solo_docker_export_reveal).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
+        .route("/desktop/v1/local-node/solo-assets", get(handle_local_solo_assets).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_solo_assets_reply))))
+        .route("/desktop/v1/local-node/import-solo-models", post(handle_local_import_solo_models).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_import_solo_models_reply))))
+        .route("/desktop/v1/local-node/clone-solo-agent", post(handle_local_clone_solo_agent).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_clone_solo_agent_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
         .route("/desktop/v1/local-node/refresh-workers", post(handle_local_refresh_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_refresh_workers_reply))))
         .route("/desktop/v1/local-node/acp-workers/upsert", post(handle_local_upsert_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_upsert_acp_worker_reply))))
@@ -41,6 +54,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
         .route("/im/v1/auth/setup", post(handle_im_auth_setup))
+        .route("/im/v1/auth/pair-redeem", post(handle_im_auth_pair_redeem))
         .route("/im/v1/auth/refresh", post(handle_im_auth_refresh))
         .route("/im/v1/auth/logout", post(handle_im_auth_logout))
         .route("/im/ws/*path", get(handle_im_ws_proxy))
@@ -48,7 +62,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -112,6 +126,9 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/window-attention"),
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
+    ("GET", "/desktop/v1/usage/preference"),
+    ("POST", "/desktop/v1/usage/preference"),
+    ("POST", "/desktop/v1/usage/event"),
     ("GET", "/desktop/ws/read-history"),
     ("GET", "/desktop/v1/read-history/state"),
     ("POST", "/desktop/v1/read-history/read"),
@@ -125,10 +142,20 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/updater/open-installer"),
     ("POST", "/desktop/v1/updater/dismiss"),
     ("PUT", "/desktop/v1/server"),
+    ("GET", "/desktop/v1/workspaces"),
+    ("POST", "/desktop/v1/workspaces/manage"),
     ("POST", "/desktop/v1/server/pending/dismiss"),
     ("POST", "/desktop/v1/seed/retry"),
+    ("POST", "/desktop/v1/solo/retry"),
+    ("GET", "/desktop/v1/solo/network"),
+    ("PUT", "/desktop/v1/solo/network"),
+    ("POST", "/desktop/v1/solo/docker-export"),
+    ("POST", "/desktop/v1/solo/docker-export/reveal"),
     ("POST", "/desktop/v1/open-external"),
     ("GET", "/desktop/v1/local-node/inspect"),
+    ("GET", "/desktop/v1/local-node/solo-assets"),
+    ("POST", "/desktop/v1/local-node/import-solo-models"),
+    ("POST", "/desktop/v1/local-node/clone-solo-agent"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
     ("POST", "/desktop/v1/local-node/refresh-workers"),
     ("POST", "/desktop/v1/local-node/acp-workers/upsert"),
@@ -143,6 +170,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/im/v1/auth/login"),
     ("POST", "/im/v1/auth/register"),
     ("POST", "/im/v1/auth/setup"),
+    ("POST", "/im/v1/auth/pair-redeem"),
     ("POST", "/im/v1/auth/refresh"),
     ("POST", "/im/v1/auth/logout"),
     ("GET", "/im/ws/*path"),
@@ -239,13 +267,45 @@ pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::G
 pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link" };
 pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown" };
 pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry" };
+pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry" };
+pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server" };
 pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
 pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
 pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
 pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
+pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem" };
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
+#[cfg(test)]
+pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference" };
+#[cfg(test)]
+pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference" };
+#[cfg(test)]
+pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
+#[cfg(test)]
+pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
+#[cfg(test)]
+pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
+#[cfg(test)]
+pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces" };
+#[cfg(test)]
+pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage" };
+#[cfg(test)]
+pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export" };
+#[cfg(test)]
+pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal" };
+#[cfg(test)]
+pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets" };
+#[cfg(test)]
+pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
+#[cfg(test)]
+pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
+pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
+pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
+pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
+pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
+pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
 pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
 pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment" };
@@ -254,6 +314,8 @@ pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET
 pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket" };
 pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user" };
 pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes" };
+pub(crate) const CREATE_NODE_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/agents" };
+pub(crate) const CONFIGURE_AGENT: Endpoint<true> = Endpoint { method: Method::PATCH, path: "/im/v1/agents/:agent_id/config" };
 #[derive(serde::Serialize)]
 pub(crate) struct BeginNodeUpdate {
     pub(crate) version: String,
@@ -294,8 +356,29 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("host_log_path").is_some_and(|v| v.is_string())
         && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
-        && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
-        && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null()))
+        && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())
+        && obj.get("pairing_code").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("pairing_kind").is_none_or(|v| matches!(v.as_str(), Some("client" | "node")) || v.is_null())) || v.is_null())
+        && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("workspace_mode").is_some_and(|v| matches!(v.as_str(), Some("solo" | "remote")))
+        && obj.get("storage_key").is_some_and(|v| v.is_string())
+        && obj.get("solo_available").is_some_and(|v| v.is_boolean())
+        && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
+        && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_usage_preference_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("receiver").is_some_and(|v| v.is_string())
+        && obj.get("decision").is_some_and(|v| matches!(v.as_str(), Some("undecided" | "accepted" | "declined")))
+        && obj.get("suspended").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_usage_event_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_read_history_state_reply(v: &Value) -> bool {
@@ -372,9 +455,53 @@ pub(super) fn valid_updater_reply(v: &Value) -> bool {
         && obj.get("last_checked_at").is_some_and(|v| v.is_string() || v.is_null()))
 }
 
+pub(super) fn valid_workspaces_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("active_storage_key").is_some_and(|v| v.is_string())
+        && obj.get("items").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("storage_key").is_some_and(|v| v.is_string())
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("solo" | "remote")))
+        && obj.get("im_origin").is_some_and(|v| v.is_string())
+        && obj.get("label").is_some_and(|v| v.is_string())
+        && obj.get("team_name").is_some_and(|v| v.is_string())
+        && obj.get("keep_alive_in_background").is_some_and(|v| v.is_boolean())
+        && obj.get("is_active").is_some_and(|v| v.is_boolean())
+        && obj.get("has_session").is_some_and(|v| v.is_boolean())
+        && obj.get("account_display_name").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("account_username").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("node_managed").is_some_and(|v| v.is_boolean())
+        && obj.get("node_online").is_some_and(|v| v.is_boolean())
+        && obj.get("solo_running").is_some_and(|v| v.is_boolean())
+        && obj.get("last_used_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991)))))))
+}
+
 pub(super) fn valid_dismiss_pending_server_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
+}
+
+pub(super) fn valid_solo_network_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("lan_enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("lan_origins").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("primary_lan_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_running").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_dns_name").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("active_share_origin").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_solo_docker_export_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("archive_path").is_some_and(|v| v.is_string())
+        && obj.get("file_name").is_some_and(|v| v.is_string())
+        && obj.get("size_bytes").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("admin_username").is_some_and(|v| v.is_string())
+        && obj.get("public_url").is_some_and(|v| v.is_string()))
 }
 
 pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
@@ -415,6 +542,10 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
@@ -447,6 +578,72 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("logs").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string()))))
 }
 
+pub(super) fn valid_local_solo_assets_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("solo_initialized").is_some_and(|v| v.is_boolean())
+        && obj.get("solo_default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("team_node_status").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
+        && obj.get("node_id").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("node_name").is_some_and(|v| v.is_string())
+        && obj.get("running").is_some_and(|v| v.is_boolean())
+        && obj.get("connected").is_some_and(|v| v.is_boolean())))
+        && obj.get("model_services").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("provider_name").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("native").is_some_and(|v| v.is_boolean())
+        && obj.get("protocol").is_some_and(|v| v.is_string())
+        && obj.get("base_url").is_some_and(|v| v.is_string())
+        && obj.get("auth_kind").is_some_and(|v| matches!(v.as_str(), Some("api_key" | "oauth" | "local_keyless" | "none")))
+        && obj.get("credential_ready").is_some_and(|v| v.is_boolean())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("name").is_some_and(|v| v.is_string())
+        && obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())))))
+        && obj.get("already_on_team_node").is_some_and(|v| v.is_boolean())
+        && obj.get("matched_team_provider_name").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("agents").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("description").is_some_and(|v| v.is_string())
+        && obj.get("avatar_variant").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("work_mode").is_some_and(|v| matches!(v.as_str(), Some("single_thread" | "global")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("workspace_root").is_some_and(|v| v.is_string())
+        && obj.get("workspace_is_default").is_some_and(|v| v.is_boolean())
+        && obj.get("default_workspace_strategy").is_some_and(|v| matches!(v.as_str(), Some("reuse_source" | "new_isolated")))
+        && obj.get("has_memory_files").is_some_and(|v| v.is_boolean())
+        && obj.get("has_heartbeat").is_some_and(|v| v.is_boolean())
+        && obj.get("role_chars").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("role_within_limit").is_some_and(|v| v.is_boolean())
+        && obj.get("required_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("required_worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) }))))))))))
+}
+
+pub(super) fn valid_local_import_solo_models_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("imported_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("imported_models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("provider_name_map").is_some_and(|v| v.is_object())
+        && obj.get("model_name_map").is_some_and(|v| v.is_object())
+        && obj.get("hot_reloaded").is_some_and(|v| v.is_boolean())
+        && obj.get("default_model").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_local_clone_solo_agent_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("collaboration_scope").is_some_and(|v| matches!(v.as_str(), Some("team" | "project" | "owner_only")))
+        && obj.get("workspace_root").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("imported_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("imported_models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("memory_copied").is_some_and(|v| v.is_boolean())
+        && obj.get("heartbeat_synced").is_some_and(|v| v.is_boolean()))
+}
+
 pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -470,6 +667,10 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean()))))))
 }
 
@@ -496,6 +697,10 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -518,7 +723,11 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
@@ -545,6 +754,10 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -567,7 +780,11 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("catalog_item").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("display_name").is_none_or(|v| v.is_string())
@@ -589,7 +806,11 @@ pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
@@ -616,6 +837,10 @@ pub(super) fn valid_local_delete_acp_worker_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -638,7 +863,11 @@ pub(super) fn valid_local_delete_acp_worker_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
@@ -709,6 +938,10 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
@@ -797,24 +1030,44 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 
 #[derive(Deserialize)]
 pub(super) enum ProgramSessionUserMembershipStatus {
-    #[serde(rename = "none")]
-    None,
     #[serde(rename = "pending")]
     Pending,
     #[serde(rename = "active")]
     Active,
+    #[serde(rename = "rejected")]
+    Rejected,
     #[serde(rename = "suspended")]
     Suspended,
 }
 
 #[derive(Deserialize)]
+pub(super) enum ProgramSessionUserTeamRole {
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "member")]
+    Member,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize)]
+pub(super) struct ProgramSessionUserTeam {
+    pub(super) name: String,
+    pub(super) public_application_enabled: bool,
+    pub(super) active_member_count: u64,
+    pub(super) invite_enabled: bool,
+    pub(super) pending_request_count: u64,
+}
+
+#[derive(Deserialize)]
 pub(super) enum ProgramSessionUserAccountStatus {
-    #[serde(rename = "none")]
-    None,
     #[serde(rename = "pending")]
     Pending,
     #[serde(rename = "active")]
     Active,
+    #[serde(rename = "rejected")]
+    Rejected,
     #[serde(rename = "suspended")]
     Suspended,
 }
@@ -833,8 +1086,10 @@ pub(super) struct ProgramSessionUser {
     pub(super) owned_node_ids: Vec<String>,
     pub(super) created_at: String,
     pub(super) membership_status: ProgramSessionUserMembershipStatus,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(super) team_role: Option<ProgramSessionUserTeamRole>,
     #[serde(default, deserialize_with = "optional_value")]
-    pub(super) personal_space_enabled: Option<bool>,
+    pub(super) team: Option<ProgramSessionUserTeam>,
     #[serde(default, deserialize_with = "optional_value")]
     pub(super) account_status: Option<ProgramSessionUserAccountStatus>,
     pub(super) is_company_admin: bool,
@@ -844,6 +1099,8 @@ pub(super) struct ProgramSessionUser {
     pub(super) email_verified: Option<bool>,
     #[serde(default, deserialize_with = "optional_value")]
     pub(super) has_password: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) is_solo_owner: Option<bool>,
 }
 
 #[allow(dead_code)]

@@ -108,6 +108,10 @@
       "types": "./lib/worker-runtimes.d.ts",
       "default": "./lib/worker-runtimes.js"
     },
+    "./builtin-model-catalog": {
+      "types": "./lib/builtin-model-catalog.d.ts",
+      "default": "./lib/builtin-model-catalog.js"
+    },
     "./capabilities": {
       "types": "./lib/capabilities.d.ts",
       "default": "./lib/capabilities.js"
@@ -159,6 +163,10 @@
     "./im-http-error": {
       "types": "./lib/im-http-error.d.ts",
       "default": "./lib/im-http-error.js"
+    },
+    "./im-usage-http": {
+      "types": "./lib/im-usage-http.d.ts",
+      "default": "./lib/im-usage-http.js"
     }
   },
   "scripts": {

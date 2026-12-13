@@ -67,3 +67,26 @@
 .chat-system-actor-chip:hover, .chat-system-actor-chip:focus-visible { background:var(--im-surface-2); color:var(--im-accent); outline:none; }
 .chat-mention-chip--interactive { cursor:pointer; border-radius:4px; padding:0 2px; transition:background-color 0.14s; }
 .chat-mention-chip--interactive:hover, .chat-mention-chip--interactive:focus-visible { background:color-mix(in srgb, oklch(0.50 0.18 255) 12%, transparent); outline:none; }
+
+.chat-agent-signature {
+  margin: 0 16px 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.chat-pane-signature {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+@media (max-width: 767px) {
+  .chat-pane-header-body:has(.chat-pane-signature) .chat-pane-title-trigger { min-height: 26px; }
+  .chat-pane-signature { min-height: 22px; }
+}

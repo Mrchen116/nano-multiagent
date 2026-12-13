@@ -27,7 +27,7 @@ it('rolls back pending PA binding and node residency on deterministic agent.crea
     let rejectCreate = true;
     ctx.gateway.request = async (_node, method, payload: any) => {
       if (method === 'node.capabilities.resolve') {
-        return { capabilities: { tools: [{ name: 'read', default_on: true }] } };
+        return { capabilities: { models:['model'], tools: [{ name: 'read', default_on: true }] } };
       }
       if (method === 'agent.create') {
         if (rejectCreate) {
@@ -88,7 +88,7 @@ it.each(['competing create', 'original confirmation'])('retains the pending PA b
     let ackLost = true;
     ctx.gateway.request = async (_node, method, payload: any) => {
       if (method === 'node.capabilities.resolve') {
-        return { capabilities: { tools: [{ name: 'read', default_on: true }] } };
+        return { capabilities: { models:['model'], tools: [{ name: 'read', default_on: true }] } };
       }
       if (method === 'agent.create') {
         appliedReceipt = {
@@ -178,7 +178,7 @@ it('self-heals legacy orphan pending bindings across node epoch bumps and new re
 
     ctx.gateway.request = async (_node, method, payload: any) => {
       if (method === 'node.capabilities.resolve') {
-        return { capabilities: { tools: [{ name: 'read', default_on: true }] } };
+        return { capabilities: { models:['model'], tools: [{ name: 'read', default_on: true }] } };
       }
       if (method === 'agent.create') {
         return {
@@ -253,11 +253,11 @@ it('creates a queued PA using the current node epoch after rebind', async () => 
   await app.ready();
   const ops = configurationOperations(ctx);
   const lock = Promise.withResolvers<void>();
-  const holder = ops.serialized('personal:o1', () => lock.promise);
+  const holder = ops.serialized('pa-owner:o1', () => lock.promise);
   const queue = vi.spyOn(ops, 'serialized');
   try {
     ctx.gateway.request = async (_node, method, payload: any) => {
-      if (method === 'node.capabilities.resolve') return {capabilities:{tools:[]}};
+      if (method === 'node.capabilities.resolve') return {capabilities:{models: ['model'], tools:[]}};
       return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,
         agent:{...payload.agent,workspace_root:'/private/pa',workspace_is_default:true}};
     };

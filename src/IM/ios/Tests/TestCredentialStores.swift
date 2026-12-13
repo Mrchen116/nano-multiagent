@@ -40,6 +40,7 @@ private func fixtureObject(_ value: some Encodable) throws -> [String: Any] {
 func wireFixture(_ user: AuthUser) throws -> Data {
     var object = try fixtureObject(user)
     object["default_entry_node_id"] = user.default_entry_node_id as Any? ?? NSNull()
+    object["team_role"] = user.team_role as Any? ?? NSNull()
     return try JSONSerialization.data(withJSONObject: object)
 }
 

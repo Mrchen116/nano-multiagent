@@ -19,7 +19,7 @@ function setup() {
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chatB','u1'),('chatB','u2')").run();
   db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
   db.prepare(
-    "INSERT INTO conversations(id,title,type,owner_id,creator_id,visibility,space_id,created_at) VALUES('paChat','My PA','direct','o1','u1','private','personal:o1','2026-01-01T00:00:00Z')",
+    "INSERT INTO conversations(id,title,type,owner_id,creator_id,visibility,space_id,created_at) VALUES('paChat','My PA','direct','o1','u1','private','company:default','2026-01-01T00:00:00Z')",
   ).run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('paChat','u1'),('paChat','a1')").run();
   db.prepare(

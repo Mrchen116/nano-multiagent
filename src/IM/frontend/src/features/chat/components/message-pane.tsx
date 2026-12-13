@@ -61,6 +61,7 @@ import {
 } from "../chat-types";
 import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
+import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -326,6 +327,7 @@ export function MessagePane({
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
   const {session:desktopHistory} = useDesktopHistory();
+  const directory = useMentionDirectory();
   const optimisticOwner = selfUserId ?? "";
   const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id);
   const confirmedMessageKeys = useMemo(() => {
@@ -1128,6 +1130,11 @@ export function MessagePane({
     return uid;
   }
 
+  const signatures = useMemo(() => new Map((contacts ?? []).flatMap(contact =>
+    contact.kind === "agent" && contact.agent_id && contact.role !== "personal" && contact.signature?.trim()
+      ? [[contact.agent_id, contact.signature.trim()] as const] : []
+  )), [contacts]);
+
   function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
     const { sender } = message;
     const name = sender.display_name ?? sender.id;
@@ -1143,6 +1150,14 @@ export function MessagePane({
         aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
         data-activity-anchor={anchorKey}
         onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    if (sender.type === "agent" && !sender.is_deleted && !message.work_record_deleted && signatures.has(sender.id)) {
+      return <button type="button" className="chat-agent-activity-trigger"
+        aria-label={t("chat.actorCard.trigger", {name})} aria-haspopup="dialog"
+        aria-expanded={actorCardAnchor?.element.dataset.activityAnchor === anchorKey}
+        data-activity-anchor={anchorKey} onClick={event => openActorCard(sender, event.currentTarget)}
       >{avatar}</button>;
     }
 
@@ -1163,7 +1178,7 @@ export function MessagePane({
     && !conversation.is_observer
     && conversation.direct_kind !== "agent-agent"
     ? conversation.participants.find(participant =>
-        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+        participant.type === "agent" && !participant.is_deleted && (globalAgentIds.includes(participant.id) || signatures.has(participant.id)))
     : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
@@ -1189,7 +1204,7 @@ export function MessagePane({
       const status: "online" | "offline" = contact
         ? (contact.status === "online" ? "online" : "offline")
         : (kind === "direct-agent" ? nodeStatus : "offline");
-      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth : null);
+      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth ?? null : null);
       const isOwner = Boolean(
         selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
       );
@@ -1214,13 +1229,21 @@ export function MessagePane({
     />
   ) : null;
 
+  const peer = kind === "direct-user" && selfUserId && !conversation.external_source
+    ? conversation.participants.find(p => p.type === "user" && !p.is_deleted
+        && !p.avatar_id?.startsWith("external:") && (p.user_id ?? p.id) !== selfUserId)
+    : undefined;
+  const directHuman = peer && visibleHumansById.get(peer.user_id ?? peer.id);
+  const humanProfile = directHuman && `/people/${encodeURIComponent(directHuman.user_id)}`;
+  const directSignature = directAgent && signatures.get(directAgent.id);
+  const showActivity = directAgent && globalAgentIds.includes(directAgent.id);
   const agentActivityTrigger = directAgent && (
     <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
-      aria-label={t("chat.agentActivity.trigger", {name: directAgent.display_name ?? directAgent.id})}
+      aria-label={t(showActivity ? "chat.agentActivity.trigger" : "chat.actorCard.trigger", {name: directAgent.display_name ?? directAgent.id})}
       aria-haspopup="dialog"
-      aria-expanded={activityAnchor?.agentId === directAgent.id && activityAnchor.element.dataset.activityAnchor === "header"}
+      aria-expanded={(showActivity ? activityAnchor : actorCardAnchor)?.element.dataset.activityAnchor === "header"}
       data-activity-anchor="header"
-      onClick={event => openActivity({agentId: directAgent.id, name: directAgent.display_name ?? directAgent.id, element: event.currentTarget})}
+      onClick={event => openActorCard(directAgent, event.currentTarget)}
     >{isMobile ? conversation.title : headerAvatar}</button>
   );
 
@@ -1303,7 +1326,17 @@ export function MessagePane({
         )}
         {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
-          <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
+          <h2 className="chat-pane-title">
+            {humanProfile ? <Link to={humanProfile}>{conversation.title}</Link>
+              : isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}
+          </h2>
+          {humanProfile && directHuman?.signature && (
+            <Link to={humanProfile} className="chat-pane-signature" title={directHuman.signature}>{directHuman.signature}</Link>
+          )}
+          {directAgent && directSignature && (
+            <button type="button" className="chat-pane-signature" title={directSignature} aria-haspopup="dialog"
+              onClick={event => openActorCard(directAgent, event.currentTarget)}>{directSignature}</button>
+          )}
           {isGroup && <div className="chat-pane-header-meta">
             {!conversation.is_observer && onOpenConfig
               ? <button type="button" className="chat-pane-member-count" onClick={onOpenConfig}>{t('chat.groupSettings.memberCount', { count: conversation.participants.length })}<span aria-hidden> ›</span></button>
@@ -1478,7 +1511,7 @@ export function MessagePane({
                     quote={projected.reply_to ? (
                       <div className="chat-message-quote">
                         <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
-                        <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
+                        <span>{replyPreview(projected.reply_to, conversation.participants, zh, directory)}</span>
                       </div>
                     ) : undefined}
                     body={
@@ -1533,7 +1566,7 @@ export function MessagePane({
           mentionCandidates={mentionCandidates}
           slashSkills={slashSkills}
           slashCommands={slashCommands}
-          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh)}
+          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh, directory)}
           onDraftPatch={editDraft}
           onAddFiles={handleAdd}
           onRemovePending={url => editDraft({ pending: pending.filter(value => value.url !== url) })}
@@ -1545,9 +1578,9 @@ export function MessagePane({
       )}
 
       {activityAnchor && globalAgentIds.includes(activityAnchor.agentId) && <AgentActivityPopover
-        key={activityAnchor.agentId} anchor={activityAnchor} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
+        key={activityAnchor.agentId} anchor={activityAnchor} signature={signatures.get(activityAnchor.agentId)} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
       {actorCardAnchor && <ActorProfilePopover
-        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} onClose={closeActorCard} />}
+        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} signature={actorCardAnchor.type === "agent" ? signatures.get(actorCardAnchor.id) : undefined} onClose={closeActorCard} />}
       {personAnchor && visibleHumansById.has(personAnchor.userId) && onStartDirectChat && (() => {
         const fromThread = Boolean(personAnchor.element.closest(".chat-thread-column"));
         return (
@@ -1555,7 +1588,6 @@ export function MessagePane({
             key={personAnchor.userId}
             anchor={personAnchor}
             contact={visibleHumansById.get(personAnchor.userId)!}
-            contacts={contacts ?? []}
             canMention={
               isGroup
               && !conversation.external_source
@@ -1653,7 +1685,7 @@ export function MessagePane({
           onCopyRequest={requestCopy}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           renderAvatar={message => renderMessageAvatar(message, "thread")}
-          renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
+          renderQuote={quote => replyPreview(quote, conversation.participants, zh, directory)}
           renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
             bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
             availableMessageIds={context?.availableMessageIds}
@@ -1752,8 +1784,8 @@ export function flashMessageTarget(element: HTMLElement, root: ParentNode | null
   }, MESSAGE_TARGET_HIGHLIGHT_MS);
 }
 
-function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean):string {
-  return mentionPlainText(content, mentionNameMap(participants))
+function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):string {
+  return mentionPlainText(content, mentionNameMap(participants), directory)
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => alt.trim() || (zh ? "[图片]" : "[Image]"))
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -1766,8 +1798,8 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
     .trim();
 }
 
-function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean):React.ReactNode {
-  const text=plainQuoteText(reply.content,participants,zh);
+function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
+  const text=plainQuoteText(reply.content,participants,zh,directory);
   return text ? text.slice(0,180)
     : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
 }
@@ -2065,6 +2097,7 @@ function MessageBubble({
   }): void;
 }) {
   const { t } = useTranslation();
+  const directory = useMentionDirectory();
   const isSystem = message.sender.type === "system";
   const isHuman = message.sender.type === "user";
   const isUser = isHuman && (message.sender.id === selfUserId || message.sender_user_id === selfUserId);
@@ -2155,7 +2188,7 @@ function MessageBubble({
               flashMessageTarget(original);
             }}>
             <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
-            <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复')}</span>
+            <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复',directory)}</span>
           </Link>}
           <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
             participants={participants} onActorClick={onActorClick} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
@@ -2211,6 +2244,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   const {t} = useTranslation();
   const pressAt = useRef<{x:number; y:number} | null>(null);
   const thread = message.thread!;
+  const directory = useMentionDirectory();
   const names = mentionNameMap(participants);
   const unreadCount = Math.max(0, thread.unread_count ?? 0);
   const hasUnread = unreadCount > 0;
@@ -2235,7 +2269,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
       }}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
-        <span>{plainPreviewText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
+        <span>{plainPreviewText(reply.preview, names, directory) || t("chat.messagePane.threadMessage")}</span>
       </span>)}
       <span className="chat-thread-entry-label">
         {expanded && <PanelRight size={13} aria-hidden="true" />}
@@ -2383,7 +2417,10 @@ function MentionChip({ targetId, displayName, participants, onMentionClick, onAc
   onMentionClick?(targetId: string, element: HTMLElement): void;
   onActorClick?(actor: Actor, element: HTMLElement): void;
 }) {
+  const directory = useMentionDirectory();
   if (displayName === "unknown") {
+    const name = directory.get(targetId);
+    if (name) return <span className="chat-mention-chip">@{name}</span>;
     return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
   }
   const actor = !onMentionClick && onActorClick ? resolveMentionActor(targetId, displayName, participants) : null;

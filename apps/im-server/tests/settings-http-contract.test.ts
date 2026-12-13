@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,7 +17,7 @@ it('round-trips account, policy, lifecycle and the authenticated updater with th
   const app = await createServer({publicUrl:'http://127.0.0.1',dbPath:join(directory,'im.db'),uploadDir:join(directory,'uploads'),jwtSecret:'settings-fixture'});
   try {
     const {identity,db} = app.getDecorator<ImContext>('im');
-    const person = await identity.register('manager','isolated-test-password','Manager');
+    const person = await registerActiveUser(identity, 'manager','isolated-test-password','Manager');
     identity.initializeCompany(person.user.id);
     const owner = person.user.owner_id, node = 'home-pc', agent = 'test-agent', runtimeToken = 'isolated-node-token';
     db.prepare('INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,?,?)').run(node,owner,'Home','offline');

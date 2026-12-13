@@ -295,6 +295,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var interactive: MessageInteractive?
     var interaction_reply: JSONValue?
     var pa_agent_id: String?
+    var agent_handling: String?
     var receipts_requested: Bool?
     var receipts: [MessageReceipt]?
     var delegation: JSONValue?
@@ -401,6 +402,7 @@ struct MessagePage: Codable, Sendable {
 struct SyncSnapshot: Decodable, Sendable {
     var items: [Conversation]
     var max_event_id: Int
+    var contacts_revision: String?
     var execution_cleanup_revisions: [String: Int]?
 }
 struct ChatCommandSet: Codable, Sendable, Identifiable {

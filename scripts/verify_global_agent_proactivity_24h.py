@@ -178,7 +178,11 @@ class GlobalProactivityVerifier:
             )
         self.clock = ClockClient(sock_path)
 
-        self.agent_id = "daily-quality"
+        self.agent_id = (
+            "daily-growth"
+            if self.daily.get("template_version", 1) >= 2
+            else "daily-quality"
+        )
         self.node_id: str = self.gateway_cfg["node"]["node_id"]
         self.workspace_base = Path(self.gateway_cfg["node"]["workspace_base"])
         self.q_workspace = self.workspace_base / self.agent_id
@@ -258,7 +262,7 @@ class GlobalProactivityVerifier:
         watch_conv: tuple[UserSession, str, int] | None = None,
         wait_all_subagents: bool = True,
     ) -> dict[str, Any]:
-        """Poll `daily-quality` Work view until turns/subagents/messages settle idle."""
+        """Poll the quality lead’s Work view until turns/subagents/messages settle idle."""
         deadline = time.monotonic() + self.timeout_sec
         stable_polls = 0
         while time.monotonic() < deadline:
@@ -336,7 +340,7 @@ class GlobalProactivityVerifier:
         return graphs, nodes
 
     def cron_jobs(self) -> list[dict[str, Any]]:
-        """Return cron jobs for `daily-quality`."""
+        """Return cron jobs for the quality lead."""
         res = self.admin.api("GET", f"/im/v1/agents/{self.agent_id}/cron/jobs")
         return res.get("jobs", res) if isinstance(res, dict) else res
 
@@ -440,15 +444,7 @@ class GlobalProactivityVerifier:
             q_cfg = self.admin.api(
                 "PATCH",
                 f"/im/v1/agents/{self.agent_id}/config",
-                json={
-                    "profile_version": q_cfg["profile_version"],
-                    "display_name": q_cfg["display_name"],
-                    "description": q_cfg["description"],
-                    "work_mode": "global",
-                    "collaboration_scope": "team",
-                    "features": q_cfg.get("features", {}),
-                    "tool_allowlist": q_cfg.get("tool_allowlist", []),
-                },
+                json={**q_cfg, "collaboration_scope": "team"},
             )
         release_group = self.admin.api(
             "POST",

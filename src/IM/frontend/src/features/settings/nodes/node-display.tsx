@@ -22,13 +22,18 @@ export function lastSeenTime(timestamp: string, language: string) {
   return formatter.format(-Math.floor(minutes / 1440), 'day');
 }
 
+/** Count a computer as online only while it can accept changes. */
+export function isComputerOnline(node: NodeSettingsProfile) {
+  return node.status === 'online' && !nodeUpdateSwitching(node.update) && !nodeUpdateNeedsRecovery(node.update);
+}
+
 /** Express availability from update recovery and transport state together. */
 export function NodeStatus({ node }: { node: NodeSettingsProfile }) {
   const { t } = useTranslation();
   const recovery = nodeUpdateNeedsRecovery(node.update);
   const switching = nodeUpdateSwitching(node.update);
   const state = recovery ? 'recovery' : switching ? 'updating' : node.status;
-  const label = recovery ? 'nodeUpdate.recoveryChip' : switching ? 'nodeUpdate.switching.title'
+  const label = recovery ? 'nodeUpdate.recovery_required.title' : switching ? 'nodeUpdate.switching.title'
     : `settings.nodes.${node.status === 'online' ? 'statusOnline' : node.status === 'degraded' ? 'statusDegraded' : 'statusOffline'}`;
   return <span className={`node-status ${state}`} data-testid={`node-status-pill-${node.node_id}`}><i data-status-dot={state}/>{t(label)}</span>;
 }

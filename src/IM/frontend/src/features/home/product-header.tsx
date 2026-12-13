@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { NanoBrand } from '../../app/shell/nano-brand';
@@ -16,9 +16,10 @@ type SiteNavItem = {
 };
 
 /** Separate site-level product navigation from focused account and setup journeys. */
-export function ProductHeader({ page = 'home', accountName }: {
+export function ProductHeader({ page = 'home', accountName, headerAction }: {
   page?: 'home' | 'blog' | 'login' | 'register' | 'setup' | 'membership';
   accountName?: string;
+  headerAction?: ReactNode;
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -102,9 +103,10 @@ export function ProductHeader({ page = 'home', accountName }: {
           </nav>
         )}
         <div className="product-header-actions">
+          {headerAction}
           <LanguageSelect />
           {page === 'setup' ? (
-            <Link className="product-account" to="/settings/account">{accountName}</Link>
+            accountName ? <Link className="product-account" to="/settings/account">{accountName}</Link> : null
           ) : isSitePage ? (
             <>
               {user ? (
@@ -114,7 +116,7 @@ export function ProductHeader({ page = 'home', accountName }: {
               ) : (
                 <>
                   <Link className="product-signin" to="/login">{t('auth.login.submit')}</Link>
-                  <Link className="product-header-button" to="/register">{t('auth.register.submit')}</Link>
+                  <Link className="product-header-button" to="/join">{t('teamJoin.join')}</Link>
                 </>
               )}
               <button
@@ -156,8 +158,8 @@ export function ProductHeader({ page = 'home', accountName }: {
           ) : (
             <>
               <Link to="/login" onClick={() => setMenuOpen(false)}>{t('auth.login.submit')}</Link>
-              <Link className="product-mobile-register" to="/register" onClick={() => setMenuOpen(false)}>
-                {t('auth.register.submit')}
+              <Link className="product-mobile-register" to="/join" onClick={() => setMenuOpen(false)}>
+                {t('teamJoin.join')}
               </Link>
             </>
           )}

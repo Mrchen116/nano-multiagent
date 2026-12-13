@@ -163,6 +163,13 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .channels, contact: colleagueGlobal, user: user), .profile)
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .events, contact: colleagueGlobal, user: user), .profile)
 
+        var personal = colleagueGlobal
+        personal.role = "personal"
+        personal.owner_id = user.owner_id
+        personal.owner_user_id = "other-user"
+        XCTAssertFalse(InAppIMRoute.canManageAgent(personal, user: user))
+        XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .work, contact: personal, user: user), .profile)
+
         let colleagueSingle = makeAgentContact(ownerID: "other-owner", workMode: "single_thread")
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .work, contact: colleagueSingle, user: user), .profile)
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .channels, contact: colleagueSingle, user: user), .profile)
@@ -209,13 +216,13 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.agentDetail(id: "a1", requestedTab: .channels).friendlyLabel(directory: empty, locale: "zh"), "外部通道")
         XCTAssertEqual(InAppIMRoute.agentDetail(id: "a1", requestedTab: .channels).friendlyLabel(directory: empty, locale: "en"), "Channels")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "zh"), "节点管理")
-        XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "en"), "Computers")
+        XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "en"), "Nodes")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: true).friendlyLabel(directory: empty, locale: "zh"), "连接日常 Chrome")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: true).friendlyLabel(directory: empty, locale: "en"), "Connect Daily Chrome")
         XCTAssertEqual(InAppIMRoute.settingsModels.friendlyLabel(directory: empty, locale: "zh"), "模型服务")
         XCTAssertEqual(InAppIMRoute.settingsModels.friendlyLabel(directory: empty, locale: "en"), "Model services")
         XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "zh"), "成员管理")
-        XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "en"), "Company members")
+        XCTAssertEqual(InAppIMRoute.settingsCompany.friendlyLabel(directory: empty, locale: "en"), "Team members")
         XCTAssertEqual(InAppIMRoute.settingsPolicies.friendlyLabel(directory: empty, locale: "zh"), "用量与规则")
         XCTAssertEqual(InAppIMRoute.settingsPolicies.friendlyLabel(directory: empty, locale: "en"), "Usage & policies")
         XCTAssertEqual(InAppIMRoute.settingsAccount.friendlyLabel(directory: empty, locale: "zh"), "账号设置")

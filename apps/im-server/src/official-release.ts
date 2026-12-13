@@ -1,7 +1,7 @@
 import { parseReleaseManifest, type ReleaseManifest } from '@nano/product-contracts';
 
 const DEFAULT_API_URL = 'https://api.github.com/repos/Mrchen116/nano-multiagent/releases/latest';
-const OFFICIAL_RELEASE_BASE = 'https://github.com/Mrchen116/nano-multiagent/releases/download/';
+export const OFFICIAL_RELEASE_BASE = 'https://github.com/Mrchen116/nano-multiagent/releases/download/';
 const RELEASE_TAG_PATTERN = /^v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/;
 const SHA256_DIGEST_PATTERN = /^sha256:([a-f0-9]{64})$/;
 const COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/;

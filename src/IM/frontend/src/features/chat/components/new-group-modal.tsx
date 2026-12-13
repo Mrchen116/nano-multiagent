@@ -1,20 +1,22 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
+import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { Avatar, agentAvatarId } from "./avatar";
 
-interface AgentRow {
+type AgentRow = {
   agent_id: string;
   display_name: string;
   username?: string;
   description?: string;
   node_name?: string | null;
-  status?: "online" | "degraded" | "offline";
-  kind?: "human" | "agent";
-  space_id?: string;
+  owner_id?: string;
   collaboration_scope?: "team" | "project" | "owner_only";
-}
+} & (
+  | { kind?: "agent"; status: "online" | "degraded" | "offline" }
+  | { kind: "human"; status?: "online" | "offline" }
+);
 
 export interface NewGroupModalProps {
   agents: AgentRow[];
@@ -30,14 +32,17 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
   const titleId = useId();
   const nameInputId = useId();
   const [selected, setSelected] = useState<string[]>([]);
-  const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [visibility, setVisibility] = useState<"public" | "private" | null>(null);
   const [name, setName] = useState("");
   const [search, setSearch] = useState("");
-  const personalGroup = agents.some(a => selected.includes(a.agent_id) && a.space_id?.startsWith("personal:"));
+  const user = useAuthStore(s => s.user);
+  const personalGroup = selected.length > 0 && agents.filter(a => selected.includes(a.agent_id)).every(a =>
+    a.kind === "human" ? a.agent_id === user?.id : Boolean(a.owner_id && a.owner_id === user?.owner_id));
   const hasPrivateAgentSelected = agents.some(a => selected.includes(a.agent_id) && a.kind !== "human" && a.collaboration_scope === "owner_only");
   const hasProjectAgentSelected = agents.some(a => selected.includes(a.agent_id) && a.kind !== "human" && a.collaboration_scope === "project");
   const hasHumanSelected = agents.some(a => selected.includes(a.agent_id) && a.kind === "human");
-  const lockPrivate = personalGroup || hasPrivateAgentSelected || hasProjectAgentSelected;
+  const lockPrivate = hasPrivateAgentSelected || hasProjectAgentSelected;
+  const effectiveVisibility = lockPrivate ? "private" : visibility ?? (personalGroup ? "private" : "public");
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -80,7 +85,7 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
   function handleCreate() {
     if (selected.length === 0) return;
     const trimmed = name.trim();
-    onCreate({ visibility: lockPrivate ? "private" : visibility, agentIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind !== "human").map(a => a.agent_id), userIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind === "human").map(a => a.agent_id), name: trimmed || selectedNames });
+    onCreate({ visibility: effectiveVisibility, agentIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind !== "human").map(a => a.agent_id), userIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind === "human").map(a => a.agent_id), name: trimmed || selectedNames });
   }
 
   const selectedNames = orderedAgents
@@ -212,12 +217,12 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
       </header>
       <div className="chat-modal-body">
         {error && <p role="alert">{t("chat.contacts.failed")}</p>}
-        <label className="chat-modal-section-label">{t("tasks.visibility")}<select value={lockPrivate ? "private" : visibility} disabled={lockPrivate} onChange={e => setVisibility(e.target.value as "public" | "private")}><option value="public">{t("tasks.public")}</option><option value="private">{t("tasks.private")}</option></select></label>
+        <label className="chat-modal-section-label">{t("tasks.visibility")}<select value={effectiveVisibility} disabled={lockPrivate} onChange={e => setVisibility(e.target.value as "public" | "private")}><option value="public">{t("tasks.public")}</option><option value="private">{t("tasks.private")}</option></select></label>
         {hasPrivateAgentSelected
           ? <p className="group-settings-meta" style={{ margin: "-2px 0 8px" }}>{t("chat.newGroup.privateAgentScope")}</p>
           : hasProjectAgentSelected
             ? <p className="group-settings-meta" style={{ margin: "-2px 0 8px" }}>{t("chat.newGroup.projectAgentScope")}</p>
-            : personalGroup && <p className="group-settings-meta" style={{ margin: "-2px 0 8px" }}>{t("chat.newGroup.personalScope")}</p>}
+            : null}
         <p className="chat-modal-section-label">{t("chat.newGroup.sectionAgents")}</p>
         <input type="search" className="chat-sidebar-search" aria-label={t("chat.contacts.search")} placeholder={t("chat.contacts.search")} value={search} onChange={e => setSearch(e.target.value)} />
         {humanCandidates.length > 0 && (

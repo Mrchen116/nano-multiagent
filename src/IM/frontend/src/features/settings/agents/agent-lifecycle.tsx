@@ -106,8 +106,8 @@ export function AgentLifecycleStatus({lifecycle, online, compact = false}: {life
   const error = lifecycle.mutation.error ?? lifecycle.query.error;
   if (compact) return disabled && !error ? <ConfirmedDisabledStatus compact /> : null;
   const detail = !stopping ? '' : !online
-    ? l('电脑离线，联网后会继续停用。','The computer is offline. Disabling will continue when it reconnects.')
-    : state.error_code === 'node_upgrade_required' ? l('请更新电脑上的 Nano 后再停用。','Update Nano on the computer to finish disabling.')
+    ? l('节点离线，联网后会继续停用。','The node is offline. Disabling will continue when it reconnects.')
+    : state.error_code === 'node_upgrade_required' ? l('请更新节点上的 Nano 后再停用。','Update Nano on the node to finish disabling.')
       : failed && !lifecycle.mutation.isPending ? l('停用还没完成。','Disabling did not finish.') : '';
   if (!disabled && !detail && !error) return null;
   return <div className={`im-agent-lifecycle-status ${stopping ? 'im-agent-lifecycle-feedback warning' : ''}`} aria-live="polite">

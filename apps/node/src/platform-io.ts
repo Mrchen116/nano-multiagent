@@ -63,6 +63,26 @@ export async function renameWithRetry(source: string, dest: string, beforeAttemp
   }
 }
 
+/** Flush an open writable file handle, tolerating transient Windows `EPERM`/`EACCES` locks from antivirus or indexers.
+ *
+ * Args:
+ *   file: Open writable `FileHandle` (or object with `.sync()`).
+ *   platform: Target platform (defaults to `process.platform`).
+ */
+export async function syncFileIfPermitted(
+  file: { sync: () => Promise<void> },
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  try {
+    await file.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+      throw error;
+    }
+  }
+}
+
 /** Flush a parent directory entry after atomic rename on POSIX filesystems.
  *
  * Windows flushes metadata prior to rename and rejects `fsync` on directory handles.

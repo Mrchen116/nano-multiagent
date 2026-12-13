@@ -136,18 +136,9 @@ export function listUnread(db: DatabaseSync, conversationId: string, userId: str
 
 /** Derive split main-timeline unread and unread-thread counts from stored conversation and thread totals. */
 export function unreadThreadBreakdown(
-  db: DatabaseSync,
-  conversationId: string,
-  userId: string,
   totalUnread: number,
+  row?: {unread_thread_count?: number; thread_unread_sum?: number},
 ): { main_unread_count: number; unread_thread_count: number } {
-  const row = one(
-    db,
-    `SELECT count(*) AS unread_thread_count, coalesce(sum(unread_count), 0) AS thread_unread_sum
-     FROM thread_follows WHERE conversation_id=? AND user_id=? AND unread_count>0`,
-    conversationId,
-    userId,
-  );
   const unreadThreadCount = Number(row?.unread_thread_count ?? 0);
   const threadUnreadSum = Number(row?.thread_unread_sum ?? 0);
   return {

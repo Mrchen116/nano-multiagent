@@ -102,7 +102,7 @@ impl Fixture {
                 "id": "member", "owner_id": "member", "username": "member",
                 "display_name": "Member", "locale": "en", "default_entry_node_id": null,
                 "owned_node_ids": [], "created_at": "2026-11-25T00:00:00Z",
-                "membership_status": "active", "is_company_admin": false
+                "membership_status": "active", "team_role": "member", "is_company_admin": false
             }
         })
         .to_string();

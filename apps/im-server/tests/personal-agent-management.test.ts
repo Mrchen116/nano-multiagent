@@ -144,10 +144,10 @@ it('lists cross-node owned non-PA agents without creating chats and filters PA, 
   expect(listed.agents[1].lifecycle_desired).toBe('disabled');
 
   f.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
-  f.db.prepare("UPDATE agent_profiles SET space_id='personal:o1' WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE agent_profiles SET space_id='company:default' WHERE agent_id='a'").run();
   f.db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u1'").run();
-  expect((await f.call({ action: 'list' })).agents).toEqual([]);
-  await expect(f.call({ action: 'get', target_agent_id: 'nano-manager' })).rejects.toMatchObject({ statusCode: 404 });
+  await expect(f.call({ action: 'list' })).rejects.toMatchObject({statusCode:403});
+  await expect(f.call({ action: 'get', target_agent_id: 'nano-manager' })).rejects.toMatchObject({statusCode:403});
 });
 
 it('returns compact de-duplicated online get payload and gracefully degrades on offline, legacy, timeout, or pending workspace', async () => {
@@ -393,4 +393,34 @@ it('supports ROLE.md read/update/clear with length limit, version conflict, offl
   await expect(f.call({ action: 'list' })).rejects.toMatchObject({
     statusCode: 403, detail: { code: 'agent_management_disabled' },
   });
+});
+
+it('does not let PA override or clear the approval strategy', async () => {
+  const f = setup();
+  insertManagedAgent(f, {agentId:'managed', nodeId:'node-b'});
+  for (const approval_mode of ['cc', null]) {
+    await expect(f.call({
+      action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,
+      expected_profile_version:1,changes:{approval_mode},
+    })).rejects.toMatchObject({statusCode:422,detail:{code:'approval_mode_locked'}});
+  }
+  expect(f.db.prepare("SELECT approval_mode,profile_version FROM agent_profiles WHERE agent_id='managed'").get())
+    .toMatchObject({approval_mode:'codex',profile_version:1});
+});
+
+it('resets inherited model and effort only on runtime change and blocks an unavailable switch', async () => {
+  const f=setup();
+  insertManagedAgent(f,{agentId:'managed'});
+  const request=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>method==='node.capabilities.resolve'
+    ? {capabilities:{models:[],worker_runtimes:[{runtime:'codex',ready_for_main:true}]}}
+    : request(node,method,args);
+  const update=(expected_profile_version:number,changes:Record<string,unknown>)=>f.call({
+    action:'update',target_agent_id:'managed',source_message_id:f.ownerMsg.id,expected_profile_version,changes});
+  await update(1,{display_name:'Changed'});
+  expect(f.appliedIntents[0].agent).toMatchObject({default_model:'gpt-5',reasoning_effort:'medium'});
+  await update(2,{main_runtime:'codex'});
+  expect(f.appliedIntents[1].agent).toMatchObject({main_runtime:'codex',default_model:null,reasoning_effort:null});
+  await expect(update(3,{main_runtime:'dsh'})).rejects.toMatchObject({statusCode:422});
+  expect(f.appliedIntents).toHaveLength(2);
 });

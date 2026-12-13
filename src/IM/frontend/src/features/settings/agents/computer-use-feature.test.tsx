@@ -146,7 +146,7 @@ describe("computer_use feature UI", () => {
   it("hides nano-computer-use and pairing card when off, and shows pairing card outside the 2-col features grid when enabled", async () => {
     const user = userEvent.setup();
     const router = createMemoryRouter([{ path: "/settings/agents/:agentId", element: <AgentDetailPage /> }], {
-      initialEntries: ["/settings/agents/agent-cu-1?view=config"],
+      initialEntries: ["/settings/agents/agent-cu-1?view=abilities"],
     });
     render(withDataRouter(createTestQueryClient(), router));
 
@@ -157,6 +157,7 @@ describe("computer_use feature UI", () => {
     });
     expect(cuCheckbox.checked).toBe(false);
     expect(screen.queryByTestId("mock-browser-pairing")).toBeNull();
+    await user.click(screen.getByRole("button", {name:"管理技能"}));
     expect(screen.queryByText("nano-computer-use")).toBeNull();
 
     await user.click(cuCheckbox);
@@ -176,7 +177,7 @@ describe("computer_use feature UI", () => {
       skills_selection_mode: "explicit_denylist",
     };
     const router = createMemoryRouter([{ path: "/settings/agents/:agentId", element: <AgentDetailPage /> }], {
-      initialEntries: ["/settings/agents/agent-cu-1?view=config"],
+      initialEntries: ["/settings/agents/agent-cu-1?view=abilities"],
     });
     render(withDataRouter(createTestQueryClient(), router));
 
@@ -186,6 +187,7 @@ describe("computer_use feature UI", () => {
       return el!;
     });
     expect(cuCheckbox.checked).toBe(true);
+    await userEvent.click(screen.getByRole("button", {name:"管理技能"}));
     expect(await screen.findByTestId("mock-browser-pairing")).toBeInTheDocument();
     expect(screen.getByText("nano-computer-use")).toBeInTheDocument();
   });

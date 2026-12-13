@@ -9,8 +9,7 @@ export const GEMINI_REASONING_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high
 export type ReasoningEffortLevel = (typeof REASONING_EFFORT_LEVELS)[number];
 export type ReasoningEffortRow = { level: ReasoningEffortLevel; value: string };
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'reasoning_efforts'> {
-  reasoning_efforts?: ServiceModel['reasoning_efforts'];
+export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
   reasoning_rows?: ReasoningEffortRow[];
   /** Tracks whether the user explicitly toggled or edited reasoning on this row. */
@@ -122,16 +121,82 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   };
 }
 
+const KNOWN_PROVIDER_BRAND_NAMES: Readonly<Record<string, string>> = {
+  openai: 'OpenAI',
+  'openai-codex': 'ChatGPT',
+  anthropic: 'Anthropic',
+  deepseek: 'DeepSeek',
+  google: 'Google Gemini',
+  'google-vertex': 'Google Vertex AI',
+  openrouter: 'OpenRouter',
+  xai: 'xAI',
+  groq: 'Groq',
+  mistral: 'Mistral',
+  cerebras: 'Cerebras',
+  together: 'Together AI',
+  fireworks: 'Fireworks AI',
+  perplexity: 'Perplexity',
+  cohere: 'Cohere',
+  bedrock: 'Amazon Bedrock',
+  'amazon-bedrock': 'Amazon Bedrock',
+  azure: 'Azure OpenAI',
+  'azure-openai': 'Azure OpenAI',
+  moonshot: 'Moonshot',
+  siliconflow: 'SiliconFlow',
+  zhipu: 'Zhipu AI',
+  qwen: 'Qwen',
+  dashscope: 'Qwen',
+  minimax: 'MiniMax',
+  volcengine: 'Volcengine',
+  ark: 'Volcengine',
+};
+
+export function formatCatalogProviderName(provider: string, displayName?: string): string {
+  const trimmed = displayName?.trim();
+  if (trimmed && trimmed !== provider) return trimmed;
+  const known = KNOWN_PROVIDER_BRAND_NAMES[provider.toLowerCase()];
+  if (known) return known;
+  return provider
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(part => (part.toLowerCase() === 'ai' ? 'AI' : part.charAt(0).toUpperCase() + part.slice(1)))
+    .join(' ');
+}
+
+type CatalogFields = {
+  [K in 'id' | 'display_name' | 'context_window' | 'max_tokens' | 'input']: ServiceModel[K]
+};
+
+function catalogFields(model: CatalogProvider['models'][number]): CatalogFields {
+  return {
+    id: model.id,
+    display_name: model.name,
+    context_window: model.contextWindow,
+    max_tokens: model.maxTokens,
+    input: model.inputModalities,
+  };
+}
+
+function manualFields(id: string, current: EditableServiceModel, previous: CatalogProvider['models'][number]): CatalogFields {
+  const defaults = catalogFields(previous);
+  return {
+    id,
+    display_name: current.display_name === defaults.display_name ? undefined : current.display_name,
+    context_window: current.context_window === defaults.context_window ? undefined : current.context_window,
+    max_tokens: current.max_tokens === defaults.max_tokens ? undefined : current.max_tokens,
+    input: current.input?.join() === defaults.input?.join() ? undefined : current.input,
+  };
+}
+
 /** Initialize a catalog service using its declared model metadata, or a custom API. */
 export function newServiceDraft(revision: string, provider?: CatalogProvider): ServiceDraft {
   const model = provider?.models[0];
   return {
-    revision, source: provider?.provider ?? 'custom', display_name: provider?.display_name ?? '',
+    revision,
+    source: provider?.provider ?? 'custom',
+    display_name: provider ? formatCatalogProviderName(provider.provider, provider.display_name) : '',
     protocol: provider ? undefined : 'openai-completions', base_url: '', api_key: '', credential_stored: false,
-    models: [model ? {
-      id: model.id, display_name: model.name, context_window: model.contextWindow,
-      max_tokens: model.maxTokens, input: model.inputModalities,
-    } : { id: '', input: ['text'] }],
+    models: [model ? catalogFields(model) : { id: '', input: ['text'] }],
   };
 }
 
@@ -305,11 +370,11 @@ function ModelCapabilitiesDetails({
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
   draft, catalog, disabled, onChange, text, firstRun = false,
-  onDiscover, discovering = false, discoverError,
+  onDiscover, discovering = false, discoverError, proxyAction,
 }: {
   draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
-  onDiscover?: () => void; discovering?: boolean; discoverError?: string | null;
+  onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
 }) {
   const prefix = useId();
   const custom = draft.source === 'custom';
@@ -317,8 +382,33 @@ export function ModelServiceEditor({
   const showAnthropicV1Warning = custom && hasAnthropicTrailingV1(draft.protocol, draft.base_url);
   const provider = catalog.find(p => p.provider === draft.source);
   const change = (patch: Partial<ServiceDraft>) => onChange({ ...draft, ...patch });
+  const typing = useRef<{ start: EditableServiceModel; latest: EditableServiceModel } | null>(null);
+  const replaceModel = (index: number, model: EditableServiceModel) =>
+    change({ models: draft.models.map((m, i) => i === index ? model : m) });
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
-    change({ models: draft.models.map((m, i) => i === index ? { ...m, ...patch } : m) });
+    replaceModel(index, { ...draft.models[index], ...patch });
+
+  function selectModel(index: number, id: string) {
+    const selected = provider?.models.find(item => item.id === id);
+    if (selected) changeModel(index, catalogFields(selected));
+  }
+
+  function typeModelId(index: number, id: string) {
+    const current = draft.models[index];
+    if (!provider) return changeModel(index, { id });
+    // A prefix can itself match a model. Keep the row from the start of this edit
+    // until a selection or another field edit replaces it.
+    const start = typing.current?.latest === current ? typing.current.start : current;
+    const selected = provider.models.find(item => item.id === id.trim());
+    const previous = provider.models.find(item => item.id === start.id.trim());
+    let latest = { ...start, id };
+    if (start.id.trim() !== id.trim()) {
+      if (selected) latest = { ...start, ...catalogFields(selected), id };
+      else if (previous) latest = { ...start, ...manualFields(id, start, previous) };
+    }
+    typing.current = { start, latest };
+    replaceModel(index, latest);
+  }
 
   const offeredLevels: readonly ReasoningEffortLevel[] = isGemini ? GEMINI_REASONING_EFFORT_LEVELS : REASONING_EFFORT_LEVELS;
 
@@ -336,7 +426,7 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled}
           options={[
-            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
             { value: 'custom', label: text('自定义 API', 'Custom API') },
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
@@ -356,18 +446,20 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled || !!draft.provider}
           options={[
-            ...(!provider ? [{ value: draft.source, label: draft.source }] : []),
-            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+            ...(!provider ? [{ value: draft.source, label: formatCatalogProviderName(draft.source) }] : []),
+            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
         />
         {!firstRun && <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>}
       </div>
     )}
-    {(!firstRun || custom) && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
+    {!firstRun && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
     {custom && <div className="model-grid">
-      <label>{text('API 地址', 'API URL')}
+      <div className="model-field">
+        <label htmlFor={`${prefix}-base-url`}>{text('API 地址', 'API URL')}</label>
         <input
+          id={`${prefix}-base-url`}
           type="url"
           required
           value={draft.base_url}
@@ -382,7 +474,7 @@ export function ModelServiceEditor({
             )}
           </small>
         )}
-      </label>
+      </div>
       <div className="model-field">
         <label htmlFor={`${prefix}-protocol`}>{text('协议', 'Protocol')}</label>
         <ModelSelect
@@ -400,8 +492,13 @@ export function ModelServiceEditor({
         />
       </div>
     </div>}
-    <label>{text('API Key', 'API Key')}
+    <div className="model-field">
+      <div className="model-key-row">
+        <label htmlFor={`${prefix}-api-key`}>API Key</label>
+        {proxyAction}
+      </div>
       <input
+        id={`${prefix}-api-key`}
         aria-label="API Key"
         type="password"
         autoComplete="off"
@@ -413,10 +510,12 @@ export function ModelServiceEditor({
         {draft.credential_stored
           ? text('已保存 · 留空保留，输入新密钥则替换。', 'Key saved · leave blank to keep it, or enter a replacement.')
           : isGemini
-            ? text('Gemini API 协议必须填写 API Key；凭据只保存在所选电脑，保存后不会回显。', 'Gemini API requires an API key. Credentials stay on the selected computer and are never shown again.')
-            : text('凭据只保存在所选电脑，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected computer and are never shown again. Leave blank for a keyless service.')}
+            ? text('Gemini API 协议必须填写 API Key；凭据只保存在本机。', 'Gemini API requires an API key. Stored on this computer only.')
+            : firstRun
+              ? text('仅保存在当前节点；本地免密服务可留空。', 'Stored on this node only · leave blank for keyless local services.')
+              : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
       </small>
-    </label>
+    </div>
     {!firstRun && <>
       <div className="model-subhead">
         <h3>{text('模型', 'Models')}</h3>
@@ -432,7 +531,7 @@ export function ModelServiceEditor({
         </div>
       </div>
       <p className="model-hint">{text('填写服务提供的模型 ID；显示名称只影响界面。', 'Use the upstream model ID. Display names only change its label.')}</p>
-      {discoverError && <div className="model-notice model-error" role="alert"><p>{discoverError}</p></div>}
+      {discoverError && <div className="model-notice model-error" role="alert">{discoverError}</div>}
     </>}
     {draft.models.map((model, index) => {
       const reasoningRows = model.reasoning_rows;
@@ -449,10 +548,7 @@ export function ModelServiceEditor({
                 value={model.id}
                 disabled={disabled}
                 options={provider.models.map(item => ({ value: item.id, label: item.name || item.id }))}
-                onValueChange={val => {
-                  const selected = provider.models.find(item => item.id === val)!;
-                  changeModel(index, { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities });
-                }}
+                onValueChange={id => selectModel(index, id)}
               />
             </div>
           ) : (
@@ -466,14 +562,8 @@ export function ModelServiceEditor({
                 options={!custom && provider ? provider.models : []}
                 emptyText={text('没有匹配的内置模型，可直接输入模型 ID。', 'No matching catalog model. Type any model ID directly.')}
                 toggleAriaLabel={text('展开内置模型列表', 'Toggle catalog models')}
-                onChange={nextId => {
-                  const selected = provider?.models.find(item => item.id === nextId);
-                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
-                }}
-                onSelectOption={nextId => {
-                  const selected = provider?.models.find(item => item.id === nextId);
-                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
-                }}
+                onChange={id => typeModelId(index, id)}
+                onSelectOption={id => selectModel(index, id)}
               />
             </div>
           )}
@@ -588,6 +678,5 @@ export function ModelServiceEditor({
       </div>;
     })}
     {!custom && <details><summary>{text('高级设置', 'Advanced settings')}</summary><label>{text('API 地址覆盖（可选）', 'API URL override (optional)')}<input type="url" value={draft.base_url} onChange={e => change({ base_url: e.target.value })} placeholder={text('留空使用服务商默认地址', 'Leave blank for the provider default')} /></label></details>}
-    {firstRun && <p className="model-hint">{text('先接通一个模型即可。更多模型和详细配置，可以之后在“模型服务”中调整。', 'One model is enough to start. Add more models and adjust details later in Model services.')}</p>}
   </fieldset>;
 }

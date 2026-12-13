@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { i18n } from "../../../i18n";
 import type { Conversation } from "../chat-types";
+import { MentionDirectory } from "./mention-directory";
 import { ConversationSidebar } from "./conversation-sidebar";
 
 function conv(over: Partial<Conversation>): Conversation {
@@ -47,6 +48,25 @@ const CONVS: Conversation[] = [
 ];
 
 describe("ConversationSidebar", () => {
+  it("refreshes open search snippets when the viewer loses a contact", async () => {
+    const viewer = {id: "me", display_name: "Me"};
+    const hit = {message_id:"m",conversation_id:"c2",conversation_name:"Sprint Planning",sender_name:"Ana",created_at:"2026-01-01T00:00:00Z"};
+    const searchMessages = vi.fn()
+      .mockResolvedValueOnce({messages:[{...hit,snippet:"plan @Eve"}]})
+      .mockResolvedValueOnce({messages:[{...hit,snippet:"plan @unknown"}]});
+    const draw = (visible:boolean) => <MentionDirectory viewer={viewer} contacts={visible ? [{user_id:"eve",display_name:"Eve"}] : []}>
+      <ConversationSidebar conversations={CONVS} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} searchMessages={searchMessages}/>
+    </MentionDirectory>;
+    const view = render(draw(true));
+    const input = screen.getByRole("searchbox");
+    fireEvent.focus(input);
+    fireEvent.change(input, {target:{value:"plan"}});
+    expect(await screen.findByRole("button", {name:/Ana: plan @Eve/})).toBeVisible();
+    view.rerender(draw(false));
+    expect(screen.queryByRole("button", {name:/@Eve/})).toBeNull();
+    expect(await screen.findByRole("button", {name:/Ana: plan @unknown/})).toBeVisible();
+  });
+
   it('shows message matches alongside conversations, pages and opens the original', async () => {
     const select = vi.fn();
     const searchMessages = vi.fn(async (_q:string, _kind:string, cursor?:string) => cursor
@@ -214,6 +234,18 @@ describe("ConversationSidebar", () => {
     render(<ConversationSidebar conversations={CONVS} activeConversationId={null} onSelect={onSelect} onNewGroup={() => {}} />);
     await user.click(screen.getByRole("button", { name: /Assistant/ }));
     expect(onSelect).toHaveBeenCalledWith("c1");
+  });
+
+  it("offers skill selection in the header menu without a persistent footer action", async () => {
+    const user = userEvent.setup();
+    const onEnterDistillMode = vi.fn();
+    render(<ConversationSidebar conversations={CONVS} activeConversationId={null} onSelect={() => {}}
+      onNewGroup={() => {}} onEnterDistillMode={onEnterDistillMode} />);
+    expect(screen.queryByText("Generate skill")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("menuitem", { name: "Generate skill" }));
+    expect(onEnterDistillMode).toHaveBeenCalledWith();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens chat or group creation from one menu", async () => {

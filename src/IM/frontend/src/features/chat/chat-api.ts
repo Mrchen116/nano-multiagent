@@ -288,7 +288,7 @@ export async function createConversation(req: CreateConversationRequest): Promis
   ];
   return readChat(chatRequest('createConversation',{body:{
     title:req.title, type:req.type, participants,
-    ...(req.type === "group" ? { visibility: req.visibility ?? "public" } : {}),
+    ...(req.type === "group" && req.visibility ? { visibility: req.visibility } : {}),
     ...(req.confirm_project_context_share ? { confirm_project_context_share: true } : {}),
   }}), 'createConversation');
 }

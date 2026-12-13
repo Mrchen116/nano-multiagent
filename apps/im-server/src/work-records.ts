@@ -1,3 +1,4 @@
+import { workTerminalStatus } from './work-terminal.js';
 import { workExecutionLinks } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
@@ -181,18 +182,58 @@ export class WorkRecords {
       if (previous.worker_records_revision) p.worker_records_revision = previous.worker_records_revision;
     }
     if (p.scope === "global_main") {
-      if(old && JSON.parse(old.payload).retired && !JSON.parse(old.payload).historical_only)fail(409,"retired_main_session");
+      const oldPayload = old ? (JSON.parse(old.payload) as SessionMetadata) : undefined;
+      if (oldPayload?.retired && !oldPayload.historical_only) {
+        if (!(p.retired === true && p.retired_reason === 'runtime_switch')) {
+          fail(409, "retired_main_session");
+        }
+      }
       const other = one(
         this.db,
         currentMainSql,
         root,
       );
-      if (other && other.session_id !== session) {
-        // Restoring a PA on its current device can replace execution context,
-        // while keeping the owner's old Work records available as history.
-        if(!one(this.db,"SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'",root,node))fail(409,"main_session_conflict");
-        this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.retired',json('true')) WHERE session_id=?").run(other.session_id);
+      if (other && other.session_id !== session && p.retired !== true) {
+        const isPaRestore = Boolean(
+          one(this.db, "SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'", root, node),
+        );
+        const otherRow = one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", other.session_id);
+        const otherPayload = otherRow?.payload ? (JSON.parse(otherRow.payload) as SessionMetadata) : undefined;
+        const otherRuntime = otherPayload?.runtime ?? 'dsh';
+        const profileRow = one(this.db, "SELECT main_runtime FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node);
+        const profileRuntime = profileRow?.main_runtime ?? 'dsh';
+        const runtimeChangedOnProfile = Boolean(profileRow) && (
+          (p.runtime !== undefined && p.runtime !== otherRuntime)
+          || profileRuntime !== otherRuntime
+        );
+        const isAuthorizedRuntimeSwitch =
+          Boolean(profileRow) && (
+            p.supersedes_session_id === other.session_id
+            || p.retired_reason === 'runtime_switch'
+            || runtimeChangedOnProfile
+          );
+        if (!isPaRestore && !isAuthorizedRuntimeSwitch) {
+          fail(409, "main_session_conflict");
+        }
+        const reason = isAuthorizedRuntimeSwitch ? 'runtime_switch' : 'pa_restore';
+        this.db
+          .prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.retired',json('true'),'$.retired_reason',?) WHERE session_id=?")
+          .run(reason, other.session_id);
       }
+    }
+    let mergedPayload = p;
+    if (!metadataOnly && old && p.scope === "global_main") {
+      const oldPayload = JSON.parse(old.payload) as SessionMetadata;
+      const preservedSupersedes =
+        typeof oldPayload.supersedes_session_id === "string" && !p.supersedes_session_id
+          ? { supersedes_session_id: oldPayload.supersedes_session_id }
+          : {};
+      const sameRuntime = !p.runtime || !oldPayload.runtime || p.runtime === oldPayload.runtime;
+      const preservedDisplayName =
+        typeof oldPayload.runtime_display_name === "string" && !p.runtime_display_name && sameRuntime
+          ? { runtime_display_name: oldPayload.runtime_display_name }
+          : {};
+      mergedPayload = { ...preservedSupersedes, ...preservedDisplayName, ...p };
     }
     this.db
       .prepare(
@@ -200,7 +241,7 @@ export class WorkRecords {
       )
       .run(session, root, node, p.scope!, p.parent_session_id ?? null, metadataOnly
         ? old?.payload ?? JSON.stringify({ scope: p.scope, parent_session_id: p.parent_session_id ?? null, ...(p.scope === 'worker' && {runtime:p.runtime, call_id:p.call_id}) })
-        : JSON.stringify(p));
+        : JSON.stringify(mergedPayload));
   }
   /** Commit journal, projections and watermark in one transaction.
    * Args:
@@ -210,7 +251,7 @@ export class WorkRecords {
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>} {
+  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -223,8 +264,10 @@ export class WorkRecords {
         journal_id: p.journal_id,
         through_seq: through,
         expected_seq: through + 1,
-      }, appliedRoots: new Set() };
+      }, appliedRoots: new Set(), changedChats: new Set(), appliedEvents: [] };
     const appliedRoots = new Set<string>();
+    const changedChats = new Set<string>();
+    const appliedEvents: WorkAppendBatch["events"][number][] = [];
     transaction(this.db, () => {
       for (const [i, e] of p.events.entries()) {
         if (e.seq !== p.from_seq + i) fail(400, "invalid_sequence");
@@ -277,6 +320,28 @@ export class WorkRecords {
             const existing = one(this.db,'SELECT * FROM agent_work_sessions WHERE session_id=?',e.session_id);
             if (existing) {
               if (existing.root_agent_id!==e.root_agent_id || existing.node_id!==node || existing.scope!=='global_main') fail(409,'session_identity_conflict');
+              // Preserve runtime_display_name / supersedes_session_id delivered by WorkSync when
+              // agent.session.ensure pre-created the session row without those fields.
+              if (available) {
+                const oldPayload = JSON.parse(String(existing.payload)) as SessionMetadata;
+                const sameRuntime = !oldPayload.runtime || !fact.payload.runtime || oldPayload.runtime === fact.payload.runtime;
+                const nextDisplayName = !oldPayload.runtime_display_name && fact.payload.runtime_display_name && sameRuntime
+                  ? fact.payload.runtime_display_name
+                  : undefined;
+                const nextSupersedes = !oldPayload.supersedes_session_id && fact.payload.supersedes_session_id
+                  ? fact.payload.supersedes_session_id
+                  : undefined;
+                if (nextDisplayName || nextSupersedes) {
+                  const merged = {
+                    ...oldPayload,
+                    ...(nextDisplayName ? { runtime_display_name: nextDisplayName } : {}),
+                    ...(nextSupersedes ? { supersedes_session_id: nextSupersedes } : {}),
+                  };
+                  this.db
+                    .prepare('UPDATE agent_work_sessions SET payload=? WHERE session_id=?')
+                    .run(JSON.stringify(merged), e.session_id);
+                }
+              }
             } else this.db.prepare('INSERT INTO agent_work_sessions VALUES(?,?,?,?,?,?)').run(e.session_id,e.root_agent_id,node,'global_main',null,JSON.stringify({...e.payload,retired:true,historical_only:true}));
           } else this.register(e.root_agent_id, e.session_id, node, fact.payload, !available);
         }
@@ -327,7 +392,38 @@ export class WorkRecords {
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
         this.project({event: e, fact}, revision, observedAt);
+        if (e.turn_id && fact?.type === 'inbox_read_committed') {
+          // Work sources may include other chats, partial reads and PA observations.
+          // Match only the actual recipient of a still-open human DM.
+          for (const ref of fact.payload.source_refs ?? []) {
+            if (!ref || typeof ref !== 'object' || !('complete_message' in ref) || ref.complete_message !== true ||
+                !('message_id' in ref) || typeof ref.message_id !== 'string' ||
+                !('conversation_id' in ref) || typeof ref.conversation_id !== 'string') continue;
+            const linked = this.db.prepare(`
+              INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id)
+              SELECT r.message_id,?,? FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
+              WHERE r.message_id=? AND r.conversation_id=? AND c.type='direct' AND c.external_source IS NULL
+                AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+                AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
+            `).run(e.session_id,e.turn_id,ref.message_id,ref.conversation_id,e.root_agent_id);
+            if (linked.changes) changedChats.add(ref.conversation_id);
+          }
+        } else if (e.turn_id && e.type === 'message_sent' && typeof e.payload.message_id === 'string') {
+          // A late, unquoted reply to an earlier turn must not dismiss newer input.
+          const reply = one(this.db, `SELECT conversation_id, json_extract(reply_to_json,'$.message_id') AS quoted
+            FROM messages WHERE id=? AND sender_type='agent' AND thread_root_id IS NULL`, e.payload.message_id);
+          if (reply && this.db.prepare(`
+            UPDATE direct_message_turns SET replied=1 WHERE session_id=? AND turn_id=? AND replied=0
+              AND message_id=COALESCE(?,message_id)
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=direct_message_turns.message_id AND m.conversation_id=?)
+          `).run(e.session_id,e.turn_id,reply.quoted,reply.conversation_id).changes) changedChats.add(reply.conversation_id);
+        } else if (e.turn_id && ['turn_end','run_completed','run_failed','run_cancelled','permission_request','permission_resolved'].includes(e.type)) {
+          for (const row of all(this.db, `SELECT m.conversation_id FROM direct_message_turns d
+            JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`, e.session_id, e.turn_id))
+            changedChats.add(row.conversation_id);
+        }
         appliedRoots.add(e.root_agent_id);
+        if (!historical) appliedEvents.push(e);
         through = e.seq;
       }
       this.db
@@ -336,7 +432,7 @@ export class WorkRecords {
         )
         .run(node, p.journal_id, through);
     });
-    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots };
+    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats, appliedEvents };
   }
   private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string) {
     const p = e.payload,
@@ -419,14 +515,7 @@ export class WorkRecords {
     if (ended) {
       const p = fact.payload;
       Object.assign(turn, {
-        status:
-          p.status ??
-          (["cancelled", "aborted", "interrupted"].includes(p.stop_reason ?? "") ||
-          kind === "run_cancelled"
-            ? "interrupted"
-            : p.completed === false || p.error || kind === "run_failed"
-              ? "failed"
-              : "completed"),
+        status: workTerminalStatus(kind, p),
         finished_at: p.finished_at ?? observedAt,
         elapsed_ms: p.elapsed_ms ?? p.duration_ms,
         error: p.error,
@@ -866,7 +955,12 @@ export class WorkRecords {
         break;
       }
     }
-    const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root) as {node_id: string};
+    const agent = one(this.db, "SELECT node_id, main_runtime FROM agent_profiles WHERE agent_id=?", root) as {node_id: string; main_runtime?: string};
+    const mainRow = main ? (one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", main) as { payload: string } | undefined) : undefined;
+    const mainSessionMeta = mainRow ? (JSON.parse(mainRow.payload) as SessionMetadata) : undefined;
+    const mainSessionRuntime = mainSessionMeta?.runtime ?? undefined;
+    const mainSessionDisplayName = mainSessionMeta?.runtime_display_name ?? undefined;
+    const resolvedMainRuntime = (mainSessionRuntime ?? agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
 
     const currentTurn = main ? one(this.db, "SELECT payload FROM agent_work_turns WHERE session_id=? ORDER BY seq DESC LIMIT 1", main) : undefined;
     let state = currentTurn ? (JSON.parse(currentTurn.payload) as WorkTurnData).status : "idle";
@@ -876,6 +970,9 @@ export class WorkRecords {
       ...(combinedBefore !== undefined ? {timeline: 'combined' as const} : {}),
       root_agent_id: root,
       main_session_id: main,
+      main_runtime: resolvedMainRuntime,
+      ...(mainSessionDisplayName ? { main_runtime_display_name: mainSessionDisplayName } : {}),
+      native_trajectory_supported: resolvedMainRuntime === 'dsh',
       ...this.linkRevisions(root),
       ...(messageId ? {focus: reply ? {session_id: reply.session_id, turn_id: reply.turn_id} : null} : {}),
       revision: this.revision(root),

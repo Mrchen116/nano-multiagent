@@ -10,6 +10,7 @@ const CANDIDATE_EVENT_TYPES = new Set([
   'message.sent',
   'message.completed',
   'permission.request',
+  'message.receipts_changed',
 ]);
 
 /** Fast O(1) check skipping delta, thinking, tool-call, heartbeat, and presence frames. */
@@ -119,7 +120,7 @@ interface PrefetchedMessageRow {
 
 interface BatchSnapshot {
   conversations: Map<string, Row>;
-  participants: Map<string, { is_muted: boolean; unread_count: number }>;
+  participants: Map<string, { is_muted: boolean; unread_count: number; dissolved: boolean }>;
   membersByConv: Map<string, Row[]>;
   externalOwnerByConv: Map<string, string | undefined>;
   messages: Map<string, PrefetchedMessageRow>;
@@ -233,24 +234,27 @@ function prefetchBatchSnapshot(
 
   if (convIds.size > 0) {
     const convJson = JSON.stringify([...convIds]);
-    const externalAgents = new Set<string>();
-    for (const c of all(db, 'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))', convJson)) {
-      snapshot.conversations.set(c.id, c);
-      if (c.external_source && c.config_agent_id) externalAgents.add(c.config_agent_id);
-    }
     for (const p of all(
       db,
-      `SELECT conversation_id, user_id, is_muted, unread_count
-       FROM conversation_participants
-       WHERE conversation_id IN (SELECT value FROM json_each(?))
-         AND user_id IN (SELECT value FROM json_each(?))`,
+      `SELECT p.conversation_id, p.user_id, p.is_muted, p.unread_count, c.dissolved_at
+       FROM conversation_participants p JOIN conversations c ON c.id=p.conversation_id
+       WHERE p.conversation_id IN (SELECT value FROM json_each(?))
+         AND p.user_id IN (SELECT value FROM json_each(?))`,
       convJson,
       userJson,
     )) {
       snapshot.participants.set(`${p.conversation_id}\0${p.user_id}`, {
         is_muted: Boolean(p.is_muted),
         unread_count: Number(p.unread_count ?? 0),
+        dissolved: p.dissolved_at != null,
       });
+    }
+    // A receipt only reconciles the viewer's badge, even when replayed.
+    if (frames.every(f => f.event_type === 'message.receipts_changed')) return snapshot;
+    const externalAgents = new Set<string>();
+    for (const c of all(db, 'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))', convJson)) {
+      snapshot.conversations.set(c.id, c);
+      if (c.external_source && c.config_agent_id) externalAgents.add(c.config_agent_id);
     }
     for (const m of all(
       db,
@@ -307,6 +311,15 @@ function projectSingleHint(
   const participant = cid ? snapshot.participants.get(`${cid}\0${viewerId}`) : undefined;
   const isMuted = participant?.is_muted ?? false;
   const conversationUnread = participant?.unread_count ?? 0;
+  if (eventType === 'message.receipts_changed') {
+    return {
+      eligible: false, dedupe_key: `receipt:${frame.event_id}`, ...replayedField,
+      conversation_id: cid, is_muted: isMuted,
+      // Frozen historical membership does not contribute to the joined list.
+      conversation_unread: participant?.dissolved ? 0 : conversationUnread,
+      mentions_viewer: false, target_route: buildConversationRoute(cid),
+    };
+  }
   const members = (cid ? snapshot.membersByConv.get(cid) : undefined) ?? [];
   const convType: 'direct' | 'group' | undefined =
     conv?.type === 'group' ? 'group' : conv?.type === 'direct' ? 'direct' : undefined;

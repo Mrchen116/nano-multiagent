@@ -1,31 +1,46 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { testAuthUser } from "../../test/auth-user";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import type { UserStreamSubscriber } from "../../realtime/user-stream/user-stream-runtime";
+import { useMembershipCache } from "../chat/use-membership-cache";
 import { PeopleDirectoryPage } from "./people-directory-page";
+
+let stream: UserStreamSubscriber;
+vi.mock("../../realtime/user-stream", () => ({
+  subscribeUserStream(subscriber: UserStreamSubscriber) {
+    stream = subscriber;
+    return () => {};
+  },
+}));
+
+function LivePeople() {
+  useMembershipCache();
+  return <PeopleDirectoryPage />;
+}
 
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function renderPeoplePage() {
+function renderPeoplePage(path = "/people") {
   const client = createTestQueryClient();
   return render(
     withMemoryRouter(
       client,
       <Routes>
-        <Route path="/people" element={<PeopleDirectoryPage />} />
+        <Route path="/people/:userId?" element={<LivePeople />} />
         <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
         <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
         <Route path="/settings/company" element={<div>Company Admin</div>} />
         <Route path="/settings/account" element={<div>Account Settings</div>} />
       </Routes>,
-      { initialEntries: ["/people"] },
+      { initialEntries: [path] },
     )
   );
 }
@@ -44,7 +59,7 @@ describe("PeopleDirectoryPage", () => {
     useAuthStore.getState().clear();
   });
 
-  it("lists colleagues with @username, public PA chat, specialist Agent profile links, and self badge", async () => {
+  it("keeps rows minimal, previews self and opens the selected person’s assistants", async () => {
     const user = userEvent.setup();
     const postBodies: unknown[] = [];
     vi.stubGlobal(
@@ -81,6 +96,8 @@ describe("PeopleDirectoryPage", () => {
               },
             ],
           };
+          if (url.endsWith("/u-self")) return jsonResponse(self);
+          if (url.endsWith("/u-lin")) return jsonResponse({...lin, person:{...lin.person,signature:"Let's collaborate"}});
           return jsonResponse({items:q ? [lin] : [self, lin], next_cursor:null});
         }
         if (url.endsWith("/im/v1/conversations") && init?.method === "POST") {
@@ -100,19 +117,23 @@ describe("PeopleDirectoryPage", () => {
     expect(screen.getByRole("link", { name: "Manage members" })).toHaveAttribute("href", "/settings/company");
 
     const selfRow = screen.getByTestId("person-row-u-self");
-    expect(within(selfRow).getByText("You")).toBeVisible();
-    expect(within(selfRow).getByRole("link", { name: "Your profile" })).toHaveAttribute("href", "/settings/account");
-    expect(within(selfRow).queryByRole("button", { name: "Message" })).toBeNull();
+    expect(within(selfRow).queryByText("You")).toBeNull();
+    expect(within(selfRow).getByRole("link")).toHaveAttribute("href", "/people/u-self");
+    expect(await screen.findByRole("link", {name:"Edit profile"})).toHaveAttribute("href","/settings/account");
+    expect(screen.queryByRole("button", {name:"Message"})).toBeNull();
+    expect(screen.queryByRole("region",{name:"Managed Agents"})).toBeNull();
 
     const linRow = screen.getByTestId("person-row-u-lin");
-    expect(within(linRow).getByText("@linxia")).toBeVisible();
-    expect(within(linRow).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
-
-    await user.type(screen.getByRole("searchbox"), "@linxia");
-    expect(screen.queryByTestId("person-row-u-self")).toBeNull();
-    expect(await screen.findByTestId("person-row-u-lin")).toBeVisible();
-
-    await user.click(within(screen.getByTestId("person-row-u-lin")).getByRole("button", { name: /Lin Assistant/ }));
+    expect(within(linRow).queryByText("@linxia")).toBeNull();
+    expect(within(linRow).queryByText("Lin Assistant")).toBeNull();
+    await user.click(within(linRow).getByRole("link"));
+    expect(await screen.findByText("Let's collaborate")).toBeVisible();
+    expect(screen.getByText("@linxia")).toBeVisible();
+    expect(screen.getByRole("button", {name:"Message"})).toBeEnabled();
+    const managed = screen.getByRole("region", { name: "Managed Agents" });
+    expect(within(managed).queryByRole("button", { name: /Lin Assistant/ })).toBeNull();
+    expect(within(managed).getByRole("link", { name: /QA Inspector/ })).toHaveAttribute("href", "/settings/agents/qa-bot");
+    await user.click(screen.getByRole("button", { name: /Lin Assistant/ }));
     expect(await screen.findByText("Opened DM")).toBeVisible();
     expect(postBodies).toEqual([
       {
@@ -123,8 +144,70 @@ describe("PeopleDirectoryPage", () => {
     ]);
   });
 
+  it("keeps People independent of status events, even when a legacy snapshot contains health", async () => {
+    const profile = {
+      person:{user_id:"lin", kind:"human", display_name:"Lin", username:"lin"},
+      agents:[{kind:"agent", user_id:"planner-user", agent_id:"planner", display_name:"Planner",
+        status:"online", health:{state:"degraded"}}],
+    };
+    const read = vi.fn(async (input: RequestInfo | URL) => jsonResponse(String(input).endsWith("/lin")
+      ? profile : {items:[profile], next_cursor:null}));
+    vi.stubGlobal("fetch", read);
+    renderPeoplePage();
+    const link = await screen.findByRole("link", {name:/Planner/});
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    act(() => {
+      for (const status of ["offline", "online"]) {
+        stream.onEvent({eventType:"agent.status_changed", payload:{agent_id:"planner", status, health:null}});
+      }
+    });
+    expect(link.querySelector(".chat-avatar-status")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+    await userEvent.click(link);
+    expect(await screen.findByText("Opened Agent Profile")).toBeVisible();
+  });
+
+  it("restores mobile search after a profile retry and separates matching assistants", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    const user = userEvent.setup();
+    const item = {person:{user_id:"lin",kind:"human",display_name:"Lin",username:"lin"},
+      agents:[{user_id:"bot",kind:"agent",agent_id:"qa",display_name:"Lin QA"}]};
+    let failed = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/lin")
+      ? failed ? new Response(null,{status:403}) : jsonResponse(item)
+      : jsonResponse({items:[item],next_cursor:null})));
+    renderPeoplePage();
+    await user.type(screen.getByRole("searchbox"),"Lin");
+    expect(await screen.findByRole("link",{name:/Lin QA/})).toHaveAttribute("href","/settings/agents/qa");
+    await user.click(within(screen.getByTestId("person-row-lin")).getByRole("link"));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    failed = false;
+    await user.click(screen.getByRole("button",{name:"Retry"}));
+    expect(await screen.findByRole("button",{name:"Message"})).toBeEnabled();
+    await user.click(screen.getByRole("button",{name:"Back"}));
+    expect(screen.getByRole("searchbox")).toHaveValue("Lin");
+    expect(screen.getByTestId("person-row-lin")).toBeVisible();
+  });
+
+  it("withdraws a deep-linked profile on revocation even if the fresh request fails", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    let revoked = false;
+    vi.stubGlobal("fetch", vi.fn(async () => revoked
+      ? new Response(null,{status:403})
+      : jsonResponse({person:{user_id:"lin",kind:"human",display_name:"Lin",username:"lin",signature:"Available today"}, agents:[]})));
+    renderPeoplePage("/people/lin");
+    expect(await screen.findByText("Available today")).toBeVisible();
+    revoked = true;
+    act(() => stream.onEvent({eventType:"contacts.changed",payload:{},
+      contactDelta:{removed_user_ids:["lin"],upserts:[]}}));
+    await waitFor(() => expect(screen.queryByText("Available today")).toBeNull(), {timeout:200});
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("button",{name:"Message"})).toBeNull();
+  });
+
   it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
     const user = userEvent.setup();
+    vi.stubGlobal("innerWidth", 390);
     const paths: URL[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "http://im.test");
@@ -140,7 +223,7 @@ describe("PeopleDirectoryPage", () => {
 
     renderPeoplePage();
     const first = await screen.findByTestId("person-row-first");
-    expect(within(first).getByRole("button", {name:"Message"})).toBeEnabled();
+    expect(within(first).getByRole("link")).toBeVisible();
     expect(paths).toHaveLength(1);
     expect(await screen.findByText("1 shown")).toBeVisible();
     await user.click(screen.getByRole("button",{name:"Load more"}));
@@ -149,6 +232,7 @@ describe("PeopleDirectoryPage", () => {
     await user.type(screen.getByRole("searchbox"), "remote");
     expect(await screen.findByTestId("person-row-found")).toBeVisible();
     expect(screen.queryByTestId("person-row-second")).toBeNull();
+    expect(paths).toHaveLength(3);
     expect(paths.at(-1)?.searchParams.get("q")).toBe("remote");
     expect(paths.at(-1)?.searchParams.has("cursor")).toBe(false);
   });
@@ -169,19 +253,19 @@ describe("PeopleDirectoryPage", () => {
 
     renderPeoplePage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load teammates right now.");
-    expect(screen.queryByTestId("people-personal-space-guide")).toBeNull();
+    expect(screen.queryByTestId("people-membership-guide")).toBeNull();
     failed = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("1 members")).toBeVisible();
   });
 
-  it("shows calm team-membership guidance when the account is in personal space only", async () => {
+  it("shows membership guidance without loading people for a pending account", async () => {
     useAuthStore.getState().setSession({
       access_token: "token",
       user: testAuthUser("u-solo", "solo", "Solo User", {
         owner_id: "o-solo",
-        membership_status: "none",
-        is_company_admin: false,
+        membership_status: "pending",
+        team_role: "member" as const, is_company_admin: false,
       })
     });
     vi.stubGlobal(
@@ -195,9 +279,9 @@ describe("PeopleDirectoryPage", () => {
     );
 
     renderPeoplePage();
-    const guide = await screen.findByTestId("people-personal-space-guide");
-    expect(within(guide).getByText("You’re in your personal space")).toBeVisible();
-    expect(within(guide).getByRole("link", { name: "View team membership" })).toHaveAttribute("href", "/settings/account");
+    const guide = await screen.findByTestId("people-membership-guide");
+    expect(within(guide).getByText("Waiting for team approval")).toBeVisible();
+    expect(within(guide).getByRole("link", { name: "View team membership" })).toHaveAttribute("href", "/membership");
     expect(screen.queryByTestId("person-row-u-solo")).toBeNull();
     expect(screen.queryByText(/Public PA/i)).toBeNull();
     expect(screen.queryByText(/No matching teammates/i)).toBeNull();

@@ -168,6 +168,35 @@ describe("useGlobalMessageToast", () => {
     expect(client.getQueryData(["chat", "conversations"])).toEqual([room]);
   });
 
+  it("coalesces hinted thread cards outside Chat and keeps a newer read over a stale list", async () => {
+    const client = createTestQueryClient();
+    const room = conversation("room", { unread_count: 3, unread_thread_count: 2 });
+    let resolve!: (rows: Conversation[]) => void;
+    const pending = new Promise<Conversation[]>(done => { resolve = done; });
+    const queryFn = vi.fn().mockResolvedValueOnce([room]).mockReturnValue(pending);
+    const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildRefetchingWrapper(client, queryFn, "/") });
+    const rows = () => client.getQueryData<Conversation[]>(["chat", "conversations"]);
+    await waitFor(() => expect(rows()).toEqual([room]));
+    for (let id = 1; id <= 20; id++) {
+      emit(room.id, {
+        eventType: "message.completed", eventId: id, payload: { message_id: String(id) },
+        notificationHint: {
+          eligible: true, dedupe_key: String(id), is_muted: false, mentions_viewer: false,
+          has_interactive_card: true, thread_root_message_id: "a", target_route: "/chat/room?thread=a",
+        },
+      });
+    }
+    expect(result.current.toast).toMatchObject({ id: "20", threadRootId: "a" });
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    emit(room.id, { eventType: "conversation.read", payload: {
+      thread_root_message_id: "a", thread_unread_count: 0, unread_count: 1, unread_thread_count: 1,
+    } });
+    expect(rows()?.[0]?.unread_count).toBe(1);
+    await act(async () => resolve([{ ...room, title: "Updated" }]));
+    await waitFor(() => expect(rows()?.[0]).toMatchObject({ title: "Updated", unread_count: 1, unread_thread_count: 1 }));
+    expect(queryFn).toHaveBeenCalledTimes(2);
+  });
+
   it("同一会话上重复 eventId 不重复提示", async () => {
     const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });

@@ -1,3 +1,5 @@
+import { Usage, registerUsage, type UsageOptions } from './usage.js';
+import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
 import {chatRequest} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
@@ -17,7 +19,7 @@ import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve, dirname, join, extname } from "node:path";
+import { resolve, dirname, join, extname, posix, win32 } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
 import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes } from "./install.js";
@@ -30,7 +32,7 @@ import { syncMessageFts } from "./lexical-search.js";
 import { createMailer, type Mailer } from "./mailer.js";
 import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
-import { browserSessionCookieName, createIdentity } from "./identity.js";
+import { browserSessionCookieName, createIdentity, ownerAccount } from "./identity.js";
 import { registerIdentityRoutes } from "./identity-routes.js";
 import { Gateway, registerSockets } from "./gateway.js";
 import { registerTrajectorySockets } from './trajectory.js';
@@ -48,6 +50,7 @@ import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event
 import { CredentialRequestsService, registerCredentialRequestRoutes } from "./credential-requests.js";
 import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
+  usage?: UsageOptions;
   dbPath?: string;
   publicUrl?: string;
   jwtSecret?: string;
@@ -66,6 +69,52 @@ export interface ServerOptions {
   oauthClient?: OAuthClient;
   officialReleaseFallback?: boolean;
   officialReleaseOptions?: OfficialReleaseRegistryOptions;
+  soloMode?: boolean;
+  soloAllowLan?: boolean;
+  soloBootstrapSecret?: string;
+}
+/** Verify that a resolved static asset path stays strictly inside `rootDir` across POSIX and Windows path separators.
+ *
+ * Args:
+ *   filePath: Resolved candidate asset path.
+ *   rootDir: Resolved static asset root directory.
+ *   platform: Target OS platform (defaults to `process.platform`).
+ * Returns:
+ *   True iff `filePath` is a strict descendant file under `rootDir`.
+ */
+export function isStaticAssetWithinDir(
+  filePath: string,
+  rootDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === "win32") {
+    const normFile = win32.resolve(filePath).toLowerCase();
+    const normRoot = win32.resolve(rootDir).toLowerCase();
+    const prefix = normRoot.endsWith("\\") ? normRoot : `${normRoot}\\`;
+    return normFile.startsWith(prefix);
+  }
+  const normFile = posix.resolve(filePath);
+  const normRoot = posix.resolve(rootDir);
+  const prefix = normRoot === "/" ? "/" : `${normRoot}/`;
+  return normFile.startsWith(prefix);
+}
+
+function isRfc1918Ipv4(hostname: string): boolean {
+  if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return false;
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return false;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d*)$/.test(part)) return false;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  return (
+    nums[0] === 10 ||
+    (nums[0] === 172 && nums[1]! >= 16 && nums[1]! <= 31) ||
+    (nums[0] === 192 && nums[1] === 168)
+  );
 }
 /** Build the exact browser Origin allowlist, pairing same-port loopback aliases when local HTTP is used. */
 export function allowedBrowserOrigins(
@@ -88,6 +137,37 @@ export function allowedBrowserOrigins(
     origins.add(item);
   }
   return [...origins];
+}
+/** Evaluate dynamic browser Origin trust, combining static origins with exact Solo policy sync and controlled LAN access. */
+export function isTrustedBrowserOrigin(ctx: ImContext, origin: string | undefined): boolean {
+  if (typeof origin !== "string" || !origin.trim()) return false;
+  if (allowedBrowserOrigins(ctx.publicUrl).includes(origin)) return true;
+  if (!ctx.soloMode) return false;
+  const policyRow = one(ctx.db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
+  if (typeof policyRow?.allowed_origins_json === "string") {
+    try {
+      const synced = JSON.parse(policyRow.allowed_origins_json);
+      if (Array.isArray(synced) && synced.some((item) => typeof item === "string" && item === origin)) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed stored JSON and fail closed.
+    }
+  }
+  const lanAllowed = Boolean(ctx.soloAllowLan || process.env.IM_SOLO_ALLOW_LAN === "1");
+  if (!lanAllowed) return false;
+  let candidate: URL;
+  try {
+    candidate = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (candidate.origin !== origin || candidate.protocol !== "http:" || candidate.username || candidate.password) {
+    return false;
+  }
+  if (!isRfc1918Ipv4(candidate.hostname)) return false;
+  const activePort = ctx.activeListenerPort?.() ?? (new URL(ctx.publicUrl).port || "80");
+  return (candidate.port || "80") === activePort;
 }
 /** Resolve the JWT signing secret, persisting an auto-generated secret beside file-backed SQLite databases. */
 export function resolveSecret(dbPath?: string): string {
@@ -157,6 +237,20 @@ export async function createServer(options: ServerOptions = {}) {
     process.env.WEB_CONCURRENCY !== "1"
   )
     throw Error("public mode supports exactly one IM worker");
+  const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === "1");
+  const soloAllowLan = options.soloAllowLan ?? (process.env.IM_SOLO_ALLOW_LAN === "1");
+  const soloBootstrapSecret = (options.soloBootstrapSecret ?? process.env.IM_SOLO_BOOTSTRAP_SECRET ?? "").trim();
+  if (soloMode) {
+    if (process.env.IM_PUBLIC_MODE === "1") {
+      throw Error("IM_SOLO_MODE cannot be combined with IM_PUBLIC_MODE=1");
+    }
+    if (classifyOriginSecurity(parsed.origin).kind !== "loopback_http") {
+      throw Error("IM_SOLO_MODE requires a loopback HTTP IM_PUBLIC_URL");
+    }
+    if (!/^[0-9a-fA-F]{64,}$/.test(soloBootstrapSecret)) {
+      throw Error("IM_SOLO_MODE requires IM_SOLO_BOOTSTRAP_SECRET with at least 64 hex characters");
+    }
+  }
   const rawDbPath = options.dbPath ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
     dbPath = rawDbPath === ":memory:" ? ":memory:" : resolve(rawDbPath),
     uploadDir = resolve(
@@ -165,8 +259,12 @@ export async function createServer(options: ServerOptions = {}) {
         (dbPath === ":memory:" ? "data/uploads" : join(dirname(dbPath), "uploads")),
     ),
     secret = options.jwtSecret ?? resolveSecret(dbPath);
+  const authConfig = resolveAuthConfig(
+    process.env,
+    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
+  );
   mkdirSync(uploadDir, { recursive: true });
-  const db = openDatabase(dbPath);
+  const db = openDatabase(dbPath, { soloMode, registrationMode: soloMode ? "closed" : options.authConfig?.registrationMode });
   const app = Fastify({
     logger: false,
     bodyLimit: 2 * 1024 * 1024,
@@ -198,7 +296,6 @@ export async function createServer(options: ServerOptions = {}) {
     ? new OfficialReleaseRegistry(options.officialReleaseOptions)
     : undefined;
   officialReleases?.warmUp();
-  const authConfig = resolveAuthConfig(process.env, options.authConfig);
   const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
   const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
   const ctx = {
@@ -213,8 +310,36 @@ export async function createServer(options: ServerOptions = {}) {
     allowPrivateHttp,
     releaseBaseUrl,
     officialReleases,
-    identity: createIdentity(db, secret, messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); }),
+    soloMode,
+    soloAllowLan,
+    soloBootstrapSecret: soloMode ? soloBootstrapSecret : undefined,
+    activeListenerPort: () => {
+      const addr = app.server?.address();
+      if (addr && typeof addr === "object" && addr.port) return String(addr.port);
+      return parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    },
+    identity: createIdentity(
+      db,
+      secret,
+      messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); },
+      { soloMode },
+    ),
   } as ImContext;
+  const usageOptions: UsageOptions = options.usage ?? {
+    receiverUrl: process.env.IM_USAGE_RECEIVER_URL, channel: process.env.IM_USAGE_CHANNEL,
+    token: process.env.IM_USAGE_TOKEN, acceptToken: process.env.IM_USAGE_ACCEPT_TOKEN,
+    allowPrivateHttp: process.env.IM_USAGE_ALLOW_PRIVATE_HTTP === '1',
+  };
+  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite', owner => ownerAccount(db,owner)?.membership_status === 'active',
+    () => {
+      const id=ctx.identity.soloOwnerId();
+      if(!id)return;
+      const user=db.prepare('SELECT owner_id FROM users WHERE id=? AND membership_status=\'active\'').get(id);
+      return user?String(user.owner_id):undefined;
+    },dbPath);
+  ctx.usageFacts = new UsageFacts(ctx);
+  registerUsage(app, ctx, ctx.usage);
+  app.addHook('onClose', async () => { ctx.usage?.close(); });
   ctx.messaging = new Messaging(ctx);
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
@@ -233,11 +358,12 @@ export async function createServer(options: ServerOptions = {}) {
       connectHosts.add(`ws://localhost${parsed.port ? `:${parsed.port}` : ""}`);
     }
   }
-  const connectSrc = [...connectHosts].join(" ");
   const publicIdentity = new Set<string>([
     identityHttp.config.route.url,
+    identityHttp.invitePreview.route.url,
     identityHttp.sendEmailCode.route.url,
     identityHttp.setup.route.url,
+    identityHttp.pairRedeem.route.url,
     identityHttp.register.route.url,
     identityHttp.login.route.url,
     identityHttp.confirmPasswordReset.route.url,
@@ -254,6 +380,12 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("preHandler", async (req, reply) => {
     if (req.method === "OPTIONS") return reply.code(204).send();
     const path = req.url.split("?")[0]!;
+    if (
+      req.is404 &&
+      (path === identityHttp.soloBootstrap.route.url || path === identityHttp.soloAccessPolicy.route.url)
+    ) {
+      return;
+    }
     if (
       path.startsWith("/im/v1/") &&
       !isPublicAuthPath(path) &&
@@ -283,7 +415,7 @@ export async function createServer(options: ServerOptions = {}) {
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
-    if (allowedBrowserOrigins(publicUrl!).includes(req.headers.origin ?? ""))
+    if (isTrustedBrowserOrigin(ctx, req.headers.origin))
       reply
         .header("Access-Control-Allow-Origin", req.headers.origin!)
         .header("Access-Control-Allow-Credentials", "true")
@@ -294,12 +426,35 @@ export async function createServer(options: ServerOptions = {}) {
         .header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
-    if (path.startsWith("/im/v1/auth/")) reply.header("Cache-Control", "no-store");
-    if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy"))
+    if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
+    if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
+      const dynamicConnectHosts = new Set<string>(connectHosts);
+      if (ctx.soloMode) {
+        const policyRow = one(db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
+        if (typeof policyRow?.allowed_origins_json === "string") {
+          try {
+            const synced = JSON.parse(policyRow.allowed_origins_json);
+            if (Array.isArray(synced)) {
+              for (const item of synced) {
+                if (typeof item === "string") {
+                  try {
+                    const u = new URL(item);
+                    dynamicConnectHosts.add(`${u.protocol === "https:" ? "wss" : "ws"}://${u.host}`);
+                  } catch { /* ignore */ }
+                }
+              }
+            }
+          } catch { /* ignore */ }
+        }
+        if (typeof req.headers.host === "string" && isTrustedBrowserOrigin(ctx, `http://${req.headers.host}`)) {
+          dynamicConnectHosts.add(`ws://${req.headers.host}`);
+        }
+      }
       reply.header(
         "Content-Security-Policy",
-        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
+        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${[...dynamicConnectHosts].join(" ")}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
       );
+    }
     if (
       reply.statusCode < 400 &&
       req.method !== "OPTIONS" &&
@@ -316,6 +471,12 @@ export async function createServer(options: ServerOptions = {}) {
   app.setErrorHandler((error, req, reply) => {
     const e = error as any;
     const status = e.statusCode ?? 500;
+    if (status >= 500) {
+      const safePath = req.url.split("?")[0] ?? req.url;
+      process.stderr.write(
+        `[im-server] ${req.method} ${safePath} -> ${status}: ${e?.stack ?? e?.message ?? String(error)}\n`,
+      );
+    }
     if (e.retry_after) reply.header("Retry-After", String(e.retry_after));
     if (status === 401) reply.header("WWW-Authenticate", "Bearer");
     reply.code(status).send({
@@ -343,7 +504,7 @@ export async function createServer(options: ServerOptions = {}) {
   const iosDownloadUrl = options.iosDownloadUrl ?? process.env.IM_IOS_DOWNLOAD_URL;
   const downloadDir = options.downloadDir ?? process.env.IM_DOWNLOAD_DIR?.trim();
   const publicMediaDir = options.publicMediaDir ?? process.env.IM_PUBLIC_MEDIA_DIR?.trim();
-  if (downloadDir) registerDesktopDownloads(app, downloadDir);
+  if (downloadDir || usageOptions.acceptToken) registerDesktopDownloads(app, downloadDir, (version, platform) => ctx.usage?.download(version, platform), !!usageOptions.acceptToken);
   registerPublicMedia(app, publicMediaDir);
   registerInstallRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
   registerNodeUpdateRoutes(app, ctx, releaseDirectory);
@@ -525,7 +686,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.get(trajectoryHttp.assets.route.url, (req, reply) => {
     const relative = (req.params as { '*': string })['*'] || 'index.html';
     const file = resolve(trajectoryDist, relative);
-    if (!file.startsWith(trajectoryDist + '/') || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
+    if (!isStaticAssetWithinDir(file, trajectoryDist) || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
     // Published DSH client bundles carry their package revision in the URL.
     // The viewer shell and our own unversioned modules must always revalidate.
     const rev = query(req, trajectoryHttp.assets.route).rev;
@@ -541,7 +702,7 @@ export async function createServer(options: ServerOptions = {}) {
     if (req.method !== "GET" || path.startsWith("/im/"))
       return reply.code(404).send({ detail: "not found" });
     const file = resolve(dist, "." + path);
-    if (file.startsWith(dist + "/") && existsSync(file) && extname(file)) {
+    if (isStaticAssetWithinDir(file, dist) && existsSync(file) && extname(file)) {
       // The HTML entrypoint must not retain a bundle with obsolete config semantics.
       if (extname(file) === ".html") reply.header("Cache-Control", "no-store");
       else if (/^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path))
@@ -552,7 +713,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
+      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|join|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
@@ -561,6 +722,7 @@ export async function createServer(options: ServerOptions = {}) {
         }
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
         const installOpts = {
+          trackDownloads: !!usageOptions.acceptToken,
           allowPrivateHttp: ctx.allowPrivateHttp,
           releaseBaseUrl: ctx.releaseBaseUrl,
           officialReleases: ctx.officialReleases,

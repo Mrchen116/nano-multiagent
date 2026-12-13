@@ -2,12 +2,18 @@ import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { useCallback, useEffect, useState } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
-import { dismissPendingDesktopServerSwitch, getDesktopContext, switchDesktopServer } from "./desktop-api";
+import {
+  applyDesktopWorkspaceSwitchContext,
+  dismissPendingDesktopServerSwitch,
+  getDesktopContext,
+  switchDesktopServer,
+} from "./desktop-api";
 import {
   updateDesktopBootContext,
   getDesktopBootContext,
   getDesktopImOrigin,
   isDesktopClient,
+  isDesktopSoloMode,
   type PendingServerSwitch,
 } from "./desktop-context";
 import "./desktop.css";
@@ -39,6 +45,12 @@ export function DesktopServerSwitchModal() {
         contextEpoch: ctx.context_epoch,
         pendingServerSwitch: ctx.pending_server_switch ?? null,
         deepLinkError: ctx.deep_link_error ?? null,
+        workspaceMode: ctx.workspace_mode,
+        storageKey: ctx.storage_key,
+        soloAvailable: ctx.solo_available,
+        soloStartupState: ctx.solo_startup_state,
+        soloStartupError: ctx.solo_startup_error ?? null,
+        lastRemoteImOrigin: ctx.last_remote_im_origin ?? null,
       });
     } catch {
       // Ignore transient loopback check errors during initial boot.
@@ -61,7 +73,9 @@ export function DesktopServerSwitchModal() {
 
   if (!isDesktopClient()) return null;
 
-  const currentOrigin = getDesktopImOrigin() ?? "";
+  const currentOrigin = isDesktopSoloMode()
+    ? text("本机团队", "Local crew")
+    : (getDesktopImOrigin() ?? "");
 
   async function dismiss() {
     setBusy(true);
@@ -86,19 +100,19 @@ export function DesktopServerSwitchModal() {
     setBusy(true);
     setActionError(null);
     try {
+      const pairCode = pendingSwitch.pairing_code?.trim();
+      const pairKind = pendingSwitch.pairing_kind ?? "node";
       const updated = await switchDesktopServer(pendingSwitch.target_origin);
-      // Preserve the outgoing server's origin-scoped offline caches when switching servers.
-      useAuthStore.getState().clear({ preservePersistence: true });
-      updateDesktopBootContext({
-        imOrigin: updated.im_origin,
-        contextEpoch: updated.context_epoch,
-        pendingServerSwitch: null,
-        deepLinkError: null,
-        hasStoredSession: undefined,
-        cachedUser: null,
-      });
+      // Preserve the outgoing workspace's scoped offline caches when switching servers.
+      applyDesktopWorkspaceSwitchContext(updated);
       setPendingSwitch(null);
-      window.location.assign("/login");
+      if (pairCode) {
+        window.location.assign(
+          `/pair?kind=${encodeURIComponent(pairKind)}#code=${encodeURIComponent(pairCode)}`,
+        );
+      } else {
+        window.location.assign("/login");
+      }
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -152,13 +166,20 @@ export function DesktopServerSwitchModal() {
           {text("外部连接请求", "External connection request")}
         </span>
         <h2 id="desktop-switch-title">
-          {text("确认切换连接的 IM 服务？", "Switch connected IM server?")}
+          {pendingSwitch.pairing_code
+            ? text("确认连接此本机团队并绑定本机节点？", "Connect to this workspace and pair this node?")
+            : text("确认切换连接的 IM 服务？", "Switch connected IM server?")}
         </h2>
         <p style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--im-text-muted)", margin: "6px 0 14px" }}>
-          {text(
-            "检测到来自浏览器的服务切换请求。切换后将进入新服务的登录页，原服务的本机配置仍会独立保留。",
-            "A browser link requested switching to another IM server. Your existing server settings remain saved separately.",
-          )}
+          {pendingSwitch.pairing_code
+            ? text(
+                "确认后将使用一次性配对码免密登录目标空间，并自动将这台机器作为执行节点绑定上线；当前工作区的本机数据仍会独立保留。",
+                "After confirming, Crewden will redeem the one-time pairing code and automatically connect this machine as a node. Your current workspace stays saved separately.",
+              )
+            : text(
+                "检测到来自浏览器的服务切换请求。切换后将进入新服务的登录页，原服务的本机配置仍会独立保留。",
+                "A browser link requested switching to another IM server. Your existing server settings remain saved separately.",
+              )}
         </p>
 
         <div className="desktop-switch-compare">

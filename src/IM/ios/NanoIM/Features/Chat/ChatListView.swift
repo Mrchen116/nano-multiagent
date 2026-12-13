@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatListView: View {
     @Bindable var store: ChatStore
+    var currentUser: AuthUser? = nil
     let open: (String) -> Void
     @State private var search = ""
     @FocusState private var searching: Bool
@@ -14,6 +15,7 @@ struct ChatListView: View {
         }?.id
     }
     @State private var category = "all"
+    @State private var joinRequestsPresented = false
     @State private var newChat = false
     @State private var distill = false
     private func preview(_ chat: Conversation) -> String? {
@@ -45,6 +47,20 @@ struct ChatListView: View {
             searchRow
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .listRowSeparator(.hidden)
+            if let user = currentUser, user.canManageTeam, let count = user.team?.pending_request_count, count > 0 {
+                Button { joinRequestsPresented = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.badge.plus")
+                        Text(L("\(count) 人申请加入团队", "\(count) requests to join your team"))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }.foregroundStyle(NanoTheme.accent).padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("team.join-requests")
+            }
             if let reason = store.storageDegradedReason {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("本次没有本地缓存", "No local cache this time")).font(.callout.weight(.semibold))
@@ -111,22 +127,18 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
-            .task {
-                async let p: Void = readPersonal()
-                async let h: Void = store.loadAgentHealthContacts()
-                _ = await (p, h)
-            }
-            .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
-                NavigationStack {
-                    PersonalAssistantSetup(client: store.client, user: store.user) { id in
-                        setupAssistant = false
-                        open(id)
-                        Task { await store.loadConversations() }
-                    }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) {
-                        Button(L("稍后", "Later")) { setupAssistant = false }
-                    } }
+            .task { await readPersonal() }
+            // Pushing setup keeps its draft alive when iOS presents a node or engine menu.
+            .navigationDestination(isPresented: $setupAssistant) {
+                PersonalAssistantSetup(client: store.client, user: store.user) { id in
+                    setupAssistant = false
+                    open(id)
+                    Task { await store.loadConversations() }
                 }
+                .navigationBarBackButtonHidden()
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button(L("稍后", "Later")) { setupAssistant = false }
+                } }
             }
             .refreshable {
                 await store.loadConversations()
@@ -146,7 +158,14 @@ struct ChatListView: View {
                         .accessibilityLabel(L("新建聊天", "New conversation"))
                 }
             }
-            .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
+            .sheet(isPresented: $joinRequestsPresented) {
+                if let user = currentUser {
+                    TeamJoinRequestsSheet(client: store.client, user: user, refreshRevision: store.joinRequestsRevision) {
+                        Task { _ = try? await store.client.session.updateUser() }
+                    }
+                }
+            }
+            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
     private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
@@ -385,13 +404,13 @@ struct DistillView: View {
                 } else {
                     CrewdenSection(
                         L("从哪些对话整理？", "Choose conversations"),
-                        footer: L("一次可以整理同一台电脑上的多段对话。", "Choose conversations from one computer at a time.")
+                        footer: L("一次可以整理同一节点上的多段对话。", "Choose conversations from one node at a time.")
                     ) {
                         ForEach(Array(candidates.enumerated()), id: \.element.id) { index, item in
                             if index > 0 { CrewdenDivider() }
                             CrewdenToggleRow(
                                 title: item.title,
-                                subtitle: item.source_node_id.map { L("设备：", "Computer: ") + $0 },
+                                subtitle: item.source_node_id.map { L("节点：", "Node: ") + $0 },
                                 isOn: Binding(get: { selected.contains(item.id) }, set: {
                                     if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
                                     if !executionCandidates.contains(execution) { execution = executionCandidates.count == 1 ? executionCandidates[0] : "" }

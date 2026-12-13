@@ -90,7 +90,7 @@ function desktopWorkerLabel(
   return probe?.display_name?.trim() || (isCustomAcpWorkerRuntime(rt) ? rt.slice(4) : rt);
 }
 
-/** Top-pinned "这台电脑" progressive-disclosure card on `/settings/nodes` inside Crewden Desktop. */
+/** Top-pinned "本机节点" progressive-disclosure card on `/settings/nodes` inside Crewden Desktop. */
 export function DesktopLocalComputerCard({
   nodes,
   onSaveAlias,
@@ -313,11 +313,26 @@ export function DesktopLocalComputerCard({
       setConfirmDeleteAcpId(null);
       const code = err instanceof DesktopApiError ? err.code : undefined;
       setRefreshError(
-        code === "cannot_delete_last_enabled_runtime"
-          ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
-          : err instanceof Error
-            ? err.message
-            : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
+        code === "acp_worker_in_use_by_main_agent"
+          ? (() => {
+              const raw = err instanceof Error ? err.message : "";
+              const agents = raw.match(/used as main_runtime by:\s*(.+?)\.\s*Switch/i)?.[1]?.trim();
+              if (agents) {
+                return text(
+                  `该自定义 ACP 引擎正被以下助手用作主运行引擎，无法删除：${agents}。请先将这些助手切换为其他主运行引擎后再删除。`,
+                  `This custom ACP engine is used as main runtime by: ${agents}. Switch those assistants to another main runtime first.`,
+                );
+              }
+              return text(
+                "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手后再删除。",
+                raw || "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.",
+              );
+            })()
+          : code === "cannot_delete_last_enabled_runtime"
+            ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
+            : err instanceof Error
+              ? err.message
+              : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
       );
     },
   });
@@ -413,7 +428,7 @@ export function DesktopLocalComputerCard({
     approvalSelect === "__custom__" ? customApprovalModel.trim() || null : approvalSelect || null;
 
   return (
-    <section className="local-computer-card" aria-label={text("这台电脑", "This computer")} data-testid="desktop-local-computer-card">
+    <section className="local-computer-card" aria-label={text("本机节点", "Local node")} data-testid="desktop-local-computer-card">
       <div className="local-computer-summary">
         <div style={{ flex: "1 1 260px", minWidth: 0 }}>
           {renaming && matchedNode ? (
@@ -466,7 +481,7 @@ export function DesktopLocalComputerCard({
           ) : (
             <div className="local-computer-title-row">
               <h2>{displayName}</h2>
-              <span className="desktop-chip">{text("这台电脑", "This computer")}</span>
+              <span className="desktop-chip">{text("本机节点", "Local node")}</span>
               <span className={`desktop-chip ${online ? "online" : "muted"}`}>
                 <span className={`desktop-status-dot${online ? " online" : ""}`} />
                 {localStatusLabel}
@@ -727,7 +742,7 @@ export function DesktopLocalComputerCard({
                               style={{ color: "#fff", background: "#b42318", borderColor: "#b42318" }}
                               data-testid={`desktop-confirm-delete-acp-${rt}`}
                               disabled={deleteAcpMutation.isPending}
-                              onClick={() => void deleteAcpMutation.mutateAsync(rt)}
+                              onClick={() => deleteAcpMutation.mutate(rt)}
                             >
                               {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
                             </button>
@@ -977,7 +992,7 @@ export function DesktopLocalComputerCard({
                 <span style={{ color: "#286744", fontWeight: 600 }}>{saveNotice}</span>
               ) : (
                 <span style={{ color: "var(--im-text-muted)" }}>
-                  {text("当前显示的是这台电脑正在生效的设置。", "Showing the active settings on this computer.")}
+                  {text("当前显示的是本机节点正在生效的设置。", "Showing the active settings on this node.")}
                 </span>
               )}
             </div>

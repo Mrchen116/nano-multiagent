@@ -7,6 +7,8 @@ const text = z.string();
 export const imHttpErrorDetail = z.strictObject({
   code: text.min(1),
   message: text.optional(),
+  runtime: text.optional(),
+  runtime_display_name: text.optional(),
   agent_id: text.optional(),
   agent_ids: z.array(text).optional(),
   membership_status: text.optional(),

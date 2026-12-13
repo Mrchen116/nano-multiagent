@@ -1,7 +1,8 @@
-import {inspectionTimeouts} from '@nano/product-contracts';
-import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
+import {inspectionTimeouts, selectMainRuntime, isMainAgentRuntime, type MainAgentRuntime} from '@nano/product-contracts';
+import {singleThreadCreationEnabled, changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
-import {candidateFingerprint, profileResponse, optionalText, stringList} from './control.js';
+import {isSoloPersonalOnly} from './identity.js';
+import {candidateFingerprint, normalizeMainRuntimeTransition, profileResponse, optionalText, stringList} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, readConfigOperation} from './configuration-records.js';
 import {storedConfigurationCandidate, type ConfigurationCandidate, type CreateConfigurationInput} from './configuration-input.js';
@@ -10,9 +11,15 @@ import {catalogReads, type CatalogScope} from './catalog-reads.js';
 import type {NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {isRecord} from './node-rpc-values.js';
 
+/** Enforce availability before accepting a new request, never when replaying it. */
+export function requireCreationMode(mode: string | null | undefined) {
+  if (!singleThreadCreationEnabled && mode === 'single_thread')
+    fail(422, {code:'single_thread_creation_disabled',message:'New agents must use global mode.'});
+}
+
 /** Keep creation and catalog reads within the owning account's node directory. */
 export function requireOwnedNode(ctx: ImContext, id: string, owner: string): Row {
-  const node = one(ctx.db,'SELECT * FROM nodes WHERE node_id=? AND owner_id=?',id,owner);
+  const node = one(ctx.db,'SELECT * FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL',id,owner);
   if (!node) fail(404,'node_id not found');
   return node;
 }
@@ -213,6 +220,22 @@ function creationCapabilitiesResponse(id: string, r: NodeCapabilities): Row {
   };
 }
 
+/** Resolve the API and external engine directories supplied by the same target computer. */
+export function nodeMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null) {
+  const runtimes = catalog.worker_runtimes?.flatMap(item =>
+    isRecord(item) && isMainAgentRuntime(item.runtime)
+      ? [{runtime:item.runtime, ready_for_main:item.ready_for_main === true}] : []);
+  return selectMainRuntime(modelOptions(catalog.models).map(m=>m.name), catalog.platform_default_model, runtimes, requested, model);
+}
+
+/** Reject a fresh write before allocating a configuration operation or a PA binding. */
+export function requireMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null) {
+  const choice=nodeMainRuntime(catalog,requested,model);
+  if (!choice) fail(422,{code:'main_runtime_unavailable',
+    message:'No matching main engine on this computer. Configure an API model or sign in to a local engine, then refresh.'});
+  return choice;
+}
+
 /** Submit or recover one creation through the existing configuration owner.
  *
  * Args:
@@ -244,39 +267,54 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1`, b.agent_id);
     if (pending && (operationId && pending.operation_id !== operationId || pending.operation_kind !== 'create' || pending.owner_id !== owner || pending.node_id !== id))
       fail(409, "agent_id already exists");
+    // operationId comes only from a previously accepted PA request, never from the HTTP body.
+    if (!pending && !operationId) requireCreationMode(b.work_mode);
     const stored = pending && storedConfigurationCandidate(pending.candidate_json);
     const skills = b.skills ?? [];
-    const c: ConfigurationCandidate = {
+    // A retry must compare with the accepted choice even if the computer has since changed.
+    const choice = stored
+      ? {main_runtime:b.main_runtime ?? stored.main_runtime ?? 'dsh', default_model:b.default_model ?? stored.default_model}
+      : requireMainRuntime(await readNodeCapabilitiesRaw(ctx,id,owner), b.main_runtime, b.default_model);
+    const mainRuntime = choice.main_runtime;
+    let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
+      main_runtime: mainRuntime,
       owner_id: owner,
       display_name: b.display_name,
       ...(b.avatar_variant === undefined ? {} : {avatar_variant:b.avatar_variant}),
       description: b.description ?? "",
+      signature_mode:b.signature_mode,
       features: b.features ?? {},
       ...(b.initial_role === undefined ? {} : {initial_role:b.initial_role}),
       skills,
       skills_selection_mode: b.skills_selection_mode ?? "explicit_denylist",
       tool_allowlist: b.tool_allowlist ?? [],
-      collaboration_scope: b.collaboration_scope ?? 'team',
-      default_model: b.default_model ?? null,
+      collaboration_scope: isSoloPersonalOnly(ctx) ? 'owner_only' : (b.collaboration_scope ?? 'team'),
+      default_model: choice.default_model ?? null,
       model_fallbacks: b.model_fallbacks ?? [],
       reasoning_effort: b.reasoning_effort ?? null,
-      approval_mode: b.approval_mode ?? null,
+      approval_mode: b.approval_mode ?? (stored?.approval_mode === "codex" ? "codex" : null),
       work_mode: b.work_mode ?? "global",
       worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,
     };
+    c = normalizeMainRuntimeTransition(c, {
+      previousRuntime: mainRuntime,
+      explicitFallbacks: Array.isArray(b.model_fallbacks) && b.model_fallbacks.length > 0,
+      explicitApprovalMode: b.approval_mode != null,
+      explicitPluginManagement: b.features?.plugin_management === true,
+    });
     if (b.features === undefined) {
       const mode = c.work_mode === 'single_thread' ? 'single_thread' : 'global';
-      const roleFeatures = definitionsForRole(false, featureDependencies, mode);
+      const roleFeatures = definitionsForRole(false, featureDependencies, mode, mainRuntime);
       const desired = effectiveFeatures({}, roleFeatures);
       c.features = Object.fromEntries(roleFeatures.map(feature => [feature.key,false]));
       for (const feature of roleFeatures) if (desired[feature.key]) Object.assign(c, changeCapability(c,{kind:'feature',name:feature.key,enabled:true},{features:roleFeatures}).draft);
     }
     if (pending && stored) {
-      if (candidateFingerprint(c) !== pending.candidate_fingerprint || c.description !== (stored.description ?? "") ||
+      if (candidateFingerprint(c) !== pending.candidate_fingerprint || c.signature_mode !== stored.signature_mode || c.description !== (stored.description ?? "") ||
           c.confirm_existing_workspace !== (stored.confirm_existing_workspace === true) || c.initial_role !== stored.initial_role || c.avatar_variant !== stored.avatar_variant) fail(409, "agent_id already exists");
       const recovered = await ops.recover(b.agent_id, owner);
       if (!recovered) fail(409, "agent_id already exists");

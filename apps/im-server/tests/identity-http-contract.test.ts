@@ -65,8 +65,8 @@ it('sends the browser identity and membership operations over HTTP and enforces 
       return request.decode(await response.json());
     }
     const adminInput = {username:'admin',password:'test-password',display_name:'Admin'};
-    const admin = await register(adminInput);
-    app.im.identity.initializeCompany(admin.user.id);
+    const admin = await app.im.identity.setupInitialAdmin({username:adminInput.username,password:adminInput.password,displayName:'Admin'});
+    app.im.identity.updateTeamSettings(app.im.identity.user(admin.user.id)!,{public_application_enabled:true});
     const program = await nativeFetch(base + '/im/v1/auth/login', {
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(adminInput),
     });
@@ -82,19 +82,20 @@ it('sends the browser identity and membership operations over HTTP and enforces 
       method:'POST', headers:{authorization:`Bearer ${member.access_token}`,'content-type':'application/json'},
       body:JSON.stringify({action:'confirm',bind_token:'fixture'}),
     });
-    expect(legacyBind.status).toBe(400);
-    expect(await legacyBind.json()).toMatchObject({detail:'device proof required; use local Gateway binding'});
+    expect(legacyBind.status).toBe(403);
     const renewed = await refreshTokens();
     expect(renewed.user.id).toBe(member.user.id);
-    expect((await asUser(identityRequests.me(), renewed.access_token)).membership_status).toBe('none');
+    expect((await asUser(identityRequests.me(), renewed.access_token)).membership_status).toBe('pending');
     app.im.identity.run("INSERT INTO conversations(id,title,visibility,space_id,created_at) VALUES('public-room','Public team room','public','company:default','now')");
     const room = (token:string) => nativeFetch(base + '/im/v1/conversations/public-room',{headers:{Authorization:'Bearer ' + token}});
-    expect((await room(renewed.access_token)).status).toBe(404);
+    expect((await room(renewed.access_token)).status).toBe(403);
     const bare = await nativeFetch(base + '/im/v1/company/join',{method:'POST',headers:{Authorization:'Bearer ' + renewed.access_token}});
     expect(bare.status).toBe(415);
-    expect((await asUser(identityRequests.me(),renewed.access_token)).membership_status).toBe('none');
-    expect((await asUser(identityRequests.join(), renewed.access_token)).membership_status).toBe('pending');
-    expect((await room(renewed.access_token)).status).toBe(404);
+    expect((await asUser(identityRequests.me(),renewed.access_token)).membership_status).toBe('pending');
+    const retiredJoin = identityRequests.join();
+    const retiredResponse = await nativeFetch(new URL(retiredJoin.path,base),{...retiredJoin.init,headers:{...retiredJoin.init.headers,Authorization:'Bearer '+renewed.access_token}});
+    expect(retiredResponse.status).toBe(410);
+    expect((await room(renewed.access_token)).status).toBe(403);
     const page = await asUser(identityRequests.members(''),programPair.access_token);
     expect(page.members.find(m => m.id === member.user.id)?.membership_status).toBe('pending');
     expect((await asUser(identityRequests.changeMember(member.user.id,'approve'),programPair.access_token)).membership_status).toBe('active');
@@ -102,8 +103,9 @@ it('sends the browser identity and membership operations over HTTP and enforces 
     expect((await asUser(identityRequests.changeMember(member.user.id,'suspend'),programPair.access_token)).membership_status).toBe('suspended');
     expect((await room(renewed.access_token)).status).toBe(401);
     const signedIn = await login(input);
-    expect(signedIn.user.personal_space_enabled).toBe(true);
-    expect((await room(signedIn.access_token)).status).toBe(404);
+    expect(signedIn.user.membership_status).toBe('suspended');
+    expect(signedIn.user).not.toHaveProperty('personal_space_enabled');
+    expect((await room(signedIn.access_token)).status).toBe(403);
     expect((await asUser(identityRequests.me(),signedIn.access_token)).id).toBe(member.user.id);
     expect((await logoutApi()).ok).toBe(true);
     await expect(refreshTokens()).rejects.toMatchObject({status:401});

@@ -5,7 +5,7 @@ from pathlib import Path
 
 NATIVE = Path(__file__).resolve().parents[2] / "src/IM/ios/NanoIM"
 PREVIEW_SCREENS = {
-    "Features/Agents/AgentsView.swift",
+    "Features/Agents/AgentCreateView.swift",
     "Features/Agents/PersonalAssistantSetup.swift",
     "Features/Auth/AuthView.swift",
     "Features/Chat/ChatListView.swift",

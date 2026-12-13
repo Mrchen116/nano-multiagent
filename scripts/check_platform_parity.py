@@ -11,21 +11,28 @@ import sys
 import tempfile
 from pathlib import Path
 
+from check_change_unit_archived import (
+    HTML_COMMENT_RE,
+    UNIT_BRANCH,
+    _extract_markdown_tables,
+    _is_placeholder_reason,
+    _is_non_empty_file,
+    _is_docs_only_path,
+    _is_test_path,
+)
+from ci_change_scope import affected_journeys
 from docs_check import (
     LEGACY_ACTIVE_DESIGN_UNITS,
     PLATFORM_PARITY_ROWS,
     parse_platform_parity_matrix,
 )
 
-UNIT_BRANCH_RE = re.compile(
-    r"^(?:unit|codex)/(?P<unit_id>(?:feat|bugfix|refactor|perf)-\d+)(?:-.+)?$"
-)
 EXEMPT_LINE_RE = re.compile(
     r"Platform-Parity-Exempt:\s*(?P<reason>\S.*)$", re.MULTILINE
 )
 
 PLATFORM_SURFACE_PREFIXES: dict[str, tuple[str, ...]] = {
-    "Web": ("src/IM/frontend/", "src/IM/shared/", "packages/product-contracts/"),
+    "Web": ("src/IM/frontend/src/",),
     "Desktop (macOS)": (
         "apps/desktop/",
         ".github/workflows/desktop-candidate.yml",
@@ -36,7 +43,7 @@ PLATFORM_SURFACE_PREFIXES: dict[str, tuple[str, ...]] = {
         "scripts/build-desktop-windows.ps1",
         ".github/workflows/desktop-candidate.yml",
     ),
-    "iOS": ("src/IM/ios/",),
+    "iOS": ("src/IM/ios/NanoIM/",),
     "Node (macOS / Windows / Linux)": ("apps/node/",),
 }
 
@@ -65,17 +72,63 @@ def _matches_any_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path == prefix or path.startswith(prefix) for prefix in prefixes)
 
 
+def _client_source(platform: str, path: str) -> bool:
+    if not path.startswith(PLATFORM_SURFACE_PREFIXES[platform]):
+        return False
+    if platform == "Web":
+        return (
+            not _is_test_path(path)
+            and "/test/" not in path
+            and not path.endswith(".md")
+        )
+    if platform == "iOS":
+        return path.endswith(".swift") and not path.endswith(
+            "/GeneratedContracts.swift"
+        )
+    return True
+
+
+def _retained_tests(unit: Path | None) -> set[tuple[str, str]]:
+    if not unit or not (unit / "review.md").is_file():
+        return set()
+    review = HTML_COMMENT_RE.sub("", (unit / "review.md").read_text(encoding="utf-8"))
+    return {
+        (key, test.strip("`"))
+        for header, rows in _extract_markdown_tables(review)
+        if header == ["场景/端", "判断", "测试", "理由"]
+        for key, verdict, test, reason in rows
+        if verdict == "retained" and not _is_placeholder_reason(reason)
+    }
+
+
+def _journey_errors(root: Path, paths: set[str], unit: Path | None) -> list[str]:
+    errors = []
+    retained = _retained_tests(unit)
+    for name, journey in affected_journeys(paths).items():
+        for client, sources, test in (
+            ("Web", journey.web, journey.web_test),
+            ("iOS", journey.ios, journey.ios_test),
+        ):
+            key = f"{name}/{client}"
+            if not _is_non_empty_file(root / test):
+                errors.append(f"[JOURNEY_TEST_MISSING] {key}: {test}")
+            elif not paths.intersection(sources) and (key, test) not in retained:
+                errors.append(
+                    f"[JOURNEY_MISSING] {key}: 同步该场景实现，或在本单 review.md 的"
+                    f"场景/端、判断、测试、理由表补 | {key} | retained | {test} | 具体理由 |"
+                )
+    return errors
+
+
 def _is_docs_only(changed_files: list[str]) -> bool:
-    return bool(changed_files) and all(
-        path.startswith("docs/") or path.endswith(".md") for path in changed_files
-    )
+    return bool(changed_files) and all(map(_is_docs_only_path, changed_files))
 
 
 def _find_unit_dir(
     repo_root: Path, head_ref: str, changed_files: list[str]
 ) -> Path | None:
     unit_id: str | None = None
-    branch_match = UNIT_BRANCH_RE.fullmatch(head_ref.strip())
+    branch_match = UNIT_BRANCH.fullmatch(head_ref.strip())
     if branch_match is not None:
         unit_id = branch_match.group("unit_id")
 
@@ -159,6 +212,8 @@ def evaluate_platform_parity(
                 return errors
             matrix = parsed
 
+    # Runtime Markdown and generated-only PRs must be checked before any exemptions.
+    errors.extend(_journey_errors(repo_root, set(changed_files), unit_dir))
     if _is_docs_only(changed_files):
         return errors
 
@@ -169,7 +224,7 @@ def evaluate_platform_parity(
             if disposition != "native-sync":
                 continue
             prefixes = PLATFORM_SURFACE_PREFIXES[platform]
-            if not any(_matches_any_prefix(path, prefixes) for path in changed_files):
+            if not any(_client_source(platform, path) for path in changed_files):
                 errors.append(
                     f"[NATIVE_SYNC_MISSING] design.md declares {platform!r} as 'native-sync', "
                     f"but no files under {prefixes} were modified."
@@ -197,12 +252,7 @@ def evaluate_platform_parity(
             disposition, _ = matrix[platform]
             if disposition in {"shared", "platform-exempt"}:
                 continue
-        if platform == "Web":
-            touched = any(path.startswith("src/IM/frontend/") for path in changed_files)
-        elif platform in {"Desktop (macOS)", "Desktop (Windows)"}:
-            touched = any(path.startswith("apps/desktop/") for path in changed_files)
-        else:
-            touched = any(path.startswith("src/IM/ios/") for path in changed_files)
+        touched = any(_client_source(platform, path) for path in changed_files)
         if not touched:
             errors.append(
                 f"[CLIENT_PARITY_MISSING] Shared/client surface modified ({triggers[0]}), "
@@ -215,7 +265,7 @@ def evaluate_platform_parity(
 
 def _git_changed_files(repo_root: Path, base_ref: str, head_sha: str) -> list[str]:
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"{base_ref}...{head_sha}"],
+        ["git", "diff", "--no-renames", "--name-only", f"{base_ref}...{head_sha}"],
         cwd=repo_root,
         check=True,
         capture_output=True,
@@ -389,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
         head_ref = branch_proc.stdout.strip()
 
     base_ref = args.base_ref.strip()
-    if base_ref and not base_ref.startswith("origin/") and "/" not in base_ref:
+    if base_ref and not base_ref.startswith("origin/"):
         candidate = f"origin/{base_ref}"
         probe = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", candidate],

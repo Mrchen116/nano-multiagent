@@ -11,7 +11,7 @@ const SAMPLE_USER = {
   locale: "en",
   default_entry_node_id: null,
   membership_status: "active" as const,
-  is_company_admin: true,
+  team_role: "admin" as const, is_company_admin: true,
   owned_node_ids: [],
   created_at: ""
 };
@@ -43,7 +43,7 @@ describe("im-settings-api", () => {
         display_name: "Alex",
         owner_id: "user-1",
         membership_status: "active" as const,
-        is_company_admin: true,
+        team_role: "admin" as const, is_company_admin: true,
         owned_node_ids: [],
         default_entry_node_id: null,
         created_at: ""
@@ -71,7 +71,7 @@ describe("im-settings-api", () => {
         display_name: "Alex 2",
         owner_id: "user-1",
         membership_status: "active" as const,
-        is_company_admin: true,
+        team_role: "admin" as const, is_company_admin: true,
         owned_node_ids: [],
         default_entry_node_id: "node-1",
         created_at: ""

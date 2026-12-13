@@ -152,6 +152,7 @@ struct ChatMessageView: View {
     var scroll: ChatScrollCoordinator?
     var locateQuote: ((String) -> Void)?
     var openActivity: (() -> Void)?
+    var openCard: (() -> Void)?
     var optimisticLeadingStatus: AnyView?
     var optimisticPhotos: OptimisticPhotoPresentation?
     var suppressDeliveryMetadata = false
@@ -195,6 +196,10 @@ struct ChatMessageView: View {
             Button(action: openActivity) { avatar }.buttonStyle(.plain)
                 .accessibilityLabel(L("查看\(senderName)的活动", "View activity for \(senderName)"))
                 .accessibilityIdentifier("chat.message.activity." + message.id)
+        } else if let openCard {
+            Button(action: openCard) { avatar }.buttonStyle(.plain)
+                .accessibilityLabel(L("查看\(senderName)的名片", "View contact for \(senderName)"))
+                .accessibilityIdentifier("chat.message.contact." + message.id)
         } else { avatar }
     }
 

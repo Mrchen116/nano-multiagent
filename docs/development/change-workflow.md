@@ -15,7 +15,7 @@
 本仓 CI 的 `Change unit is archived` job（[`scripts/check_change_unit_archived.py`](../../scripts/check_change_unit_archived.py)）对**所有修改代码的 PR** 生效，面向项目维护者与所有开源贡献者统一执行：
 
 1. **常规代码 PR（必须走 change unit）**：
-   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
+   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf` / `chore`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
    - 归档目录须包含对应路径的最小闭环产物（均须非空）：
      - **Full（事前设计）**：首文档（`spec.md` / `incident.md` / `motivation.md`）+ `design.md` + `design-review.md`（末轮 `## Round` 的 `### Verdict` 明确为 `Approved`）+ `review.md`。
      - **Bugfix lite**：`fix.md` + `review.md`。
@@ -39,6 +39,12 @@
 
 用户对具体任务另有明确基线或交付安排时优先遵循；暂不 PR 或尚待试验时保留相应边界。只有用户明确通知试验结束并要求恢复时，才统一将本规则及各入口的默认值改回 `main`；不因单个任务完成、CI 全绿或会话结束自动恢复。目标分支不构成自动合并或部署授权。
 
+## PR 合入检查
+
+收尾同步和合入前执行 [change-merge](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/change-merge/SKILL.md#集成检查)。按变化的业务事实从 `docs/specs/` 和相关 change unit 追到实际读写路径，按影响核对 IM、节点、PA、模型工具及各客户端。共享类型未变也要检查状态含义、权限、默认值和失败恢复是否一致。
+
+例如修改 Agent 在线状态时，用“电脑已连接，但 Agent 最近一轮处理失败”同时核对界面、发送回执和主 PA 查询。若某个入口仅表达电脑连接状态，应核实契约和呈现是否清楚区分这两个概念。
+
 ## 阶段 2：设计
 
 从 [当前包契约](../specs/README.md) 核对行为并按 [Nano 契约约定](../specs/CONTRIBUTING.md) 组织 delta。界面和原型按 [Nano 前端体验与验收](frontend-experience.md) 对齐平台与资源。有一次性部署迁移时按 [Nano 迁移提示词](../changes/README.md#一次性部署提示词) 记录设计。
@@ -56,6 +62,20 @@
 | `Node (macOS / Windows / Linux)` | `shared` \| `native-sync` \| `platform-exempt` | `apps/node` 跨三系统运行与 CLI 生命周期；Linux 沿用后台 Node + Web IM 边界 |
 
 PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM/shared`）、`apps/im-server` 客户端接口/事件或 `src/IM/frontend/src` 时，各受影响端须同步修改或由关联 unit 的《五端对齐矩阵》声明 `shared` / `platform-exempt`；符合“不建 unit”的小修或 Bugfix lite 若无需多端同步，须在提交说明或 PR 正文中声明 `Platform-Parity-Exempt: <具体理由>`。
+
+Web 的 `native-sync` 需要前端源码，iOS 需要原生 Swift 源码。仅改共享契约、生成契约或测试不能满足该声明。
+
+#### 关键场景复核
+
+[CI 选路](../../scripts/ci_change_scope.py) 的 `JOURNEYS` 列出找人、创建与引擎、使用统计、助手设置、账号保存的关键入口。新增或搬迁入口时同步更新。命中后，五端检查逐场景核对 Web 和 iOS，整单豁免、矩阵说明、修改其他页面都不能代替这一步。若某端已有实现仍适用，在本单 `review.md` 补下表，每个未改端按检查提示填一行，由审查者核实理由与测试覆盖。下例仅适用于确实只改桌面分栏的变更。
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 仅调整桌面分栏，原生单栏仍按姓名搜索并打开同事主页，已核对 testTeamSearchCreationAndPreferences |
+
+CI 仍运行 Web 组件、Chromium 和 iOS 测试。创建与助手设置还触发后端测试，核对 PA 代建、主引擎与审批边界、实际模型请求中的工具说明、随包 Skill 和帮助。普通文档或聊天列表 PR 不新增原生旅程。既有全量选路沿用全量。路径和断言仅覆盖已登记场景，审查者仍须判断新语义和帮助是否一致。
+
+[原生旅程](../../src/IM/ios/UITests/LocalFirstLaunchUITests.swift) 用独立模拟器和临时 IM。按 iOS 开发说明安装依赖，指定全新模拟器的 `NANO_IOS_SIMULATOR_ID` 和独占的 `NANO_IOS_BUILD_ROOT` 后执行 `./src/IM/ios/scripts/build.sh journey`。用例通过界面找人、向仅提供 Codex 的合成节点提交创建、重试保存、开启并撤回统计，IM 核对实际请求和保存结果。首个资料保存注入 503，统计不发往正式接收方。节点目录和回执受控，代建与更多引擎组合由业务测试另验，不代表实机、真实订阅或发行通过。
 
 ### 随包内置 Skill 同步
 
@@ -78,7 +98,7 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 ## 阶段 4：selected validation gates
 
-按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
+按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 Personal Agent、家庭健康助手、禅和 Nano Growth 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
 
 适用 [关键旅程录屏](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#关键旅程录屏) 时，在同一隔离现场按 [Nano 录屏入口](journey-recording.md) 录制，录完再执行 `e2e-down.sh`。
 

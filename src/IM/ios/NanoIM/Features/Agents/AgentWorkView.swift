@@ -28,7 +28,8 @@ struct AgentWorkView: View {
     var linkedTurnID: String? = nil
     @State private var linkedFocus: AgentWorkFocus?
     var displayName: String? = nil
-    @State private var delegation = false
+    private enum Tab { case records, delegation, sessions }
+    @State private var tab: Tab = .records
     @State private var revealedFocus = false
     @State private var root: AgentWorkPage?
     @State private var controls: [AgentWorkItem] = []
@@ -59,16 +60,15 @@ struct AgentWorkView: View {
     var body: some View {
         VStack(spacing: 0) {
             if sessionID == nil {
-                HStack(spacing: 24) {
-                    workTab(L("工作记录", "Work records"), showDelegation: false)
-                    workTab(L("派工关系", "Delegation"), showDelegation: true)
-                    Spacer(minLength: 0)
-                    if let root {
-                        Text(AgentWorkPresentation.headerStatus(root: root, online: online))
-                            .font(.caption).foregroundStyle(NanoTheme.muted)
-                    }
-                }
-                .padding(.horizontal, 20)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 22) {
+                        workTab(L("工作记录", "Work records"), .records)
+                        workTab(L("派工关系", "Delegation"), .delegation)
+                        if separate || !sessions.isEmpty {
+                            workTab(L("关联执行", "Sessions"), .sessions)
+                        }
+                    }.padding(.horizontal, 20)
+                }.scrollIndicators(.hidden)
                 Divider()
             }
             ZStack {
@@ -80,9 +80,16 @@ struct AgentWorkView: View {
                     }
                 }
                 .refreshable { await refresh() }
-                .workRefresh(client: client, agentID: agentID, every: 3, enabled: !delegation) { await refresh() }
-                .opacity(delegation ? 0 : 1).allowsHitTesting(!delegation).accessibilityHidden(delegation)
-                if delegation {
+                .workRefresh(client: client, agentID: agentID, every: 3, enabled: tab == .records) { await refresh() }
+                .opacity(tab == .records ? 1 : 0).allowsHitTesting(tab == .records).accessibilityHidden(tab != .records)
+                if tab == .sessions {
+                    CrewdenFormPage(spacing: 16) {
+                        sessionDirectory
+                        if sessions.isEmpty && (!separate || catalogLoaded) && catalogError == nil {
+                            Text(L("暂无关联执行", "No related sessions")).foregroundStyle(.secondary)
+                        }
+                    }.task { if separate && !catalogLoaded { await loadCatalog() } }
+                } else if tab == .delegation {
                     AgentDelegationView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat)
                 }
             }
@@ -91,7 +98,7 @@ struct AgentWorkView: View {
         .navigationTitle(sessionID == nil ? displayName ?? L("工作", "Work") : selectedSession?.label ?? L("工作记录", "Work records"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if let root, !delegation {
+            if let root, tab == .records {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         CrewdenFormPage {
@@ -109,9 +116,9 @@ struct AgentWorkView: View {
             }
         }
     }
-    private func workTab(_ title: String, showDelegation: Bool) -> some View {
-        let selected = delegation == showDelegation
-        return Button { delegation = showDelegation } label: {
+    private func workTab(_ title: String, _ target: Tab) -> some View {
+        let selected = tab == target
+        return Button { tab = target } label: {
             Text(title).font(.headline).foregroundStyle(selected ? NanoTheme.ink : NanoTheme.muted)
                 .frame(minHeight: 46)
                 .overlay(alignment: .bottomLeading) {
@@ -126,8 +133,12 @@ struct AgentWorkView: View {
     private var recordList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                if let root, sessionID == nil {
+                    Text(AgentWorkPresentation.headerStatus(root: root, online: online))
+                        .font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                }
                 if let root, !online || root.record_sync_state != "current" {
-                    Text(!online ? L("电脑离线，显示已保存的记录。暂时无法处理授权。", "Computer offline. Saved records are available, approvals are paused.")
+                    Text(!online ? L("节点离线，显示已保存的记录。暂时无法处理授权。", "Node offline. Saved records are available, approvals are paused.")
                         : root.record_sync_state == "catching_up" ? L("正在补齐最近的记录…", "Catching up on recent work…")
                         : L("显示已保存的记录，最新进度尚未确认。", "Showing saved work. Latest progress unconfirmed."))
                         .font(.footnote).foregroundStyle(.secondary)
@@ -182,15 +193,11 @@ struct AgentWorkView: View {
             }
             if sessionID == nil { AgentWorkUsage(value: root.latest_main_usage, title: L("最近上下文", "Latest context")) }
         }.font(.subheadline)
-        if separate {
+        if sessionID != nil {
             DisclosureGroup(L("浏览关联执行", "Browse related executions"), isExpanded: $catalogOpen) {
-                executionLinks
-                if catalogLoading { ProgressView() }
-                if let catalogError { ErrorNotice(message: catalogError); Button(L("重试", "Retry")) { Task { await loadCatalog() } } }
-                if catalogLoaded { Button(L("刷新目录", "Refresh directory")) { Task { await loadCatalog(reset: true) } }.disabled(catalogLoading) }
-                if catalogCursor != nil && catalogError == nil { Button(L("加载更多", "Load more")) { Task { await loadCatalog() } }.disabled(catalogLoading) }
+                sessionDirectory
             }.onChange(of: catalogOpen) { _, open in if open && !catalogLoaded { Task { await loadCatalog() } } }
-        } else { executionLinks }
+        }
         if sessionID == nil {
             VStack(alignment: .leading, spacing: 4) {
                 AgentLifecycleControls(client: client, agentID: agentID, canManage: canManage, online: online, groupDisableAction: true)
@@ -203,6 +210,15 @@ struct AgentWorkView: View {
             Section(L("控制记录", "Control records")) {
                 ForEach(controls) { item in DisclosureGroup(item.kind) { JSONDetailView(value: .object(item.payload)).textSelection(.enabled) } }
             }
+        }
+    }
+    @ViewBuilder private var sessionDirectory: some View {
+        executionLinks
+        if separate {
+            if catalogLoading { ProgressView() }
+            if let catalogError { ErrorNotice(message: catalogError); Button(L("重试", "Retry")) { Task { await loadCatalog() } } }
+            if catalogLoaded { Button(L("刷新目录", "Refresh directory")) { Task { await loadCatalog(reset: true) } }.disabled(catalogLoading) }
+            if catalogCursor != nil && catalogError == nil { Button(L("加载更多", "Load more")) { Task { await loadCatalog() } }.disabled(catalogLoading) }
         }
     }
     @ViewBuilder private var executionLinks: some View {
@@ -313,6 +329,7 @@ struct AgentWorkView: View {
     }
 
     private func clearRecords() {
+        tab = .records
         root = nil; controls = []; history = [:]; catalog = []
         catalogLoaded = false; catalogCursor = nil; selectedSession = nil; linkedFocus = nil
     }

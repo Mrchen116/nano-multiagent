@@ -1,5 +1,6 @@
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
 import { readImQuery, type ImHttpMethod, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
+import { isIP } from "node:net";
 import { randomInt } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { FastifyRequest } from "fastify";
@@ -12,6 +13,8 @@ import type { Mailer } from './mailer.js';
 import type { OAuthClient } from './oauth.js';
 export type Row = Record<string, any>;
 export interface ImContext {
+  usage?: import('./usage.js').Usage;
+  usageFacts?: import('./usage-facts.js').UsageFacts;
   db: DatabaseSync;
   dbPath: string;
   publicUrl: string;
@@ -29,6 +32,10 @@ export interface ImContext {
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
   officialReleases?: import("./official-release.js").OfficialReleaseRegistry;
+  soloMode?: boolean;
+  soloAllowLan?: boolean;
+  soloBootstrapSecret?: string;
+  activeListenerPort?: () => string;
   /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */
   now?: () => number;
 }
@@ -38,6 +45,15 @@ export function fail(statusCode: number, detail: ImHttpErrorDetail): never {
     { statusCode, detail },
   );
 }
+/** Only the configured direct proxy may supply a single Cloudflare client IP. */
+export function rateLimitSource(request: FastifyRequest): string {
+  const peer = request.raw.socket.remoteAddress ?? request.ip;
+  const forwarded = request.headers["cf-connecting-ip"];
+  return process.env.IM_TRUSTED_PROXY === peer && typeof forwarded === "string" && isIP(forwarded)
+    ? forwarded
+    : peer;
+}
+
 export const now = () => new Date().toISOString();
 export const body = (request: FastifyRequest): Row => (request.body ?? {}) as Row;
 export const params = (request: FastifyRequest): Row => request.params as Row;

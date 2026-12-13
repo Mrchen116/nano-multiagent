@@ -35,14 +35,7 @@ function show(jobs: ReturnType<typeof job>[]) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <CronCard
-          readOnly={false}
-          operationReadOnly={false}
-          agentId="a"
-          draft={{ features: { cron_scheduling: true } }}
-          onToggle={() => {}}
-          hideEnableToggle
-        />
+        <CronCard operationReadOnly={false} agentId="a" />
       </QueryClientProvider>
     </MemoryRouter>,
   );

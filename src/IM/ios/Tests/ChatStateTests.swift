@@ -15,6 +15,35 @@ final class ChatStateTests: XCTestCase {
 
     private let user = AuthUser(id: "user", username: "user", display_name: "User", owner_id: "user", locale: "en", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
 
+    func testGroupVisibilitySeparatesMemberDefaultsFromUserChoices() {
+        var creator = user
+        creator.owner_id = "account"
+        let assistant = Contact(user_id: "bot", kind: "agent", display_name: "Planner", agent_id: "planner",
+                                owner_id: creator.owner_id, collaboration_scope: "team")
+        let teammate = Contact(user_id: "other", kind: "human", display_name: "Lin")
+        func visibility(_ contacts: [Contact], _ choice: String? = nil) -> NewGroupVisibility {
+            NewGroupVisibility(contacts: contacts, user: creator, choice: choice)
+        }
+
+        XCTAssertEqual(visibility([assistant]).displayed, "private")
+        XCTAssertNil(visibility([assistant]).requested)
+        XCTAssertEqual(visibility([assistant, teammate]).displayed, "public")
+        XCTAssertNil(visibility([assistant, teammate]).requested)
+        XCTAssertEqual(visibility([assistant], "public").requested, "public")
+        XCTAssertEqual(visibility([assistant, teammate], "private").requested, "private")
+        var other = assistant
+        other.owner_id = "other"
+        XCTAssertEqual(visibility([other]).displayed, "public")
+        for scope in ["owner_only", "project"] {
+            var restricted = assistant
+            restricted.collaboration_scope = scope
+            let locked = visibility([restricted], "public")
+            XCTAssertTrue(locked.isLocked)
+            XCTAssertEqual(locked.displayed, "private")
+            XCTAssertEqual(locked.requested, "private")
+        }
+    }
+
     private func authenticatedStore(_ transport: any HTTPTransport) async throws -> ChatStore {
         let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
                               credentials: DiscardingCredentials(), sendAttempts: attemptStore)
@@ -278,6 +307,104 @@ final class ChatStateTests: XCTestCase {
             "m1": envelope(XCTUnwrap(message(1).message))
         ])
         return (try await authenticatedStore(transport), transport)
+    }
+
+    private func topicEvent(_ eventID: Int, root: String = "m1", read: Bool = false) throws -> UserEvent {
+        let data: [String: Any] = ["conversation_id":"chat", "thread_root_message_id":root, "thread_unread_count":0]
+        let event: [String: Any] = ["op":"event", "event_type": read ? "conversation.read" : "message.created",
+                                    "event_id":eventID, "data":data]
+        return try JSONDecoder().decode(UserEvent.self, from: JSONSerialization.data(withJSONObject: event))
+    }
+
+    func testThreadBurstRefreshesFirstAndTrailingReply() async throws {
+        let (store, transport) = try await locatorFixture()
+        defer { store.stop() }
+        store.selectedID = "chat"
+        store.openThreadRoot = "m1"
+        store.timelines["chat"] = [try message(1)]
+        let held = expectation(description: "first unread request")
+        await transport.holdUnread { held.fulfill() }
+        await store.consume(try topicEvent(1))
+        await fulfillment(of: [held], timeout: 5)
+        for id in 2...20 { await store.consume(try topicEvent(id)) }
+        XCTAssertEqual(store.threadRevision, 20)
+        await transport.releaseUnread()
+        for _ in 0..<100 {
+            if store.unreadThreads["chat"]?.first?.unread_count == 2, await transport.locationReads.count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let reads = await transport.locationReads
+        let unread = await transport.unreadReads
+        XCTAssertEqual(unread, 2)
+        XCTAssertEqual(reads, ["m1", "m1"])
+        XCTAssertEqual(store.unreadThreads["chat"]?.first?.unread_count, 2)
+    }
+
+    func testThreadReadDuringRefreshKeepsOtherRootsAndLatestPreview() async throws {
+        let (store, transport) = try await locatorFixture()
+        defer { store.stop() }
+        store.selectedID = "chat"
+        var root = try message(1)
+        root.message?.thread = ThreadSummary(reply_count: 1, unread_count: 1, latest_preview: nil, latest_at: nil, participants: [])
+        store.timelines["chat"] = [root, try message(2)]
+        root.message?.thread?.reply_count = 2
+        let detail = try JSONSerialization.jsonObject(with: wireFixture(XCTUnwrap(root.message)))
+        await transport.setLocationResponses(["m1":try JSONSerialization.data(withJSONObject:["message":detail,"execution_cleanup_revision":0])])
+        let held = expectation(description: "unread list in flight")
+        let rootHeld = expectation(description: "root detail in flight")
+        await transport.holdUnread { held.fulfill() }
+        await transport.holdContext { rootHeld.fulfill() }
+        await store.consume(try topicEvent(1))
+        await fulfillment(of: [held, rootHeld], timeout: 5)
+        await store.consume(try topicEvent(2, read: true))
+        await transport.releaseUnread()
+        await transport.releaseContext()
+        for _ in 0..<100 {
+            if store.unreadThreads["chat"] != nil, store.timelines["chat"]?.first?.message?.thread?.reply_count == 2 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertEqual(store.unreadThreads["chat"]?.map(\.root_message_id), ["m2"])
+        XCTAssertEqual(store.timelines["chat"]?.first?.message?.thread?.unread_count, 0)
+        XCTAssertEqual(store.timelines["chat"]?.first?.message?.thread?.reply_count, 2)
+    }
+
+    func testLateTimelinePageDoesNotUndoThreadRead() async throws {
+        var root = try message(1)
+        root.message?.thread = ThreadSummary(reply_count: 2, unread_count: 1, latest_preview: nil, latest_at: nil, participants: [])
+        let summary = UnreadThreadSummary(root_message_id: "m1", unread_count: 1, root_created_at: "now", latest_reply_at: "now")
+        let page = try wireFixture(MessagePage(items: [root], unread_threads: [summary]))
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: page, bridge: page)
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+        store.timelines["chat"] = [root]
+        let held = expectation(description: "main page in flight")
+        await transport.holdContext { held.fulfill() }
+        let load = Task { await store.loadChat("chat") }
+        await fulfillment(of: [held], timeout: 5)
+        await store.consume(try topicEvent(2, read: true))
+        await transport.releaseContext()
+        await load.value
+        XCTAssertEqual(store.unreadThreads["chat"], [])
+        XCTAssertEqual(store.timelines["chat"]?.first?.message?.thread?.unread_count, 0)
+    }
+
+    func testThreadRefreshCannotRestoreRevokedChat() async throws {
+        let (store, transport) = try await locatorFixture()
+        defer { store.stop() }
+        store.selectedID = "chat"
+        store.timelines["chat"] = [try message(1)]
+        let held = expectation(description: "unread list in flight")
+        await transport.holdUnread { held.fulfill() }
+        await store.consume(try topicEvent(1))
+        await fulfillment(of: [held], timeout: 5)
+        await transport.revokeDetail()
+        await store.retryAccess("chat")
+        await transport.releaseUnread()
+        XCTAssertTrue(store.revokedChats.contains("chat"))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(store.unreadThreads["chat"])
+        XCTAssertNil(store.timelines["chat"])
     }
 
     func testReconnectFillsMoreThanOnePageGapBeforeKeepingOlderCursor() async throws {
@@ -816,6 +943,12 @@ private actor HistoryTransport: HTTPTransport {
     var receiptBatches: [[String]] = []
     var detail: Data?
     var detailStatus = 200
+    private var unreadGate: (@Sendable () -> Void)?
+    private var heldUnread: CheckedContinuation<Void, Never>?
+    var unreadReads = 0
+    func holdUnread(_ started: @escaping @Sendable () -> Void) { unreadGate = started }
+    func releaseUnread() { heldUnread?.resume(); heldUnread = nil }
+
     var locationReads: [String] = []
     private var locationResponses: [String: Data] = [:]
     func setLocationResponses(_ values: [String: Data]) { locationResponses = values }
@@ -843,6 +976,20 @@ private actor HistoryTransport: HTTPTransport {
         else if url.path == "/im/v1/conversations/chat", let detail {
             return (detailStatus == 200 ? detail : Data(#"{"detail":"not found"}"#.utf8), HTTPURLResponse(url: url, statusCode: detailStatus, httpVersion: nil, headerFields: [:])!)
         }
+        else if url.path.hasSuffix("/unread-threads") {
+            unreadReads += 1
+            body = Data("""
+            {"unread_threads":[
+              {"root_message_id":"m1","unread_count":\(unreadReads),"root_created_at":"now","latest_reply_at":"now"},
+              {"root_message_id":"m2","unread_count":1,"root_created_at":"now","latest_reply_at":"now"}
+            ]}
+            """.utf8)
+            if let started = unreadGate {
+                unreadGate = nil
+                await withCheckedContinuation { heldUnread = $0; started() }
+            }
+        }
+
         else if url.path.hasPrefix("/im/v1/conversations/chat/messages/") {
             let key = String(url.path.dropFirst("/im/v1/conversations/chat/messages/".count)) + (url.query.map { "?" + $0 } ?? "")
             locationReads.append(key)
@@ -854,6 +1001,10 @@ private actor HistoryTransport: HTTPTransport {
             body = response
         }
         else {
+            if url.path.hasSuffix("/messages"), let started = onContext {
+                onContext = nil
+                await withCheckedContinuation { heldPage = $0; started() }
+            }
             let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
             cursors.append(cursor); body = cursor == nil ? latest : bridge
         }

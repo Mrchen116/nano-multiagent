@@ -45,11 +45,36 @@ final class CrewdenParityUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["我的"].tap()
-        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "我的电脑")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "我的节点")).firstMatch.waitForExistence(timeout: 10))
         capture("crewden-personal-space")
         app.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["个人资料与语言"].exists)
         XCTAssertTrue(app.buttons["模型服务"].exists)
+    }
+
+    func testCreateIDFollowsNameUntilEdited() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 15))
+        agents.tap()
+        app.buttons["新建助手"].tap()
+        let name = app.textFields["例如：研究助手"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Atlas")
+        let id = app.textFields["Agent ID"]
+        XCTAssertEqual(id.value as? String, "atlas")
+        id.tap()
+        id.typeText("8")
+        let manual = id.value as? String
+        XCTAssertNotEqual(manual, "atlas")
+        app.swipeDown()
+        name.tap()
+        name.typeText(" Pro")
+        XCTAssertEqual(id.value as? String, manual)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["放弃"].waitForExistence(timeout: 5))
+        app.buttons["放弃"].tap()
     }
 
     func testDailyNavigation() throws {
@@ -74,7 +99,7 @@ final class CrewdenParityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["创建任务"].waitForExistence(timeout: 10))
         capture("crewden-task-editor")
         app.buttons["取消"].tap()
-        app.tabBars.buttons["助手"].tap()
+        app.tabBars.buttons["智能体"].tap()
         let profile = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", try required("NANO_UI_AGENT_NAME"))).firstMatch
         XCTAssertTrue(profile.waitForExistence(timeout: 15))
         capture("crewden-assistants")
@@ -205,7 +230,7 @@ final class CrewdenParityUITests: XCTestCase {
     func testManagePersonalAssistantExclusions() throws {
         try launch()
         let chatID = try required("NANO_UI_POLICY_CHAT")
-        app.tabBars.buttons["助手"].tap()
+        app.tabBars.buttons["智能体"].tap()
         let settings = app.buttons["personal-agent-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
         settings.tap()
