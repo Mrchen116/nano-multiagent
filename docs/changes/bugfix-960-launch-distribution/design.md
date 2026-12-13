@@ -26,7 +26,7 @@ bugfix-811 区分 Mac 测试、未公证与已公证。bugfix-954 处理统计�
 
 - Docker 工作流写 OCI source、revision 和 version 标签，版本为去掉 v 的版本号；PR 只构建本地候选。正式发行从固定官方 GHCR 仓库按 X.Y.Z 匿名读取多架构索引，计算 SHA-256，按摘要用 skopeo inspect 核对 linux/amd64 和 linux/arm64 的实际配置及三个标签。缺失或错误则阻止发行。标签是受信仓库内的构建元数据，不提供独立签名证明。
 - 发布时附上已固定镜像的 docker-compose.yml，复用现有匿名校验。源码模板要求显式 CREWDEN_IM_IMAGE；中英文 README 与运维统一指向同次发行，保留显式镜像和内网配置。既有 IM 官方清单在线发现策略不变。
-- 桌面归档内的 .nano-release.json 随实际应用版本携带固定引用，发布前同时检查两端真实 app 归档的提交、版本、镜像与外部清单。IM 从当前包读取引用，生成的初始化和服务两处默认相同；源码或未绑定的本地候选要求显式指定，迁移指南说明。镜像不会启用统计或改变接收方。
+- 桌面归档内的 .nano-release.json 随实际应用版本携带固定引用，发布前同时检查两端真实 app 归档的提交、版本、镜像与外部清单。IM 从当前包读取引用，生成的初始化和服务两处默认相同；源码或未绑定的本地候选要求显式指定，迁移指南和复制命令旁的中英文条件提示说明「自建包未绑定镜像时，先在目标服务器导出 CREWDEN_IM_IMAGE」，不新增协议或配置界面。镜像不会启用统计或改变接收方。
 
 ## 接口与数据流
 
@@ -69,7 +69,7 @@ docs/specs/im/desktop-client.md 在本机团队与导出场景补充官方远端
 | Mac 候选 | dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$PWD/.e2e-960/iso" --stop | bash .e2e-960/host.sh | .e2e-960/iso/desktop/host-state.json |
 | 隔离接收 IM | kill "$(cat .e2e-960/im.pid)" | bash .e2e-960/im.sh | curl -f http://127.0.0.1:19601/health |
 
-验收前置为本工作树 Node 24、Rust、Python 3.12、dmgbuild 和浏览器。仅使用隔离目录与回环。原件在 .e2e-960/evidence。真实打包时使用明确标注的测试摘要，检查实际迁移 tar 和新装 Compose，验证错误来源、缺架构及缺配置，绝不发布。经候选 bootstrap 进入本机团队，检查地址、首聊和授权回流，受控模型与真实上游分开记录。检查隔离官网有无 iOS 配置及统计跳转。Windows 与 Docker 本机无执行环境，PR 运行安装器 smoke、标准及迁移 Compose 真实启动、登录和统计。验证用显式本地镜像，分开记录未实测的正式 GHCR 拉取与签名等条件。
+验收前置为本工作树 Node 24、Rust、Python 3.12、dmgbuild 和浏览器。仅使用隔离目录与回环。原件在 .e2e-960/evidence。真实打包时使用明确标注的测试摘要，检查实际迁移 tar 和新装 Compose，验证错误来源、缺架构及缺配置，绝不发布。经候选 bootstrap 进入本机团队，检查地址、首聊和授权回流，受控模型与真实上游分开记录。检查隔离官网有无 iOS 配置及统计跳转。Windows 与 Docker 本机无执行环境，PR 运行安装器 smoke、标准及迁移 Compose 真实启动、登录和统计。先用测试摘要解析两种 Compose 的 config --images，再显式覆盖本地镜像启动，分开记录未实测的正式 GHCR 拉取与签名等条件。
 
 ## Milestones
 
