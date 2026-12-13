@@ -1605,7 +1605,7 @@ struct AgentHeartbeatFields: View {
 
 func agentFeatureName(_ key: String) -> String {
     switch key {
-    case "intelligent_ui": return L("交互式回复", "Intelligent UI")
+    case "intelligent_ui": return L("交互卡片", "Interactive cards")
     case "plugin_management": return L("插件开发与管理", "Plugin development & management")
     case "computer_use": return L("电脑操作", "Computer use")
     case "task_graph": return L("任务图", "Task graphs")
@@ -1619,25 +1619,24 @@ func agentFeatureName(_ key: String) -> String {
 
 func agentFeatureSubtitle(_ key: String, personal: Bool = false, workMode: String = "global") -> String? {
     switch key {
-    case "cron_scheduling":
-        return L("按指定时间执行一次或重复执行。", "Run jobs once or on a repeating schedule.")
-    case "heartbeat":
-        return L("在活跃时段按间隔主动检查待办事项。", "Check for pending work periodically during active hours.")
-    case "proactive_planning" where personal:
-        return L("在对话空闲时自动整理进展，并提出下一步建议。",
-                 "Automatically summarizes progress and suggests next steps between chats.")
-    case "proactive_planning":
-        return L("自动跟进会话进展，并在任务面板提出待确认建议。",
-                 "Tracks chat progress and suggests next-step tasks for your review.")
-    case "task_graph" where personal || workMode == "global":
-        return L("管理任务清单与长线目标（开启主动筹划时需保持启用）。",
-                 "Manage tasks and long-term goals (required while Proactive planning is on).")
+    case "intelligent_ui":
+        return L("优先用卡片帮你对比和选择。关闭后仍可能收到卡片。", "Favor cards so you can compare options and choose in chat. You may still get cards when this is off.")
+    case "plugin_management":
+        return L("需要新功能时，助手可以帮你开发、安装和管理插件。", "Build, install and manage plugins to give your assistant new capabilities.")
     case "computer_use":
-        return L("在后台标签页操作日常或隔离 Chrome 浏览器，以及控制本机桌面原生应用窗口。",
-                 "Browse webpages in daily or isolated Chrome background tabs and operate native desktop windows.")
+        return L("让助手操作已连接电脑上的 Chrome 和桌面应用，帮你填表、录入数据。", "Click, type and fill out forms in Chrome and desktop apps on the connected computer.")
+    case "task_graph" where personal || workMode == "global":
+        return L("把复杂任务拆成步骤，跟踪进度，方便下次接着做。", "Break work into steps, track progress and pick up where you left off.")
+    case "proactive_planning" where personal:
+        return L("根据你的进展，整理明天的重点，列出需要你拍板的事。", "Review your progress, highlight tomorrow’s priorities and flag decisions for you.")
+    case "proactive_planning":
+        return L("跟进协作进展，在原对话里提出下一步建议，交给负责人拍板。", "Follow the team’s progress and suggest next steps for review in the original chat.")
+    case "heartbeat":
+        return L("按设定的间隔检查任务清单，没有需要处理的事时保持安静。", "Send proactive updates on a schedule, with a configurable frequency and active hours.")
+    case "cron_scheduling":
+        return L("在对话里告诉助手要做什么、什么时候做。", "Run scheduled tasks automatically when they are due.")
     case "dreaming":
-        return L("定期沉淀长期记忆，关闭后仍可手动整理。",
-                 "Periodically updates long-term memory; manual updates remain available when off.")
+        return L("自动整理重要信息，方便以后聊天时参考。关闭后仍可查阅和手动整理记忆。", "Automatically save key details for future chats. You can still use and organize saved memories when this is off.")
     default:
         return nil
     }

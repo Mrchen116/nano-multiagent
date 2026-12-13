@@ -34,7 +34,16 @@ private struct ChatContinuityTitle: ViewModifier {
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 1) {
                             if let titleAction {
-                                Button(action: titleAction) { titleLabel }.buttonStyle(.plain)
+                                Button(action: titleAction) {
+                                    VStack(spacing: 1) {
+                                        titleLabel
+                                        if presentation == nil, let signature {
+                                            Text(signature).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: presentation == nil ? 44 : titleHeight)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
                                     .accessibilityHint(L("查看详情", "View details"))
                             } else if let chat = headerChat, chat.type == "group" {
                                 let count = chat.participants.count
@@ -48,7 +57,7 @@ private struct ChatContinuityTitle: ViewModifier {
                                 .accessibilityAddTraits(.isHeader)
                             } else { titleLabel }
                             if let presentation { feedbackButton(presentation) }
-                            else if let signature {
+                            else if titleAction == nil, let signature {
                                 Text(signature).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
                             }
                         }
