@@ -45,3 +45,31 @@ Issues Found，1 CRITICAL / 2 WARNING。
 - R1-C1 accepted。审查安排与 Runbook 增列 product-journey-review，实测完整浏览器、编译的桌面宿主通知中心及模拟器 App，核对跨端阅读与恢复。系统绘制未改。
 - R1-W1 accepted。完整 App 对照已复现 22 次列表 GET。现状、决策 4 和 M1 增列全局监听，保留非聊天页行为。
 - R1-W2 accepted。决策 4 和 M1 明确覆盖在途页与根、列表及另一根，已读后不能复活。
+
+## Round 2
+
+- reviewer 为独立 Codex 子代理 `/root/design`，target 为 `codex/perf-957-chat-sync-load@82b69e19c`，对照 `aea8027cd`。
+- review_mode 为 delta。mode_reason 为同一 M1 内扩展全局事件刷新与跨端验证，未改变用户目标、公共接口、授权边界或里程碑依赖。
+- started_at 为 2026-12-13T19:58:48+09:00，completed_at 为 2026-12-13T19:59:14+09:00，duration 为 26 秒。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+本轮对照 design.md 的现状、决策 4、审查编组、运行步骤和 M1 退出条件，核实全局监听与宿主接线，并检查 Chromium 基线脚本和三次原始记录。retained_from: Round 1，服务端批读、回执提示语义、权限、当前契约与 no spec delta、无迁移及原型和录屏判据均未变化。本轮仅判断方案与证据计划，实施后的性能、跨端体验和恢复仍待验收。
+
+### 历史问题闭环
+
+- R1-C1 · closed。Author Resolution 已接受，`design.md:46,64–68,74` 明确同组 product-journey-review、完整 Web、编译的隔离桌面宿主和模拟器 App，覆盖真实 HTTP、WS、阅读与恢复并保留原始记录。`apps/desktop/src/lib.rs:602,629` 两种入口均启动同一宿主，`host_server.rs:747,1086–1087` 的实际守护进程与 unread_total 可验证改动的角标状态，不将此推成系统托盘绘制实测。
+- R1-W1 · closed。Author Resolution 已接受。复核 ux.mjs 以真实浏览器进入 /chat/one、第二身份经 HTTP 发送 20 条回复并在服务端统计请求。ux1、ux2、ux3 日志均有 20 帧话题事件、5 帧回执、22 次列表 GET、25 次主线 GET，入口最终 21 条。`design.md:10,30,66,74` 将 Round 1 查到的全局与页面监听纳入同一刷新范围，保留页面未挂载时的更新和提示资格，并以完整 App 校验。
+- R1-W2 · closed。Author Resolution 已接受。`design.md:30,68,74` 明确 conversation.read 优先于在途未读、根详情、主线和列表的旧计数，取消后重读或覆盖须保留另一根变化。跨端阅读与受控迟到响应共同覆盖原反例。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
