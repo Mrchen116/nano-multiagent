@@ -424,7 +424,11 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "${{ github.event_name == 'pull_request' }}"
     )
     jobs = workflow["jobs"]
-    assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE)
+    assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE) | {
+        "package_mac",
+        "package_win",
+        "package_node",
+    }
 
     tooling = jobs["tooling"]
     assert "needs" not in tooling
@@ -472,7 +476,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     journey_step = next(
         step
         for step in jobs["ios-test"]["steps"]
-        if "build.sh journey" in step.get("run", "")
+        if "ci-test.sh journey" in step.get("run", "")
     )
     assert journey_step["if"] == "needs.changes.outputs.ios_journey == 'true'"
     assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
@@ -504,22 +508,24 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         assert "xcode-26.4.1" in spm_cache["with"]["key"]
         assert "Package.resolved" in spm_cache["with"]["key"]
 
-    # Candidate packaging workflows must exclude plain *.md while keeping runtime skill assets.
-    for wf_rel in (
-        ".github/workflows/desktop-candidate.yml",
-        ".github/workflows/windows-candidate.yml",
-    ):
+    for candidate in ("desktop-candidate", "windows-candidate"):
+        assert jobs[candidate]["needs"] == "changes"
+        assert "github.event_name == 'pull_request'" in jobs[candidate]["if"]
         wf = yaml.load(
-            (REPO_ROOT / wf_rel).read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+            (REPO_ROOT / jobs[candidate]["uses"]).read_text(), Loader=yaml.BaseLoader
         )
-        paths = wf["on"]["pull_request"]["paths"]
-        assert "!**/*.md" in paths
-        neg_idx = paths.index("!**/*.md")
-        for asset_glob in (
-            "packages/dsh-integration/assets/**/*.md",
-            "packages/personal-assistant/assets/**/*.md",
-        ):
-            assert asset_glob in paths and paths.index(asset_glob) > neg_idx
+        assert set(wf["on"]) == {"workflow_dispatch", "workflow_call"}
+    native = str(jobs["desktop-contracts"]["steps"])
+    for check in (
+        "platform-conformance",
+        "CREWDEN_TEST_UNC_PARENT",
+        "windows-worker-launch",
+        "desktop-windows-host.test.mjs",
+        "tests/windows-host.test.mjs",
+        "windows-directory-recovery",
+        "test_dreaming_protocol_migration",
+    ):
+        assert check in native
 
     for job_name in (
         "backend-checks",

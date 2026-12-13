@@ -14,14 +14,32 @@ final class LocalFirstLaunchUITests: XCTestCase {
         app.launchArguments = ["-nano.locale", "en"]
     }
 
+    private func ready(_ element: XCUIElement, _ stage: String) {
+        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 20),
+                      "\(stage) exists=\(element.exists), foreground=\(app.state == .runningForeground)")
+        XCTAssertTrue(element.wait(for: \.isEnabled, toEqual: true, timeout: 10), stage)
+    }
+
+    private func enter(_ text: String, in field: XCUIElement, stage: String) {
+        ready(field, stage)
+        field.tap()
+        // A hittable field may still be waiting for first responder on a cold simulator.
+        let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [focus], timeout: 8), .completed,
+                       "\(stage) focus missing, keyboard=\(app.keyboards.firstMatch.exists)")
+        field.typeText(text)
+    }
+
     private func signInForPreferences() throws {
         app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
         let username = app.textFields["Enter your username"]
-        if username.waitForExistence(timeout: 5) {
-            username.tap(); username.typeText(try required("NANO_UI_USERNAME"))
-            let password = app.secureTextFields["Enter your password"]
-            password.tap(); password.typeText(try required("NANO_UI_PASSWORD"))
-            app.buttons["Sign in"].tap()
+        if !app.tabBars.buttons["Me"].exists && username.waitForExistence(timeout: 15) {
+            try enter(required("NANO_UI_USERNAME"), in: username, stage: "username")
+            try enter(required("NANO_UI_PASSWORD"), in: app.secureTextFields["Enter your password"], stage: "password")
+            let signIn = app.buttons["Sign in"]
+            ready(signIn, "sign in")
+            signIn.tap()
         }
     }
 
@@ -36,28 +54,33 @@ final class LocalFirstLaunchUITests: XCTestCase {
         try signInForPreferences()
         defer { app.terminate() }
         let people = app.tabBars.buttons["People"]
-        XCTAssertTrue(people.waitForExistence(timeout: 20))
+        XCTAssertTrue(people.waitForExistence(timeout: 30),
+                      "login form=\(app.buttons["Sign in"].exists) me=\(app.tabBars.buttons["Me"].exists) alert=\(app.alerts.firstMatch.exists)")
         let passwordPrompt = app.sheets["Save Password?"]
         if passwordPrompt.waitForExistence(timeout: 3) { passwordPrompt.buttons["Not Now"].tap() }
+        ready(people, "people")
         people.tap()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
-        search.tap()
-        search.typeText("Taylor")
+        enter("Taylor", in: search, stage: "search")
+        let term = expectation(for: NSPredicate(format: "value == 'Taylor'"), evaluatedWith: search)
+        wait(for: [term], timeout: 10)
+        search.typeText("\n")
+        XCTAssertTrue(app.progressIndicators.firstMatch.waitForNonExistence(timeout: 10))
         let person = app.buttons["person-row-" + (try required("NANO_UI_PERSON_ID"))]
-        XCTAssertTrue(person.waitForExistence(timeout: 10))
+        ready(person, "filtered person")
         person.tap()
-        XCTAssertTrue(app.buttons["Message"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["@taylor"].exists)
+        let messageButton = app.buttons["Message"]
+        XCTAssertTrue(messageButton.waitForExistence(timeout: 20),
+                      "profile rowVisible=\(person.isHittable) handle=\(app.staticTexts["@taylor"].exists) loading=\(app.progressIndicators.firstMatch.exists)")
+        XCTAssertTrue(app.staticTexts["@taylor"].waitForExistence(timeout: 10))
         capture("team-profile")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["Agents"].tap()
         app.navigationBars.buttons["New assistant"].tap()
         let name = app.textFields["For example: Research assistant"]
-        XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.tap()
-        name.typeText("Atlas")
-        XCTAssertEqual(app.textFields["Agent ID"].value as? String, "atlas")
+        enter("Atlas", in: name, stage: "assistant name")
+        let slug = expectation(for: NSPredicate(format: "value == 'atlas'"), evaluatedWith: app.textFields["Agent ID"])
+        wait(for: [slug], timeout: 10)
         let create = app.navigationBars.buttons["Create"]
         let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: create)
         wait(for: [ready], timeout: 10)
@@ -70,9 +93,7 @@ final class LocalFirstLaunchUITests: XCTestCase {
 
         openPreferences()
         let signature = app.textFields["Signature"]
-        XCTAssertTrue(signature.waitForExistence(timeout: 10))
-        signature.tap()
-        signature.typeText("Atlas")
+        enter("Atlas", in: signature, stage: "signature")
         let save = app.navigationBars.buttons["Save"]
         save.tap()
         XCTAssertTrue(message("temporarily unavailable").waitForExistence(timeout: 10))
