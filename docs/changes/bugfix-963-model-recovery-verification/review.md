@@ -2,7 +2,7 @@
 
 ## 范围与版本
 
-- 依据 [复现、根因及 M1-fix](fix.md)，检查 DSH 启动环境、原生 CLI 恢复、普通失败终态和 Dreaming 重连。
+- 依据 [复现、根因及 M1-fix](incident.md)，检查 DSH 启动环境、原生 CLI 恢复、普通失败终态和 Dreaming 重连。
 - executed_base 82e6050000ccfac31a521da4370087f7a7a1e811，首轮 296d06db928127c5c8668d1b6b4919de02e120ee。
 - validated_at: 7b9d222cfc32fdd3113d6f22e0d2179fece35d5f
 - effective_base 82e605000，effective_through bd60c35ef。收尾重新读取 origin/develop，无基线增量。PR 后补验见下，产品代码未变。
@@ -16,7 +16,7 @@
 | Dreaming 写一次、恢复与取消可结算 | change-code-review，review，full + patch | pass | final-recovery.log 6 项通过。真实 DSH 与 Bash，回环模型桩。工具成功，重试仍在 1/2，文件内容和 Git 提交唯一，取消和普通失败均有终态。 |
 | 原生 CLI 的宿主配置和 DSH 工具隔离 | change-code-review，review，closure | pass | reviewer-closure.log 三种输入独立验证。原生 CLI 测试 final-cli.log 9 项通过，工具拿不到恢复变量或残缺配置。 |
 | 既有调用方与契约 | change-code-review，review，增量集成核对 | no spec delta | Node 通过 RuntimeClient 启动，CLI 经 nativeCliEnvironment 恢复，DSH 仍负责重试。没有修改 RPC、提示、工具定义、记忆策略、权限或客户端消费。依赖契约 16 项通过。 |
-| CLI 空闲休眠后会话丢失恢复 | change-code-review，review，PR patch | pass | 121ef979d..bd60c35ef，独立增加 160 ms 进程回收查询延迟，2/2 通过。见 hibernate-reviewer.log，原始失败和对照见 fix.md。 |
+| CLI 空闲休眠后会话丢失恢复 | change-code-review，review，PR patch | pass | 121ef979d..bd60c35ef，独立增加 160 ms 进程回收查询延迟，2/2 通过。见 hibernate-reviewer.log，原始失败和对照见 incident.md。 |
 
 ## Findings 与关闭
 

@@ -19,7 +19,7 @@
 
 - 9b9d789dc6 的测试在 session.submit 接纳后即用 Vitest 默认 1 秒轮询整个普通失败流程。排队、两次真实 HTTP、重试、持久化都占用这 1 秒。取消场景同样把子请求启动当作短时间内必然完成。原 CI 同 SHA 重跑通过，只能确认测试存在时间假设，无法反推线上任务丢失。
 - d92c05e1b 覆盖了 Dreaming 原步骤重连。RuntimeClient 将启动环境传给 DSH，锁定版 dsh-subprocess 0.2.2-rc.5 的 scrubbedParentEnv 按名称过滤 KEY，留下计数和值。Git 解析残缺配置退出 128，连 git add 都无法完成。直接运行完整配置的 Git 正常。这个条件在注入临时 Git 配置的启动环境中可触发，普通干净安装没有这组变量时不触发。没有证据表明用户的生产进程带有这些变量。
-- [Gateway 契约](../../../specs/gateway/agent-capabilities.md#scenario-模型连接恢复后继续原轮次) 与 #755、#767 要求保留原轮次、已完成工具和取消能力，普通错误仍有界。#759 要求 Agent 自己提交、宿主验收记忆仓。保持这些语义，不动 DSH 上游、模型策略、全局 Git 或用户数据。
+- [Gateway 契约](../../specs/gateway/agent-capabilities.md#scenario-模型连接恢复后继续原轮次) 与 #755、#767 要求保留原轮次、已完成工具和取消能力，普通错误仍有界。#759 要求 Agent 自己提交、宿主验收记忆仓。保持这些语义，不动 DSH 上游、模型策略、全局 Git 或用户数据。
 
 ## 本次审查安排
 
@@ -53,3 +53,29 @@
 [首轮 CI 后端第 1 分片](https://github.com/Mrchen116/nano-multiagent/actions/runs/49137280527/job/151153948176) 在 cli-dreaming-and-rehydration.test.ts:250 读到 idle_warm。ad74c8f63 引入的测试固定等待 150 ms。60 ms 仅触发休眠，hibernateSession 仍需等待驱动、网关关闭和清理完成，之后才写 hibernated。仅在测试命令内把子进程回收用的 ps 延后 160 ms，可复现同一断言（hibernate-ps-red.log）。无法确认该次 runner 慢在哪一步。独立增量审查核对测试是否等到实际休眠，再模拟底层会话丢失并验证重建，禁止变更产品计时和重建策略。
 
 bd60c35ef 使用 Vitest 默认有界 expect.poll 观察 hibernated，保留 60 ms 的休眠触发、会话消失、重建通知与重建结果校验。正常与 ps 延迟 160 ms 的两轮各 2/2 通过，见 hibernate-normal.log 与 hibernate-ps-green.log。另在 7b9d222cf 的扩展验证中，Dreaming、runtime-profile 和 model-fallback-network 共 17 项通过（final-related.log），包括首轮高负载下超过原时限的记忆用例。
+
+## 重新激活 · 引擎环境继承
+
+在 #746 内将原修复升为 Full，保留以上 M1-fix 的根因、验证和既有独立审查。追加范围在合入 D/E 后的 develop eb6b60473 上交付。
+
+### 用户原话
+
+> 我觉得是DSH原本怎么做，我们内置引擎就怎么做，不额外多做。接入外界的agent引擎，则是不干预外界引擎。除非我们自己有想植入的环境变量倒是可以加，但是不用减少原本的。
+
+### 澄清与范围
+
+已确认处理 Codex、Claude Code、Antigravity、自定义 ACP 的探测、主引擎、委派和自动签名，保留节点与引擎显式配置优先级、内置 Git 临时修复及签名隔离。只关心新安装，不新增设置入口，不改变引擎实现、重连或权限策略。仅交付同一 Draft PR。
+
+### 现象与根因
+
+在已交付的 8a2758d6e 中，cli-environment.ts 既按前缀清掉用户变量，又没把最终写入的 DSH_HOME 等纳入恢复。Gateway 初始化还会覆盖同名浏览器配对变量。原生 CLI 直接启动和从内置主引擎委派因此不同。ACP 驱动对所有引擎套用 #788 的 Antigravity 登录与临时目录策略，认证、模型探测另设颜色、更新等选项。签名还有独立的会话隔离。已有测试反而要求抹掉用户变量，遗漏同名覆盖。影响是用户的登录、代理、脚本和临时目录设置可能失效，未确认具体生产事故。
+
+### Requirement: 内置工具和外部引擎按各自启动边界工作
+
+#### Scenario: 原生配置与临时变量同名
+- **WHEN** 用户在节点启动前设置普通、SSH、浏览器、Git 及 NANO_、DSH_ 变量，并通过节点及单引擎配置覆盖部分值
+- **THEN** 外部引擎各入口读到对应优先级的值，不会继承无关引擎、内置模型和节点内部临时值。内置工具延续 DSH 原生行为及已证实的 Git 修复。
+
+#### Scenario: 自动签名
+- **WHEN** 在同一节点生成自动签名
+- **THEN** 仍能使用原生登录，隔离主会话和工具，结束后清理签名工作区，任务不需要覆盖的用户变量保持可用。
