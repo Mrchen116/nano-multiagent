@@ -255,6 +255,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         resyncInFlightGeneration = null;
       }
     }
+    if (currentGeneration === generation) window.dispatchEvent(new Event("im:task-access-reset"));
     await signalRecovery(currentGeneration, result);
   }
 
@@ -295,20 +296,18 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     if ((event.eventType === "conversation.membership_changed" || event.eventType === "conversation.deleted") && typeof event.payload.conversation_id === "string") {
       window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: event.payload.conversation_id }));
     }
-    if (
-      event.eventType === "task_graph.changed"
-      || (event.eventType === "message.created"
-        && typeof event.payload.system_notice === "object"
-        && event.payload.system_notice !== null
-        && (event.payload.system_notice as { kind?: unknown }).kind === "task_graph")
-    ) {
-      window.dispatchEvent(new CustomEvent("im:task-graph-changed", { detail: event.payload }));
-    }
     if (event.eventType === "message.created") dependencies.onMessageReceived?.(event.payload);
     if (event.eventId !== undefined) {
       const current = readCursor(userId);
       if (event.eventId <= current) return;
       writeCursor(userId, event.eventId);
+    }
+    const notice = event.payload.system_notice as { kind?: string; graph_id?: string } | undefined;
+    if (event.eventType === "task_graph.changed" || (event.eventType === "message.created" && notice?.kind === "task_graph")) {
+      window.dispatchEvent(new CustomEvent("im:task-graph-changed", { detail: event.eventType === "message.created" ? notice : event.payload }));
+    }
+    if (event.eventType === "conversation.membership_changed" || event.eventType === "conversation.deleted") {
+      window.dispatchEvent(new Event("im:task-access-reset"));
     }
     for (const subscriber of [...subscribers]) {
       try {
@@ -470,6 +469,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       contactsRevision = baseline.contactsRevision;
       if (currentGeneration !== generation || subscribers.size === 0) return;
       if (!baselinedCursorUsers.has(readiness.userId) && initialCursor === 0) replaceCursor(readiness.userId, baseline.maxEventId);
+      if (baselinedCursorUsers.has(readiness.userId)) window.dispatchEvent(new Event("im:task-access-reset"));
       baselinedCursorUsers.add(readiness.userId);
       await signalRecovery(currentGeneration, baseline);
       if (currentGeneration !== generation || subscribers.size === 0) return;

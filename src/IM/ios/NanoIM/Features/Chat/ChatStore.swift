@@ -876,9 +876,11 @@ final class ChatStore {
                 _ = try? await client.session.updateUser()
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
+                NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
                     if event.op == "membership_changed" {
+                        NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                         if let id = event.data?["conversation_id"].stringValue {
                             await verifyAccess(id)
                         } else {
@@ -1513,6 +1515,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "conversation.membership_changed" || event.event_type == "conversation.deleted" {
+            NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
             // The cursor-free frame also covers creation, rename and member addition, so the
             // event alone cannot tell "renamed" from "removed". Ask the server.
             if let chat { await verifyAccess(chat) } else { needsList = true; scheduleRefresh() }

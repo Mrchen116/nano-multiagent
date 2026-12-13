@@ -21,6 +21,7 @@ import {
   taskChatPath,
   taskGraphUrl,
   useTaskGraph,
+  refreshTaskQueries,
   applyTaskOperations,
   type TaskGraph,
   type TaskGraphSummary,
@@ -420,8 +421,8 @@ export function TaskGraphsPage() {
     }
   }
 
-  async function refresh() {
-    await client.invalidateQueries({ queryKey: ["task-graphs"] });
+  async function refresh(id = graph?.graph_id) {
+    await refreshTaskQueries(client, id);
   }
 
   async function act(fn: () => Promise<unknown>) {
@@ -774,7 +775,7 @@ export function TaskGraphsPage() {
             onClose={() => setEditor(null)}
             onSaved={id => {
               setEditor(null);
-              void refresh();
+              void refresh(id);
               if (!editor.graph) {
                 navigate(taskGraphUrl(id));
                 setOverviewSelection(null);
