@@ -382,6 +382,9 @@ struct IMQuery: Sendable {
     static func controlSettings(view: String? = nil) -> Self {
         Self([("view", view)])
     }
+    static func chatListPeople(q: String? = nil, cursor: String? = nil) -> Self {
+        Self([("q", q), ("cursor", cursor)])
+    }
     static func chatListContacts(q: String? = nil, kind: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("kind", kind), ("cursor", cursor)])
     }
@@ -495,6 +498,8 @@ extension IMNativeOperation {
     static let sectionsPlugins = Self("sections.plugins", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "plugins")
     static let sectionsCron = Self("sections.cron", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "cron")
     static let sectionsUsage = Self("sections.usage", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "usage")
+    static let chatListPeople = Self("chat.listPeople", "GET", "/im/v1/people")
+    static let chatGetPerson = Self("chat.getPerson", "GET", "/im/v1/people/:user_id")
     static let chatListContacts = Self("chat.listContacts", "GET", "/im/v1/contacts")
     static let chatGetContact = Self("chat.getContact", "GET", "/im/v1/contacts/:user_id")
     static let chatListConversations = Self("chat.listConversations", "GET", "/im/v1/conversations")

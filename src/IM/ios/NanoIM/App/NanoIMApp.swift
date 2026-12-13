@@ -800,13 +800,19 @@ private struct RootTabs: View {
                     }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
+            if !soloMode {
+                NavigationStack { PeopleView(client: client, user: user, onOpenChat: openChat) }
+                    .tabItem { Label(L("同事", "People"), systemImage: "person.2") }.tag(4)
+            }
             NavigationStack { TasksView(client: client, onReference: reference) }.id(taskNavigationID)
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
-                .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
+                .tabItem { Label(L("智能体", "Agents"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
             NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
+        .environment(\.teamDiscoveryEnabled, !soloMode)
+        .environment(\.personAccountUpdated, accountUpdated)
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
         .onChange(of: chat.composeRequest?.id) { _, _ in
             if let request = chat.composeRequest { openChat(request.target) }

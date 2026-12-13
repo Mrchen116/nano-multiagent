@@ -93,6 +93,10 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var node_id: String?
     var display_name: String
     var description: String
+    var signature: String? = nil
+    var signature_source: String? = nil
+    var signature_status: String? = nil
+
     var skills: [String]?
     var skills_selection_mode: String?
     var tool_allowlist: [String]
@@ -109,6 +113,15 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var profile_version: Int
     var features: [String: Bool]
     var heartbeat_json: String?
+
+    func matchesSignature(of draft: AgentDraft) -> Bool {
+        switch draft.signatureIntent {
+        case .manual(let text):
+            return signature_source == "manual" && signature == text.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .auto: return signature_source == "auto"
+        case nil: return true
+        }
+    }
 
     var draft: AgentDraft {
         var value = AgentDraft()
@@ -142,6 +155,17 @@ struct AgentDraft: Equatable, Sendable {
     var agent_id = ""
     var display_name = ""
     var description = ""
+    // A legacy description is private until the owner explicitly publishes a signature.
+    enum SignatureIntent: Equatable, Sendable { case manual(String), auto }
+    var signatureIntent: SignatureIntent?
+    var supportsAutomaticSignature: Bool {
+        work_mode == "global" && ["dsh", "claude"].contains(main_runtime)
+    }
+    var signatureIsValid: Bool {
+        guard case .manual(let text) = signatureIntent else { return true }
+        return text.unicodeScalars.count <= 80 && text.rangeOfCharacter(from: CharacterSet(charactersIn: "\r\n\u{2028}\u{2029}")) == nil
+    }
+
     var main_runtime = "dsh"
     var default_model = ""
     var model_fallbacks: [String] = []
@@ -158,6 +182,37 @@ struct AgentDraft: Equatable, Sendable {
     var initialRoleIsValid: Bool { initial_role.utf16.count <= 2000 }
     var collaboration_scope = "team"
     var heartbeat = AgentHeartbeat()
+
+    // Toggling back can reorder sets and materialize implicit feature defaults.
+    func editableValues(capabilities: AgentCapabilities?, personal: Bool) -> AgentDraft {
+        var value = self
+        value.features = effectiveFeatures(capabilities: capabilities, personal: personal)
+        value.skills.sort()
+        value.fixed_tools = []
+        value.tool_allowlist = sanitizeStaticTools(personal: personal, capabilities: capabilities).sorted()
+        return value
+    }
+
+    // The API accepts a complete configuration. Preserve server edits outside the local draft.
+    mutating func rebaseUneditedFields(from previous: AgentDraft, onto latest: AgentDraft) {
+        if display_name == previous.display_name { display_name = latest.display_name }
+        description = latest.description
+        if collaboration_scope == previous.collaboration_scope { collaboration_scope = latest.collaboration_scope }
+        if heartbeat == previous.heartbeat { heartbeat = latest.heartbeat }
+        if main_runtime == previous.main_runtime {
+            main_runtime = latest.main_runtime
+            if default_model == previous.default_model { default_model = latest.default_model }
+            if reasoning_effort == previous.reasoning_effort { reasoning_effort = latest.reasoning_effort }
+            if model_fallbacks == previous.model_fallbacks { model_fallbacks = latest.model_fallbacks }
+            if worker_policy == previous.worker_policy { worker_policy = latest.worker_policy }
+        }
+        if skills == previous.skills { skills = latest.skills }
+        if tool_allowlist == previous.tool_allowlist { tool_allowlist = latest.tool_allowlist }
+        for key in Set(previous.features.keys).union(latest.features.keys) where features[key] == previous.features[key] {
+            features[key] = latest.features[key]
+        }
+        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
+    }
 
     func enabledSkills(candidates: [String]) -> [String] {
         candidates.filter { !skills.contains($0) }
@@ -187,6 +242,7 @@ struct AgentDraft: Equatable, Sendable {
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
         main_runtime = next
+        if signatureIntent == .auto && !supportsAutomaticSignature { signatureIntent = nil }
         default_model = ""
         reasoning_effort = ""
         if next != "dsh" {
@@ -244,6 +300,16 @@ struct AgentDraft: Equatable, Sendable {
                 body["worker_policy"] = encoded
             } else {
                 body["worker_policy"] = .null
+            }
+        }
+        if !personal {
+            switch signatureIntent {
+            case .manual(let text):
+                body["signature_mode"] = .string("manual")
+                body["description"] = .string(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .auto where supportsAutomaticSignature:
+                body["signature_mode"] = .string("auto")
+            default: break
             }
         }
         if confirmScopeWiden { body["confirm_scope_widen"] = .bool(true) }

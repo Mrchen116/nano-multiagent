@@ -27,8 +27,7 @@ private struct ChatWorkContacts: ViewModifier {
     }
 
     private func assign(_ value: Contact?, target: WorkContactTarget) {
-        if let value, value.work_mode == "global",
-           value.role != "personal" || value.owner_id == user.id || value.owner_id == user.owner_id {
+        if let value, value.offersWork(to: user) {
             contacts[target.id] = value
         } else {
             contacts[target.id] = nil

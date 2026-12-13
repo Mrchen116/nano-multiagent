@@ -175,7 +175,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
 
     /// Returns whether `user` owns/manages `contact`, matching `AgentProfileView`.
     static func canManageAgent(_ contact: Contact, user: AuthUser) -> Bool {
-        contact.owner_id != nil && (contact.owner_id == user.id || contact.owner_id == user.owner_id)
+        contact.isManaged(by: user)
     }
 
     /// Enforces `AgentProfileView`'s owner and `work_mode == "global"` guards, falling back to
@@ -187,7 +187,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
         case .profile:
             return .profile
         case .work:
-            return isGlobal ? .work : .profile
+            return contact.offersWork(to: user) ? .work : .profile
         case .channels:
             return owned ? .channels : .profile
         case .events:
