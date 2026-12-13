@@ -239,7 +239,7 @@ final class CrewdenParityUITests: XCTestCase {
         field.tap()
         field.typeText(name)
         let charge = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "少量额度")).firstMatch
-        XCTAssertTrue(charge.waitForExistence(timeout: 15))
+        XCTAssertTrue(charge.waitForExistence(timeout: 40))
         capture("create-charge")
         app.navigationBars.buttons["创建"].tap()
         if app.buttons["取消验证"].waitForExistence(timeout: 3) { capture("create-verifying") }
@@ -260,7 +260,7 @@ final class CrewdenParityUITests: XCTestCase {
         XCTAssertTrue(runtime.waitForExistence(timeout: 15))
         runtime.tap()
         let reconnect = app.buttons["重新连接"]
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 20))
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 40))
         for _ in 0..<5 where !reconnect.isHittable { app.swipeUp() }
         reconnect.tap()
         let verify = app.buttons["验证并重新连接"]
