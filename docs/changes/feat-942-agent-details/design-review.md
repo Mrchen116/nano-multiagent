@@ -535,3 +535,19 @@ Recommendations：无。
 - R30-W1 — Author Resolution 见 3c4821239。specs/im/web-chat-ux.md:47–53 恢复桌面菜单原有职责，并独立规定桌面和窄屏均以头像本身作为唯一可辨认的上传或更换入口，排除重复文字按钮。键盘、裁剪、取消回焦、自定义头像移除与昵称草稿保护均纳入验收。closed。
 
 Issues：无。Recommendations：无。
+
+## Round 32
+
+- reviewer: Codex /root/m11design，target: c874a76c0..bc3cb88b7
+- review_mode: delta，mode_reason: M19 限 Web 宽窄屏和 Desktop 共享入口，retained_from: Round 31，账号头像不变。
+- started_at: 2026-12-13T15:25:52+09:00，completed_at: 2026-12-13T15:26:31+09:00，duration: 39s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- apps/im-server/src/conversation-actions.ts:232、254 对来源及执行者分别限定 owner、single_thread 和有效记录，执行者还须在同节点。global 是目标写入范围。用户所设关闭条件成立。specs/im/web-chat-ux.md:60–104 承接 docs/specs/im/web-chat-ux.md:466 起的原流程，关闭所有列表入口，保留选取、校验、预填与授权行为。
+- feat942/m13/after/chat-menu-390.png 的最后一项是整理为技能。chat-workspace-page.tsx:1879、2205 由一个回调启动选择，conversation-sidebar.tsx:382 与 new-conversation-menu.tsx:26、53 可复用缺省分支。右键 :529–533 当前会拦截并创建菜单，按设计在无回调时直接放行。此范围只改入口，未改工具、模型提示或服务授权。
+- 对照 overview-390.png 旧页头与 agent-detail-page.tsx:1122、1664、agent-profile-page.tsx:125，复用联系人文案可统一主人、访客和失败重试。specs/im/agents-nodes.md:95–97 明确保留图标。窄屏原图只有文字，agent-details.css:143 主动隐藏 svg，实施需同步解除该隐藏。保留私聊创建前的离开确认和原发送边界。
+- 沿用真实宽窄屏与关键操作录屏，验证文字与图标、进入私聊无代发、加号菜单和右键、正常聊天，旧流程测试保留。无迁移。
+
+历史问题已关闭。Issues：无。Recommendations：无。
