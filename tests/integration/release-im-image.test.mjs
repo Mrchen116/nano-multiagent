@@ -30,6 +30,23 @@ function registry(architectures, overrides = {}) {
   };
 }
 
+test('manual validation keeps the entire image tag as its OCI version', t => {
+  const workflow = readFileSync('.github/workflows/docker-im.yml', 'utf8');
+  const script = workflow.split('id: tags')[1].split('run: |')[1].split('\n      - name:')[0];
+  const dir = mkdtempSync(join(tmpdir(), 'test-im-tags-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const file = join(dir, 'output');
+  execFileSync('bash', ['-ec', script], {
+    env: {
+      EVENT_NAME: 'workflow_dispatch', VALIDATION_ONLY: 'true', SHORT_SHA: revision,
+      REGISTRY: 'ghcr.io', IMAGE_NAME: 'mrchen116/crewden-im', GITHUB_OUTPUT: file,
+    },
+  });
+  const output = readFileSync(file, 'utf8');
+  assert.ok(output.includes('tags=' + repository + ':validation-aaaaaaa\n'));
+  assert.ok(output.includes('version=validation-aaaaaaa\n'));
+});
+
 test('both published Linux platforms must match the exact release source', () => {
   assert.throws(() => verifyImage(version, revision, registry(['amd64'])), /arm64/);
   for (const key of Object.keys(labels))
