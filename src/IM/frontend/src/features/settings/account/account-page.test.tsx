@@ -34,6 +34,11 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+const unconfiguredUsage = {
+  enabled: false, available: false, receiver: "", policy_version: "1", retention_days: 90,
+  scope: "current_server_account", generation: "", suspended: false,
+};
+
 function meBody(
   overrides: Partial<typeof SAMPLE_USER> & { avatar_version?: string | null } = {},
 ) {
@@ -82,6 +87,7 @@ function mockAccountApi() {
         headers: { "Content-Type": "image/webp" },
       });
     }
+    if (url === "/im/v1/usage/consent") return jsonResponse(unconfiguredUsage);
     if (url === "/im/v1/me") return jsonResponse(stored);
     if (url === "/im/v1/me/security") {
       return jsonResponse({
@@ -268,7 +274,9 @@ describe("account settings", () => {
               available_oauth_providers: [],
               email_enabled: false,
             })
-          : jsonResponse([]),
+          : input === "/im/v1/usage/consent"
+            ? jsonResponse(unconfiguredUsage)
+            : jsonResponse([]),
     );
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/account"] });
     expect(await screen.findByRole("alert")).toBeInTheDocument();

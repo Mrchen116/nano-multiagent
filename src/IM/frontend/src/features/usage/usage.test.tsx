@@ -239,3 +239,35 @@ it('retains independent withdrawal for a previous account grant on desktop',asyn
   expect(account).not.toBeChecked();
   expect(fetchMock.mock.calls.some(([,init])=>init?.method==='PATCH'&&!JSON.parse(init.body).enabled)).toBe(true);
 });
+
+it('keeps installation events paused across a failed host withdrawal, refetch and remount',async()=>{
+  desktop(true);
+  pauseUsage(usageScope('usage-user'),false);
+  Object.assign(consent,{receiver:installation.receiver,team_enabled:true,team_suspended:false,enabled:true});
+  const server=fetchMock.getMockImplementation()!;
+  let disconnected=true;
+  fetchMock.mockImplementation((url,init)=>{
+    if(url===preferencePath&&disconnected){
+      if(init.method==='POST')return Promise.reject(Error('disconnected'));
+      return Promise.resolve(Response.json({...installation,decision:'accepted'}));
+    }
+    return server(url,init);
+  });
+  const events=()=>fetchMock.mock.calls.filter(([url])=>url==='/desktop/v1/usage/event');
+  const view=render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  await waitFor(()=>expect(events()).toHaveLength(1));
+  fireEvent.click(screen.getByRole('checkbox'));
+  await screen.findByText(/尚未确认这台电脑已关闭/);
+  expect(consent).toMatchObject({enabled:false,team_enabled:false});
+  view.unmount();
+  render(withMemoryRouter(createTestQueryClient(),<Host/>));
+  await screen.findByText(/尚未确认这台电脑已关闭/);
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  expect(events()).toHaveLength(1);
+  disconnected=false;
+  fireEvent.click(screen.getByText('重试'));
+  await screen.findByText('已关闭');
+  expect(events()).toHaveLength(1);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await waitFor(()=>expect(events()).toHaveLength(2));
+});

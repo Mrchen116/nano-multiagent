@@ -53,7 +53,7 @@ function useChoice(enabled=true){
   const retryKey=['usage-retry',key];
   const {data:retry}=useQuery<boolean|null>({queryKey:retryKey,enabled:false,initialData:null});
   const hasAccount=!!(consent?.enabled||consent?.team_enabled);
-  const stopping=retry===false||consent?.suspended||consent?.team_suspended||(paused&&hasAccount);
+  const stopping=installation.paused||retry===false||consent?.suspended||consent?.team_suspended||(paused&&hasAccount);
   const checked=!stopping&&(hasAccount||installation.accepted);
   const loadError=query.isError||(desktop&&installation.query.isError);
   const ready=online&&query.isSuccess&&(!desktop||installation.query.isSuccess);
@@ -77,10 +77,7 @@ function useChoice(enabled=true){
       };
       const saveHost=async()=>{
         if(!local)return;
-        const saved=await installation.mutation.mutateAsync(value);
-        if(saved.suspended||saved.receiver!==receiver||saved.decision!==(value?'accepted':'declined'))
-          throw Error('Installation preference unconfirmed');
-        return saved;
+        return installation.mutation.mutateAsync(value);
       };
       try{
         if(!current())throw Error('Usage context changed');
@@ -156,7 +153,9 @@ export function UsageConsentCard(){
       {pending?<p role="status">{text('正在保存…','Saving…')}</p>:
        loadError?<p role="alert">{text('暂时无法读取统计设置。你可以照常使用。','Cannot load settings. You can keep working.')} <button type="button" className="settings-link" onClick={state.refetch}>{text('重试','Retry')}</button></p>:
        retryValue!==null?<p role="alert">
-         {retryValue?text('未能确认全部设置已保存。','Could not confirm all settings were saved.'):text('此客户端已暂停发送，但关闭设置未确认保存。','Reporting is paused here. Withdrawal is unconfirmed.')}
+         {retryValue?text('未能确认全部设置已保存。','Could not confirm all settings were saved.'):
+           installation.paused?text('当前页面已暂停采集。尚未确认这台电脑已关闭统计，请重试。','Collection is paused on this page. Withdrawal on this computer is unconfirmed. Please retry.'):
+           text('此客户端已暂停发送，但关闭设置未确认保存。','Reporting is paused here. Withdrawal is unconfirmed.')}
          <button type="button" className="settings-link" disabled={!available} onClick={()=>state.save(retryValue)}>{text('重试','Retry')}</button>
        </p>:!state.receiver&&consent?<p className="usage-note">{text('尚未配置统计接收方，使用统计保持关闭。','No recipient configured. Reporting stays off.')}</p>:
        state.success&&<p role="status">{checked?text('已开启','Enabled'):text('已关闭','Disabled')}</p>}
