@@ -54,3 +54,18 @@ Issues：无。Recommendations：无。
 - specs/im/web-chat-ux.md:41–43 与用户要求一致。沿用宽窄屏真实同事视角与操作复核，检查签名展开、空值、资料和私聊目标及工作页切换，更新 Compare 第 15–16 页。无迁移或模型输入变化。
 
 历史问题均已关闭。Issues：无。Recommendations：无。
+
+## Round 4
+
+- reviewer: Codex /root/m11design，target: 317962cab
+- review_mode: delta，mode_reason: M3 澄清签名、Work、断网展示边界，仅新增同客户端账号响应隔离。retained_from: Round 3，资料布局与操作未变。
+- started_at: 2026-12-13T16:47:48+09:00，completed_at: 2026-12-13T16:48:07+09:00，duration: 19s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 对照 docs/specs/im/auth-tenancy.md:162–169、apps/im-server/src/contacts.ts:40–58，普通助手按现有协作范围投影签名，PA 分支不返回签名。团队公开的普通全局助手 Work 与轨迹保持团队可见，PA Work 仍限主人。用户已确认离线时同账号可保留合法已读内容，明确失权后仍清除，服务端继续按当前资格授权。无新增权限层或在线校验。
+- account-page.tsx:44、91–105、208–225 的两处成功回调均先取消共用资料查询并写回，之后才读取当前身份。按账号区分查询键并在共用写回步骤核对当前真人 ID，能避免 A 的响应干扰 B 的读取、缓存、身份和后续失效操作。保留 use-membership-cache.ts:150 的前缀失效及 account-security-card.tsx:31 的安全设置独立键，无需新增依赖或令牌代际。
+- M3 验收覆盖切号迟到、同账号正常保存与头像操作、草稿和缓存回归，需对照请求数确认没有附加校验。沿用 M1 的双身份和收权验证。无新布局、模型或迁移变化。
+
+历史问题均已关闭。Issues：无。Recommendations：无。
