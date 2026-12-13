@@ -175,6 +175,7 @@ struct AgentCreateView: View {
 
                     CrewdenSection(L("角色与协作", "Role and collaboration")) {
                         AgentSignatureField(draft: $draft, saved: nil)
+                            .padding(.horizontal, 14).padding(.vertical, 12)
                         CrewdenDivider()
                         CrewdenFieldRow(
                             label: L("角色约定", "Role agreement"),

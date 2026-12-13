@@ -72,7 +72,7 @@ struct AgentSignatureField: View {
                     .foregroundStyle(NanoTheme.ink)
                     .accessibilityLabel(L("个性签名", "Signature"))
                     .accessibilityIdentifier("agent-signature")
-                if !value.isEmpty || automatic {
+                if !value.isEmpty || (automatic && (help || saved != nil)) {
                     Button { edit("") } label: {
                         Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(NanoTheme.muted)
                     }
@@ -96,7 +96,7 @@ struct AgentSignatureField: View {
                     Text(L("正在生成签名…", "Generating signature…"))
                 } else if saved?.signature_status == "failed" {
                     Text(L("生成失败，可再点 AI 生成并保存。", "Generation failed. Choose Generate with AI and save to retry."))
-                } else if help || saved == nil {
+                } else if help {
                     Text(value.isEmpty ? L("写下角色约定后自动生成。", "Add a role to generate a signature.") : L("自动更新已开启", "Automatic updates are on"))
                 }
             } else if draft.signatureIntent == .manual("") && draft.supportsAutomaticSignature {
