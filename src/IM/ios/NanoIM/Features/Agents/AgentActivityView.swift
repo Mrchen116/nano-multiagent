@@ -56,6 +56,7 @@ enum AgentActivityPresentation {
 /// Lightweight activity opened from a chat avatar. Full records load on navigation.
 struct AgentActivityView: View {
     let client: IMClient
+    let user: AuthUser
     let contact: Contact
     let canManage: Bool
     let onOpenChat: @MainActor (String) -> Void
@@ -95,6 +96,14 @@ struct AgentActivityView: View {
                             .frame(width: 32, height: 32).background(NanoTheme.canvas, in: Circle())
                             .frame(width: 44, height: 44)
                     }.accessibilityLabel(L("关闭", "Close"))
+                }
+                if let signature = contact.visibleSignature { AgentSignatureLine(text: signature) }
+                NavigationLink {
+                    AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
+                        .onAppear { enterSecondaryView() }
+                } label: {
+                    Label(L("查看主页", "View profile"), systemImage: "person.crop.circle")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.accent)
                 }
                 if let error {
                     ErrorNotice(message: error)
