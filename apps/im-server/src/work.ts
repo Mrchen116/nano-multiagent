@@ -275,7 +275,15 @@ export class Work {
         const rawTarget = p.target.trim();
         // Explicit addresses for PA-authored sends must never match a title or display name.
         if (allowCreate && rawTarget.startsWith("user:")) {
-          return { target: s.resolveTarget(p.agent_id, rawTarget, true) };
+          try {
+            return { target: s.resolveTarget(p.agent_id, rawTarget, true) };
+          } catch (error) {
+            // conversation.query forwards only Error.message to the PA.
+            if ((error as { detail?: { code?: string } }).detail?.code === "collaboration_scope_restricted") {
+              fail(403, "collaboration_scope_restricted");
+            }
+            throw error;
+          }
         }
         const target = rawTarget.replace(/^(conversation|user|agent):/, "");
         const isPrivatePa = (agent.collaboration_scope ?? "team") === "owner_only";
