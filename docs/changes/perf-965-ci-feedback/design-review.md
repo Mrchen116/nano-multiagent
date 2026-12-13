@@ -31,3 +31,30 @@
 
 - R1-C1 accepted。现有 Desktop wire contracts 承接未打包侧原生验证，见关键决策。
 - R1-C2 accepted。审查安排与 Runbook、M1 增加同版真实运行证据。
+
+## Round 2
+
+- reviewer target 为 /root/design 独立复审 41659fe5f 的 perf-965-ci-feedback。
+- review_mode 为 delta，mode_reason 为新增原生测试承载决策和真实证据要求，未改目标、接口或 M1 分工。
+- started_at 2026-12-14T03:51:17+09:00，completed_at 2026-12-14T03:51:35+09:00，duration 18s。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+retained_from: Round 1。原始日志、iOS 同机复用、故障分类、候选分流及正式输入、无产品契约变化的依据均未变。此次核对设计新增决策、审查安排、Runbook 及 M1 退出条件。
+
+### 历史问题闭环
+
+- R1-C1，Author Resolution accepted，closed。scripts/ci_change_scope.py 第 519–534 行对普通 Node 和包源码打开 desktop。ci.yml 第 284–341 行已有双平台 runner、Node 构建及原生测试。修订明确由该矩阵承接未打包侧 platform-conformance、Windows UNC、worker、更新、恢复、绑定、plugin 与 NTFS 验证，保留候选内对应检查，并要求验证普通 Node 路径。
+- R1-C2，Author Resolution accepted，closed。新增 product-journey-review 独立复核同 SHA 模拟器到 IM、DMG 启动、Windows 安装生命周期与 Node 迁移目录启动。ci.yml 的 archive 和 changes 相互独立，允许先在 Draft 收集真实运行证据。M1 要求三包运行通过，归档后再跑最终 CI。实际运行结果留待实施验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
