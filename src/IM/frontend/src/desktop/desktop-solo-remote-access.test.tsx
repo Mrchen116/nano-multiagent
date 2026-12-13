@@ -358,6 +358,7 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
       if (errEl) throw new Error(`remote-access-error: ${errEl.textContent}`);
       expect(patchPayloads).toHaveLength(1);
     });
+    expect(patchPayloads[0]).not.toHaveProperty("approval_mode");
     expect(patchPayloads[0]).toMatchObject({
       profile_version: 3,
       display_name: "代码审查官",
@@ -365,7 +366,6 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
       default_model: "gpt-6.2-sol",
       model_fallbacks: ["claude-sonnet-4-5"],
       reasoning_effort: "high",
-      approval_mode: "codex",
       collaboration_scope: "team",
       confirm_scope_widen: true,
     });

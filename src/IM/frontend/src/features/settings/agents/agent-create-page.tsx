@@ -1,8 +1,7 @@
 import { useAuthStore } from "../../auth/auth-store";
 import { randomUuid } from "../../../random-uuid";
 import { AgentCover } from "./agent-cover";
-import { AssistantPortrait } from "../../chat/components/assistant-portrait";
-import { AvatarPicker, avatarVariantFor } from "../../chat/components/avatar-picker";
+import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../../chat/components/avatar-picker";
 import { createConversation } from "../../chat/chat-api";
 import {
   singleThreadCreationEnabled,
@@ -650,7 +649,7 @@ export function AgentCreatePage() {
       </header>
       <div className="im-agent-panel-body im-agent-detail-body im-settings-config">
         <fieldset className="agent-settings-fields create-fields" disabled={applyPending || mutation.isPending}>
-          <AgentCover portrait={<AssistantPortrait personal={false} variant={portrait} size={92} />}>
+          <AgentCover portrait={<AvatarPreview personal={false} value={portrait} size={92} />}>
             <p>{draft.display_name.trim() || (zh ? "新助手" : "New assistant")}</p>
             <AvatarPicker value={portrait} onChange={avatar_variant => editDraft({avatar_variant})} />
           </AgentCover>

@@ -146,8 +146,8 @@ describe("Crewden Desktop Solo UI simplification & bidirectional workspace switc
       initialEntries: ["/settings/nodes"],
       auth: SOLO_USER,
     });
-    expect(await screen.findByRole("heading", { name: "节点" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /连接节点/ })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "我的电脑" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /连接节点|连接电脑|添加电脑/ })).toBeNull();
     nodesRender.unmount();
 
     const { container } = render(
