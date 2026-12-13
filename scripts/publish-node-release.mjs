@@ -1,10 +1,11 @@
 /** Upload one built candidate, verify it anonymously, then promote its IM manifest.
  *
- * Inputs: RELEASE_VERSION=X.Y.Z, RELEASE_CHANGES and RELEASE_UPGRADE_NOTES.
+ * Inputs: verified CREWDEN_RELEASE_IM_IMAGE, RELEASE_VERSION=X.Y.Z, RELEASE_CHANGES and RELEASE_UPGRADE_NOTES.
  * Usage: node scripts/publish-node-release.mjs [candidate-directory]
  * Run from the clean source checkout matching the candidate, with release-authorized gh.
  * Existing Release tags are never updated; deployment is a separate operation.
  */
+import { releaseCompose, verifyDesktopImage } from './release-im-image.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -57,7 +58,11 @@ const splitPlatforms = [
   {platform: 'desktop-win32-x64', installer: 'Crewden-Desktop-Setup-x64.exe', sourceScript: 'scripts/build-desktop-windows.ps1'},
 ];
 
-const extraAssets = [];
+const image = process.env.CREWDEN_RELEASE_IM_IMAGE;
+const compose = releaseCompose(await readFile(join(root, 'docker-compose.yml'), 'utf8'), image);
+const composePath = join(directory, 'docker-compose.yml');
+await writeFile(composePath, compose);
+const extraAssets = [{name: 'docker-compose.yml', path: composePath, url: base + 'docker-compose.yml', sha256: hash(compose)}];
 const promotedManifests = [];
 for (const {platform, installer, sourceScript} of splitPlatforms) {
   const desktop = platform.startsWith('desktop-');
@@ -68,7 +73,7 @@ for (const {platform, installer, sourceScript} of splitPlatforms) {
   const manifestName = `manifest.${platform}.json`;
   const path = join(sub, manifestName);
   const selected = existsSync(path) ? JSON.parse(await readFile(path, 'utf8')) : null;
-  if (!selected && (existsSync(join(root, sourceScript)) || (mac && macMode === 'developer-id-notarized')))
+  if (!selected && (desktop || existsSync(join(root, sourceScript))))
     throw new Error(`The selected source requires its matching ${family} build${detail}`);
   if (!selected) continue;
   if (mac && selected.macos_distribution !== macMode)
@@ -97,6 +102,7 @@ for (const {platform, installer, sourceScript} of splitPlatforms) {
       throw new Error(`${family} asset failed size or SHA-256 verification: ${name}`);
     extraAssets.push({name, path, url: base + name, sha256: asset.sha256});
   }
+  if (desktop) verifyDesktopImage(join(sub, descriptor.app.name), version, revision, image);
   promotedManifests.push({name: manifestName, payload: desktop ? {...selected, release_notes: changes.slice(0, 2000)} : selected});
 }
 
@@ -109,6 +115,7 @@ const notes = [
     `- 安装包 [${candidate.package}](${manifest.download_url})`,
     `- 源码提交 [\`${revision}\`](https://github.com/${repository}/commit/${revision})`,
     `- SHA-256 \`${candidate.sha256}\``,
+    `- Docker IM \`${image}\``,
     ...extraAssets.map(({name, url, sha256}) => `- [${name}](${url})${name === 'Crewden-Desktop-arm64.dmg' ? '（' + macDisclosure + '）' : ''} SHA-256 \`${sha256}\``),
   ].join('\n'),
 ].join('\n\n');

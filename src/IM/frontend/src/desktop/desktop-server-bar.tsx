@@ -203,7 +203,7 @@ export function DesktopServerBar() {
               className="desktop-text-input"
               value={draft}
               aria-label={text("IM 服务地址", "IM server address")}
-              placeholder="https://im.crewden.work"
+              placeholder="https://im.nanoim.win"
               disabled={saving}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {

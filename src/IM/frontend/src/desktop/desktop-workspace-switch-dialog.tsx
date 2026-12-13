@@ -149,8 +149,8 @@ export function DesktopWorkspaceSwitchDialog({
     if (check.kind === "invalid" || !check.normalizedOrigin) {
       setError(
         text(
-          "请输入完整的团队地址，例如 https://im.crewden.work",
-          "Enter a complete team address, such as https://im.crewden.work",
+          "请输入完整的团队地址，例如 https://im.nanoim.win",
+          "Enter a complete team address, such as https://im.nanoim.win",
         ),
       );
       return;

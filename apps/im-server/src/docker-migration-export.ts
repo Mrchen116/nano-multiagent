@@ -197,7 +197,17 @@ async function copyMediaDirectory(srcDir: string, dstDir: string): Promise<void>
   }
 }
 
+async function migrationImage(): Promise<string> {
+  // Resolve alongside the active app, including when it was hot-switched after installation.
+  const metadata = new URL("../../../.nano-release.json", import.meta.url);
+  const image = existsSync(metadata) ? JSON.parse(await readFile(metadata, "utf8")).im_image : null;
+  return image
+    ? `\${CREWDEN_IM_IMAGE:-${image}}`
+    : "${CREWDEN_IM_IMAGE:?Set CREWDEN_IM_IMAGE to the matching IM image}";
+}
+
 function renderDockerComposeYaml(params: {
+  image: string;
   publicUrl: string;
   hostPort: string;
   isPrivateHttp: boolean;
@@ -206,7 +216,7 @@ function renderDockerComposeYaml(params: {
   return [
     "services:",
     "  crewden-im-init:",
-    "    image: ${CREWDEN_IM_IMAGE:-ghcr.io/mrchen116/crewden-im:latest}",
+    `    image: ${params.image}`,
     '    user: "0:0"',
     '    restart: "no"',
     '    entrypoint: ["/bin/sh", "-ec"]',
@@ -217,7 +227,7 @@ function renderDockerComposeYaml(params: {
     "      - crewden-data:/data",
     "",
     "  crewden-im:",
-    "    image: ${CREWDEN_IM_IMAGE:-ghcr.io/mrchen116/crewden-im:latest}",
+    `    image: ${params.image}`,
     "    depends_on:",
     "      crewden-im-init:",
     "        condition: service_completed_successfully",
@@ -264,6 +274,7 @@ function renderMigrationReadme(params: {
     "一、在目标服务器 / NAS 上启动服务",
     "--------------------------------",
     "1. 将归档包上传至已安装 Docker 与 Docker Compose 插件的 Linux 服务器或 NAS。",
+    "   官方发行包已固定镜像。如需使用自建镜像或打包时未绑定镜像，请先在服务器执行 export CREWDEN_IM_IMAGE=对应镜像地址。",
     "2. 解压并后台启动（内置 crewden-im-init 会自动将种子数据安全导入命名卷并适配容器非 root UID 1000 权限）：",
     "",
     `   tar -xzf ${params.fileName}`,
@@ -666,7 +677,7 @@ export async function exportDockerMigrationArchive(
     const composePath = join(bundleRoot, "docker-compose.yml");
     await writeFile(
       composePath,
-      renderDockerComposeYaml({ publicUrl, hostPort, isPrivateHttp }),
+      renderDockerComposeYaml({ publicUrl, hostPort, isPrivateHttp, image: await migrationImage() }),
       { encoding: "utf8", mode: 0o600 },
     );
     await chmod(composePath, 0o600).catch(() => {});
