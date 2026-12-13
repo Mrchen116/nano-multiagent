@@ -1,8 +1,7 @@
 services:
   crewden-im:
-    image: ghcr.io/mrchen116/crewden-im:latest
-    # To build locally from source instead of pulling the published image, uncomment:
-    # build: .
+    image: ${CREWDEN_IM_IMAGE:?Set CREWDEN_IM_IMAGE to the matching IM image}
+    # Source build: docker build -t crewden-im:local . && CREWDEN_IM_IMAGE=crewden-im:local docker compose up -d
     container_name: crewden-im
     restart: unless-stopped
     ports:

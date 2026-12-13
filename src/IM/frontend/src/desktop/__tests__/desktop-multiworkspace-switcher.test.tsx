@@ -365,6 +365,26 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     expect(assignMock).toHaveBeenCalledWith("/login");
   });
 
+  it("prefills the official origin on first join and lets a paste replace it without switching", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:18011", contextEpoch: 1, platform: "darwin-arm64",
+      workspaceMode: "solo", storageKey: "solo://local", soloAvailable: true,
+    });
+    const snapshot = makeWorkspacesFixture();
+    const fetchMock = vi.fn(async () => Response.json({
+      ...snapshot, active_storage_key: "solo://local", items: snapshot.items.slice(0, 1),
+    }));
+    globalThis.fetch = fetchMock as typeof fetch;
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+    const input = await screen.findByRole("textbox");
+    expect(input).toHaveValue("https://im.nanoim.win");
+    await user.paste("http://192.168.1.80:8011/register?invite=ABCD-EFGH");
+    expect(await screen.findByTestId("desktop-invite-target-confirmation")).toHaveTextContent("192.168.1.80:8011");
+    expect(screen.getByTestId("desktop-workspace-private-http-hint")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("requires target confirmation before switching to a pasted invitation and opens its registration route", async () => {
     const assign = vi.fn();
     Object.defineProperty(window, "location", {configurable:true,value:{...originalLocation,assign}});

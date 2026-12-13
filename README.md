@@ -60,12 +60,14 @@ Nodes connect **outbound** to the IM hub and never expose inbound agent ports. T
 
 ### Option A: One-command local start
 
+From the [release](https://github.com/Mrchen116/nano-multiagent/releases) matching your desktop version, copy the full **Docker IM** reference (including `@sha256:…`) into `CREWDEN_IM_IMAGE`. Use a release that lists this digest.
+
 ```bash
 docker run -d \
   --name crewden-im \
   -p 8011:8011 \
   -v crewden-data:/data \
-  ghcr.io/mrchen116/crewden-im:latest
+  "${CREWDEN_IM_IMAGE:?Copy the Docker IM reference from the release}"
 ```
 
 1. Open **`http://localhost:8011`** (or `http://127.0.0.1:8011`) in your browser.
@@ -75,7 +77,7 @@ docker run -d \
 
 ### Option B: Docker Compose (VPS, NAS, or Team LAN)
 
-Download or copy [`docker-compose.yml`](docker-compose.yml), adjust `IM_PUBLIC_URL`, and start:
+Download `docker-compose.yml` from the same release. It pins the verified image digest. The [source template](docker-compose.yml) requires an explicit `CREWDEN_IM_IMAGE`, which also overrides the release default. Set `IM_PUBLIC_URL` to the address you use:
 
 ```bash
 # Example 1: HTTPS domain behind a reverse proxy (Caddy / Nginx / Cloudflare Tunnel)

@@ -231,6 +231,20 @@ it('persists custom reasoning_efforts, toggles off via null while preserving fix
   expect(f.config.value.llm.providers[0]?.models[0]?.reasoning).toBe('fixed');
 }));
 
+it('uses the verified loopback record immediately, including in a new assistant runtime', async () => fixture(async f => {
+  await f.save({api_key: ''});
+  await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+  expect(provider.credential_stored).toBe(false);
+  const staged = f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')![1];
+  expect(staged.api_key).toBe('nano-local-proxy');
+  expect(staged.providers[provider.name]).not.toHaveProperty('apiKeyEnv');
+  const saved = (await NodeConfiguration.read(f.path)).value.llm;
+  expect(providerProfiles(saved).providers[provider.name]).not.toHaveProperty('apiKeyEnv');
+  delete saved.providers[0]!.credential_stored;
+  expect(Object.values(providerProfiles(saved).env)).toContain('nano-local-proxy');
+}));
+
 it('enforces Gemini mandatory API key on create and edit (never injecting nano-local-proxy) and 4-level fixed reasoning rules', async () => fixture(async f => {
   // Gemini create without key fails even on localhost.
   const noKey = await f.save({

@@ -83,7 +83,16 @@ try {
   await applicant.waitForURL(url => url.pathname === '/onboarding', {timeout:10_000});
   assert.equal(await applicant.getByRole('button',{name:'Refresh status'}).count(),0);
   await applicant.goto(origin + '/people');
+  const [search] = await Promise.all([
+    applicant.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/im/v1/people' && url.searchParams.get('q') === 'Administrator';
+    }),
+    applicant.getByRole('searchbox').fill('Administrator'),
+  ]);
+  assert.deepEqual((await search.json()).items.map((row: any) => row.person.user_id), [admin.user.id]);
   await applicant.getByRole('link',{name:/Team Administrator/}).click();
+  await applicant.getByRole('article').getByText('@browser-admin', {exact: true}).waitFor();
 
   const planner = applicant.getByRole('link', {name:/Planner/});
   await planner.waitFor();

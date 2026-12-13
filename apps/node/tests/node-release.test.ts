@@ -8,11 +8,17 @@ import { expect, it } from 'vitest';
 
 const publisher = fileURLToPath(new URL('../../../scripts/publish-node-release.mjs', import.meta.url));
 
+const image = 'ghcr.io/mrchen116/crewden-im@sha256:' + '1'.repeat(64);
+
 async function fixture(failure = '') {
   const directory = await mkdtemp(join(tmpdir(), 'nano-publish-'));
   const bin = join(directory, 'bin');
   const isolatedPublisher = join(directory, 'publisher.mjs');
   await writeFile(isolatedPublisher, await readFile(publisher));
+  await writeFile(join(directory, 'release-im-image.mjs'), await readFile(new URL('../../../scripts/release-im-image.mjs', import.meta.url)));
+  const checkout = join(directory, 'checkout');
+  await mkdir(checkout);
+  await writeFile(join(checkout, 'docker-compose.yml'), await readFile(new URL('../../../docker-compose.yml', import.meta.url)));
   await mkdir(bin);
   const version = 'a'.repeat(40);
   const releaseVersion = '0.2.0';
@@ -30,7 +36,7 @@ async function fixture(failure = '') {
   // Child-command fixtures exercise the publishing entrypoint without GitHub writes.
   const prelude = `#!${process.execPath}\nconst fs=require('node:fs'); const args=process.argv.slice(2); const dir=${JSON.stringify(directory)};\n`;
   const helpers = {
-    git: `if(process.cwd()!==fs.realpathSync(dir)) process.exit(4); if(args[0]==='rev-parse') console.log('${version}');`,
+    git: `if(process.cwd()!==fs.realpathSync(dir+'/checkout')) process.exit(4); if(args[0]==='rev-parse') console.log('${version}');`,
     gh: `if(args[0]==='repo') console.log('PUBLIC');
     else if(args[0]==='release'&&args[1]==='upload') {
       if(args[2]!=='v${releaseVersion}'||!fs.existsSync(dir+'/uploaded')) process.exit(2);
@@ -57,8 +63,8 @@ async function fixture(failure = '') {
     await chmod(join(bin, name), 0o700);
   }
   const run = (release = releaseVersion, changes = '- 改进节点连接', upgradeNotes = '无需额外操作', macMode?: string) =>
-    spawnSync(process.execPath, [isolatedPublisher, directory], { cwd: directory, encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RELEASE_VERSION: release,
+    spawnSync(process.execPath, [isolatedPublisher, directory], { cwd: checkout, encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RELEASE_VERSION: release, CREWDEN_RELEASE_IM_IMAGE: image,
         MACOS_DISTRIBUTION: macMode, MACOS_SIGNING_IDENTITY: undefined, MACOS_NOTARY_PROFILE: undefined,
         RELEASE_CHANGES: changes, RELEASE_UPGRADE_NOTES: upgradeNotes } });
   return { directory, candidate, bytes, run, published: { ...candidate, version: releaseVersion, source_commit: version, download_url: downloadUrl } };
@@ -67,10 +73,15 @@ async function fixture(failure = '') {
 it('promotes only the same uploaded and anonymously verified bytes, without overwriting a release', async () => {
   const f = await fixture();
   try {
+    await platformMaterials(f, 'unnotarized');
     const result = f.run();
     expect(result.status, result.stderr).toBe(0);
     expect(await readFile(join(f.directory, 'uploaded'))).toEqual(f.bytes);
-    expect(await readFile(join(f.directory, 'notes'), 'utf8')).toBe([
+    const compose = await readFile(join(f.directory, 'uploads', 'docker-compose.yml'), 'utf8');
+    expect(compose).toContain(image);
+    const notes = await readFile(join(f.directory, 'notes'), 'utf8');
+    expect(notes).toContain(createHash('sha256').update(compose).digest('hex'));
+    expect(notes).toContain([
       '## 本版变化', '- 改进节点连接', '## 升级说明', '无需额外操作', '## 安装包与校验',
       `- 安装包 [nano-node.tgz](${f.published.download_url})\n- 源码提交 [\`${f.published.source_commit}\`](https://github.com/Mrchen116/nano-multiagent/commit/${f.published.source_commit})\n- SHA-256 \`${f.candidate.sha256}\``,
     ].join('\n\n'));
@@ -92,15 +103,17 @@ async function platformMaterials(f: Awaited<ReturnType<typeof fixture>>, macMode
     const mac = platform === 'desktop-darwin-arm64';
     const sub = join(f.directory, lightweight ? 'windows' : platform);
     await mkdir(sub);
-    const asset = async (name: string, content: string) => {
+    const asset = async (name: string, content: string | Buffer) => {
       await writeFile(join(sub, name), content);
       return {name, download_url: base + name, size: Buffer.byteLength(content), sha256: createHash('sha256').update(content).digest('hex')};
     };
     const platformFlags = lightweight ? {launcher_protocol: 1} : {shell_protocol: 2};
     const common = {version: f.published.version, source_commit: f.published.source_commit, updater_protocol: 1, data_epoch: 1, ...platformFlags};
     const payload = (kind: string) => lightweight ? `windows-${kind}-x64.zip` : `desktop-${kind}-${platform.slice(8)}.tar.gz`;
+    await writeFile(join(sub, '.nano-release.json'), JSON.stringify({...common, im_image: image}));
+    const app = lightweight ? 'app' : execFileSync('tar', ['-czf', '-', '-C', sub, '.nano-release.json']);
     const descriptor = await asset(lightweight ? 'windows-x64.json' : platform + '.json', JSON.stringify({
-      ...common, runtime: await asset(payload('runtime'), 'runtime'), app: await asset(payload('app'), 'app'),
+      ...common, runtime: await asset(payload('runtime'), 'runtime'), app: await asset(payload('app'), app),
     }));
     const installer = await asset(mac ? 'Crewden-Desktop-arm64.dmg' : lightweight ? 'Crewden-Setup-x64.exe' : 'Crewden-Desktop-Setup-x64.exe', 'installer');
     await writeFile(join(sub, `manifest.${platform}.json`), JSON.stringify({...common, ...descriptor, installer, package: descriptor.name,
@@ -157,6 +170,7 @@ it.each([[' ', '无需额外操作'], ['- 改进节点连接', '']])('requires b
 it.each(['download', 'checksum'])('keeps the prior IM manifest after anonymous %s failure', async (failure) => {
   const f = await fixture(failure);
   try {
+    await platformMaterials(f, 'unnotarized');
     expect(f.run().status).not.toBe(0);
     expect(await readFile(join(f.directory, 'manifest.json'), 'utf8')).toBe('previous verified manifest');
     await expect(readFile(join(f.directory, 'uploads', 'manifest.json'))).rejects.toThrow();
