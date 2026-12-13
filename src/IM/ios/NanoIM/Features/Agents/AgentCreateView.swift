@@ -46,15 +46,14 @@ struct AgentCreateView: View {
     @State private var capabilities: AgentCapabilities?
     @State private var draft: AgentDraft
     @State private var initialDraft: AgentDraft
-    @State private var purpose = "general"
+    @State private var identifier = NativeAgentID()
     @State private var selectedVariant = 0
     @State private var choosingAppearance = false
     @State private var advanced = false
     @State private var openingChat = false
     init(client: IMClient, nodeID: String? = nil) {
         self.client = client; self.nodeID = nodeID
-        var initial = AgentDraft()
-        initial.agent_id = "agent-" + String(UUID().uuidString.prefix(8)).lowercased()
+        let initial = AgentDraft()
         _draft = State(initialValue: initial); _initialDraft = State(initialValue: initial)
     }
     private var hasEdits: Bool { draft != initialDraft || customWorkspace || selectedVariant != 0 }
@@ -80,7 +79,7 @@ struct AgentCreateView: View {
         if isExternalCli { return activeCliEntry?.ready_for_main == true }
         return capabilities?.models.isEmpty == false || !readyCliRuntimes.isEmpty
     }
-    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.signatureIsValid && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
@@ -143,7 +142,7 @@ struct AgentCreateView: View {
                             .accessibilityLabel(L("助手形象", "Appearance"))
 
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(L("名称", "Name")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                Text(L("名字", "Name")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
                                 TextField(L("例如：研究助手", "For example: Research assistant"), text: $draft.display_name)
                                     .font(.headline)
                                     .padding(.horizontal, 10)
@@ -153,6 +152,18 @@ struct AgentCreateView: View {
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                                             .strokeBorder(NanoTheme.border, lineWidth: 1)
                                     }
+                                HStack(spacing: 6) {
+                                    Text("ID")
+                                    TextField(L("根据名字生成", "Based on the name"), text: Binding(
+                                        get: { draft.agent_id },
+                                        set: { identifier.edit($0); draft.agent_id = identifier.suggest(for: draft.display_name) }
+                                    ))
+                                    .accessibilityLabel("Agent ID")
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                }
+                                .font(.caption.monospaced())
+                                .foregroundStyle(NanoTheme.muted)
                             }
                         }
                         if choosingAppearance {
@@ -161,36 +172,21 @@ struct AgentCreateView: View {
                         }
                     }
 
-                    // Purpose, Role, Scope
-                    CrewdenSection(L("让它帮你做什么？", "What should it help with?")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(L("用途模板", "Purpose preset"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(NanoTheme.muted)
-                            CrewdenSegmentControl(
-                                options: [
-                                    CrewdenSegmentOption(value: "general", title: L("日常协助", "General")),
-                                    CrewdenSegmentOption(value: "research", title: L("研究对比", "Research")),
-                                    CrewdenSegmentOption(value: "writing", title: L("写作策划", "Writing")),
-                                ],
-                                selection: $purpose
-                            )
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-
+                    CrewdenSection(L("角色与协作", "Role and collaboration")) {
+                        AgentSignatureField(draft: $draft, saved: nil)
                         CrewdenDivider()
-
                         CrewdenFieldRow(
-                            label: L("初始角色约定", "Initial role agreement"),
-                            prompt: L("说明目标或偏好，可稍后调整", "Describe goals or preferences; edit later"),
+                            label: L("角色约定", "Role agreement"),
+                            prompt: L("希望助手做什么、怎么做？", "What should your assistant do, and how?"),
                             text: $draft.initial_role,
                             axis: .vertical,
                             lineLimit: 2...5,
-                            accessibilityLabel: L("初始角色约定", "Initial role agreement")
+                            accessibilityLabel: L("角色约定", "Role agreement")
                         )
+                        Text(L("可以先留空，创建后再和助手一起讨论它的职责和工作方式。", "You can leave this blank and work out the role together in chat."))
+                            .font(.caption).foregroundStyle(NanoTheme.muted).padding(.horizontal, 14).padding(.bottom, 10)
                         if !draft.initialRoleIsValid {
-                            Text(L("初始角色约定超过 2,000 个 UTF-16 码元上限。", "The initial role exceeds the 2,000 UTF-16 unit limit."))
+                            Text(L("角色约定太长，请缩短后再试。", "The initial role exceeds the 2,000 UTF-16 unit limit."))
                                 .font(.caption)
                                 .foregroundStyle(.red)
                                 .padding(.horizontal, 14)
@@ -276,6 +272,20 @@ struct AgentCreateView: View {
                         }
                     }
 
+                    CrewdenSection(L("工作区", "Workspace")) {
+                        CrewdenToggleRow(
+                            title: L("自定义路径", "Custom path"),
+                            subtitle: L("助手在这里执行任务、读写文件。创建后不能更换。", "Your assistant works with files here. This folder is fixed after creation."),
+                            isOn: $customWorkspace
+                        )
+                        if customWorkspace {
+                            CrewdenFieldRow(label: L("路径", "Path"), prompt: L("节点上的绝对路径", "Absolute path on node"), text: $draft.workspace_root, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
+                        } else if let path = NativeAgentID.workspace(capabilities?.default_workspace_template, id: draft.agent_id) {
+                            Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                                .foregroundStyle(NanoTheme.muted).padding(.horizontal, 14).padding(.bottom, 12)
+                        }
+                    }
+
                     // Models & Background Engine
                     createModelAndEngineSection
 
@@ -286,7 +296,7 @@ struct AgentCreateView: View {
                         } label: {
                             CrewdenRow(
                                 L("高级设置", "Advanced settings"),
-                                subtitle: L("标识、工作模式、目录与能力定制", "ID, work mode, directory & capabilities"),
+                                subtitle: L("工具与能力", "Tools and capabilities"),
                                 symbol: "slider.horizontal.3",
                                 tone: .neutral
                             ) {
@@ -299,14 +309,6 @@ struct AgentCreateView: View {
 
                         if advanced {
                             CrewdenDivider()
-                            CrewdenFieldRow(
-                                label: L("助手标识", "Assistant ID"),
-                                prompt: "Agent ID",
-                                text: $draft.agent_id,
-                                monospaced: true,
-                                autocapitalization: .never,
-                                autocorrectionDisabled: true
-                            )
                             if Self.singleThreadCreationEnabled {
                                 CrewdenDivider()
                                 VStack(alignment: .leading, spacing: 8) {
@@ -328,23 +330,6 @@ struct AgentCreateView: View {
                                 .padding(.vertical, 10)
 
                             }
-                            CrewdenDivider()
-                            CrewdenToggleRow(
-                                title: L("自定义工作目录", "Custom working directory"),
-                                subtitle: customWorkspace ? nil : L("使用节点默认目录", "Use the node's default directory"),
-                                isOn: $customWorkspace
-                            )
-                            if customWorkspace {
-                                CrewdenFieldRow(
-                                    label: L("工作目录路径", "Directory path"),
-                                    prompt: L("节点上的绝对路径", "Absolute path on node"),
-                                    text: $draft.workspace_root,
-                                    monospaced: true,
-                                    autocapitalization: .never,
-                                    autocorrectionDisabled: true
-                                )
-                            }
-
                             CrewdenDivider()
                             NavigationLink {
                                 AgentToolsAndFeaturesView(
@@ -444,10 +429,8 @@ struct AgentCreateView: View {
         .task(id: [selectedNode, String(nodeOnline), String(optionsRetry), String(scenePhase == .active)]) {
             if scenePhase == .active && created == nil { await loadCapabilities() }
         }
-        .onChange(of: purpose) { _, value in
-            let instruction = value == "research" ? L("整理资料并比较方案，说明依据和待确认事项。", "Research and compare options, explaining evidence and open questions.") : value == "writing" ? L("协助构思、写作和修改，保留事实与原意。", "Help plan, write and revise while preserving facts and intent.") : ""
-            draft.description = value == "research" ? L("研究与资料比较", "Research and comparison") : value == "writing" ? L("写作与内容策划", "Writing and planning") : ""
-            draft.initial_role = instruction
+        .onChange(of: draft.display_name) { _, name in
+            draft.agent_id = identifier.suggest(for: name)
         }
         .onChange(of: draft.work_mode) { _, mode in
             guard let capabilities else { return }
@@ -483,6 +466,8 @@ struct AgentCreateView: View {
         }()
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
+            Text(L("主引擎与你对话，理解需求并安排工作。", "The main engine chats with you and plans the work."))
+                .font(.caption).foregroundStyle(NanoTheme.muted).padding(14)
             if !readyCliRuntimes.isEmpty || isExternalCli {
                 let dshAvailable = !(capabilities?.models.isEmpty ?? true)
                 Menu {
@@ -715,6 +700,9 @@ struct AgentCreateView: View {
         }
         catch {
             if let api = error as? APIError, api.code == "workspace_confirmation_required" { confirmWorkspace = true }
+            else if let api = error as? APIError, api.code == "agent_id_already_exists" || api.detail == "agent_id already exists" {
+                self.error = L("这个 ID 已被使用，请在名字下方换一个 ID。", "This ID is taken. Change the ID below the name.")
+            }
             else if let api = error as? APIError, api.code == "role_conflict" { self.error = L("这个工作区已有不同的角色约定。清空初始角色可保留现有约定，或选择另一个工作区。", "This workspace already has a different role agreement. Leave the initial role empty to keep it, or choose another workspace.") }
             else { self.error = agentError(error) }
             if (error as? APIError)?.code == "config_apply_pending" || !(error is APIError) { pending = true }

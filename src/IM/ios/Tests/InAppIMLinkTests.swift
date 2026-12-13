@@ -163,6 +163,13 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .channels, contact: colleagueGlobal, user: user), .profile)
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .events, contact: colleagueGlobal, user: user), .profile)
 
+        var personal = colleagueGlobal
+        personal.role = "personal"
+        personal.owner_id = user.owner_id
+        personal.owner_user_id = "other-user"
+        XCTAssertFalse(InAppIMRoute.canManageAgent(personal, user: user))
+        XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .work, contact: personal, user: user), .profile)
+
         let colleagueSingle = makeAgentContact(ownerID: "other-owner", workMode: "single_thread")
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .work, contact: colleagueSingle, user: user), .profile)
         XCTAssertEqual(InAppIMRoute.effectiveAgentTab(requested: .channels, contact: colleagueSingle, user: user), .profile)
