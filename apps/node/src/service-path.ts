@@ -1,5 +1,6 @@
 /** Shared POSIX service PATH construction for launchd, Gateway startup, and CLI worker probing. */
 
+import { mergeCliEnvironment } from '@nano/cli-runtime';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -104,7 +105,8 @@ export function buildWorkerProbeEnv(
   options: Omit<BuildServicePathOptions, 'configuredPath' | 'basePath'> = {},
 ): NodeJS.ProcessEnv {
   const platform = options.platform ?? process.platform;
-  const merged: NodeJS.ProcessEnv = { ...baseEnv, ...(environment ?? {}) };
+  const { NANO_OWNER_CONFIG_ROOT: _ownerRoot, ...userEnvironment } = environment ?? {};
+  const merged = mergeCliEnvironment(baseEnv, userEnvironment, platform);
   if (platform !== 'win32') {
     merged.PATH = buildServicePath({
       ...options,

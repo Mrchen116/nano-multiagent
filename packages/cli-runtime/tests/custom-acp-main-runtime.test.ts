@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentConfiguration, ResolvedAcpWorkerLaunchConfig } from '@nano/product-contracts';
 import { classifyCliError, CliDreamingRunner, CliMainRuntime } from '../src/index.js';
 
@@ -14,6 +14,7 @@ const tempDirs: string[] = [];
 const runtimes: CliMainRuntime[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (runtimes.length > 0) {
     await runtimes.pop()!.shutdown().catch(() => {});
   }
@@ -69,13 +70,16 @@ async function waitForStatus(rt: CliMainRuntime, sessionId: string, expected: st
 describe('Custom ACP v1 Main Agent runtime', () => {
   it('runs a real ACP v1 main turn with streaming deltas, nano-host MCP auto-approval, and secret env redaction', async () => {
     const paths = makeWorkspace('nano-acp-main-');
+    vi.stubEnv('BROWSER', 'node-default').stubEnv('DSH_USER_SETTING', 'inherited');
     const secretVal = 'acp_super_secret_token_998877';
     const launch: ResolvedAcpWorkerLaunchConfig = {
       id: 'acp:custom-main',
       display_name: 'My Custom ACP',
       command: process.execPath,
-      args: [FIXTURE, '--banner', '--hosted-mcp-tool=nano-host.send_message', '--echo-env=CUSTOM_ACP_KEY'],
-      env: { CUSTOM_ACP_KEY: secretVal },
+      args: ['--import', 'data:text/javascript,' + encodeURIComponent(
+        "if (process.env.BROWSER !== 'engine' || process.env.DSH_USER_SETTING !== 'inherited') process.exit(42)",
+      ), FIXTURE, '--banner', '--hosted-mcp-tool=nano-host.send_message', '--echo-env=CUSTOM_ACP_KEY'],
+      env: { CUSTOM_ACP_KEY: secretVal, BROWSER: 'engine' },
     };
     const cfg = makeAgentConfig('acp-agent-1', 'acp:custom-main', paths, 'single_thread');
     const rt = new CliMainRuntime({ agents: [cfg], acpWorkers: [launch] });

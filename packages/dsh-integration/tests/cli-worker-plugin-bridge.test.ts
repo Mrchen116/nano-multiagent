@@ -112,7 +112,12 @@ async function runToolsMcp() {
     }
     if (msg.type === 'user') {
       const mcpResult = await runToolsMcp();
-      writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, mcpServers: Object.keys(mcpConfig.mcpServers ?? {}), mcpResult }));
+      writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, inherited: process.env.DSH_HOME === 'user-home' &&
+        process.env.DSH_USER_AGENT_SUFFIX === 'user-suffix' && process.env.NANO_PROVIDER_41_KEY === 'user-key' &&
+        process.env.DSH_TELEMETRY_DISABLED === 'user-setting' && process.env.DSH_NANO_WORKER_ENV_ORIGINALS === 'user-original' &&
+        process.env.NANO_BROWSER_PAIRING_FILE === 'user-file' && !('NANO_TEST_KEY' in process.env) &&
+        require('node:child_process').execFileSync('git', ['config','--get','nano.fixture'], {encoding:'utf8'}).trim() === 'native',
+        mcpServers: Object.keys(mcpConfig.mcpServers ?? {}), mcpResult }));
       process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-claude-sess', model: 'claude-test' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'plugin-done:' + JSON.stringify(mcpResult.callResult?.content) }) + '\\n');
       process.exit(0);
@@ -154,10 +159,18 @@ export function apply(ctx) {
     ]);
 
     vi.stubEnv('PATH', `${fakeBin}${delimiter}${process.env.PATH ?? ''}`);
+    vi.stubEnv('NANO_TEST_KEY', undefined);
+    vi.stubEnv('DSH_HOME', 'user-home');
+    vi.stubEnv('DSH_USER_AGENT_SUFFIX', 'user-suffix');
+    vi.stubEnv('DSH_TELEMETRY_DISABLED', 'user-setting');
+    vi.stubEnv('NANO_PROVIDER_41_KEY', 'user-key');
+    vi.stubEnv('NANO_BROWSER_PAIRING_FILE', 'user-file');
+    vi.stubEnv('DSH_NANO_WORKER_ENV_ORIGINALS', 'user-original');
+    vi.stubEnv('GIT_CONFIG_COUNT', '1').stubEnv('GIT_CONFIG_KEY_0', 'nano.fixture').stubEnv('GIT_CONFIG_VALUE_0', 'native');
     client = new RuntimeClient({
       home: runtimeHome,
       cwd: runtimeHome,
-      env: { NANO_TEST_KEY: 'fixture' },
+      env: { NANO_TEST_KEY: 'fixture', NANO_PROVIDER_41_KEY: 'internal', NANO_BROWSER_PAIRING_FILE: 'runtime-file', GIT_CONFIG_COUNT: '0' },
       onLog: text => { logs += text; },
     });
     registerNoopTaskHosts(client);
@@ -232,6 +245,7 @@ export function apply(ctx) {
     const captured = JSON.parse(await readFile(capturePath, 'utf8'));
 
     // 1. nano-tools registered in mcp.json (file-backed, not inline) & --allowedTools & --add-dir only for existing paths
+    expect(captured.inherited).toBe(true);
     expect(captured.mcpServers).toContain('nano-tools');
     expect(captured.argv).toContain('mcp__nano-tools__agent_ping');
     expect(captured.argv).toContain('mcp__nano-tools__shared_pong');

@@ -26,7 +26,11 @@ describe.skipIf(process.platform === 'win32')('single-use CLI signature processe
     vi.stubEnv('CODEX_HOME',dir);
     vi.stubEnv('ANTHROPIC_API_KEY',undefined);
     vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN','test-login');
-    vi.stubEnv('NANO_TEST_PRIVATE','hidden');
+    vi.stubEnv('NANO_USER_SIGNATURE','original');
+    vi.stubEnv('DSH_USER_SIGNATURE','original');
+    vi.stubEnv('BROWSER','user-browser');
+    vi.stubEnv('CLAUDECODE','user');
+    vi.stubEnv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC','0');
     await writeFile(join(dir,'auth.json'),'test-login');
     await writeFile(join(dir,'AGENTS.md'),'hidden');
   });
@@ -43,7 +47,8 @@ const send=value=>console.log(JSON.stringify(value))
 const scenario=${JSON.stringify(scenario)}
 const env=process.env
 const engine=${JSON.stringify(runtime)}
-log({args:process.argv.slice(2),cwd:process.cwd(),secret:env.NANO_TEST_PRIVATE,configured:env.ACP_SETTING,
+log({args:process.argv.slice(2),cwd:process.cwd(),native:env.NANO_USER_SIGNATURE==='original'&&env.DSH_USER_SIGNATURE==='original'&&env.BROWSER==='user-browser',
+  claudeSettings:env.CLAUDECODE==='user'&&env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC==='0'&&env.CLAUDE_CODE_DISABLE_AUTO_MEMORY==='1',configured:env.ACP_SETTING,
   ...(engine==='claude'?{oauth:env.CLAUDE_CODE_OAUTH_TOKEN,key:env.ANTHROPIC_API_KEY}:{}),
   ...(engine==='codex'?{login:require('fs').readFileSync(env.CODEX_HOME+'/auth.json','utf8'),
     instructions:require('fs').existsSync(env.CODEX_HOME+'/AGENTS.md')}: {})})
@@ -90,10 +95,11 @@ if(engine==='claude'||engine==='codex'){
     const [launch,...frames]=(await readFile(join(dir,'log'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     expect(launch.cwd).toContain('nano-signature-');
     expect(existsSync(launch.cwd)).toBe(false);
-    expect(launch).not.toHaveProperty('secret');
+    expect(launch.native).toBe(true);
     expect(launch.args).not.toContain(request.data);
     if(runtime==='claude'){
       expect(launch.oauth).toBe('test-login');
+      expect(launch.claudeSettings).toBe(true);
       expect(launch).not.toHaveProperty('key');
       expect(launch.args).toEqual(expect.arrayContaining(['--safe-mode','--tools','','--strict-mcp-config','dontAsk','--no-session-persistence',agent.model]));
       expect(launch.args).not.toContain('--bare');

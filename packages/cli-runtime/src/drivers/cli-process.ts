@@ -1,9 +1,8 @@
 /// <reference lib="es2024.promise" />
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { nativeCliEnvironment } from './cli-environment.js';
-import { isWindowsBatch } from './worker-executable.js';
+import { mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
+import { buildSafeWindowsBatchSpawn, isWindowsBatch } from './worker-executable.js';
 import { terminateRuntimeTree } from './process-tree.js';
 
 export interface WindowsSafeSpawnSpec {
@@ -15,7 +14,7 @@ export interface WindowsSafeSpawnSpec {
 
 /**
  * Build a spawn specification that executes Windows `.cmd`/`.bat` shims via
- * `cmd.exe /d /v:off /s /c "%NANO_CLI_COMMAND%"` without ever passing `shell: true`.
+ * cmd.exe without a persistent command variable or shell: true.
  *
  * Args:
  *   executable: Executable path or binary name.
@@ -36,20 +35,7 @@ export function buildWindowsSafeSpawnSpec(
   if (!batch) {
     return { command: executable, args: [...args], env, windowsVerbatimArguments: false };
   }
-  const systemRoot = env.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
-  const command = join(systemRoot, 'System32', 'cmd.exe');
-  env.NANO_CLI_COMMAND = [executable, ...args]
-    .map(value => {
-      if (/["\r\n]/.test(value)) throw new Error('Invalid Windows batch worker argument');
-      return `"${value}"`;
-    })
-    .join(' ');
-  return {
-    command,
-    args: ['/d', '/v:off', '/s', '/c', '"%NANO_CLI_COMMAND%"'],
-    env,
-    windowsVerbatimArguments: true,
-  };
+  return buildSafeWindowsBatchSpawn(executable, args, env, env.SystemRoot);
 }
 
 /**
@@ -114,11 +100,7 @@ export class CliProcess {
   onExit: (error: Error) => void = () => {};
 
   constructor(runtime: string, args: string[], cwd: string, private readonly options?: CliProcessOptions) {
-    const env = nativeCliEnvironment();
-    for (const [key, value] of Object.entries(options?.env ?? {})) {
-      if (value === undefined) delete env[key];
-      else env[key] = value;
-    }
+    const env = mergeCliEnvironment(nativeCliEnvironment(), options?.env);
     const batch = isWindowsBatch(runtime);
     const spec = buildWindowsSafeSpawnSpec(runtime, args, env);
     this.child = spawn(spec.command, spec.args, {

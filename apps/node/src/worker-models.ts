@@ -22,12 +22,14 @@ import {
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
 import {
+  mergeCliEnvironment, resolveWorkerExecutable,
   DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
   probeCliAuthStatus,
   spawnWindowsSafe,
   type CliAuthProbeOutcome,
 } from '@nano/cli-runtime';
 import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
+import { configuredWorkerPath } from './service-path.js';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -888,13 +890,7 @@ async function probeAntigravityModels(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<CliModelProbeOutcome | null> {
-  const agyEnv: NodeJS.ProcessEnv = {
-    ...env,
-    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-    NO_COLOR: '1',
-    PYTHONUNBUFFERED: '1',
-  };
-  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], agyEnv, timeoutMs);
+  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], env, timeoutMs);
   if (res.outcome !== 'ready' || res.models.length === 0) return null;
   return { default_model: res.default_model, models: res.models };
 }
@@ -1377,7 +1373,9 @@ export class WorkerModelCatalogManager {
         const runtime = launch.id;
         const probe = resolvedProbes.find(item => item.runtime === runtime);
         const fingerprint = acpWorkerConfigFingerprint(launch);
-        if (!probe?.available || !probe.resolved_path) {
+        const privatePath = configuredWorkerPath(launch.env);
+        const executable = privatePath === undefined ? probe?.resolved_path : await resolveWorkerExecutable(launch.command, privatePath);
+        if (!probe?.available || !executable) {
           this.cache.runtimes[runtime] = {
             resolved_path: null,
             default_model: null,
@@ -1398,9 +1396,9 @@ export class WorkerModelCatalogManager {
           return;
         }
         const run = (async () => {
-          const mergedEnv: NodeJS.ProcessEnv = { ...env, ...launch.env, NO_COLOR: '1' };
+          const mergedEnv = mergeCliEnvironment(env, launch.env);
           const outcome = probeCustomFn
-            ? await probeCustomFn(launch, probe.resolved_path!, mergedEnv, acpTimeoutMs).catch(
+            ? await probeCustomFn(launch, executable, mergedEnv, acpTimeoutMs).catch(
                 (error): AcpModelProbeOutcome => ({
                   outcome: 'handshake_failed',
                   default_model: null,
@@ -1408,7 +1406,7 @@ export class WorkerModelCatalogManager {
                   detail: scrubProbeText(error instanceof Error ? error.message : String(error), Object.values(launch.env)),
                 }),
               )
-            : await probeAcpV1Models(probe.resolved_path!, launch.args, mergedEnv, acpTimeoutMs, {
+            : await probeAcpV1Models(executable, launch.args, mergedEnv, acpTimeoutMs, {
                 secretValues: Object.values(launch.env),
                 mode: launch.mode ?? undefined,
               });

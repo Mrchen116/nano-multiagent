@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mergeCliEnvironment } from './cli-environment.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedAcpWorkerLaunchConfig, WorkerModelOption, WorkUsage } from '@nano/product-contracts';
 import { CliProcess, acknowledged } from './cli-process.js';
@@ -134,22 +132,8 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     options.thread,
     options.hostMcp,
   );
-  const runtimeTmp = await mkdtemp(join(tmpdir(), isAntigravity ? 'nano-agy-tmp-' : 'nano-acp-tmp-'));
-  const procEnv: Record<string, string | undefined> = {
-    SSH_CLIENT: undefined,
-    SSH_CONNECTION: undefined,
-    SSH_TTY: undefined,
-    BROWSER: undefined,
-    NO_COLOR: '1',
-    PYTHONUNBUFFERED: '1',
-    ...(isAntigravity ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } : {}),
-    ...(process.platform === 'win32' ? { TEMP: runtimeTmp, TMP: runtimeTmp } : { TMPDIR: runtimeTmp }),
-    ...(customEnv ?? {}),
-    ...(options.runtimeEnv ?? {}),
-  };
-
   const proc = new CliProcess(executable, args, options.cwd, {
-    env: procEnv,
+    env: mergeCliEnvironment(options.runtimeEnv ?? {}, customEnv),
     ignoreNonJsonStdout: !isAntigravity,
     redact,
     onStdoutLine: isAntigravity
@@ -158,7 +142,6 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
             ? new Error('Antigravity CLI is not signed in on this machine. Run agy login first.')
             : undefined
       : undefined,
-    onCleanup: () => rm(runtimeTmp, { recursive: true, force: true }),
   });
 
   let sessionId = options.sessionId ?? '';

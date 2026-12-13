@@ -1,53 +1,59 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { RuntimeClient } from '../src/client.js';
-import { cliEnvironmentRestoration, nativeCliEnvironment } from '../src/local-workers/cli-environment.js';
+import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { mergeCliEnvironment, nativeCliEnvironment } from '../src/local-workers/cli-environment.js';
 import { cwd, details, fakeCli, frames, mcp, onEnd, onReport, turnTotals } from './helpers/local-worker-cli.js';
 
-it('restores CLI settings shadowed by DSH and strips runtime-only keys', () => {
-  vi.stubEnv('ANTHROPIC_BASE_URL', 'http://native');
-  vi.stubEnv('OTHER_MODEL_TOKEN', undefined);
-  vi.stubEnv('NANO_PROVIDER_41_KEY', 'router');
-  const overrides = { ANTHROPIC_BASE_URL: 'http://router', OTHER_MODEL_TOKEN: 'router-only' };
-  for (const [key, value] of Object.entries({ ...cliEnvironmentRestoration(overrides), ...overrides }))
-    vi.stubEnv(key, value);
+it('preserves user names on direct launch and applies Windows overrides case-insensitively', () => {
+  vi.stubEnv('NANO_PROVIDER_41_KEY', 'user');
+  vi.stubEnv('DSH_NANO_WORKER_ENV_ORIGINALS', 'not a Crewden payload');
   const env = nativeCliEnvironment();
-  expect(env.ANTHROPIC_BASE_URL).toBe('http://native');
-  expect(env.OTHER_MODEL_TOKEN).toBeUndefined();
-  expect(Object.keys(env).some((key) => key.startsWith('NANO_') || key.startsWith('DSH_'))).toBe(false);
+  expect(env.NANO_PROVIDER_41_KEY).toBe('user');
+  expect(env.DSH_NANO_WORKER_ENV_ORIGINALS).toBe('not a Crewden payload');
+  expect(mergeCliEnvironment({Path:'host'}, {PATH:'engine'}, 'win32')).toEqual({Path:'engine'});
+  expect(mergeCliEnvironment({Path:'host'}, {PATH:'engine'}, 'linux')).toEqual({Path:'host',PATH:'engine'});
 });
 
 it('passes the native CLI settings through the real DSH launch boundary', async () => {
   vi.stubEnv('ANTHROPIC_BASE_URL', 'http://cli.test');
   vi.stubEnv('ROUTER_ONLY_TOKEN', undefined);
+  vi.stubEnv('DSH_NANO_WORKER_ENV_ORIGINALS', undefined);
   vi.stubEnv('GIT_CONFIG_COUNT', '1');
   vi.stubEnv('GIT_CONFIG_KEY_0', 'nano.fixture');
   vi.stubEnv('GIT_CONFIG_VALUE_0', 'native');
-  const preload = `import {writeFileSync} from 'node:fs';
+  const observer = join(cwd,'observe.mjs');
+  await writeFile(observer, `import {writeFileSync} from 'node:fs';
     import {execFileSync} from 'node:child_process';
     import {nativeCliEnvironment} from '${import.meta.resolve('@nano/cli-runtime')}';
-    const original = nativeCliEnvironment();
-    const git = execFileSync('git', ['config', '--get', 'nano.fixture'], {env: original, encoding: 'utf8'});
-    writeFileSync('observed', JSON.stringify({
-      router: process.env.ANTHROPIC_BASE_URL, native: original.ANTHROPIC_BASE_URL,
-      routerTokenInCli: 'ROUTER_ONLY_TOKEN' in original, git: git.trim(),
-      indexedInDsh: Object.keys(process.env).some(k => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)),
-    }));
-    process.exit(0);`;
+    export function apply() {
+      const original = nativeCliEnvironment();
+      const git = execFileSync('git', ['config', '--get', 'nano.fixture'], {env: original, encoding: 'utf8'});
+      writeFileSync('observed', JSON.stringify({
+        router: process.env.ANTHROPIC_BASE_URL, native: original.ANTHROPIC_BASE_URL,
+        carrier: 'DSH_NANO_WORKER_ENV_ORIGINALS' in original || 'DSH_NANO_WORKER_ENV_ORIGINALS' in process.env,
+        routerTokenInCli: 'ROUTER_ONLY_TOKEN' in original, git: git.trim(),
+        indexedInDsh: Object.keys(process.env).some(k => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)),
+      }));
+    }`);
+  await prepareProfile(cwd, [{insert:[{id:'observe-env',name:observer}]}]);
   const runtime = new RuntimeClient({
     home: cwd,
     cwd,
     env: {
-      NODE_OPTIONS: `--import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`,
       ANTHROPIC_BASE_URL: 'http://router.test',
       ROUTER_ONLY_TOKEN: 'temporary',
       GIT_CONFIG_COUNT: '0',
     },
   });
-  expect((await runtime.exited).code).toBe(0);
+  try {
+    await expect.poll(() => readFile(join(cwd, 'observed'), 'utf8').catch(() => ''), {timeout:10000}).not.toBe('');
+  } finally {
+    runtime.process.kill('SIGKILL');
+    await runtime.exited;
+  }
   expect(JSON.parse(await readFile(join(cwd, 'observed'), 'utf8'))).toEqual({
-    router: 'http://router.test', native: 'http://cli.test', routerTokenInCli: false, git: 'native', indexedInDsh: false,
+    router: 'http://router.test', native: 'http://cli.test', routerTokenInCli: false, carrier: false, git: 'native', indexedInDsh: false,
   });
 });
 

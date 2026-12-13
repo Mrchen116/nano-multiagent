@@ -83,3 +83,19 @@ test('fresh and previously inherited connection credentials get a private DACL i
     await rm(root, {recursive:true, force:true});
   }
 });
+
+test('Windows CLI shims keep existing names and receive no temporary command variable', {skip:process.platform !== 'win32'}, async () => {
+  const {buildWindowsSafeSpawnSpec} = await import('@nano/cli-runtime');
+  const dir = await mkdtemp(join(tmpdir(), 'crewden cli '));
+  try {
+    const file = join(dir, 'test cli.cmd');
+    await writeFile(file, '@echo off\r\nif defined NANO_CLI_COMMAND_ exit /b 2\r\necho %NANO_CLI_COMMAND%:%~1\r\n');
+    const spec = buildWindowsSafeSpawnSpec(file, ['hello world'], {...process.env, NANO_CLI_COMMAND:'user'});
+    const result = await run(spec.command, spec.args, {
+      env:spec.env, windowsVerbatimArguments:spec.windowsVerbatimArguments, windowsHide:true, timeout:15000,
+    });
+    assert.equal(result.stdout.trim(), 'user:hello world');
+  } finally {
+    await rm(dir, {recursive:true,force:true});
+  }
+});

@@ -67,6 +67,13 @@ describe('service-path unification', () => {
     expect(parts).toContain('/Users/fake-home/.local/bin');
   });
 
+  it('keeps node-private paths out of probes while preserving same-name user values', () => {
+    const settings = {NANO_OWNER_CONFIG_ROOT:'/private', NANO_USER:'node'};
+    expect(buildWorkerProbeEnv(settings, {})).not.toHaveProperty('NANO_OWNER_CONFIG_ROOT');
+    expect(buildWorkerProbeEnv(settings, {NANO_OWNER_CONFIG_ROOT:'/user', NANO_USER:'host'}))
+      .toMatchObject({NANO_OWNER_CONFIG_ROOT:'/user', NANO_USER:'node'});
+  });
+
   it('augments process.env.PATH in applyGatewayEnvironment on POSIX without dropping configured PATH', () => {
     if (process.platform === 'win32') return;
     const prevPath = process.env.PATH;
