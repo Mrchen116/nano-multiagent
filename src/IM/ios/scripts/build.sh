@@ -21,7 +21,8 @@ case "$MODE" in
       pnpm --dir "$IOS_ROOT/../../.." --filter @nano/im-server build
     fi
     xcodebuild -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme "$scheme" NANO_IM_BUILD_REVISION="$BUILD_REVISION" \
-      -destination 'generic/platform=iOS Simulator' -derivedDataPath "$BUILD_ROOT" build-for-testing
+      -destination "platform=iOS Simulator,id=${NANO_IOS_SIMULATOR_ID:?},arch=$(uname -m)" \
+      -derivedDataPath "$BUILD_ROOT" ONLY_ACTIVE_ARCH=YES build-for-testing
     ;;
   build)
     xcodebuild -project "$IOS_ROOT/NanoIM.xcodeproj" -scheme NanoIM NANO_IM_BUILD_REVISION="$BUILD_REVISION" -destination 'generic/platform=iOS Simulator' -derivedDataPath "$BUILD_ROOT" build

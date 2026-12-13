@@ -2,18 +2,23 @@
 # Use one DerivedData tree but start a separate IM fixture for each test phase.
 set -euo pipefail
 IOS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+create_simulator() {
+  device=$(xcrun simctl create 'NanoIM CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-26-4)
+  echo "NANO_IOS_SIMULATOR_ID=$device" >> "$GITHUB_ENV"
+}
 case "${1:-}" in
+  prepare)
+    create_simulator
+    # simctl boot returns before SpringBoard is ready. Overlap that wait with the build.
+    xcrun simctl boot "$device"
+    exit 0
+    ;;
   regular) scheme=NanoIM; target=NanoIMTests ;;
   journey) scheme=NanoIMJourney; target=NanoIMUITests/LocalFirstLaunchUITests/testTeamSearchCreationAndPreferences ;;
   *) exit 2 ;;
 esac
 
-create_simulator() {
-  device=$(xcrun simctl create 'NanoIM CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-26-4)
-  echo "NANO_IOS_SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-}
-device="${NANO_IOS_SIMULATOR_ID:-}"
-if [[ -z "$device" ]]; then create_simulator; fi
+device="${NANO_IOS_SIMULATOR_ID:?Run ci-test.sh prepare first}"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 for attempt in 1 2; do
