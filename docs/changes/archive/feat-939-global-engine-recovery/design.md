@@ -139,3 +139,7 @@ IM 将新请求的 runtime_verification 及原申请期限与 candidate_json 中
 - [worker] M2 后在原 unit 内解决冲突，测试请求计数、迟到、跨端写、拒绝与独立终态，执行五端门禁。 [reviewer] 独立 change-code-review 复核组合树与 delta，合并 agent-context-review 对照真实模型输入与帮助。product-journey-review、frontend-experience-review 复核新版 Web 桌面与窄屏、macOS 桌面宿主、iOS 模拟器在隔离节点的创建、切换、重连和冲突。对照改前后同场景短片和截图、真实请求日志与受控故障，证据在 ~/.cache/nano-evidence/journeys/feat-939/M3。Windows 和 Linux 标明共享测试与实机边界。
 
 M3 取代 §112 中已有服务编辑的例外。编辑时任一目标失败（含超时、不支持）即停，保留草稿和原值，全部目标通过才应用。新增服务沿用原超时或不支持时的显式风险选择，不签发成功凭据。仅本操作实际试答通过的目标可用于衔接，改名零凭据，改 B 后创建 A 仍需一次，创建 B 不再试答。客户端收到 verified 自动 confirm_save，无额外点击，零目标直接保存。
+
+### M3 Codex ChatGPT 登录的真实试答
+
+本机 0.177.3 已登录，旧实现因全局 AGENTS.md 直接拒绝。project_doc_max_bytes 只约束项目文档。空目录 + ephemeral + 原有关闭工具、MCP、历史、记忆和禁止模型回退策略继续生效。仅验证子进程在 macOS 有全局指令时用系统 sandbox-exec 限制读取，按解析后的 CODEX_HOME 传入两份文件的绝对路径参数，避免拼接策略字符串。无法可靠隔离时维持 unsupported，不允许静默转为普通会话。保持原环境与同一登录，无凭据复制、改写或登录切换。其他系统存在全局指令时仍提示无法标准验证。真实 app-server 最小 READY、受控文件访问与原文不变、失败无凭据和清理检查进入原代码与 Context 复审。不新增用户交互或迁移。
