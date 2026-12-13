@@ -145,19 +145,23 @@ export class RuntimeClient {
     for (const key of Object.keys(bootEnv)) {
       if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/.test(process.platform === 'win32' ? key.toUpperCase() : key)) delete bootEnv[key];
     }
-    // DSH also writes its profile suffix after launch. Carry only differences, never
-    // the full node environment, and restore a user's own value of the carrier too.
-    const native = nativeCliEnvironment();
-    const keys = new Set([...Object.keys(native), ...Object.keys(bootEnv)]);
-    const originals = Object.fromEntries([...keys]
-      .filter(key => native[key] !== bootEnv[key])
-      .map(key => [key, native[key] ?? null]));
-    for (const name of ['DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']) {
-      const key = cliEnvironmentKey(native, name);
-      originals[key] = native[key] ?? null;
+    // A disposable inspector never delegates work. Loading the CLI runtime before
+    // its startup observer would hide real module progress from the idle watchdog.
+    if (!options.inspectionWorker) {
+      // DSH also writes its profile suffix after launch. Carry only differences, never
+      // the full node environment, and restore a user's own value of the carrier too.
+      const native = nativeCliEnvironment();
+      const keys = new Set([...Object.keys(native), ...Object.keys(bootEnv)]);
+      const originals = Object.fromEntries([...keys]
+        .filter(key => native[key] !== bootEnv[key])
+        .map(key => [key, native[key] ?? null]));
+      for (const name of ['DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']) {
+        const key = cliEnvironmentKey(native, name);
+        originals[key] = native[key] ?? null;
+      }
+      bootEnv[cliEnvironmentKey(bootEnv, 'DSH_NANO_WORKER_ENV_ORIGINALS')] = JSON.stringify(originals);
+      preload.push('--import', new URL('../lib/cli-environment-preload.js', import.meta.url).href);
     }
-    bootEnv[cliEnvironmentKey(bootEnv, 'DSH_NANO_WORKER_ENV_ORIGINALS')] = JSON.stringify(originals);
-    preload.unshift('--import', new URL('../lib/cli-environment-preload.js', import.meta.url).href);
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
       cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: bootEnv,
     });
