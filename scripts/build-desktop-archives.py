@@ -538,7 +538,9 @@ def main() -> None:
     }
     nano_release_meta: dict[str, object] = {"version": version, **metadata}
     if image := os.environ.get("CREWDEN_RELEASE_IM_IMAGE"):
-        if not re.fullmatch(r"ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64}", image):
+        if not re.fullmatch(
+            r"ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64}", image
+        ):
             raise ValueError("Expected a pinned Crewden IM image")
         nano_release_meta["im_image"] = image
     if custom_base_url is not None:
