@@ -51,6 +51,7 @@ describe("cli main runtime frontend UX", () => {
   });
 
   afterEach(() => {
+    localStorage.clear();
     setDesktopBootContextForTest(undefined);
     vi.restoreAllMocks();
   });
@@ -300,6 +301,21 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked","true");
     expect(attempts).toBe(2);
     expect(createPaSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the chosen CLI when polling reports only another engine", async () => {
+    const {client, createPaSpy} = renderSetup([READY_CODEX]);
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    const key = ["node-setup", "u1", "n1"];
+    const previous = client.getQueryData(key) as object;
+    client.setQueryData(key, {...previous, main_runtimes: [{...READY_CODEX, runtime:"claude"}]});
+    expect(await screen.findByText(/所选引擎已不可用/)).toBeVisible();
+    expect(screen.getByRole("button", {name:"创建个人助手"})).toBeDisabled();
+    expect(createPaSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
+    fireEvent.click(await screen.findByTestId("onboarding-cli-option-claude"));
+    fireEvent.click(screen.getByRole("button", {name:"继续"}));
+    expect(await screen.findByRole("button", {name:"创建个人助手"})).toBeEnabled();
   });
 
   it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {

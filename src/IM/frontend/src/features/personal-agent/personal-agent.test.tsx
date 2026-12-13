@@ -166,3 +166,10 @@ it('keeps PA source search and evidence readable while offline mutations are dis
  expect(api.updatePersonalAgentPolicy).not.toHaveBeenCalled();
  expect(api.unblockPersonalContact).not.toHaveBeenCalled();
 });
+
+it('offers model settings when a pending assistant has no usable engine',async()=>{
+ vi.mocked(api.createPersonalAgent).mockRejectedValue(Object.assign(new Error('unavailable'),{code:'main_runtime_unavailable'}));
+ mount(<PersonalAgentDialog state={{...state,creation:{request_key:'resume'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
+ await userEvent.click(screen.getByRole('button',{name:'Retry setup'}));
+ expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models');
+});

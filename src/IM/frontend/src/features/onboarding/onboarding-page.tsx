@@ -254,11 +254,12 @@ export function OnboardingPage() {
   const cliMissing = mainRuntimes.some(entry => entry.unready_reason === 'not_installed');
   const needsLogin = mainRuntimes.some(entry => entry.unready_reason === 'not_logged_in' || entry.auth_status === 'unauthenticated');
   const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (editingModel || hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
-  const selectedCliEntry = readyCliRuntimes.find(item => item.runtime === cliRuntime) ?? readyCliRuntimes[0] ?? null;
-  const effectiveMainRuntime: MainAgentRuntime =
-    activeStep2Tab === 'cli' && selectedCliEntry
-      ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>)
-      : (!hasApiModel && selectedCliEntry ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>) : 'dsh');
+  // Once selected, an engine becoming unavailable must not redirect the draft to another engine.
+  const selectedCliEntry = cliRuntime
+    ? readyCliRuntimes.find(item => item.runtime === cliRuntime)
+    : readyCliRuntimes[0];
+  const effectiveMainRuntime: MainAgentRuntime = activeStep2Tab === 'cli'
+    ? cliRuntime ?? selectedCliEntry?.runtime ?? 'dsh' : 'dsh';
   const configured = hasApiModel || hasReadyCli;
   const step2CanContinue = activeStep2Tab === 'cli'
     ? Boolean(selectedCliEntry) && cliStatusCurrent
@@ -316,9 +317,9 @@ export function OnboardingPage() {
       request_key: key, node_id: node.node_id, display_name: displayName,
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
+      ...(!existingAgent || useExternalCli ? {main_runtime:effectiveMainRuntime} : {}),
       ...(!useExternalCli && apiChoice?.default_model ? {default_model: apiChoice.default_model} : {}),
       ...(useExternalCli ? {
-        main_runtime: effectiveMainRuntime,
         ...(cliModel.trim() ? { default_model: cliModel.trim() } : {}),
         ...(cliEffort.trim() ? { reasoning_effort: cliEffort.trim() } : {}),
       } : {}),
@@ -361,6 +362,9 @@ export function OnboardingPage() {
   const rawStep = !cliProxy && !editingModel && !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
+  useEffect(() => {
+    if (step === 2 && !step2Tab && step2CanContinue) setStep2Tab(activeStep2Tab);
+  }, [step, step2Tab, step2CanContinue, activeStep2Tab]);
   const [connectingModel, setConnectingModel] = useState(false);
   const usage = useOnboardingUsage(step === 2 && !existingAgent && !personal.data?.creation && !create.isPending,
     step === 1 && !existingAgent && !personal.data?.creation, connectingModel || importingSoloModels);
@@ -420,7 +424,8 @@ export function OnboardingPage() {
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
-  const modelReady = step === 1 ? step2CanContinue : configured;
+  const createErrorCode = (create.error as { code?: string } | null)?.code;
+  const modelReady = (step === 1 || step === 2 ? step2CanContinue : configured) && createErrorCode !== 'main_runtime_unavailable';
   const navSteps = soloMode
     ? [
         {
@@ -453,8 +458,8 @@ export function OnboardingPage() {
       ];
   const activeNavIndex = soloMode ? Math.max(0, Math.min(step - 1, 1)) : Math.min(step, 2);
   const error = (message: string) => <p className="onboarding-error" role="alert">{message}</p>;
-  const createErrorCode = (create.error as { code?: string } | null)?.code;
-  const createErrorMessage = createErrorCode === 'node_offline'
+  const unavailableEngine = text('所选引擎已不可用。请返回上一步，重新连接或选择其他引擎。', 'The selected engine is unavailable. Go back to reconnect or choose another engine.');
+  const createErrorMessage = createErrorCode === 'main_runtime_unavailable' ? unavailableEngine : createErrorCode === 'node_offline'
     ? text(
         '所选节点当前离线，尚未发起创建。请确认节点在线后重试，已填名称与设置已保留。',
         'Your selected node is offline, so creation has not started yet. Reconnect your node and retry; your name and settings are preserved.',
@@ -874,7 +879,7 @@ export function OnboardingPage() {
             <div className="onboarding-ready-summary">
               {!soloMode && <span>✓ {node?.alias || node?.node_name}</span>}
               <span>
-                {configured && !setup.isError ? '✓ ' : ''}
+                {modelReady && !setup.isError ? '✓ ' : ''}
                 {effectiveMainRuntime !== 'dsh'
                   ? `${cliRuntimeName(effectiveMainRuntime, selectedCliEntry)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
                   : setup.data?.models.find(model => model.model === apiModel)?.display_name || apiModel || text('等待模型确认', 'Waiting for model confirmation')}
@@ -883,6 +888,7 @@ export function OnboardingPage() {
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {create.error && error(createErrorMessage)}
+            {!create.error && setup.isSuccess && !modelReady && !cliChecking && error(unavailableEngine)}
             {node?.status !== 'online' && error(text('节点暂时离线，重新上线后即可继续。', 'Your node is offline. Continue when it reconnects.'))}
             {personal.isPending && <p role="status" className="onboarding-detail">{text('正在确认个人助手状态…', 'Checking your personal assistant…')}</p>}
             {setup.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认模型连接，请重新检查。', 'We couldn’t confirm the model connection. Please check again.')}</p><button className="onboarding-link" onClick={() => void setup.refetch()}>{text('重新检查模型', 'Check model again')}</button></div>}
@@ -891,7 +897,7 @@ export function OnboardingPage() {
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && (showStep1Footer || usage.choice) && <div className="onboarding-footer onboarding-create-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{usage.choice}{step1RightAction}</div>}
-          {step === 2 && <div className="onboarding-footer onboarding-create-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button>{usage.choice}<button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
+          {step === 2 && <div className="onboarding-footer onboarding-create-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button>{usage.choice}<button type="button" className="onboarding-primary" disabled={!name.trim() || !modelReady || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
           {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 
           </>}
