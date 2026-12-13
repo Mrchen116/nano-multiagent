@@ -53,6 +53,33 @@ struct CapabilityUsage: Decodable, Sendable {
 }
 
 extension AgentDraft {
+    func skillOptions(capabilities: AgentCapabilities?, personal: Bool) -> [AgentOption] {
+        let computer = effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
+        return (capabilities?.skills ?? []).filter {
+            $0.name != "skill-creator"
+                && (personal || work_mode == "global" || !["nano-proactive-care", "nano-event-source-development"].contains($0.name))
+                && ($0.name != "nano-computer-use" || computer)
+        }
+    }
+
+    func toolOptions(capabilities: AgentCapabilities?, personal: Bool) -> (options: [AgentOption], enabled: Set<String>, missing: [String]) {
+        let fixed = capabilities?.fixedTools(mode: work_mode, personal: personal) ?? AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal)
+        let selected = effectiveSelectedTools(capabilities: capabilities)
+        let base = (capabilities?.tools ?? []).filter {
+            $0.name != "memory" && (main_runtime == "dsh" || Self.externalCliSupportedTools.contains($0.name))
+        }
+        let options = base + fixed.filter { name in name != "memory" && !base.contains { $0.name == name } }.map { AgentOption(name: $0) }
+        let enabled = options.filter { option in
+            if fixed.contains(option.name) { return true }
+            if option.source_group == "workspace" { return selected.contains("plugin_manager") && option.enabled != false }
+            return selected.contains(option.name)
+        }
+        let missing = sanitizeStaticTools(personal: personal, capabilities: capabilities).filter { tool in
+            tool != "memory" && !options.contains { $0.name == tool }
+        }
+        return (options, Set(enabled.map(\.name)), missing)
+    }
+
     func skillSelected(_ name: String) -> Bool {
         !skills.contains(name)
     }
