@@ -72,3 +72,39 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 同意 R2 裁决。归档前将原有跨端范围表按 Nano 固定名称逐行展开，明确 iOS 走原生同步。无新增平台行为、依赖或验收范围，保留 R2 结论。
+
+## Round 3
+
+### Metadata
+
+- reviewer: Codex 独立审查 /root/design955
+- target: 4964898773a2bb663a73750059c1a8160c7d29dc，补充设计基线 3b987eb21
+- review_mode: full
+- mode_reason: 同一 unit 重开，用户改定自动签名资格并扩展 M1 退出条件。核查新旧需求、现有交付与并行服务依赖。
+- started_at: 2026-12-13T20:02:52+09:00
+- completed_at: 2026-12-13T20:04:06+09:00
+- duration: 74s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- incident.md 补充决策明确替代按引擎筛选的旧规则。3b987eb21 与受审版间仅文档变化。普通创建从 AgentCreateView.swift:156、662–665 进入，换电脑在 691 行解析目录。已有助手在 AgentConfigView.swift:389–391 排除 PA，524、993、1116 行分别处理引擎选择、保留冲突草稿、版本化保存。两处复用 AgentSignatureField 和 AgentModels.swift:159–166 的资格判断。旧 dsh/claude 限制还会通过 214、245 行删除恢复自动意图，AgentContractsTests.swift:33–47 的旧断言需要随补充规则更新。
+- 只以普通全局工作模式决定资格，覆盖内置、Codex、Claude Code、Antigravity、自定义 ACP，无需 API 检测、模型配置或引擎名单。AgentModels.swift:305–314 已区分新建缺省、编辑未动、显式恢复和手写含空串。保留单行 80 个 Unicode 标量校验、单线程只手写、PA 不显示不提交及私人介绍保护，避免仅改其他字段时重启自动。创建换机与编辑切换、冲突合并共用同一意图，不增加独立请求或草稿状态。
+- 服务分工经实际路由核实。agent-creation.ts:283 和 control-routes.ts:591 均调用 control.ts:144 的旧限制，非 dsh/claude 提交 auto 在旧 IM 上会返回 422。design.md 的临时组合联调适用于这里，验证这类成功保存与重读须使用 953 更新后的 IM，并记录组合版本。旧 IM 上捕获请求只证明手机发出的选择。名字与 ROLE 触发、隔离推理、生成内容及密钥过滤由 953 验收。955 不改模型输入、提示词或执行链，不新增 Agent Context、兼容或部署任务。
+- 原有三项行为复核 AgentModels.swift:522–559 的就绪及模型校验、NanoIMApp.swift:730、804、921 的团队投影、PersonalAssistantSetup.swift:53 起的续办逻辑和 IMClient.swift:99–104、UsageTelemetry.swift:17 的独立团队授权。此次调整不改变这些职责。既有 review.md 中按引擎划分签名的通过记录失效，不能代替补充验收。
+- delta 对应 docs/specs/im/ios-client.md:624–630 的「创建和保存」，归并时仅替换签名适用条件，保留同场景 ID、工作区、保存及离开保护等约定。选择与结果独立于控件具体实现。M1 范围保持原生端，代码审查覆盖所有主引擎、草稿、冲突及请求。frontend-experience-review、product-journey-review 设计复核确认沿用现有输入与 AI 生成按钮，按既有层级无须重做原型。旧版和候选版同机型无 API 创建、编辑对照与关键录像能判断实际入口和状态变化。实际视觉、可操作性、提交和回显留给实施后审查。
+
+### 历史问题闭环
+
+R1-W1、R1-R1 已在 Round 2 核实关闭。补充设计不改 PA 续办及团队统计暂停语义，维持 closed。
+
+### Issues / Recommendations
+
+无新增项。
+
+### Author Resolutions
+
+R3 同意。已在隔离 IM 用纯 Codex 的全局创建请求复现旧版本 422。补充验收按 953 的服务版本分层记录，手机独立测试不替代跨端联调。
