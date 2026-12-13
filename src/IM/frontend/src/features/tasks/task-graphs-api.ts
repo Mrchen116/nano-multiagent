@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { hashKey, useQueries, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 
 import { randomUuid } from "../../random-uuid";
 import { authFetch } from "../auth/auth-fetch";
@@ -189,6 +189,9 @@ function useTaskGraphStreamInvalidation() {
     if (!shared) {
       const changed = (event: Event) => {
         const id = (event as CustomEvent).detail?.graph_id;
+        if (event.type === "im:task-access-reset") {
+          client.removeQueries({ queryKey: ["task-graphs", useAuthStore.getState().user?.id], type: "inactive" });
+        }
         if (document.visibilityState === "visible") void refreshTaskQueries(client, id);
       };
       // Even terminal cards can reopen or lose access silently. They share one foreground check.
@@ -219,23 +222,18 @@ function useTaskGraphStreamInvalidation() {
   }, [client]);
 }
 
-export function useTaskFocus(options: TaskFocusOptions, extraEnabled = true) {
+export function useTaskFocus(options: TaskFocusOptions, includeCompleted = false) {
   const userId = useAuthStore(state => state.user?.id);
   const client = useQueryClient();
   useTaskGraphStreamInvalidation();
   const scope = options.scope ?? "mine";
-  const enabled = extraEnabled && (scope !== "assignee" || Boolean(options.assignee_type && options.assignee_id));
+  const enabled = scope !== "assignee" || Boolean(options.assignee_type && options.assignee_id);
   return useQuery<TaskFocusResponse | null>({
     queryKey: ["task-graphs", userId, "focus", options],
-    placeholderData: (previous, query) => {
-      const old = query?.queryKey[3] as TaskFocusOptions | undefined;
-      return query?.queryKey[1] === userId && old &&
-        hashKey([{ ...old, section: undefined }]) === hashKey([{ ...options, section: undefined }])
-        ? previous : undefined;
-    },
     enabled,
     queryFn: async ({ signal }) => {
-      const focus = await getTaskFocus(options, signal);
+      // Completed reads include every other section. Keep one authorized snapshot across toggles.
+      const focus = await getTaskFocus(includeCompleted ? { ...options, section: "completed" } : options, signal);
       if (focus === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
       return focus;
     },

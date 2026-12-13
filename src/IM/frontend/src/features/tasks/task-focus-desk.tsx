@@ -159,7 +159,11 @@ export function TaskFocusDesk({
     [scope, assigneeType, assigneeId, conversationFilter, queryText],
   );
 
-  const focusQuery = useTaskFocus(completedOpen ? { ...focusOptions, section: "completed" } : focusOptions);
+  const focusQuery = useTaskFocus(focusOptions, completedOpen);
+  const { refetch } = focusQuery;
+  useEffect(() => {
+    if (completedOpen) void refetch();
+  }, [completedOpen, refetch]);
   const focus = focusQuery.data;
 
   function updateParams(mutator: (next: URLSearchParams) => void) {
@@ -1065,7 +1069,7 @@ export function TaskFocusDesk({
                     {t("tasks.focus.collapse")}
                   </button>
                 </div>
-                {focusQuery.isPlaceholderData ? (
+                {focusQuery.isFetching && !completedItems.length && counts.completed > 0 ? (
                   <div className="tasks-calm-zero" role="status">
                     {t("tasks.loading")}
                   </div>

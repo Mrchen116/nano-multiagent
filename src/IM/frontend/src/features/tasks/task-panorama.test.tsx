@@ -206,6 +206,32 @@ describe("panorama, focus pagination, and chat return context", () => {
     expect(router.state.location.search).toContain("query=other");
   });
 
+  it("retains active work on completed read failure and never revives a revoked row on collapse", async () => {
+    const visible = { ...scene.list.items[0], title: "Shared work", mode: "none" as const };
+    const privateItem = { ...visible, graph_id: "private", title: "Private work" };
+    let fail = true, revoked = false;
+    fetchMock.mockImplementation(async url => {
+      if (url.includes("/conversations")) return Response.json({items: [scene.home]});
+      if (url.includes("section=completed") && fail) return new Response(null, {status: 503});
+      if (!url.includes("section=completed") && revoked) return new Promise<Response>(() => {});
+      return Response.json(buildFocusFromList(revoked ? [visible] : [visible, privateItem]));
+    });
+    renderTasks("/tasks", [], 300_000);
+    await screen.findByText("Private work");
+    await userEvent.click(screen.getByRole("button", { name: /View completed records/i }));
+    await screen.findByRole("button", { name: "Refresh" });
+    expect(screen.getByText("Shared work")).toBeVisible();
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    revoked = true;
+    await act(async () => { window.dispatchEvent(new Event("im:task-access-reset")); });
+    await waitFor(() => expect(screen.queryByText("Private work")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: /Collapse/i }));
+    expect(screen.getByText("Shared work")).toBeVisible();
+    expect(screen.queryByText("Private work")).toBeNull();
+  });
+
   it("discards a delayed focus page after access changes even when the current read succeeds", async () => {
     const first = { ...scene.list.items[0], title: "First task", mode: "none" as const };
     const tail = { ...first, graph_id: "private", title: "Revoked tail" };
