@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
-import { useTranslation } from "../../../i18n";
 import type { AgentPresence } from "../../chat/agent-presence";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
@@ -41,6 +40,7 @@ export interface AgentRowProps {
    *  arrives. */
   nodesPending?: boolean;
   statusBadge?: ReactNode;
+  team?: boolean;
   isActive: boolean;
   isMobile: boolean;
   onSelect: (agentId: string) => void;
@@ -52,10 +52,9 @@ export interface AgentRowProps {
  * identical; the right edge carries the owning-device label instead of a
  * standalone status dot — presence lives on the avatar badge only.
  */
-export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
-  const { t } = useTranslation();
+export function AgentRow({ agent, nodes, nodesPending = false, team = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
   const status = statusOf(agent, nodes);
-  const deviceLabel = nodesPending ? null : nodeLabelOf(agent, nodes);
+  const deviceLabel = team || nodesPending ? null : nodeLabelOf(agent, nodes);
 
   return (
     <button
@@ -93,12 +92,14 @@ export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isAc
         {agent.role !== "personal" && agent.signature && (
           <p className="m-0 truncate text-xs text-im-text-muted" title={agent.signature}>{agent.signature}</p>
         )}
-        <p
-          className={`m-0 mt-[2px] truncate text-im-text-muted ${isMobile ? "text-[12.5px]" : "font-mono text-[11px]"}`}
-        >
-          <span className="text-im-text-muted">{agent.role === "personal" ? t("pa.label") : isMobile ? agent.description || agent.agent_id : agent.agent_id}</span>
-          {!isMobile && deviceLabel && <> · <span className="im-agent-row-device text-im-text-muted" title={deviceLabel}>{deviceLabel}</span></>}
-        </p>
+        {team ? (
+          <p className="m-0 truncate text-xs text-im-text-muted">{agent.description}</p>
+        ) : !isMobile && agent.role !== "personal" && (
+          <p className="m-0 mt-[2px] truncate font-mono text-[11px] text-im-text-muted">
+            <span className="text-im-text-muted">{agent.agent_id}</span>
+            {deviceLabel && <> · <span className="im-agent-row-device" title={deviceLabel}>{deviceLabel}</span></>}
+          </p>
+        )}
       </div>
       {isMobile ? (
         <div className="flex flex-col items-end gap-[3px] shrink-0">

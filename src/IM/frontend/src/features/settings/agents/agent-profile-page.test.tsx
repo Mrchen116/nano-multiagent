@@ -49,7 +49,7 @@ it("opens another person's global Agent Work without requesting management confi
   expect(screen.queryByRole("button",{name:"Config"})).toBeNull();
   await userEvent.click(screen.getByRole("button",{name:"Work"}));
   await waitFor(() => expect(calls.some(url=>url.includes("/agents/colleague-agent/work?view=summary"))).toBe(true));
-  expect(calls.some(url => /\/config|\/capabilities|\/nodes/.test(url))).toBe(false);
+  expect(calls.some(url => !url.endsWith("/auth/config") && /\/config|\/capabilities|\/nodes/.test(url))).toBe(false);
 });
 
 it("allows an account with no Gateway to message someone else's Agent using its public identity", async () => {
@@ -174,6 +174,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     return response({ items: [] });
   }));
   const first = view(<AgentProfilePage />);
+  expect(await screen.findByRole("link",{name:/Lin Xia/})).toHaveAttribute("href","/people/u-colleague");
   const ownerBtn = await screen.findByRole("button", { name: "Message Lin Xia" });
   expect(screen.getByText(/Lin Xia \(@linxia\)/)).toBeVisible();
   expect(screen.getAllByText("Your writing partner").length).toBeGreaterThan(0);

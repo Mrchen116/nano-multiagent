@@ -674,3 +674,32 @@
 }
 .im-agent-directory .agent-directory-group h2 { font-size:12px; }
 .im-agent-directory .agent-directory-group + .agent-directory-group { margin-top:20px; }
+
+.agent-directory-switch {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 3px;
+  background: var(--im-surface-2);
+  border-radius: 12px;
+  max-width: 380px;
+}
+.im-agent-settings-rail .agent-directory-switch { margin: 0 12px 6px; }
+.agent-directory-switch button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 8px;
+  border-radius: 9px;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.agent-directory-switch button[aria-pressed=true] {
+  color: var(--im-accent);
+  background: var(--im-surface);
+  box-shadow: 0 1px 4px #2b184219;
+}
+.agent-manager-link { color: var(--im-accent); text-decoration: none; }
+.agent-manager-link:hover { text-decoration: underline; }

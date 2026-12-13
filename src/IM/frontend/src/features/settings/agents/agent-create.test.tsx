@@ -1,3 +1,4 @@
+import { testAuthUser } from "../../../test/auth-user";
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -33,6 +34,8 @@ vi.mock("./im-agent-config-api", () => ({
   getAgentConfigRequestDetail: (error: unknown) =>
     error instanceof Error && "detail" in error ? error.detail : error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed",
 }));
+
+vi.mock("../../personal-agent/personal-agent-api", () => ({ getPersonalAgent: async () => ({binding:null,creation:null}) }));
 
 vi.mock("../../chat/contacts-api", async importOriginal => ({
   ...await importOriginal<typeof import("../../chat/contacts-api")>(),
@@ -73,6 +76,7 @@ function renderCreatePage() {
 }
 
 afterEach(() => {
+  useAuthStore.setState({user: null});
   apiMocks.getNodeCreateStateMock.mockReset();
   apiMocks.getNodeApprovalRulesMock.mockReset();
   apiMocks.createNodeAgentMock.mockReset();
@@ -110,6 +114,7 @@ function mockCreateState() {
 }
 
 function mockAgentSummaries() {
+  useAuthStore.setState({ user: testAuthUser("owner-1", "owner", "Owner") });
   apiMocks.listAgentSummariesMock.mockResolvedValue([
     {
       agent_id: "existing-agent",

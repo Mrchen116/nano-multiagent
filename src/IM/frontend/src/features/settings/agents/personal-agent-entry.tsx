@@ -37,20 +37,18 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
 type DirectoryAgent = ReturnType<typeof publicAgentsFromContacts>[number];
 
 export function matchesAgent(agent: DirectoryAgent, query: string) {
-  return `${agent.display_name} ${agent.agent_id} ${agent.description}`.toLowerCase().includes(query);
+  return `${agent.display_name} ${agent.agent_id} ${agent.description} ${agent.signature ?? ""}`.toLowerCase().includes(query);
 }
 
 /** Group only visible contacts. A personal binding already rendered above is excluded. */
-export function AgentGroups({agents, personalId, search, activeId, isMobile, onSelect}: {
-  agents: DirectoryAgent[]; personalId?: string; search: string; activeId?: string;
+export function AgentGroups({agents, activeId, isMobile, onSelect}: {
+  agents: DirectoryAgent[]; activeId?: string;
   isMobile: boolean; onSelect: (id: string) => void;
 }) {
   const {t} = useTranslation();
   const self = useAuthStore(s => s.user?.id);
-  const query = search.trim().toLowerCase();
   const personal: DirectoryAgent[] = [], managed: DirectoryAgent[] = [], others: DirectoryAgent[] = [];
   for (const agent of agents) {
-    if (agent.agent_id === personalId || !matchesAgent(agent, query)) continue;
     if (!self || (agent.owner_user_id ?? agent.owner_id) !== self) others.push(agent);
     else if (agent.role === 'personal') personal.push(agent);
     else managed.push(agent);
@@ -59,12 +57,12 @@ export function AgentGroups({agents, personalId, search, activeId, isMobile, onS
   return [
     {label:t('pa.create'), rows:personal},
     {label:t('agents.managedGroup'), rows:managed},
-    {label:t('agents.othersGroup'), rows:others},
-  ].map(({label, rows}) => rows.length ? (
+    {label:t('agents.othersGroup'), rows:others, team:true},
+  ].map(({label, rows, team}) => rows.length ? (
     <section className="agent-directory-group" aria-label={label} key={label}>
       <h2>{label}</h2>
       <div className="agent-group-rows">
-        {rows.map(agent => <AgentRow key={agent.agent_id} agent={agent} nodes={[]}
+        {rows.map(agent => <AgentRow key={agent.agent_id} team={team} agent={agent} nodes={[]}
           isActive={agent.agent_id === activeId} isMobile={isMobile} onSelect={onSelect} />)}
       </div>
     </section>

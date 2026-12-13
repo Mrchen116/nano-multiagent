@@ -137,7 +137,9 @@ export function AgentProfilePage() {
               {signature
                 ? <p className={signature.length > 36 ? "is-long" : undefined}>{signature}</p>
                 : <p>{agent.owner_display_name ? t("agents.managedBy") : agent.display_name}</p>}
-              {agent.owner_display_name && <span>{signature && <>{t("agents.managedBy")} · </>}{agent.owner_display_name}{ownerContact?.username ? ` (@${ownerContact.username})` : ""}</span>}
+              {agent.owner_display_name && <span>{signature && <>{t("agents.managedBy")} · </>}{ownerContact
+                ? <Link className="agent-manager-link" to={`/people/${encodeURIComponent(ownerContact.user_id)}`}>{ownerContact.display_name}{ownerContact.username ? ` (@${ownerContact.username})` : ""}</Link>
+                : agent.owner_display_name}</span>}
               {ownerContact && (
                 <button
                   type="button"

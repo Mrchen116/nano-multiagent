@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from "../../../desktop/solo-to-team-bridge-dialog";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { useDirectoryLifecycleRefresh } from "./agent-lifecycle";
-import { AgentGroups, PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
+import { AgentDirectory } from "./agent-directory";
 import { publicAgentsFromContacts } from "./public-agents";
 import {listContacts} from '../../chat/contacts-api';
 import { useAuthStore } from "../../auth/auth-store";
@@ -27,7 +27,6 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
     select: publicAgentsFromContacts,
     staleTime: 30_000 });
   useDirectoryLifecycleRefresh(query.refetch);
-  const [search, setSearch] = useState("");
   const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);
   const soloAssets = useDesktopSoloBridgeAssets();
   const canImportFromSolo = Boolean(
@@ -36,8 +35,6 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
   );
   const zh = getCurrentLanguage() === "zh";
   const agents = query.data ?? [];
-  const personal = usePersonalAgentEntry();
-  const personalBinding = configuredPersonalAgent(personal.data);
 
   function selectAgent(agentId: string) {
     if (onSelectAgent) {
@@ -92,12 +89,7 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
         </div>
       )}
       <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
-      <input type="search" className="chat-sidebar-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
-      <nav className="flex-1 overflow-y-auto px-2 py-[6px]" aria-label={t("agents.title")}>
-        <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={false} isActive={activeId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={selectAgent} />
-        <AgentGroups agents={agents} personalId={personal.data?.binding?.agent_id} search={search}
-          activeId={activeId} isMobile={false} onSelect={selectAgent} />
-      </nav>
+      <AgentDirectory agents={agents} rail ready={query.isSuccess} activeId={activeId} isMobile={false} onSelect={selectAgent} />
     </aside>
   );
 }
