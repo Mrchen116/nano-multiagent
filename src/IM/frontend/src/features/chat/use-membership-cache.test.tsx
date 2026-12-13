@@ -52,6 +52,26 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   expect(client.getQueryData(["people-directory", "other", ""])).toEqual(pages);
 });
 
+it.each(["change","recovery"])("cancels stale profile reads and clears only the current viewer on %s", async reason => {
+  const {client} = fixture();
+  const profile = ["person-profile","owner","lin"];
+  const other = ["person-profile","other","lin"];
+  for (const key of [profile,other]) client.setQueryData(key, "old signature");
+  let request!: AbortSignal;
+  const pending = client.fetchQuery({queryKey:profile, queryFn:({signal}) => {
+    request = signal;
+    return new Promise(() => {});
+  }}).catch(() => {});
+  await act(async () => {
+    if (reason === "recovery") await subscriber.onRecovery!();
+    else subscriber.onEvent({eventType:"contacts.changed",payload:{},contactDelta:{removed_user_ids:["private"],upserts:[]}});
+  });
+  expect(request.aborted).toBe(true);
+  await pending;
+  expect(client.getQueryData(profile)).toBeUndefined();
+  expect(client.getQueryData(other)).toBe("old signature");
+});
+
 it("drops revoked people and assistants immediately while keeping already loaded pages", () => {
   const { client } = fixture();
   const people = ["people-directory", "owner", ""];
