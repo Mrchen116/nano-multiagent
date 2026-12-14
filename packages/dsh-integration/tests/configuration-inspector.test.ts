@@ -237,14 +237,22 @@ it.skipIf(process.platform==='win32')('recovers a legacy Windows lease after PID
   try {
     process.env.PATH=home+':'+path;
     Object.defineProperty(process,'platform',{value:'win32'});
-    const snapshot=(startMs?:number)=>writeFile(join(home,'powershell.exe'),
-      `#!/bin/sh\necho '${JSON.stringify({command:'conhost.exe',startMs})}'\n`,{mode:0o700});
+    const snapshot=(startMs?:number,children:(number|null)[]=[])=>writeFile(join(home,'powershell.exe'),
+      `#!/bin/sh\necho '${JSON.stringify({command:'conhost.exe',startMs,children})}'\n`,{mode:0o700});
     await snapshot();
     await expect(inspector.initialize()).rejects.toMatchObject({code:'catalog_cleanup_failed'});
     await snapshot(Math.floor(mtimeMs));
     await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
     expect(await readdir(dir)).toEqual(['inspection.json']);
-    await snapshot(Math.ceil(mtimeMs)+1000);
+    const replacement=Math.ceil(mtimeMs)+1000;
+    for (const child of [null,replacement-1,replacement]) {
+      await snapshot(replacement,[child]);
+      const retry=new ConfigurationInspector({root});
+      cleanups.push(()=>retry.close());
+      await expect(retry.initialize()).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+      expect(await readdir(dir)).toEqual(['inspection.json']);
+    }
+    await snapshot(replacement,[replacement+1]);
     await restarted.initialize();
   } finally {
     Object.defineProperty(process,'platform',platform);

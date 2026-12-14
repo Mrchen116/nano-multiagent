@@ -421,18 +421,18 @@ export class ConfigurationInspector {
         const path = join(home,'inspection.json');
         const lease = JSON.parse(await readFile(path,'utf8')) as {id:string;pid:number};
         if (typeof lease.id !== 'string' || lease.id.length !== 36 || !entry.name.startsWith(`inspection-${lease.id}-`) || !Number.isSafeInteger(lease.pid) || lease.pid<=0) throw cleanupFailed();
+        const file = await lstat(path);
+        if (!file.isFile()) throw cleanupFailed();
         const info = await processInfo(lease.pid);
         if (info) {
           const marked = info.command.split(/\s+/).includes(`--nano-inspection-id=${lease.id}`);
           // Even legacy leases are written after spawn. A newer Windows PID cannot
           // own this lease. Never signal it, and retain contradictory identities.
-          let reused = false;
-          if (info.startMs !== undefined && Number.isSafeInteger(info.startMs)) {
-            const file = await lstat(path);
-            reused = file.isFile() && info.startMs > Math.max(file.birthtimeMs,file.mtimeMs);
-          }
-          if (reused) {
-            if (marked) throw cleanupFailed();
+          const start = info.startMs;
+          if (start !== undefined && Number.isSafeInteger(start) && start > Math.max(file.birthtimeMs,file.mtimeMs)) {
+            // A plugin child may outlive its parent and still use the inspection home.
+            if (marked || !Array.isArray(info.children) ||
+              info.children.some(child => !Number.isSafeInteger(child) || child <= start)) throw cleanupFailed();
           } else {
             if (!marked) throw cleanupFailed();
             await stopInspectionGroup(lease.pid);
@@ -501,21 +501,23 @@ async function waitForGroupExit(pid: number): Promise<void> {
   }
   throw cleanupFailed();
 }
-async function processInfo(pid: number): Promise<{command:string;startMs?:number} | undefined> {
+async function processInfo(pid: number): Promise<{command:string;startMs?:number;children?:number[]} | undefined> {
   if (process.platform === 'win32') {
     // Recovery must verify the inspection ID before acting on a reused PID.
-    if (!await groupAlive(pid)) return;
     const {stdout} = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$ErrorActionPreference='Stop'
-       $p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
-       if ($p) {
-         $start = if ($p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
-         @{command=$p.CommandLine; startMs=$start} | ConvertTo-Json -Compress
-       }`], {timeout:10000, windowsHide:true});
-    if (stdout.trim()) {
-      const info = JSON.parse(stdout);
-      if (typeof info.command === 'string' && info.command.trim()) return info;
-    }
+       $p = $null
+       $children = @()
+       foreach ($item in (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} OR ParentProcessId=${pid}')) {
+         $start = if ($item.CreationDate) { ([DateTimeOffset]$item.CreationDate).ToUnixTimeMilliseconds() } else { 0 }
+         if ($item.ProcessId -eq ${pid}) { $p = $item; $birth = $start }
+         else { $children += $start }
+       }
+       @{command=$p.CommandLine; startMs=$birth; children=$children} | ConvertTo-Json -Compress`],
+      {timeout:10000, windowsHide:true});
+    const info = JSON.parse(stdout);
+    if (typeof info.command === 'string' && info.command.trim()) return info;
+    if (!Array.isArray(info.children) || info.children.length) throw cleanupFailed();
     if (await groupAlive(pid)) throw cleanupFailed();
     return;
   }
