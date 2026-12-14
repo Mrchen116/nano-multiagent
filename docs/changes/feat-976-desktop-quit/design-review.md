@@ -28,3 +28,24 @@ Issues Found，1 CRITICAL / 2 WARNING
 - R1-C1 accepted，补充启动句柄与 Windows Job 交接。
 - R1-W1 accepted，校正 delta 与原恢复契约。
 - R1-W2 accepted，补充短录屏计划。均见设计末节。
+
+## Round 2
+
+### Metadata
+- reviewer target 为独立 reviewer /root/design，feat-976-desktop-quit，f55088056
+- review_mode 为 delta，mode_reason 为补充发布前回收责任及恢复、录屏判据，原接口与 M1 不变
+- started_at 2026-12-14T16:18:36+09:00，completed_at 2026-12-14T16:18:56+09:00，duration 20s
+
+### Verdict
+Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+retained_from: Round 1。核对 f55088056，仅调整 design.md 末节、delta-spec.md 恢复规则并写入 R1 报告。前述托盘入口、退出预算、组件职责、分组和里程碑仍适用。以下检查修订及相关验收，尚未实测。
+
+### 历史问题闭环
+- R1-C1 closed。Author Resolution accepted。交接与验证细节明确发布前 CLI 持有直接子进程句柄并负责取消，发布后按身份复核，Windows 复用 DesktopGatewayHost.cs:506–547 的 Job 归属和回收。延迟发布及退出后再次采样覆盖原竞态。
+- R1-W1 closed。Author Resolution accepted。delta 与设计均保留 Global 原权限自动续办、核实未知结果和用户继续，排除用户主动停止，重启核对实际执行次数。无模型通知变化。
+- R1-W2 closed。Author Resolution accepted。补充同场关窗、重开、退出响应短录屏，独立日志计时。
+
+### Issues
+无。
