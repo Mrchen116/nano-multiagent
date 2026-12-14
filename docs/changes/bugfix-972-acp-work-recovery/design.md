@@ -21,3 +21,13 @@ no spec delta。gateway/global-agent 外部 CLI 失联条款已有优先恢复�
 
 ### 旅程证据
 有现场引擎时在隔离 IM 私聊发送随机口令，休眠后追问并核对原会话。缺少该私有引擎时限定为协议层验收，用有持久上下文的 ACP 子进程观察真实 CLI runtime 休眠、续聊、回复，不宣称现场模型通过。Work 用真实 IM 进程、节点凭据、HTTP 上传与用户 Work API，验证 3205→3228 和双 Agent 状态，检查 409 后原主和历史。交接测试命令、原始输出及可重建环境供独立运行。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 说明与验证投影 |
+|---|---|---|
+| Web | shared | 用户 Work API 保持不变，沿用服务端同步状态。 |
+| Desktop (macOS) | shared | 沿用共享节点恢复和 Web 视图，未改宿主。 |
+| Desktop (Windows) | shared | 同一节点代码，现场私有引擎和安装包未实测。 |
+| iOS | platform-exempt | 未变更接口、消息格式或客户端状态解释。 |
+| Node (macOS / Windows / Linux) | shared | 共用 ACP 和 SQLite 路径，M1 在 macOS 使用临时节点与真实 IM 进程验证。 |

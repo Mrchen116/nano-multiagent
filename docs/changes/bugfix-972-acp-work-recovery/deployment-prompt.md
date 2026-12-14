@@ -14,3 +14,7 @@ node scripts/repair-work-registration.mjs "$HOME_DIR" "$JOURNAL_ID" "$AGENT" "$S
 ```
 
 repaired 后核对 global.sqlite3 的 work_registration_repairs.original 与备份原文一致，journal 同 seq 的两处事件 ID 相同，session_id 为原主，metadata.through 未动。already repaired 不重复执行。若已由现场手工修好且水位越过，跳过本步骤。旧版本回退前保留启动补齐的 binding 和已确认的 journal，旧驱动仍有续聊缺陷。
+
+## 手工换主后遇 409 的停机核对
+仅在重置前有同节点一致快照时，逐表比较停机副本。核对 node.sqlite3 的 node_owner、sessions、inputs、runtime_events、deliveries 与待处理项，global.sqlite3 的 journal 标识、max(seq)、metadata.through 和行内容，IM 主会话、已确认水位与原生会话文件。任一 Agent 有新增或变更工作、标识改变、快照时间不一致或无法排除差异均停止，保留两份副本，不回滚。此处是人工核对，注册修复脚本不执行换主。
+若唯一差异为误改的本地主会话身份，停止所有连接后以 SQLite backup/restore 从重置前快照还原 node.sqlite3，不覆盖其他数据库和原生目录，不将旧 WAL 与新库混用。检查 integrity_check、foreign_key_check 和绑定，启动后复核原主注册及历史。无需改 IM 或执行退役。

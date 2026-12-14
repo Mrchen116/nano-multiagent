@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { copyFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -47,8 +48,24 @@ it('restores the original binding and drains both agents through 3228 without sk
   sync.start();
   await expect.poll(()=>inbox.throughSeq,{timeout:15000}).toBe(3205);
   await sync.stop();
-  const conflict = await ensure('global','manual-reset');
+  // Exercise the offline runbook against a consistent snapshot, including its stop condition.
+  const snapshot = join(home,'pre-reset.sqlite3');
+  const frozen = {journal:inbox.journalId,seq:inbox.journalSeq,ack:inbox.throughSeq};
+  const reset = new DatabaseSync(local);
+  reset.prepare('VACUUM INTO ?').run(snapshot);
+  reset.exec("UPDATE sessions SET session_id='manual-reset',binding=json_set(binding,'$.sessionId','manual-reset')");
+  reset.close();
+  const conflict = await ensure('global',store.bindingFor('global','global:global')!.sessionId);
   expect(JSON.stringify(conflict)).toContain('main_session_conflict');
+  const restore = () => {
+    if (inbox.journalId !== frozen.journal || inbox.journalSeq !== frozen.seq || inbox.throughSeq !== frozen.ack)
+      throw new Error('Work changed since snapshot');
+    store.close();
+    copyFileSync(snapshot,local);
+    store = new NodeStore(local,'alice');
+  };
+  restore();
+  expect(store.bindings()).toEqual([original]);
   expect(await ensure('global',store.bindingFor('global','global:global')!.sessionId)).toMatchObject({type:'ack'});
   expect(db.prepare("SELECT session_id FROM agent_work_sessions WHERE root_agent_id='global'").all()).toEqual([{session_id:'main'}]);
   const raw = new DatabaseSync(path);
@@ -56,6 +73,8 @@ it('restores the original binding and drains both agents through 3228 without sk
   raw.prepare('INSERT INTO journal VALUES(3206,?,?)').run(bad.event_id,before);
   raw.close();
   for(let i=3207;i<=3228;i++) append(i);
+  expect(restore).toThrow('Work changed since snapshot');
+  expect(inbox.journalSeq).toBe(3228);
   sync=uploader(); sync.start();
   await expect.poll(()=>String(errors[0])).toContain('3206');
   expect(inbox.throughSeq).toBe(3205);
