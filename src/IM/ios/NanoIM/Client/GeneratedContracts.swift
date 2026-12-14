@@ -235,6 +235,7 @@ extension IMHTTPRoute {
         .init("/im/v1/me/password", ["POST": .json]),
         .init("/im/v1/me/security", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/me/timezone", ["PATCH": .json]),
+        .init("/im/v1/messages/previews", ["POST": .json]),
         .init("/im/v1/messages/search", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/node-update/report", ["POST": .json]),
         .init("/im/v1/personal-agent/blocked-contacts", ["GET": .none, "HEAD": .none]),
