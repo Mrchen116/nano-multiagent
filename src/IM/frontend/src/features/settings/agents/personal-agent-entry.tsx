@@ -6,6 +6,7 @@ import { getPersonalAgent, type PersonalAgentState } from '../../personal-agent/
 import type { publicAgentsFromContacts } from './public-agents';
 import type { AgentRowProps } from './agent-row';
 import { AgentLifecycleRow as AgentRow } from './agent-lifecycle';
+import { isOwnedAgentContact, ownerIdForUser } from './agent-ownership';
 
 export function usePersonalAgentEntry() {
   const self = useAuthStore(s => s.user?.id);
@@ -21,7 +22,7 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
   state?: PersonalAgentState; failed: boolean; search: string; agent?: AgentRowProps['agent']; isMobile: boolean; isActive?: boolean; onRetry: () => void; onSelect: (id: string) => void;
 }) {
   const {t} = useTranslation();
-  const self = useAuthStore(s => s.user?.id);
+  const ownerId = useAuthStore(s => ownerIdForUser(s.user));
   const binding = configuredPersonalAgent(state);
   const matches = binding && `${binding.display_name} ${binding.agent_id} ${t('pa.label')} ${agent?.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase());
   return <>
@@ -29,7 +30,7 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
     {state?.creation && <div className="agents-pa-feedback" role="status"><span>{t('agents.paSettingUp')}</span><Link to="/onboarding">{t('firstUse.continue')}</Link></div>}
     {matches && <section className="agents-pa-section" aria-label={t('pa.create')}>
       <h2>{t('pa.create')}</h2>
-      <AgentRow agent={{...(agent ?? {node_status: null, health: null}), agent_id: binding.agent_id, display_name: binding.display_name, description: agent?.description ?? '', role: 'personal', owner_id: agent?.owner_id ?? self}} nodes={[]} isActive={isActive} isMobile={isMobile} onSelect={onSelect} />
+      <AgentRow agent={{...(agent ?? {node_status: null, health: null}), agent_id: binding.agent_id, display_name: binding.display_name, description: agent?.description ?? '', role: 'personal', owner_id: agent?.owner_id ?? ownerId}} nodes={[]} isActive={isActive} isMobile={isMobile} onSelect={onSelect} />
     </section>}
   </>;
 }
@@ -46,10 +47,10 @@ export function AgentGroups({agents, activeId, isMobile, onSelect}: {
   isMobile: boolean; onSelect: (id: string) => void;
 }) {
   const {t} = useTranslation();
-  const self = useAuthStore(s => s.user?.id);
+  const user = useAuthStore(s => s.user);
   const personal: DirectoryAgent[] = [], managed: DirectoryAgent[] = [], others: DirectoryAgent[] = [];
   for (const agent of agents) {
-    if (!self || (agent.owner_user_id ?? agent.owner_id) !== self) others.push(agent);
+    if (!isOwnedAgentContact(agent, user)) others.push(agent);
     else if (agent.role === 'personal') personal.push(agent);
     else managed.push(agent);
   }

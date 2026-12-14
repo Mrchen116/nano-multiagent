@@ -1,12 +1,15 @@
+import { Play, Power, RotateCw } from 'lucide-react';
 import { randomUuid } from "../../../random-uuid";
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts/agent-lifecycle';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from '../../../i18n';
 import { subscribeUserStream } from '../../../realtime/user-stream';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { sendImJson } from '../../auth/auth-fetch';
 import { useAuthStore } from '../../auth/auth-store';
+import { bindAnchoredPopover } from '../../chat/components/bind-anchored-popover';
 import { AgentRow, type AgentRowProps } from './agent-row';
 
 const read = (id: string, signal?: AbortSignal) => sendImJson(settingsHttp.lifecycle.request({params:{agent_id:id}}),signal,'Agent lifecycle');
@@ -73,21 +76,131 @@ function useLabels() {
   const { i18n } = useTranslation();
   return (zh: string, en: string) => i18n.language.startsWith('zh') ? zh : en;
 }
-function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown}) {
+export function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown}) {
   return state.desired === 'disabled' && state.observed === 'disabled' && typeof state.revision === 'number' && state.applied_revision === state.revision;
 }
 export function AgentLifecycleAction({lifecycle, canManage, online, name}: {lifecycle:Lifecycle; canManage:boolean; online:boolean; name?:string}) {
   const l = useLabels();
-  if (!canManage) return null;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
+  const titleId = useId();
+  const descId = useId();
   const state = lifecycle.query.data;
   const action = state?.desired === 'enabled' ? 'disable' : state && confirmedDisabled(state) ? 'enable'
     : online && state?.observed === 'stop_unconfirmed' && state.error_code !== 'node_upgrade_required' ? 'retry' : null;
+  const agentKey = state?.agent_id ?? '';
+
+  useEffect(() => {
+    setConfirmOpen(false);
+  }, [agentKey]);
+
+  useEffect(() => {
+    if (!canManage || action !== 'disable' || lifecycle.mutation.isPending || lifecycle.query.isError) {
+      setConfirmOpen(false);
+    }
+  }, [canManage, action, lifecycle.mutation.isPending, lifecycle.query.isError]);
+
+  useLayoutEffect(() => {
+    if (!confirmOpen || !triggerRef.current) return;
+    return bindAnchoredPopover(
+      panelRef,
+      triggerRef.current,
+      (event) => {
+        setConfirmOpen(false);
+        if (event.type === 'keydown') triggerRef.current?.focus({ preventScroll: true });
+      },
+      undefined,
+      undefined,
+      'below',
+    );
+  }, [confirmOpen]);
+
+  if (!canManage) return null;
   const disabling = l('正在停用…','Disabling…');
-  const label = lifecycle.mutation.isPending
+  const accessibleBase = lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
     : action === 'disable' ? l('停用 Agent','Disable Agent') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用 Agent','Enable Agent')
       : state ? disabling : l('读取状态…','Loading state…');
-  return <button type="button" className={`im-settings-action im-agent-lifecycle-action ${action === 'retry' ? 'danger' : ''}`} disabled={!action || lifecycle.mutation.isPending || lifecycle.query.isError} aria-label={name ? `${label} ${name}` : label} onClick={() => action && lifecycle.mutation.mutate(action)}>{label}</button>;
+  const visibleLabel = lifecycle.mutation.isPending
+    ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
+    : action === 'disable' ? l('停用','Disable') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用','Enable')
+      : state ? disabling : l('读取中…','Loading…');
+  const icon = lifecycle.mutation.isPending ? null
+    : action === 'disable' ? <Power size={14} aria-hidden="true" />
+      : action === 'enable' ? <Play size={14} aria-hidden="true" />
+        : action === 'retry' ? <RotateCw size={13} aria-hidden="true" /> : null;
+  const toneClass = lifecycle.mutation.isPending ? 'is-pending'
+    : action === 'retry' ? 'danger'
+      : action === 'disable' ? 'is-disable'
+        : action === 'enable' ? 'is-enable'
+          : state ? 'is-pending' : 'is-loading';
+  const disabled = !action || lifecycle.mutation.isPending || lifecycle.query.isError;
+  const closeAndReturnFocus = () => {
+    setConfirmOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  };
+
+  return <>
+    <button
+      ref={triggerRef}
+      type="button"
+      className={`im-agent-lifecycle-action ${toneClass}`.trim()}
+      disabled={disabled}
+      aria-label={name ? `${accessibleBase} ${name}` : accessibleBase}
+      aria-haspopup={action === 'disable' ? 'dialog' : undefined}
+      aria-expanded={action === 'disable' ? confirmOpen : undefined}
+      aria-controls={action === 'disable' && confirmOpen ? popoverId : undefined}
+      onClick={() => {
+        if (!action || disabled) return;
+        if (action === 'disable') setConfirmOpen(open => !open);
+        else lifecycle.mutation.mutate(action);
+      }}
+    >
+      {icon}
+      <span>{visibleLabel}</span>
+    </button>
+    {confirmOpen && action === 'disable' && createPortal(
+      <div
+        ref={panelRef}
+        id={popoverId}
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+        tabIndex={-1}
+        className="im-agent-lifecycle-popover"
+      >
+        <h3 id={titleId} className="im-agent-lifecycle-popover-title">
+          {name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该 Agent？', 'Disable this Agent?')}
+        </h3>
+        <p id={descId} className="im-agent-lifecycle-popover-body">
+          {l(
+            '停用后将立即停止处理新消息与任务，不影响未保存草稿，稍后可随时重新启用。',
+            'This Agent will immediately stop processing new messages and tasks. Unsaved drafts are kept, and you can re-enable it anytime.',
+          )}
+        </p>
+        <div className="im-agent-lifecycle-popover-actions">
+          <button type="button" className="im-agent-lifecycle-popover-cancel" onClick={closeAndReturnFocus}>
+            {l('取消', 'Cancel')}
+          </button>
+          <button
+            type="button"
+            className="im-agent-lifecycle-popover-confirm"
+            disabled={lifecycle.mutation.isPending}
+            onClick={() => {
+              setConfirmOpen(false);
+              if (!lifecycle.mutation.isPending) lifecycle.mutation.mutate('disable');
+            }}
+          >
+            {l('确认停用', 'Confirm disable')}
+          </button>
+        </div>
+      </div>,
+      document.body,
+    )}
+  </>;
 }
 function ConfirmedDisabledStatus({compact = false}: {compact?: boolean}) {
   const l = useLabels();

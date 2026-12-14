@@ -217,9 +217,9 @@ describe("agent detail page", () => {
     expect(screen.getByLabelText("App ID")).toHaveValue("draft-app-id");
   });
 
-  it("disables immediately without saving or replacing the current configuration draft", async () => {
+  it("disables from the top header with lightweight confirmation without saving or replacing the current configuration draft", async () => {
     const original = useAuthStore.getState().user;
-    useAuthStore.setState({user: {id: "owner-1"} as never});
+    useAuthStore.setState({user: {id: "user-legacy-1", owner_id: "owner-1"} as never});
     let lifecycle = lifecycleFixture("agent-core-1");
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       if (String(url).includes("/lifecycle")) {
@@ -234,8 +234,14 @@ describe("agent detail page", () => {
       const name = await screen.findByDisplayValue("Core Planner");
       await userEvent.clear(name);
       await userEvent.type(name, "Unsaved emergency edit");
-      await userEvent.click(await screen.findByRole("button", {name: "Disable Agent"}));
-      expect(await screen.findByRole("button", {name: "Disabling…"})).toBeDisabled();
+      // Top header uses the saved name (not the unsaved draft) and no duplicate brake exists at the bottom.
+      expect(screen.getAllByRole("button", {name: "Disable Agent Core Planner"})).toHaveLength(1);
+      expect(view.container.querySelector(".agent-management")).toBeNull();
+      await userEvent.click(screen.getByRole("button", {name: "Disable Agent Core Planner"}));
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("Disable Core Planner?");
+      await userEvent.click(screen.getByRole("button", {name: "Confirm disable"}));
+      expect(await screen.findByRole("button", {name: "Disabling… Core Planner"})).toBeDisabled();
       expect(name).toHaveValue("Unsaved emergency edit");
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -258,9 +264,10 @@ describe("agent detail page", () => {
     const view = renderDetailPage();
     try {
       expect(await screen.findByRole("button", {name: "Permanently delete Agent"})).toBeVisible();
-      await userEvent.click(screen.getByRole("button", {name: "Enable Agent"}));
-      await screen.findByRole("button", {name: "Disable Agent"});
+      await userEvent.click(screen.getByRole("button", {name: "Enable Agent Core Planner"}));
+      await screen.findByRole("button", {name: "Disable Agent Core Planner"});
       expect(screen.queryByRole("button", {name: "Permanently delete Agent"})).not.toBeInTheDocument();
+      expect(view.container.querySelector(".agent-management")).toBeNull();
     } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user: original}); }
   });
 
