@@ -237,6 +237,7 @@ extension IMHTTPRoute {
         .init("/im/v1/me/password", ["POST": .json]),
         .init("/im/v1/me/security", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/me/timezone", ["PATCH": .json]),
+        .init("/im/v1/messages/previews", ["POST": .json]),
         .init("/im/v1/messages/search", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/node-update/report", ["POST": .json]),
         .init("/im/v1/personal-agent/blocked-contacts", ["GET": .none, "HEAD": .none]),
@@ -523,6 +524,7 @@ extension IMNativeOperation {
     static let chatCreateDistillPrompt = Self("chat.createDistillPrompt", "POST", "/im/v1/conversations/distill-prompt")
     static let chatGetConversationCommands = Self("chat.getConversationCommands", "GET", "/im/v1/conversations/:conversation_id/commands")
     static let chatSearchMessages = Self("chat.searchMessages", "GET", "/im/v1/messages/search")
+    static let chatResolveMessagePreviews = Self("chat.resolveMessagePreviews", "POST", "/im/v1/messages/previews")
     static let chatMessageContext = Self("chat.messageContext", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/context")
     static let chatListMessages = Self("chat.listMessages", "GET", "/im/v1/conversations/:conversation_id/messages")
     static let chatGetMessageDetail = Self("chat.getMessageDetail", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id")

@@ -61,6 +61,7 @@ import {
   type ConversationState
 } from "./chat-stream-reducer";
 import { createThreadRefresh, patchPendingChatReads, refreshChatQueries, scheduleChatList, updateUnreadThreads } from "./chat-event-refresh";
+import { invalidateMessagePreviews } from "./message-preview-cache";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
@@ -1454,6 +1455,7 @@ export function ChatWorkspacePage() {
         // The account-wide membership subscriber restores contacts on this same recovery.
         // A cold node command catalog can take minutes. It is independent of
         // the membership check that must finish before live messages resume.
+        invalidateMessagePreviews(queryClient);
         void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
       },
       onEvent: (event) => {
@@ -1472,11 +1474,19 @@ export function ChatWorkspacePage() {
             // Drop visible private content before the membership refresh, including
             // mounted blob previews. Remaining members reload from the server.
             retireConversationReads(id);
+            invalidateMessagePreviews(queryClient, { conversationId: id, remove: true });
             queryClient.removeQueries({ queryKey: ["chat", "slash-candidates"] });
             if (id === conversationIdRef.current) void recheckActiveMembership({ gate: true }).catch(() => {});
             void refreshSidebarMembership().catch(() => {});
           }
           return;
+        }
+        if (event.eventType === "contacts.changed" || event.eventType === "user.profile_updated") {
+          invalidateMessagePreviews(queryClient);
+        }
+        if ((event.eventType === "message.discarded" || event.eventType === "message.reconciled") && typeof event.payload.conversation_id === "string") {
+          const mid = typeof event.payload.message_id === "string" ? event.payload.message_id : undefined;
+          invalidateMessagePreviews(queryClient, { conversationId: event.payload.conversation_id, messageId: mid });
         }
         if (event.eventType === "agent.config.changed") void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
         if (event.eventType === 'node.update_changed') void queryClient.invalidateQueries({queryKey:['chat','nodes']});
@@ -2208,6 +2218,7 @@ export function ChatWorkspacePage() {
             onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
             tasksOpen={isTasksRailVisible}
             conversation={displayConversation}
+            forwardTargets={sidebarConversations}
             historyProcess={activeConversation && selfUserId ? {
               accountId: selfUserId,
               revision: cleanupRevision,

@@ -50,6 +50,7 @@ function runAuthCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<ExecResult> {
   return new Promise<ExecResult>(resolve => {
     let settled = false;
@@ -57,6 +58,7 @@ function runAuthCommand(
     let stderr = '';
     let timedOut = false;
 
+    signal?.throwIfAborted();
     const proc = spawnWindowsSafe(executable, args, {
       cwd: tmpdir(),
       env,
@@ -69,14 +71,17 @@ function runAuthCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
       resolve(result);
     };
 
-    const timer = setTimeout(() => {
+    const cancel = () => {
       timedOut = true;
-      if (proc.pid) void terminateRuntimeTree(proc.pid).catch(() => {});
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null) void terminateRuntimeTree(proc.pid).catch(() => {});
       finish({ code: null, stdout, stderr, timedOut: true });
-    }, timeoutMs);
+    };
+    signal?.addEventListener('abort', cancel, {once: true});
+    const timer = setTimeout(cancel, timeoutMs);
     timer.unref();
 
     proc.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
@@ -154,6 +159,7 @@ function parseClaudeAuthJson(rawStdout: string, nowMs: number): CliAuthProbeOutc
  *   env: Native environment dictionary for probing.
  *   timeoutMs: Probe timeout in milliseconds (defaults to 5000ms).
  *   now: Optional clock source for deterministic expiration tests.
+ *   signal: Cancels the owned probe tree when its host shuts down.
  * Returns:
  *   Structured `CliAuthProbeOutcome` with `auth_status`, `detail`, and `checked_at`.
  */
@@ -163,12 +169,13 @@ export async function probeCliAuthStatus(
   env: NodeJS.ProcessEnv,
   timeoutMs = DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
   now: () => Date = () => new Date(),
+  signal?: AbortSignal,
 ): Promise<CliAuthProbeOutcome> {
   const nowMs = now().getTime();
   const checkedAt = new Date(nowMs).toISOString();
 
   if (runtime === 'codex') {
-    const res = await runAuthCommand(executable, ['login', 'status'], env, timeoutMs);
+    const res = await runAuthCommand(executable, ['login', 'status'], env, timeoutMs, signal);
     if (res.timedOut || res.error) {
       return {
         auth_status: 'unknown',
@@ -199,7 +206,7 @@ export async function probeCliAuthStatus(
   }
 
   if (runtime === 'claude') {
-    const res = await runAuthCommand(executable, ['auth', 'status'], env, timeoutMs);
+    const res = await runAuthCommand(executable, ['auth', 'status'], env, timeoutMs, signal);
     if (res.timedOut || res.error) {
       return {
         auth_status: 'unknown',
@@ -233,7 +240,7 @@ export async function probeCliAuthStatus(
   }
 
   // Antigravity (`agy login --status`)
-  const res = await runAuthCommand(executable, ['login', '--status'], env, timeoutMs);
+  const res = await runAuthCommand(executable, ['login', '--status'], env, timeoutMs, signal);
   if (res.timedOut || res.error) {
     return {
       auth_status: 'unknown',

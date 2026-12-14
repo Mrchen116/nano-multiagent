@@ -1,0 +1,205 @@
+{
+  "origin": "https://im.nanoim.win",
+  "maxCardsPerMessage": 3,
+  "placeholderToken": "[message-link]",
+  "cases": [
+    {
+      "name": "standalone-main-message-link",
+      "text": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [0],
+      "previewSanitized": "[message-link]"
+    },
+    {
+      "name": "standalone-thread-reply-link",
+      "text": "https://im.nanoim.win/chat/c_alpha1?thread=t_root1&message_id=m_reply1",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_reply1",
+          "thread_root_message_id": "t_root1",
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?thread=t_root1&message_id=m_reply1",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [0],
+      "previewSanitized": "[message-link]"
+    },
+    {
+      "name": "forward-with-commentary",
+      "text": "帮我跟进一下这个结论\nhttps://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [1],
+      "previewSanitized": "帮我跟进一下这个结论 [message-link]"
+    },
+    {
+      "name": "inline-cjk-trailing-punctuation",
+      "text": "请看https://im.nanoim.win/chat/c_alpha1?message_id=m_01。",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": false
+        }
+      ],
+      "foldedLines": [],
+      "previewSanitized": "请看[message-link]。"
+    },
+    {
+      "name": "inline-ascii-colon-and-parens",
+      "text": "来源：https://im.nanoim.win/chat/c_alpha1?message_id=m_01: 详见(https://im.nanoim.win/chat/c_alpha1?message_id=m_02)",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": false
+        },
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_02",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_02",
+          "standalone": false
+        }
+      ],
+      "foldedLines": [],
+      "previewSanitized": "来源：[message-link]: 详见([message-link])"
+    },
+    {
+      "name": "ignore-named-markdown-link",
+      "text": "[点击查看原消息](https://im.nanoim.win/chat/c_alpha1?message_id=m_01)",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "[点击查看原消息](https://im.nanoim.win/chat/c_alpha1?message_id=m_01)"
+    },
+    {
+      "name": "ignore-inline-code",
+      "text": "链接格式示例 `https://im.nanoim.win/chat/c_alpha1?message_id=m_01` 请参考",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "链接格式示例 `https://im.nanoim.win/chat/c_alpha1?message_id=m_01` 请参考"
+    },
+    {
+      "name": "ignore-fenced-code-block",
+      "text": "```\nhttps://im.nanoim.win/chat/c_alpha1?message_id=m_01\n```",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "``` https://im.nanoim.win/chat/c_alpha1?message_id=m_01 ```"
+    },
+    {
+      "name": "ignore-conversation-link-without-message-id",
+      "text": "https://im.nanoim.win/chat/c_alpha1",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "https://im.nanoim.win/chat/c_alpha1"
+    },
+    {
+      "name": "ignore-foreign-origin",
+      "text": "https://evil.example.com/chat/c_alpha1?message_id=m_01",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "https://evil.example.com/chat/c_alpha1?message_id=m_01"
+    },
+    {
+      "name": "deduplicate-repeated-references",
+      "text": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01\nhttps://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [0, 1],
+      "previewSanitized": "[message-link] [message-link]"
+    },
+    {
+      "name": "cap-at-three-unique-cards",
+      "text": "https://im.nanoim.win/chat/c_a?message_id=m_1\nhttps://im.nanoim.win/chat/c_a?message_id=m_2\nhttps://im.nanoim.win/chat/c_a?message_id=m_3\nhttps://im.nanoim.win/chat/c_a?message_id=m_4\nhttps://im.nanoim.win/chat/c_a?message_id=m_5",
+      "references": [
+        {
+          "conversation_id": "c_a",
+          "message_id": "m_1",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_a?message_id=m_1",
+          "standalone": true
+        },
+        {
+          "conversation_id": "c_a",
+          "message_id": "m_2",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_a?message_id=m_2",
+          "standalone": true
+        },
+        {
+          "conversation_id": "c_a",
+          "message_id": "m_3",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_a?message_id=m_3",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [0, 1, 2],
+      "previewSanitized": "[message-link] [message-link] [message-link] [message-link] [message-link]"
+    },
+    {
+      "name": "relative-current-im-message-link",
+      "text": "/chat/c_alpha1?message_id=m_01",
+      "references": [
+        {
+          "conversation_id": "c_alpha1",
+          "message_id": "m_01",
+          "thread_root_message_id": null,
+          "canonical_url": "https://im.nanoim.win/chat/c_alpha1?message_id=m_01",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [0],
+      "previewSanitized": "[message-link]"
+    },
+    {
+      "name": "ignore-empty-message-id",
+      "text": "https://im.nanoim.win/chat/c_alpha1?message_id=",
+      "references": [],
+      "foldedLines": [],
+      "previewSanitized": "https://im.nanoim.win/chat/c_alpha1?message_id="
+    },
+    {
+      "name": "long-thread-url-with-note-exceeding-120-chars",
+      "text": "请大家重点看一下昨天评审会里确认的上线排期与接口冻结时间点，别漏了\nhttps://im.nanoim.win/chat/c_ab12cd?thread=0123456789abcdef0123456789abcdef&message_id=fedcba9876543210fedcba9876543210",
+      "references": [
+        {
+          "conversation_id": "c_ab12cd",
+          "message_id": "fedcba9876543210fedcba9876543210",
+          "thread_root_message_id": "0123456789abcdef0123456789abcdef",
+          "canonical_url": "https://im.nanoim.win/chat/c_ab12cd?thread=0123456789abcdef0123456789abcdef&message_id=fedcba9876543210fedcba9876543210",
+          "standalone": true
+        }
+      ],
+      "foldedLines": [1],
+      "previewSanitized": "请大家重点看一下昨天评审会里确认的上线排期与接口冻结时间点，别漏了 [message-link]"
+    }
+  ]
+}

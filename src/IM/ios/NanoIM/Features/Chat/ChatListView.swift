@@ -25,7 +25,10 @@ struct ChatListView: View {
             let label = L("互动卡片", "Interactive card")
             content = card.title.map { "\(label) · \($0)" } ?? label
         } else if let raw = chat.last_message_preview {
-            let cleaned = ChatText.plainPreview(raw, participants: chat.participants)
+            let cleaned = MessageReferenceParser.formatPreviewText(
+                ChatText.plainPreview(raw, participants: chat.participants),
+                origin: store.client.baseURL
+            )
             content = cleaned.isEmpty ? nil : cleaned
         } else {
             content = nil

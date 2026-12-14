@@ -366,3 +366,55 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
     await rm(home, { recursive: true, force: true });
   }
 }, 35000);
+
+it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s without repeating its action', async phase => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
+  let client: RuntimeClient | undefined;
+  let restarting = false, parked = false, closed = false, recovery = '';
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const reply = beginAnthropicReply(res, 'quit');
+    if (restarting) {
+      recovery = JSON.stringify(JSON.parse(raw).messages);
+      reply.text('Checked the action.');
+      reply.finish('end_turn', 5);
+    } else if (!raw.includes('tool_result')) {
+      reply.blocks([{ type: 'tool_use', id: 'write-once', name: 'bash', input: {
+        description: 'Save progress', command: 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : ''),
+      } }]);
+      reply.finish('tool_use', 10);
+    } else {
+      parked = true;
+      res.on('close', () => { closed = true; });
+    }
+  });
+  const launch = () => new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
+    client = launch();
+    await ensureRoot(client, home, ['bash']);
+    await submit(client, 'Save progress once');
+    await expect.poll(async () => (phase === 'tool' || parked) && await readFile(join(home, 'actions'), 'utf8').catch(() => ''), {timeout:5000}).toBe('x');
+    const started = Date.now();
+    await client.shutdown();
+    expect(Date.now() - started).toBeLessThan(5000);
+    if (phase === 'model') await expect.poll(() => closed).toBe(true);
+    restarting = true;
+    client = launch();
+    await ensureRoot(client, home, ['bash']);
+    const {events} = await observeRoot(client);
+    expect(events.find(e => e.type === 'turn/end')?.data.reason).toMatchObject({
+      kind: 'aborted', reason: {kind: 'hook', reason: 'nano-node-shutdown'},
+    });
+    await expect.poll(() => recovery, {timeout:5000}).toContain('inspect its actual state before repeating any side effect');
+    expect(recovery).toContain('write-once');
+    expect(await readFile(join(home, 'actions'), 'utf8')).toBe('x');
+  } finally {
+    await client?.shutdown();
+    server.closeAllConnections();
+    server.close();
+    await rm(home, {recursive:true, force:true});
+  }
+}, 20000);

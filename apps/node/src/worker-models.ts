@@ -76,6 +76,7 @@ export interface AcpModelProbeOutcome {
 export type ExternalCliRuntime = Exclude<WorkerRuntime, 'dsh'>;
 
 export interface WorkerModelProberDeps {
+  signal?: AbortSignal;
   probeCli?: (
     runtime: ExternalCliRuntime,
     executable: string,
@@ -239,13 +240,24 @@ async function stopProbe(proc: ChildProcess): Promise<void> {
   force.unref();
 }
 
-function spawnForProbe(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
-  return spawnWindowsSafe(executable, args, {
+function spawnForProbe(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): ChildProcess {
+  signal?.throwIfAborted();
+  const proc = spawnWindowsSafe(executable, args, {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
+    detached: process.platform !== 'win32',
   });
+  if (signal) {
+    const cancel = () => {
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null)
+        void terminateRuntimeTree(proc.pid).catch(() => stopProbe(proc)).catch(() => {});
+    };
+    signal.addEventListener('abort', cancel, {once: true});
+    proc.once('close', () => signal.removeEventListener('abort', cancel));
+  }
+  return proc;
 }
 
 function probeJsonRpcCli(
@@ -254,6 +266,7 @@ function probeJsonRpcCli(
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal: AbortSignal | undefined,
   drive: (
     request: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>,
     notify: (method: string, params?: Record<string, unknown>) => void,
@@ -269,7 +282,7 @@ function probeJsonRpcCli(
       resolvePromise(stopProbe(proc).then(() => value, () => null));
     };
 
-    const proc = spawnForProbe(executable, args, cwd, env);
+    const proc = spawnForProbe(executable, args, cwd, env, signal);
     const pending = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (err: Error) => void }>();
     let nextId = 1;
 
@@ -333,8 +346,9 @@ async function probeCodexModels(
   executable: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CliModelProbeOutcome | null> {
-  return probeJsonRpcCli(executable, ['app-server', '--listen', 'stdio://'], tmpdir(), env, timeoutMs, async (request, notify) => {
+  return probeJsonRpcCli(executable, ['app-server', '--listen', 'stdio://'], tmpdir(), env, timeoutMs, signal, async (request, notify) => {
     await request('initialize', {
       clientInfo: { name: 'nano-multiagent', version: '0.1.0' },
       capabilities: { experimentalApi: true },
@@ -447,6 +461,7 @@ function probeClaudeModels(
   executable: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CliModelProbeOutcome | null> {
   return new Promise<CliModelProbeOutcome | null>(resolvePromise => {
     let settled = false;
@@ -459,7 +474,7 @@ function probeClaudeModels(
     };
 
     const args = ['--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json'];
-    const proc = spawnForProbe(executable, args, tmpdir(), env);
+    const proc = spawnForProbe(executable, args, tmpdir(), env, signal);
     const timer = setTimeout(() => finish(null), timeoutMs);
     timer.unref();
 
@@ -708,6 +723,7 @@ export async function probeAcpV1Models(
   env: NodeJS.ProcessEnv,
   timeoutMs = DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS,
   options?: {
+    signal?: AbortSignal;
     secretValues?: readonly string[];
     mode?: string;
   },
@@ -732,7 +748,7 @@ export async function probeAcpV1Models(
         })));
       };
 
-      const proc = spawnForProbe(executable, args, probeDir, env);
+      const proc = spawnForProbe(executable, args, probeDir, env, options?.signal);
       const pending = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (err: Error & { code?: number }) => void }>();
       let nextId = 1;
 
@@ -890,8 +906,9 @@ async function probeAntigravityModels(
   executable: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CliModelProbeOutcome | null> {
-  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], env, timeoutMs);
+  const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], env, timeoutMs, {signal});
   if (res.outcome !== 'ready' || res.models.length === 0) return null;
   return { default_model: res.default_model, models: res.models };
 }
@@ -902,10 +919,11 @@ export async function probeExternalCliModels(
   executable: string,
   env: NodeJS.ProcessEnv,
   timeoutMs = DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<CliModelProbeOutcome | null> {
-  if (runtime === 'codex') return probeCodexModels(executable, env, timeoutMs);
-  if (runtime === 'claude') return probeClaudeModels(executable, env, timeoutMs);
-  return probeAntigravityModels(executable, env, timeoutMs);
+  if (runtime === 'codex') return probeCodexModels(executable, env, timeoutMs, signal);
+  if (runtime === 'claude') return probeClaudeModels(executable, env, timeoutMs, signal);
+  return probeAntigravityModels(executable, env, timeoutMs, signal);
 }
 
 /** Project node-registered DSH models for runtime validation and catalog display. */
@@ -1224,7 +1242,7 @@ export class WorkerModelCatalogManager {
     const nowMs = now().getTime();
     const ttlMs = this.deps.authCacheTtlMs ?? 60_000;
     const authTimeoutMs = this.deps.authTimeoutMs ?? DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS;
-    const probeAuthFn = this.deps.probeAuth ?? ((rt, exe, e, t) => probeCliAuthStatus(rt, exe, e, t, now));
+    const probeAuthFn = this.deps.probeAuth ?? ((rt, exe, e, t) => probeCliAuthStatus(rt, exe, e, t, now, this.deps.signal));
     const env = this.probeEnv();
     let cacheEvicted = false;
 
@@ -1322,7 +1340,7 @@ export class WorkerModelCatalogManager {
     ]);
     this.lastProbes = resolvedProbes;
     const authStates = await this.ensureAuthProbed(resolvedProbes, options?.forceAuth ?? true);
-    const probeFn = this.deps.probeCli ?? probeExternalCliModels;
+    const probeFn = this.deps.probeCli ?? ((rt, exe, e, t) => probeExternalCliModels(rt, exe, e, t, this.deps.signal));
     const probeCustomFn = this.deps.probeCustomAcp;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS;
     const acpTimeoutMs = this.deps.timeoutMs ?? DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS;
@@ -1411,9 +1429,11 @@ export class WorkerModelCatalogManager {
                 }),
               )
             : await probeAcpV1Models(executable, launch.args, mergedEnv, acpTimeoutMs, {
+                signal: this.deps.signal,
                 secretValues,
                 mode: launch.mode ?? undefined,
               });
+          if (this.deps.signal?.aborted) return;
           this.cache.runtimes[runtime] = {
             resolved_path: probe.resolved_path,
             default_model: outcome.default_model,

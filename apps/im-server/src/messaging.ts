@@ -33,6 +33,8 @@ import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, 
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
 import { contactDetail, contactPage, mentionContactNames, peoplePage, personProfile } from './contacts.js';
+import { resolveMessagePreviews, sanitizeMessagePreviewLinks } from './message-previews.js';
+import { allowedBrowserOrigins } from './server.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -202,6 +204,7 @@ export class Messaging {
     this.background=new InteractionBackground(ctx.db, this.interactions);
     this.records=new MessageRecords(ctx.db,{interactions:this.interactions,agentUserId:id=>this.agentUser(id).id,
       messageWait:(id,hasRelay)=>hasRelay === false && this.ctx.updates ? null : this.ctx.updates?.messageWait(id),
+      sanitizePreview:(text)=>this.ctx.publicUrl?.trim() ? sanitizeMessagePreviewLinks(text, allowedBrowserOrigins(this.ctx.publicUrl)) : text,
       publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
   }
   private publishEvent(frame:MessageEventFrame,publish:boolean):void {
@@ -374,8 +377,9 @@ export class Messaging {
     const rows = visible.map(({c,access}) => this.conversationRow(c, access, membersByChat.get(c.id) ?? [],
       previews.get(c.id)!, unread.get(c.id), userId, readerId));
     const directory = readerId === userId ? mentionDirectory(this.db, userId, rows) : undefined;
+    const origins = allowedBrowserOrigins(this.ctx.publicUrl);
     return rows.map(({chat, content}) => {
-      if (content) chat.last_message_preview = readableMentions(content, chat.participants, directory).slice(0, 120);
+      if (content) chat.last_message_preview = sanitizeMessagePreviewLinks(readableMentions(content, chat.participants, directory), origins).slice(0, 120);
       return chat;
     });
   }
@@ -1937,6 +1941,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         items: readHistoryItems(db, id, input.data.message_ids),
       };
     }, 'read');
+  } });
+  app.route({ ...chatRoute('resolveMessagePreviews'), handler: (req, reply) => {
+    const principal = ctx.identity.authenticateRequest(req);
+    if (!isHumanAccount(db, principal)) fail(403, 'Human viewer required');
+    const input = chatHttp.resolveMessagePreviews.body.safeParse(req.body);
+    if (!input.success) fail(400, 'invalid message preview references');
+    reply.header('Cache-Control', 'no-store');
+    return transaction(db, () => resolveMessagePreviews(ctx, principal, input.data.references, readableMentions), 'read');
   } });
   app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);
