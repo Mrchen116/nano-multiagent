@@ -11,7 +11,7 @@ use crate::config::{
 use crate::local_im::{
     bundle_supports_solo, disable_tailscale_serve_for_solo, ensure_solo_node_connected_background,
     is_solo_available, rebootstrap_active_solo_session, reconcile_or_inspect_solo_network,
-    shutdown_solo_stack_for_exit, solo_error_guidance, spawn_solo_workspace_startup,
+    solo_error_guidance, spawn_solo_workspace_startup,
     start_and_rebootstrap_solo_im_process, stop_active_solo_im, sync_solo_access_policy,
     ManagedSoloImProcess, SoloStartupState,
 };
@@ -149,9 +149,9 @@ pub struct HostSharedState {
 
 impl HostSharedState {
     /// Let an accepted rotating-token exchange persist its result within the quit budget.
-    pub async fn finish_auth_for_exit(&self, remaining: Duration) {
+    pub async fn finish_auth_for_exit(&self, remaining: Duration) -> bool {
         self.finishing_session.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _refresh = tokio::time::timeout(remaining, self.refresh_lock.lock()).await;
+        tokio::time::timeout(remaining, self.refresh_lock.lock()).await.is_ok()
     }
 
     /// Hold the session read lock through a notification side effect so a switch cannot overtake it.
@@ -235,14 +235,6 @@ impl HostSharedState {
         map.entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
-    }
-
-    pub fn all_node_lifecycle_locks(&self) -> Vec<Arc<Mutex<()>>> {
-        let map = self.node_lifecycle_locks.lock().unwrap();
-        let mut pairs: Vec<(&String, Arc<Mutex<()>>)> =
-            map.iter().map(|(k, v)| (k, v.clone())).collect();
-        pairs.sort_by(|a, b| a.0.cmp(b.0));
-        pairs.into_iter().map(|(_, v)| v).collect()
     }
 
     pub fn is_solo_process_running(&self) -> bool {
@@ -1313,7 +1305,7 @@ async fn handle_internal_shutdown(
         return err;
     }
     let shutdown = state.shutdown_tx.lock().unwrap().take();
-    shutdown_solo_stack_for_exit(&state).await;
+
     if let Some(tx) = shutdown { let _ = tx.send(()); }
     Json(json!({ "ok": true })).into_response()
 }
@@ -7698,7 +7690,8 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
                 .iter()
                 .any(|w| w.storage_key == team_b)
         );
-        shutdown_solo_stack_for_exit(&host.state).await;
+        crate::local_node::stop_all_managed_local_nodes(&host.state.paths, host.state.dev_repo_root.as_deref());
+        stop_active_solo_im(&host.state).await;
     }
 
     #[tokio::test]

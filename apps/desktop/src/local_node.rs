@@ -772,7 +772,7 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
         }
     }
 
-    let mut visited_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut workers = Vec::new();
     let connections_root = paths.nano_install_root.join("connections");
     if let Ok(entries) = fs::read_dir(&connections_root) {
         for entry in entries.flatten() {
@@ -780,7 +780,10 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
             if !conn_dir.is_dir() || !conn_dir.join(".desktop-active.json").is_file() {
                 continue;
             }
-            visited_dirs.insert(conn_dir.clone());
+            let managed = fs::read(conn_dir.join(".desktop-active.json")).ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .is_some_and(|v| v["managed_by"] == "crewden-desktop");
+            if !managed { continue; }
             let slug = entry.file_name().to_string_lossy().to_string();
             let cfg_raw = fs::read_to_string(conn_dir.join("config.yaml")).unwrap_or_default();
             let (storage_key, runtime_origin) = if slug == "solo-local" {
@@ -813,37 +816,26 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                 storage_key.as_deref(),
                 dev_repo_root,
             ) {
-                let _ = run_local_admin_sync(
-                    paths,
-                    &bundle,
-                    &runtime_origin,
-                    LocalAdminCommand::Lifecycle,
-                    owner_id.as_deref(),
-                    None,
-                    Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
-                    storage_key.as_deref(),
-                );
+                let paths = paths.clone();
+                workers.push(std::thread::spawn(move || {
+                    let result = run_local_admin_sync(
+                        &paths,
+                        &bundle,
+                        &runtime_origin,
+                        LocalAdminCommand::Lifecycle,
+                        owner_id.as_deref(),
+                        None,
+                        Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
+                        storage_key.as_deref(),
+                    );
+                    if !matches!(result, Ok(ref value) if value.ok) {
+                        append_host_log(Some(&paths), "WARN", &format!("quit node {slug} stop failed"));
+                    }
+                }));
             }
         }
     }
-
-    for (storage_key, session) in sessions.by_origin {
-        let Ok(conn_dir) = paths.connection_dir(&storage_key) else {
-            continue;
-        };
-        if visited_dirs.contains(&conn_dir) || !conn_dir.join(".desktop-active.json").is_file() {
-            continue;
-        }
-        let lock = std::sync::Mutex::new(());
-        let _ = stop_managed_node_for_storage_key(
-            paths,
-            dev_repo_root,
-            &lock,
-            &storage_key,
-            None,
-            Some(&session.owner_id),
-        );
-    }
+    for worker in workers { let _ = worker.join(); }
 }
 
 /// Return true when bundled seed archives exist and have not yet unpacked their target `.ready` marker.
@@ -1457,14 +1449,20 @@ pub fn run_local_admin_sync(
         cmd.env("NANO_LOOPBACK_RELEASE_ORIGIN", loopback_origin);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn local-admin ({}): {}", bundle.node_bin.display(), e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        serde_json::to_writer(&mut stdin, input).map_err(|_| "Cannot write local-admin request".to_string())?;
+    cmd.env("CREWDEN_DESKTOP_EXIT_FILE", crate::quit::marker(paths));
+    cmd.env_remove("CREWDEN_DESKTOP_EXIT_DEADLINE_MS");
+    let quit = crate::quit::started();
+    if let Some(start) = quit {
+        if subcommand != LocalAdminCommand::Lifecycle || input["action"] != "stop"
+            || input["preserve_user_stopped"] != true {
+            return Err("Desktop is quitting".into());
+        }
+        let left = std::time::Duration::from_secs(7).saturating_sub(start.elapsed());
+        if left.is_zero() { return Err("Desktop stop deadline expired".into()); }
+        let end = (SystemTime::now() + left).duration_since(UNIX_EPOCH).unwrap_or_default();
+        cmd.env("CREWDEN_DESKTOP_EXIT_DEADLINE_MS", end.as_millis().to_string());
     }
-    let output = child
-        .wait_with_output()
+    let output = crate::quit::run(&mut cmd, input, quit.is_some())
         .map_err(|e| format!("Failed waiting for local-admin: {}", e))?;
     let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();

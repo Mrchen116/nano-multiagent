@@ -108,24 +108,22 @@ impl TauriUiCoordinator {
     /// Keep an active reader and its loopback host alive until accepted text writes settle.
     pub fn quit_after_history(self: &Arc<Self>, app: &AppHandle, state: Arc<HostSharedState>) {
         if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
+        crate::quit::begin();
         let handle = app.clone();
+        let window = handle.get_webview_window(MAIN_WINDOW_LABEL);
+        if let Some(w) = &window { let _ = w.hide(); }
         tauri::async_runtime::spawn(async move {
-            let deadline = std::time::Instant::now() + crate::DESKTOP_QUIT_GRACE;
-            if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
-                while std::time::Instant::now() < deadline {
+            crate::quit::finish(&state, async {
+                let Some(window) = window else { return; };
+                loop {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
                     let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
                         let _ = tx.try_send(result == "true");
                     });
-                    if sent.is_err() || !matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(true))) { break; }
+                    if sent.is_err() || matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(false))) { break; }
                     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
                 }
-            }
-            // IM rotates refresh tokens. Finish an already accepted exchange before
-            // exiting, or the next cold start may reuse a token the server retired.
-            state.finish_auth_for_exit(deadline.saturating_duration_since(std::time::Instant::now())).await;
-            crate::local_im::shutdown_solo_stack_for_exit(&state).await;
-            let _ = std::fs::remove_file(state.paths.host_state_path());
+            }).await;
             handle.exit(0);
         });
     }
@@ -319,6 +317,9 @@ impl TauriUiCoordinator {
         app: &AppHandle,
         target_route: Option<&str>,
     ) -> Result<WebviewWindow, String> {
+        if self.explicit_quit.load(Ordering::SeqCst) {
+            return Err("Desktop is quitting".into());
+        }
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -464,6 +465,7 @@ impl TauriUiCoordinator {
     }
 
     pub fn ensure_main_window_or_report(&self, app: &AppHandle, target_route: Option<&str>) {
+        if self.explicit_quit.load(Ordering::SeqCst) { return; }
         if let Err(err) = self.ensure_main_window(app, target_route) {
             let paths = app
                 .try_state::<Arc<HostSharedState>>()
