@@ -1265,10 +1265,14 @@ export class InboxStore {
       AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)
       ORDER BY i.seq DESC LIMIT 3`).all(session,agent);
     if (!messages.length) return '';
-    const replies = this.db.prepare(`SELECT target,substr(body,1,320) AS text FROM publications
+    // Global stores the visible text in source. PA persists a structured send envelope in body.
+    const replies = this.db.prepare(`SELECT target,substr(CASE
+        WHEN source IS NOT NULL THEN json_extract(source,'$.text')
+        WHEN json_valid(body) THEN json_extract(body,'$.text')
+        ELSE body END,1,320) AS text FROM publications
       WHERE agent_id=? AND state='confirmed' AND substr(id,1,?)=?
-      ORDER BY rowid DESC LIMIT 3`).all(agent,session.length+1,session+':')
-      .filter(reply => messages.some(message => message.target === reply.target));
+        AND target IN (SELECT value FROM json_each(?))
+      ORDER BY rowid DESC LIMIT 3`).all(agent,session.length+1,session+':',JSON.stringify(messages.map(m => m.target)));
     return JSON.stringify({recent_messages:messages.reverse(),confirmed_replies:replies.reverse()});
   }
 

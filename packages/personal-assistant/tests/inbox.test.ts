@@ -606,13 +606,23 @@ it('hands off consumed conversation text and confirmed replies only from the out
     store.receive(input('later','unread'),true);
     store.preparePublication('root:answer','group-a','completed review','alice');
     store.settlePublication('root:answer','confirmed');
+    store.preparePublication('root:pa','group-a',JSON.stringify({local_files:['private-path'.repeat(40)],representation:'self',text:'正文'}),'alice');
+    store.settlePublication('root:pa','confirmed');
+    store.preparePublication('root:card','group-a','card internals','alice',{text:'public card'});
+    store.settlePublication('root:card','confirmed');
     store.preparePublication('root:draft','group-a','unsent','alice');
     store.preparePublication('other:answer','group-a','wrong session','alice');
     store.settlePublication('other:answer','confirmed');
+    for (const id of ['b','c','d']) {
+      store.preparePublication('root:'+id,id,'unrelated','alice');
+      store.settlePublication('root:'+id,'confirmed');
+    }
     const result = store.architectureHandoff('alice','root');
     expect(result).toContain('review this draft');
     expect(result).toContain('completed review');
-    expect(result).not.toMatch(/unread|unsent|wrong session/);
+    expect(result).toContain('正文');
+    expect(result).toContain('public card');
+    expect(result).not.toMatch(/unread|unsent|wrong session|private-path|card internals/);
     store.skip(question);
     expect(store.architectureHandoff('alice','root')).toBe('');
   } finally { store.close(); }
