@@ -125,7 +125,7 @@ export function cliMainCatalogToolsForConfig(config: AgentConfiguration): string
     mode === 'global'
       ? [...GLOBAL_CLI_HOST_TOOLS, ...(config.personal ? PERSONAL_ONLY_HOST_TOOLS : [])]
       : [...SINGLE_THREAD_CLI_HOST_TOOLS];
-  return [...new Set(base)];
+  return [...new Set(base)].filter(name => config.executionMode !== 'native' || (name !== 'delegate_worker' && name !== 'read_worker'));
 }
 
 /** Compute the effective host + native capability tool list for an external CLI main agent. */

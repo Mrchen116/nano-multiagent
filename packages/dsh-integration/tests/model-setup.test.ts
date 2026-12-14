@@ -76,6 +76,7 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await submitOwnerText(client!, binding.sessionId, 'stalled', 'Reply when available');
     await expect.poll(() => calls.length).toBeGreaterThan(started);
     const handoff = {...binding,recover:true,deadlineAt:Date.now()+4000};
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,idleOnly:true})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()-1})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
     expect(await client!.rpc.request('session.handoff.snapshot',handoff)).toMatchObject({busy:false});

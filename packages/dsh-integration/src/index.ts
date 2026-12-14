@@ -86,7 +86,7 @@ import { DynamicMcpService } from './mcp/dynamic-mcp.js';
 
 /** Configuration accepted by the runtime, including partial inspection presets. */
 export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
-  | 'agentId' | 'agentHome' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'executionMode' | 'agentId' | 'agentHome' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
   | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
   | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
   | 'extensions' | 'approval' | 'collaborationScope'
@@ -1136,8 +1136,8 @@ export default class NanoRuntime {
       throw new RpcError(-32602, 'Use configuration.prepare and configuration.apply with a complete candidate');
     });
     handle('session.handoff.snapshot', async value => {
-      const {agentId, sessionId, maxBytes = 7_500, recover, deadlineAt} = value as {
-        agentId:string; sessionId:string; maxBytes?:number; recover?:boolean; deadlineAt?:number;
+      const {agentId, sessionId, maxBytes = 7_500, recover, idleOnly, deadlineAt} = value as {
+        agentId:string; sessionId:string; maxBytes?:number; recover?:boolean; idleOnly?:boolean; deadlineAt?:number;
       };
       const busy = {busy:true,busyReason:'active_session',summary:''};
       const live = ctx.agents.get(SessionId(sessionId));
@@ -1155,7 +1155,8 @@ export default class NanoRuntime {
           summary: '',
         };
       }
-      if (live && recover && deadlineAt) {
+      if (idleOnly && live && (live.status !== 'idle' || live.inbox.nextTurn.length || live.inbox.nextStep.length)) return busy;
+      if (live && recover && !idleOnly && deadlineAt) {
         const policy = await models;
         // A scheduled or proactive root can be running even when all child sessions are idle.
         const history = live.session.snapshotEvents();
@@ -1195,6 +1196,7 @@ export default class NanoRuntime {
           using cold = await ctx.sessionQuery.observeSession(SessionId(sessionId));
           events = cold.events as unknown as ReadonlyArray<{ type: string; data?: Record<string, unknown> }>;
         } catch {
+          if (idleOnly) return busy;
           events = [];
         }
       }
