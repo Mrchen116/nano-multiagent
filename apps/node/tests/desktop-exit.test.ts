@@ -32,16 +32,17 @@ it.skipIf(process.platform === 'win32').each(['starting', 'locked'])('Desktop qu
   `);
   const cli = resolve('apps/node/lib/cli.js');
   const args = [cli,'local-admin','lifecycle','--config',config,'--owner-id','owner','--origin',origin];
-  const start = spawn(process.execPath,args,{env,timeout:5000});
+  // Cold DSH startup on shared runners is outside the quit budget.
+  const start = spawn(process.execPath,args,{env,timeout:20000});
   const finished = once(start,'exit');
   start.stdin.end(JSON.stringify({action:'start'}));
   let pid = 0;
   let birth: string | undefined;
   try {
-    await expect.poll(async()=>pid=Number(await readFile(join(dir,'pid'),'utf8').catch(()=>0)),{timeout:3000}).toBeGreaterThan(0);
+    await expect.poll(async()=>pid=Number(await readFile(join(dir,'pid'),'utf8').catch(()=>0)),{timeout:8000}).toBeGreaterThan(0);
     birth = await processBirth(pid);
     if(mode==='locked') {
-      await expect.poll(async()=>JSON.parse(await readFile(join(dir,'.gateway-state.json'),'utf8').catch(()=>'{}')).pid,{timeout:3000}).toBe(pid);
+      await expect.poll(async()=>JSON.parse(await readFile(join(dir,'.gateway-state.json'),'utf8').catch(()=>'{}')).pid,{timeout:8000}).toBe(pid);
       expect((await finished)[0]).toBe(0);
       process.kill(pid, 'SIGSTOP');
       await mkdir(join(dir,'.gateway-lifecycle.lock'));
@@ -75,4 +76,4 @@ it.skipIf(process.platform === 'win32').each(['starting', 'locked'])('Desktop qu
     if(birth && await processBirth(pid) === birth) process.kill(pid,'SIGKILL');
     await rm(dir,{recursive:true,force:true});
   }
-},12000);
+},30000);
