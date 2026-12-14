@@ -64,10 +64,34 @@ fn validate(app: &Path, version: &str) -> io::Result<()> {
         .arg(app))
 }
 
-fn stage(parent: &Path, dmg: &Path, version: &str) -> io::Result<TempDir> {
-    let dir = tempfile::Builder::new()
-        .prefix(".crewden-update-")
-        .tempdir_in(parent)?;
+// Only a validated application may fall back to a manual install.
+pub(crate) enum Prepared {
+    Automatic(TempDir),
+    Manual(io::Error),
+}
+
+fn stage(source: &Path, version: &str) -> io::Result<Prepared> {
+    validate(source, version)?;
+    let copy = || -> io::Result<TempDir> {
+        let app = installed_app()?;
+        let dir = tempfile::Builder::new()
+            .prefix(".crewden-update-")
+            .tempdir_in(app.parent().unwrap())?;
+        run(Command::new("/usr/bin/ditto")
+            .arg(source)
+            .arg(dir.path().join(APP)))?;
+        Ok(dir)
+    };
+    match copy() {
+        Ok(dir) => {
+            validate(&dir.path().join(APP), version)?;
+            Ok(Prepared::Automatic(dir))
+        }
+        Err(err) => Ok(Prepared::Manual(err)),
+    }
+}
+
+pub(crate) fn prepare(dmg: &Path, version: &str) -> io::Result<Prepared> {
     let mount = tempfile::tempdir()?;
     run(Command::new("/usr/bin/hdiutil")
         .args([
@@ -79,23 +103,18 @@ fn stage(parent: &Path, dmg: &Path, version: &str) -> io::Result<TempDir> {
         ])
         .arg(mount.path())
         .arg(dmg))?;
-    let candidate = dir.path().join(APP);
-    let copy = run(Command::new("/usr/bin/ditto")
-        .arg(mount.path().join(APP))
-        .arg(&candidate));
+    let staged = stage(&mount.path().join(APP), version);
     run(Command::new("/usr/bin/hdiutil")
         .arg("detach")
         .arg(mount.path()))?;
-    copy?;
-    validate(&candidate, version)?;
-    Ok(dir)
+    staged
 }
 
-pub(crate) fn prepare(dmg: &Path, version: &str) -> io::Result<TempDir> {
-    stage(installed_app()?.parent().unwrap(), dmg, version)
-}
-
-pub(crate) fn launch(dir: TempDir, marker: &Path) -> io::Result<()> {
+pub(crate) fn launch(prepared: Prepared, marker: &Path) -> io::Result<()> {
+    let dir = match prepared {
+        Prepared::Automatic(dir) => dir,
+        Prepared::Manual(err) => return Err(err),
+    };
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg(HELPER)
         .arg(dir.path())
@@ -209,6 +228,35 @@ fn replace_and_reopen(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn invalid_bundle_never_reaches_manual_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join(APP);
+        let contents = source.join("Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::write(contents.join("MacOS/crewden-desktop"), b"unsigned").unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>work.crewden.desktop</string>
+          <key>CFBundleExecutable</key><string>crewden-desktop</string>
+          <key>CFBundleVersion</key><string>2.9.0</string>
+          </dict></plist>"#,
+        )
+        .unwrap();
+        assert!(stage(&source, "2.9.1")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("CFBundleVersion"));
+        assert!(stage(&source, "2.9.0")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("codesign"));
+    }
 
     #[test]
     fn rejected_launch_restores_and_reopens_original_bundle() {

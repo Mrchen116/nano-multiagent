@@ -9,12 +9,21 @@ import { MePage } from "../features/me/me-page";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner } from "./desktop-update-pill";
+import { installerActionLabel } from "./desktop-update-presentation";
 import { DesktopClientUpdateCard } from "./desktop-client-update-card";
 import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
 import { settingsNode } from "../test/agent-settings-fixtures";
 
 describe("Desktop update entry points", () => {
   registerUpdaterEnvironment();
+
+  it("uses the same English restart action on both platforms and names the manual fallback", () => {
+    const english = (_zh: string, en: string) => en;
+    const ready = makeSnapshot({ phase: "installer_ready", mode: "installer", platform: "darwin-arm64" });
+    expect(installerActionLabel(ready, english, false)).toBe("Update & restart");
+    expect(installerActionLabel({ ...ready, platform: "win32-x64" }, english, false)).toBe("Update & restart");
+    expect(installerActionLabel({ ...ready, error_code: "installer_launch_failed" }, english, false)).toBe("Open installer");
+  });
 
   it.each([
     ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],

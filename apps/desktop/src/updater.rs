@@ -2636,7 +2636,8 @@ pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<De
             if file_sha256(&path).ok().as_deref() != Some(&target.installer.sha256) {
                 return Err("Installer integrity check failed".to_owned());
             }
-            let staged = crate::mac_update::prepare(&path, &target.version);
+            let staged = crate::mac_update::prepare(&path, &target.version)
+                .map_err(|err| format!("Installer verification failed: {err}"))?;
             let active = worker.host_config.read().unwrap();
             let key = cfg.storage_key();
             let mut map = worker.updater.by_origin.lock().unwrap();
@@ -2647,7 +2648,7 @@ pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<De
             if shutdown.is_none() { return Err("Already shutting down".into()); }
             // Keep the marker until the helper has successfully relaunched.
             let marker = path.with_extension("manual-install");
-            let install = fs::write(&marker, []).and_then(|_| crate::mac_update::launch(staged?, &marker));
+            let install = fs::write(&marker, []).and_then(|_| crate::mac_update::launch(staged, &marker));
             match install {
                 Ok(()) => { let _ = shutdown.take().unwrap().send(()); }
                 Err(e) => {
