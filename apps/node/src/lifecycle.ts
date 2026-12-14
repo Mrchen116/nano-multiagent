@@ -587,8 +587,7 @@ export async function stopForDesktopExit(configPath: string, deadline: number) {
       !Number.isSafeInteger(observed.pid) || observed.pid <= 1 || !observed.process_start))
     throw new Error("Refusing to stop a foreign gateway");
   if (process.platform === "win32") {
-    // The pipe validates the exact live Job member and creation FILETIME itself.
-    // An extra WMI boot query can consume the entire shutdown budget.
+    // The Desktop adapter verifies the task instance even during crash backoff.
     const state = observed;
     await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""},
       {timeoutMs:Math.max(1, deadline - Date.now())});
@@ -612,8 +611,11 @@ export async function stopForDesktopExit(configPath: string, deadline: number) {
     if ((await processBirth(state.pid)) !== state.process_start) return;
     await delay(50);
   }
+  // DSH and CLI tools have their own process groups. Freeze the verified
+  // Gateway and reap its descendants before the OS reparents them.
+  const {terminateRuntimeTree} = await import("@nano/cli-runtime");
   if ((await processBirth(state.pid)) === state.process_start)
-    process.kill(-state.pid, "SIGKILL");
+    await terminateRuntimeTree(state.pid);
   while (Date.now() < deadline) {
     if ((await processBirth(state.pid)) !== state.process_start) return;
     await delay(25);

@@ -169,8 +169,8 @@ test(
       await writeFile(join(connDir, 'mode'), 'wedged');
       await runDesktop('start', config, '30000', 'false');
       const [blocked, descendant] = await waitJson(join(connDir, 'pids.json'));
-      const identity = await runDesktop('birth', String(blocked));
-      await exec(desktopHost, ['stop', config, String(blocked), identity], {
+      // Simulate a crash leaving the preceding generation's PID in gateway-state.
+      await exec(desktopHost, ['stop', config, String(recoveredPid), recoveredBirth], {
         env: {...process.env, CREWDEN_DESKTOP_EXIT_DEADLINE_MS:String(Date.now()+3000)}, timeout:4000,
       });
       for (const pid of [blocked, descendant]) {

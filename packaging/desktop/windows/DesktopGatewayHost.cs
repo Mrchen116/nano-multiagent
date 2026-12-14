@@ -90,7 +90,7 @@ internal static class DesktopGatewayHost {
                 case WindowsHostCall.Stop:
                     long deadline;
                     if (Int64.TryParse(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_EXIT_DEADLINE_MS"), out deadline)) {
-                        StopForExit(task, config, pipeKey, call, deadline);
+                        StopForExit(task, config, pipeKey, deadline);
                         return 0;
                     }
                     if (task == null) {
@@ -149,7 +149,7 @@ internal static class DesktopGatewayHost {
 
     // Never fall through to the standalone task or kill by PID on Desktop quit.
     // Keep the specific instance so a later login cannot be stopped by this request.
-    static void StopForExit(dynamic task, string config, string pipeKey, WindowsHostCall call, long deadline) {
+    static void StopForExit(dynamic task, string config, string pipeKey, long deadline) {
         if (task == null) return;
         dynamic actions = task.Definition.Actions;
         if (actions.Count != 1 || actions[1].Type != 0 ||
@@ -163,7 +163,9 @@ internal static class DesktopGatewayHost {
         // longer grace on an existing installation. Bound both connect and reply.
         Exception error = null;
         var request = new Thread(() => {
-            try { Request(pipeKey, WindowsPipeCall.Stop(call.ArgPid, call.ArgBirth)); }
+            // This verified instance owns its current Job. The last published PID
+            // can belong to the previous generation during crash recovery.
+            try { Request(pipeKey, WindowsPipeCall.Stop("0", "")); }
             catch (Exception ex) { error = ex; }
         });
         request.IsBackground = true;

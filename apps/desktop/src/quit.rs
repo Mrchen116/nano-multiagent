@@ -141,7 +141,9 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
             );
         },
         async {
-            let ok = state.finish_auth_for_exit(remaining()).await;
+            // An accepted refresh can spend eight seconds in the IM request.
+            let auth_budget = Duration::from_millis(8750).saturating_sub(start.elapsed());
+            let ok = state.finish_auth_for_exit(auth_budget).await;
             stage(paths, if ok { "auth" } else { "auth timeout" }, start);
         },
         async {
