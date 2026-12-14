@@ -121,6 +121,11 @@ export class NodeStore {
     this.db.prepare('INSERT INTO node_owner(owner_id) SELECT ? WHERE NOT EXISTS(SELECT 1 FROM node_owner)').run(ownerId);
     const owner = this.db.prepare('SELECT owner_id FROM node_owner').get() as { owner_id: string };
     if (owner.owner_id !== ownerId) { this.db.close(); throw new Error('Node state belongs to a different owner'); }
+    // A manual reset may have removed only the redundant JSON identity.
+    // Restore it before any recovery query can pass undefined into SQLite.
+    this.db.exec(`UPDATE sessions SET binding=json_set(binding,'$.sessionId',session_id)
+      WHERE length(session_id)>0 AND json_extract(binding,'$.sessionId') IS NULL
+        AND json_extract(binding,'$.agentId')=agent_id AND json_extract(binding,'$.ownerId')=(SELECT owner_id FROM node_owner)`);
     // Historical terminal values include physical attempt ends, so upgrades must
     // leave every old input eligible for an authoritative lookup.
     if (!(this.db.prepare('PRAGMA table_info(inputs)').all() as { name: string }[]).some(column => column.name === 'evidence_final')) {
@@ -351,6 +356,7 @@ export class NodeStore {
   priorRelay(key: string): boolean { return !!this.db.prepare('SELECT 1 FROM migration_relay_keys WHERE idempotency_key=? AND expires_at>?').get(key, Date.now()/1000); }
   /** Bind a product conversation once; runtime identity never comes from a model. */
   bind(binding: SessionBinding): SessionBinding {
+    if (!binding.sessionId) throw new Error("Missing session identity");
     binding = { ...binding, conversationId: this.canonicalConversation(binding.agentId, binding.conversationId) };
     if (binding.ownerId !== this.ownerId) throw new Error('Session owner does not match node');
     this.db.prepare('INSERT OR IGNORE INTO sessions VALUES(?,?,?,?)').run(binding.sessionId, binding.agentId, binding.conversationId, JSON.stringify(binding));
