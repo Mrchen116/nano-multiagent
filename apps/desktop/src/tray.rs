@@ -111,7 +111,19 @@ impl TauriUiCoordinator {
         crate::quit::begin();
         let handle = app.clone();
         let window = handle.get_webview_window(MAIN_WINDOW_LABEL);
-        if let Some(w) = &window { let _ = w.hide(); }
+        if let Some(w) = window.clone() {
+            let _ = handle.run_on_main_thread(move || {
+                // AppKit can keep drawing the order-out animation after isVisible
+                // becomes false. Skip it only for an irreversible application quit.
+                #[cfg(target_os = "macos")]
+                if let Ok(ptr) = w.ns_window() {
+                    // SAFETY: Tauri owns this NSWindow, accessed on the main thread.
+                    let native = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+                    native.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+                }
+                let _ = w.hide();
+            });
+        }
         tauri::async_runtime::spawn(async move {
             crate::quit::finish(&state, async {
                 let Some(window) = window else { return; };
