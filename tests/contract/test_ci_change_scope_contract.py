@@ -143,10 +143,8 @@ def test_docs_and_pure_python_paths_skip_heavy_jobs(path: str) -> None:
         "scripts/ci_change_scope.py",
         "package.json",
         "pnpm-lock.yaml",
-        "packages/product-contracts/src/chat.ts",
         "src/IM/shared/vectors.json",
         "scripts/generate-client-contracts.ts",
-        "scripts/contract-inventory/index.ts",
         "unknown-top-level/file.txt",
         "e2e.sh",
         "unknown/e2e_probe.py",
@@ -412,7 +410,7 @@ def test_git_z_diff_handles_chinese_docs_renames_and_github_output(
     _git("mv", "packages/product-contracts/src/a.ts", "docs/moved.md")
     _git("commit", "-m", "rename contract out")
     rename_res = _run_scope(None, repo_root=tmp_path, base_ref="develop")
-    assert rename_res == ALL_TRUE
+    assert rename_res == {**ALL_TRUE, "ios_archive": False}
 
 
 def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
@@ -424,6 +422,18 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "${{ github.event_name == 'pull_request' }}"
     )
     jobs = workflow["jobs"]
+    lookup = next(
+        step for step in jobs["archive"]["steps"] if step.get("id") == "green"
+    )
+    assert (
+        lookup["if"]
+        == "github.event_name == 'push' && github.ref == 'refs/heads/develop'"
+    )
+    assert "branch=develop&event=push&status=success" in lookup["run"]
+    assert (
+        jobs["changes"]["steps"][-1]["env"]["DEVELOP_BASE"]
+        == "${{ needs.archive.outputs.base }}"
+    )
     assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE) | {
         "package_mac",
         "package_win",
@@ -607,3 +617,11 @@ def test_journey_changes_run_both_clients_without_archiving(path: str) -> None:
     assert not result["ios_archive"]
     if "AgentCreate" in path or path.startswith("packages/"):
         assert result["backend_tests"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["packages/product-contracts/src/chat.ts", "scripts/contract-inventory/index.ts"],
+)
+def test_shared_source_keeps_every_test_without_release_build(path):
+    assert _run_scope([path]) == {**ALL_TRUE, "ios_archive": False}

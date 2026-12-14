@@ -477,6 +477,15 @@ def classify_changed_paths(
         if not path:
             continue
 
+        # Shared TS affects all clients, but doesn't itself change Release inputs.
+        # Keep scanning: an Xcode or unknown path in the same diff still wins.
+        if path.startswith(
+            ("packages/product-contracts/src/", "scripts/contract-inventory/")
+        ) and path.endswith(".ts"):
+            flags.update({key: True for key in SCOPE_KEYS if key != "ios_archive"})
+            reasons.append(f"shared TypeScript ({path}) -> all tests")
+            continue
+
         if path in FULL_TRIGGER_FILES or any(
             path.startswith(prefix) for prefix in FULL_TRIGGER_PREFIXES
         ):
@@ -641,7 +650,20 @@ def _resolve_base_ref(repo_root: Path, raw_base_ref: str) -> str:
     raise RuntimeError(f"Unable to resolve base git ref {base_ref!r} in {repo_root}")
 
 
-def _git_touched_paths(repo_root: Path, base_ref: str, head_sha: str) -> list[str]:
+def develop_diff_base(repo_root: Path, base: str, head: str) -> str | None:
+    """Return a green first-parent baseline within this ten-commit window."""
+    history = subprocess.check_output(
+        ["git", "rev-list", "--first-parent", head], cwd=repo_root, text=True
+    ).splitlines()
+    # The last full checkpoint itself can be the base, never the current head.
+    if base in history[1 : 1 + len(history) % 10]:
+        return base
+    return None
+
+
+def _git_touched_paths(
+    repo_root: Path, base_ref: str, head_sha: str
+) -> tuple[list[str], list[str]]:
     proc = subprocess.run(
         ["git", "diff", "--name-status", "-z", f"{base_ref}...{head_sha}"],
         cwd=repo_root,
@@ -656,18 +678,27 @@ def _git_touched_paths(repo_root: Path, base_ref: str, head_sha: str) -> list[st
     if tokens and tokens[-1] == "":
         tokens.pop()
     paths: list[str] = []
+    package_paths = []
     idx = 0
     while idx < len(tokens):
         status = tokens[idx]
         idx += 1
-        if status.startswith(("R", "C")):
-            paths.append(tokens[idx])
-            paths.append(tokens[idx + 1])
-            idx += 2
-        else:
-            paths.append(tokens[idx])
-            idx += 1
-    return paths
+        count = 2 if status.startswith(("R", "C")) else 1
+        touched = tokens[idx : idx + count]
+        idx += count
+        paths.extend(touched)
+        # These files are copied verbatim from the tracked asset inventory.
+        # Only in-place edits preserve package membership.
+        if (
+            status == "M"
+            and touched[0].startswith(
+                "packages/personal-assistant/assets/skills/nanoassistant-docs/references/"
+            )
+            and touched[0].endswith(".md")
+        ):
+            continue
+        package_paths.extend(touched)
+    return paths, package_paths
 
 
 def candidate_packages(paths: list[str]) -> dict[str, bool]:
@@ -834,6 +865,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--event-name", default=os.environ.get("GITHUB_EVENT_NAME", "pull_request")
     )
     parser.add_argument("--base-ref", default=os.environ.get("GITHUB_BASE_REF", ""))
+    parser.add_argument("--develop-base", default="")
     parser.add_argument("--head-sha", default="HEAD")
     parser.add_argument("--changed-files", nargs="*", default=None)
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
@@ -848,29 +880,40 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     repo_root = (args.repo_root or Path.cwd()).resolve()
 
-    paths = None
-    if args.event_name != "pull_request":
-        decision = classify_changed_paths([], event_name=args.event_name)
-    elif args.changed_files is not None:
-        paths = args.changed_files
-        decision = classify_changed_paths(
-            args.changed_files, event_name=args.event_name
+    pr = args.event_name == "pull_request"
+    base = None
+    if args.event_name == "push" and args.develop_base:
+        base = develop_diff_base(repo_root, args.develop_base, args.head_sha)
+        print(
+            f"develop baseline: {base or 'full checkpoint or invalid history'}",
+            file=sys.stderr,
         )
+
+    package_paths = None
+    if not pr and not base:
+        decision = classify_changed_paths([], event_name=args.event_name)
+    elif pr and args.changed_files is not None:
+        package_paths = args.changed_files
+        decision = classify_changed_paths(package_paths)
     else:
         try:
-            resolved_base = _resolve_base_ref(repo_root, args.base_ref)
-            paths = _git_touched_paths(repo_root, resolved_base, args.head_sha)
-            decision = classify_changed_paths(paths, event_name=args.event_name)
+            resolved_base = base or _resolve_base_ref(repo_root, args.base_ref)
+            paths, package_paths = _git_touched_paths(
+                repo_root, resolved_base, args.head_sha
+            )
+            decision = classify_changed_paths(paths)
         except RuntimeError as exc:
             print(f"[fail-safe] {exc}", file=sys.stderr)
             decision = _all_true(f"git diff unavailable ({exc}) -> fail-safe full run")
 
-    # A missing diff must never look like a docs-only PR.
-    packages = (
-        candidate_packages(paths)
-        if paths is not None
-        else dict.fromkeys(candidate_packages([]), True)
-    )
+    # Native contract steps cover checks that PR-only installers would run.
+    packages = candidate_packages([])
+    if pr:
+        packages = (
+            candidate_packages(package_paths)
+            if package_paths is not None
+            else dict.fromkeys(packages, True)
+        )
     outputs = {**decision.as_dict(), **packages}
     if args.github_output:
         _write_github_output(Path(args.github_output), outputs)

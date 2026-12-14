@@ -629,7 +629,7 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
     assert "pull_request" in workflow["on"]
     job = workflow["jobs"]["archive"]
     assert "needs" not in job
-    assert job["if"] == "github.event_name == 'pull_request'"
+    assert workflow["jobs"]["changes"]["needs"] == "archive"
     assert job.get("continue-on-error", "false") == "false"
     checkout = next(
         item
@@ -637,7 +637,9 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
         if item.get("uses", "").startswith("actions/checkout")
     )
     assert checkout["with"]["fetch-depth"] == "0"
+    assert checkout["if"] == "github.event_name == 'pull_request'"
     step = next(item for item in job["steps"] if "run" in item)
+    assert step["if"] == checkout["if"]
     assert shlex.split(step["run"]) == [
         "python3",
         "scripts/check_change_unit_archived.py",

@@ -104,7 +104,7 @@ CI 仍运行 Web 组件、Chromium 和 iOS 测试。创建与助手设置还触�
 
 ## 收尾
 
-本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。创建 PR（含 GitHub 网页与 CLI/Agent 提交）统一按 [PR 中文描述模板](../../.github/pull_request_template.md) 填写，包含 Change Unit 编号与名称（或豁免说明），并用中文与用户侧语言分点简述变化。PR 的独立 job `Change unit is archived` 与后端测试并行，对所有修改代码的 PR 校验归档闭环产物或极窄豁免边界。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
+本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。创建 PR（含 GitHub 网页与 CLI/Agent 提交）统一按 [PR 中文描述模板](../../.github/pull_request_template.md) 填写，包含 Change Unit 编号与名称（或豁免说明），并用中文与用户侧语言分点简述变化。PR 的独立 job `Change unit is archived` 与轻量 tooling 并行，成功后才启动范围判断、后端测试和原生构建，对所有修改代码的 PR 校验归档闭环产物或极窄豁免边界。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
 
 ### PR 合入后的 worktree 清理
 
