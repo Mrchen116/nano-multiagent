@@ -27,3 +27,12 @@
 - 版本保留依据为目标分支仍在 b63a7d612，审查后仅回填验收文档与归档。
 - 关键旅程录屏与脱敏证据在本机交付。独立审查结束后已关闭全部隔离服务、删除专属模拟器及临时运行数据。
 - 交付范围为面向 develop 的 Draft PR，保留工作树。
+
+## 首发组合复核（PR #756）
+
+以 b63a7d612 为基线，c825f0ea4 保留原候选的九项变更及合并结果。以下沿用 [PA 代表关系](../feat-936-pa-representation-context/review.md) 和 [模型恢复](../feat-939-global-engine-recovery/review.md) 的审查依据。首次设置到私聊的导航变更未调整同事列表、搜索或名片读取。
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | PA 归属供消息接收方使用，任务重试字段供聊天提示使用。同事页仍按所选人员 ID 查看资料及所属助手。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | testTeamSearchCreationAndPreferences 覆盖团队搜索与人员入口。配对及首次私聊导航沿用现有通讯录和选人方式。 |
