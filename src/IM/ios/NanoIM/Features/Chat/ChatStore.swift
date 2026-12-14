@@ -42,6 +42,84 @@ final class ChatStore {
     var threadDrafts: [String: String] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
+    struct CachedMessagePreview: Equatable {
+        let item: MessagePreviewItem
+        let fetchedAt: Date
+    }
+    var messagePreviews: [String: CachedMessagePreview] = [:]
+    var messagePreviewRevision = UUID()
+    private var inflightMessagePreviewKeys: Set<String> = []
+    private static let messagePreviewTTL: TimeInterval = 60
+
+    func cachedMessagePreview(conversationID: String, messageID: String) -> MessagePreviewItem? {
+        messagePreviews["\(conversationID)\0\(messageID)"]?.item
+    }
+
+    func invalidateMessagePreviews(conversationID: String? = nil, messageID: String? = nil) {
+        if let conversationID {
+            let prefix = "\(conversationID)\0"
+            if let messageID {
+                messagePreviews.removeValue(forKey: "\(prefix)\(messageID)")
+            } else {
+                messagePreviews = messagePreviews.filter { !$0.key.hasPrefix(prefix) }
+            }
+        } else {
+            messagePreviews.removeAll()
+        }
+        messagePreviewRevision = UUID()
+    }
+
+    func ensureMessagePreviews(_ references: [MessageReferenceParser.ExtractedReference]) async {
+        let now = Date()
+        var pending: [MessagePreviewRefInput] = []
+        var pendingKeys: [String] = []
+        var seen: Set<String> = []
+        for ref in references {
+            let key = "\(ref.conversationID)\0\(ref.messageID)"
+            guard !seen.contains(key), !inflightMessagePreviewKeys.contains(key) else { continue }
+            seen.insert(key)
+            if let cached = messagePreviews[key], now.timeIntervalSince(cached.fetchedAt) < Self.messagePreviewTTL {
+                continue
+            }
+            pending.append(MessagePreviewRefInput(conversation_id: ref.conversationID, message_id: ref.messageID))
+            pendingKeys.append(key)
+        }
+        guard !pending.isEmpty else { return }
+        for key in pendingKeys { inflightMessagePreviewKeys.insert(key) }
+        defer { for key in pendingKeys { inflightMessagePreviewKeys.remove(key) } }
+
+        let token = epoch
+        let viewerID = user.id
+        for start in stride(from: 0, to: pending.count, by: 20) {
+            let end = min(start + 20, pending.count)
+            let chunk = Array(pending[start..<end])
+            do {
+                let response = try await client.resolveMessagePreviews(chunk)
+                guard token == epoch, user.id == viewerID else { return }
+                let fetchedAt = Date()
+                let byKey = Dictionary(uniqueKeysWithValues: response.items.map { ("\($0.conversation_id)\0\($0.message_id)", $0) })
+                for item in chunk {
+                    let key = "\(item.conversation_id)\0\(item.message_id)"
+                    let resolved = byKey[key] ?? MessagePreviewItem(
+                        conversation_id: item.conversation_id,
+                        message_id: item.message_id,
+                        status: "unavailable",
+                        conversation_title: nil,
+                        conversation_type: nil,
+                        thread_root_message_id: nil,
+                        sender: nil,
+                        content_excerpt: nil,
+                        created_at: nil,
+                        attachments: nil,
+                        is_interactive: nil
+                    )
+                    messagePreviews[key] = CachedMessagePreview(item: resolved, fetchedAt: fetchedAt)
+                }
+            } catch {
+                // Keep quiet on transient network failures so normal chat scrolling stays smooth.
+            }
+        }
+    }
 
     var attachments: [String: [ChatAttachment]] = [:]
     var draftPhotos: [String: [DraftPhoto]] = [:]
@@ -626,6 +704,8 @@ final class ChatStore {
 
     func stop() {
         cancelThreadRefresh()
+        invalidateMessagePreviews()
+        inflightMessagePreviewKeys.removeAll()
         epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
         agentContactRead = nil
         agentContactRefresh?.cancel(); agentContactRefresh = nil
@@ -648,6 +728,8 @@ final class ChatStore {
     /// Reset every projection to its initial value; durable rows are the controller's business.
     func resetProjection() {
         sendEpoch = UUID(); interactionEpoch = UUID(); projectionRevision = UUID()
+        messagePreviews.removeAll()
+        inflightMessagePreviewKeys.removeAll()
         scopeTasks.values.forEach { $0.cancel() }; scopeTasks = [:]
         photoUploadTasks.values.forEach { $0.task.cancel() }; photoUploadTasks = [:]
         localMediaImages.clear()
@@ -933,19 +1015,22 @@ final class ChatStore {
                 _ = try? await client.session.updateUser()
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
+                invalidateMessagePreviews()
                 NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
                     if event.op == "membership_changed" {
+                        let id = event.data?["conversation_id"].stringValue
+                        invalidateMessagePreviews(conversationID: id)
                         NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
-                        if let id = event.data?["conversation_id"].stringValue {
+                        if let id {
                             await verifyAccess(id)
                         } else {
                             needsList = true; scheduleRefresh()
                         }
                         continue
                     }
-                    if event.op == "resync_required" { cursor = nil; break }
+                    if event.op == "resync_required" { invalidateMessagePreviews(); cursor = nil; break }
                     if event.op == "event" { await consume(event) }
                 }
             } catch {
@@ -1513,6 +1598,7 @@ final class ChatStore {
         let data = event.data ?? .null
         if event.event_type == "contacts.changed" {
             // Revoke visibility before any network read. Only full invalidations also signal hosting changes.
+            invalidateMessagePreviews()
             contactsChanged(event.contact_delta)
             if event.contact_delta == nil { _ = try? await client.session.updateUser() }
             return
@@ -1570,6 +1656,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "conversation.membership_changed" || event.event_type == "conversation.deleted" {
+            invalidateMessagePreviews(conversationID: chat)
             NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
             // The cursor-free frame also covers creation, rename and member addition, so the
             // event alone cannot tell "renamed" from "removed". Ask the server.
@@ -1577,6 +1664,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "user.profile_updated", let uid = data["user_id"].stringValue, !uid.isEmpty {
+            invalidateMessagePreviews()
             let nextName = data["display_name"].stringValue
             let hasAvatarKey = event.data?.objectValue?.keys.contains("avatar_version") == true
             let nextAvatar = data["avatar_version"].stringValue
@@ -1665,10 +1753,14 @@ final class ChatStore {
         guard let eventID = event.event_id, eventID > (cursor ?? 0) else { return }
         cursor = eventID
         if event.event_type == "message.discarded", let id = data["message_id"].stringValue {
+            if let chat { invalidateMessagePreviews(conversationID: chat, messageID: id) }
             discardReadRevision = UUID()
             if !checkingAccess.isEmpty { scheduleAccessRecovery() }
             discarded.insert(id)
             if let chat { timelines[chat]?.removeAll { $0.id == id } }
+        }
+        if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
+            invalidateMessagePreviews(conversationID: chat, messageID: id)
         }
         var convergedOwnEchoInPlace = false
         if event.event_type == "message.created",

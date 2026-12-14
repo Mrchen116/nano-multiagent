@@ -1,9 +1,10 @@
-import { Copy, GitFork, ListTree, MessagesSquare, Reply } from "lucide-react";
+import { Copy, Forward, GitFork, Link2, ListTree, MessagesSquare, Reply } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type TouchEvent as ReactTouchEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { useTranslation } from "../../../i18n";
 import type { Message } from "../chat-types";
+import { canShareMessage } from "../message-references";
 import {
   isNativeInteractiveTarget,
   resolveContextMenuModality,
@@ -11,6 +12,8 @@ import {
   type ContextMenuContextFacts,
   type RecentPointerRecord,
 } from "./message-content-policy";
+
+export { canShareMessage };
 
 /** Return whether a message supports being quoted/replied to. */
 export function canReplyMessage(message: Message): boolean {
@@ -33,6 +36,8 @@ export function MessageActionList({
   onReply,
   onOpenThread,
   onCopy,
+  onCopyLink,
+  onForward,
   onFork,
 }: {
   message: Message;
@@ -49,6 +54,8 @@ export function MessageActionList({
   onReply?: () => void;
   onOpenThread?: () => void;
   onCopy: () => void;
+  onCopyLink?: () => void;
+  onForward?: () => void;
   onFork?: () => void;
 }) {
   const { t } = useTranslation();
@@ -125,6 +132,32 @@ export function MessageActionList({
           title={t("chat.messagePane.copyMessage")}
         >
           {surface === "toolbar" ? <Copy size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.copyMessage")}
+        </button>
+      )}
+      {onCopyLink && (
+        <button
+          type="button"
+          role={itemRole}
+          className="chat-message-action chat-message-action--copy-link"
+          data-testid={`${testIdPrefix}message-copy-link-${message.id}`}
+          onClick={onCopyLink}
+          aria-label={t("chat.messagePane.copyLink")}
+          title={t("chat.messagePane.copyLink")}
+        >
+          {surface === "toolbar" ? <Link2 size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.copyLink")}
+        </button>
+      )}
+      {onForward && (
+        <button
+          type="button"
+          role={itemRole}
+          className="chat-message-action chat-message-action--forward"
+          data-testid={`${testIdPrefix}message-forward-${message.id}`}
+          onClick={onForward}
+          aria-label={t("chat.messagePane.forward")}
+          title={t("chat.messagePane.forward")}
+        >
+          {surface === "toolbar" ? <Forward size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.forward")}
         </button>
       )}
       {forkEligible && (

@@ -63,6 +63,7 @@ interface Ports {
   interactions:{message(id:string):MessageInteractive|null|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
   agentUserId(agentId:string):string;
   messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
+  sanitizePreview?(text:string):string;
   publish(frame:MessageEventFrame, enabled:boolean):void;
 }
 export interface StreamMessageIdentity {id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null; delivery_status:string; sender:{id:string}}
@@ -196,7 +197,8 @@ export class MessageRecords {
     // created_at, so insertion order (rowid) is what "the message before this one" means.
     const latest=this.db.prepare('SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1').get(row.conversation_id) as unknown as {content:string;attachments_json:string;created_at:string}|undefined;
     // Mirror insert() so the stored preview keeps the same shape as a normal last message.
-    const preview=latest?latest.content.trim().slice(0,120)||(JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name||'':null;
+    const latestText = latest ? (this.ports.sanitizePreview ? this.ports.sanitizePreview(latest.content) : latest.content.trim()) : '';
+    const preview=latest?latestText.slice(0,120)||(JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name||'':null;
     this.db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview,latest?.created_at??null,row.conversation_id);
     // unread_count is not a simple counter: read marks rewrite it from a watermark, so
     // rolling back by one for everybody would erase real unread and could go negative.
@@ -570,9 +572,10 @@ export class MessageRecords {
     const isInternalThread = Boolean(extra.thread_root_id && !convRow?.external_source);
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
     if (!extra.thread_root_id) {
+      const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
       this.db
         .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
-        .run(content.trim().slice(0, 120) || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+        .run(sanitizedPreview.slice(0, 120) || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
     }
     if (extra.task_cards?.length) {
       this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);

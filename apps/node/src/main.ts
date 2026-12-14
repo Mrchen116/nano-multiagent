@@ -67,10 +67,12 @@ const configuration = await NodeConfiguration.read(configPath,deletionLedger.sta
 const config = configuration.value;
 await protectConnectionDirectory(configPath, config.im_service.url);
 const release = await loadNodeRelease();
+let stopping = false;
 let updateHolding: string | undefined;
 let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
 let admissions = 0;
 async function admitted<T>(action: () => Promise<T>): Promise<T> {
+  if (stopping) throw new Error('Node is stopping');
   if (updateHolding) throw new Error('Computer is preparing to update');
   admissions++;
   try { return await action(); } finally { admissions--; }
@@ -87,12 +89,13 @@ const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
 const { providers, env } = providerProfiles(config.llm);
 const workerPath = configuredWorkerPath(config.gateway?.environment);
+const workerProbes = new AbortController();
 const workerModelCatalog = new WorkerModelCatalogManager(
   () => configuration.ownerRoot,
   () => config,
   async () => probeDesktopWorkers(workerPath, await configuration.resolveAcpWorkerLaunchConfigs()),
   nativeCliEnvironment,
-  { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs() },
+  { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs(), signal: workerProbes.signal },
 );
 let latestAcpLaunches: ResolvedAcpWorkerLaunchConfig[] = await configuration.resolveAcpWorkerLaunchConfigs();
 function syncAcpLaunches(launches: ResolvedAcpWorkerLaunchConfig[]): void {
@@ -744,6 +747,7 @@ const relay = new WebRelayConnection({
   } }),
   heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version, signature_roles: signatures.snapshot() }),
   onFrame: async frame => {
+    if (stopping) return;
     const payload = frame.payload;
     if (frame.type === 'node.request.cancel') {capabilityRequests.cancel(payload.target_request_id);return;}
     const command = isNodeCommand(frame.type) ? frame.type : undefined;
@@ -757,6 +761,7 @@ const relay = new WebRelayConnection({
     if (frame.type === 'relay.message' && agentLifecycle.synchronized && typeof payload.agent_id === 'string')
       await agentLifecycle.waitFor(payload.agent_id);
     else await lifecycleSync;
+    if (stopping) return;
     if (frame.type === 'pa.observations.available') { await globalProduct.recoverPersonalObservations(); return; }
     if (frame.type === 'credential.handoff.resolved') {
       const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
@@ -1435,7 +1440,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
   eventSources: { eventInbox, managedEventSources },
   proactive: {
-    available: agentId => !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && relay.ready,
+    available: agentId => !stopping && !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && relay.ready,
   },
 });
 tasks = paRuntime.tasks;
@@ -1805,7 +1810,7 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
-  available: agentId => !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
+  available: agentId => !stopping && !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
@@ -1945,7 +1950,6 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
       state,...(errorDetail ? {error_detail:errorDetail.slice(0,500)} : {})},{priority:'control'});
   },
 });
-let stopping = false;
 agentLifecycle = new NodeAgentLifecycle({
   nodeId: config.node.node_id, boot: machineBoot,
   snapshot: agentId => store.lifecycle.snapshot(agentId), save: state => store.lifecycle.save(state),
@@ -2102,28 +2106,33 @@ process.stdout.write(`Node ${config.node.node_id} ready; DSH hosts=${runtime.par
 async function stop() {
   if (stopping) return;
   stopping = true;
+  workerProbes.abort();
   clearTimeout(relayRecoveryTimer);
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(taskWatch);
   clearInterval(signatureWatch);
   clearInterval(cliDreamingWatch);
   trajectory.closeAll();
-  await localBridge.close().catch(reportError);
   const finish = async (close:()=>unknown) => {
     try { await close(); } catch (error) { reportError(error); process.exitCode=1; }
   };
+  // Reject new traffic and cancel execution before waiting on maintenance.
+  // Keep stores and host tools alive until the runtime finishes flushing.
+  const disconnect = finish(() => relay.stop());
+  const drain = finish(() => runtime.shutdown());
+  await finish(() => localBridge.close());
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
     ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>Promise.resolve(hostScheduler.stop()), ()=>knowledge.stop(), ()=>workflows.stop(),
-    ()=>runtime.shutdown(), ()=>hostComputer.close(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>Promise.resolve(handoffStore.close()), ()=>workerApprovals.stop(),
+    ()=>drain, ()=>hostComputer.close(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>Promise.resolve(handoffStore.close()), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {
     const child=supervisors.get(RuntimePartitions.key(agent))?.process;
     if (!child?.pid || child.exitCode!==null || child.signalCode!==null) await finish(()=>agentLifecycle.recordStopped(agent.agentId));
   }
   for (const close of [
-    ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
+    ()=>disconnect, ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
     ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>eventInbox.close(), ()=>store.close(),
   ]) await finish(close);
   // A failed tree termination can leave an execution owner alive. Releasing the
