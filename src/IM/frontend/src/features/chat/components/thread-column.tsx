@@ -43,6 +43,7 @@ import { AvatarIdentities } from "./avatar";
 import { ChatComposer } from "./chat-composer";
 import {
   canReplyMessage,
+  canShareMessage,
   MessageActionList,
   useMessageActionTriggers,
   type MessageMenuRequestPayload,
@@ -103,6 +104,8 @@ interface ThreadColumnProps {
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
   }): void;
+  onCopyLink?(message: Message): void;
+  onForward?(message: Message): void;
   onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message) => void }): void;
   renderAvatar(message: Message): ReactNode;
   renderBody(
@@ -131,6 +134,8 @@ function ThreadMessageRow({
   replacedIds,
   onReply,
   onCopyRequest,
+  onCopyLink,
+  onForward,
   onMenuRequest,
   renderBody,
 }: {
@@ -147,6 +152,8 @@ function ThreadMessageRow({
   replacedIds: ReadonlySet<string>;
   onReply?: () => void;
   onCopyRequest?: ThreadColumnProps["onCopyRequest"];
+  onCopyLink?: (message: Message) => void;
+  onForward?: (message: Message) => void;
   onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
   renderBody: (context: ThreadBodyRenderContext) => ReactNode;
 }) {
@@ -158,8 +165,9 @@ function ThreadMessageRow({
   const isUser = isHuman && Boolean(selfUserId) && (sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = sender.type === "agent";
   const hasCopyableBody = Boolean(message.content) && Boolean(onCopyRequest);
+  const shareEligible = canShareMessage(message) && Boolean(onCopyLink || onForward);
   const replyAvailable = canWrite && Boolean(onReply) && canReplyMessage(message);
-  const hasMessageActions = hasCopyableBody || replyAvailable || Boolean(workHref);
+  const hasMessageActions = hasCopyableBody || shareEligible || replyAvailable || Boolean(workHref);
 
   const { cardRef, cardProps } = useMessageActionTriggers({
     messageId: message.id,
@@ -220,6 +228,8 @@ function ThreadMessageRow({
                 workHref={workHref}
                 onReply={replyAvailable ? onReply : undefined}
                 onCopy={handleCopy}
+                onCopyLink={canShareMessage(message) && onCopyLink ? () => onCopyLink(message) : undefined}
+                onForward={canShareMessage(message) && onForward ? () => onForward(message) : undefined}
               />
             </div>
           )}
@@ -263,6 +273,8 @@ export function ThreadColumn({
   onPickerOpenChange,
   workHrefFor,
   onCopyRequest,
+  onCopyLink,
+  onForward,
   onMenuRequest,
   renderAvatar,
   renderBody,
@@ -784,6 +796,8 @@ export function ThreadColumn({
         replacedIds={replacedIds}
         onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
         onCopyRequest={onCopyRequest}
+        onCopyLink={onCopyLink}
+        onForward={onForward}
         onMenuRequest={
           onMenuRequest
             ? (payload) =>

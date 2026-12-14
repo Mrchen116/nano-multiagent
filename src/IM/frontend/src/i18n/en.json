@@ -1465,6 +1465,31 @@
       "backToChats": "Back to chats"
     },
     "deletedAgent": "Agent deleted",
+    "messageReference": {
+      "linkPlaceholder": "[Message link]",
+      "restricted": "Only members of the original conversation can view this message",
+      "unavailable": "Original message unavailable",
+      "loadFailed": "Could not load message preview",
+      "imageAttachment": "Image attachment",
+      "attachmentCount": "{{count}} attachments",
+      "attachmentCount_one": "1 attachment",
+      "openOriginalAria": "View original message from {{sender}} in {{conversation}}"
+    },
+    "forward": {
+      "title": "Forward message",
+      "close": "Close forward dialog",
+      "privateVisibilityNotice": "Only members of the original conversation can view this message",
+      "searchPlaceholder": "Search conversations or members…",
+      "targetListLabel": "Writable target conversations",
+      "noTargets": "No writable conversations available",
+      "notePlaceholder": "Add a note (optional)…",
+      "cancel": "Cancel",
+      "send": "Forward",
+      "sending": "Forwarding…",
+      "sendFailed": "Could not forward message. Please try again.",
+      "sentToast": "Forwarded to {{title}}",
+      "openTarget": "Open"
+    },
     "toast": {
       "newMessage": "New message",
       "member": "Member",
@@ -1722,6 +1747,9 @@
       "viewOriginal": "View original message",
       "viewReplyWork": "Execution record",
       "copyMessage": "Copy",
+      "copyLink": "Copy link",
+      "copyLinkSuccess": "Link copied",
+      "forward": "Forward",
       "copyCode": "Copy code",
       "imageLoading": "Image loading…",
       "imageFailed": "Image could not be displayed: loading failed",

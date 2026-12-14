@@ -84,6 +84,9 @@ extension IMClient {
             body: EmptyResponse()
         )
     }
+    func resolveMessagePreviews(_ references: [MessagePreviewRefInput]) async throws -> MessagePreviewsResponse {
+        try await send("/im/v1/messages/previews", body: MessagePreviewsRequestBody(references: references))
+    }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {
         try await encodedRequest(.mediaUpload, "/im/v1/uploads", body: .binary(data, contentType: contentType),
                           query: IMQuery.mediaUpload(file_name: fileName, conversation_id: conversationID))
