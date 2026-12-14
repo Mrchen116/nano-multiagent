@@ -20,3 +20,13 @@
 Windows shell 6→7，保留现有 PowerShell 同用户重开助手和 Inno PrepareToInstall 停机检查。仅客户端内启动增加 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS，Setup 返回 0 才重开，官网向导不变。双平台共用「立即更新并重启」。Windows 用原生 helper 测试核对静默参数、取消/失败及成功，复用 Windows candidate 上 installer-lifecycle.ps1 的真实 Inno 安装保态检查；本机 Mac 无 Windows 时单列未验，不能用本机结果声称 Windows 真机通过。
 
 Windows 实机 Runbook：独立 Windows 用户安装旧候选（含本次实现），受信隔离 IM 提供更高宿主协议的真实 Inno 包，在已登录窗口记录版本、设置与工作区标记。录制桌面窗口从用户点击「立即更新并重启」至无需确认自动退出、安装和新版界面恢复，核验上述状态及系统未重启；另以占用更新任务触发拒绝，核查未启动新版。原 lifecycle 脚本仅为补充。无可用 Windows 现场则保留该项为未验、unit active，不宣称完成平台验收。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 说明与验证投影 |
+|---|---|---|
+| Web | shared | 前端更新组件仅在桌面宿主环境呈现。用更新入口组件测试核对按钮、安装状态与回退提示。 |
+| Desktop (macOS) | native-sync | 宿主协议升至 6。用隔离客户端及真实 DMG 验证原位替换、自动重开、权限不足时手动安装，用 Rust 测试核对错版、签名和回退。 |
+| Desktop (Windows) | native-sync | 宿主协议升至 7。用 Windows 原生测试核对静默参数与退出码，候选包测试核对覆盖安装。真实界面操作仍待 Windows 实机验证。 |
+| iOS | platform-exempt | 移动端没有桌面宿主或桌面安装包入口，本次不改变移动端消费的 IM 接口、事件或升级方式。 |
+| Node (macOS / Windows / Linux) | shared | 复用 product-contracts 桌面发行协议常量，Node 更新器测试覆盖两种桌面协议。Linux 独立 Node 更新方式不变。 |
