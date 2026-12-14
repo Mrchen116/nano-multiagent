@@ -11,7 +11,8 @@ import { WorkSync } from '../../../../packages/personal-assistant/src/work-sync.
 it('restores the original binding and drains both agents through 3228 without skipping registration', async () => {
   const center = await start(), node = await bind(center);
   const home = center.dir, local = join(home, 'node.sqlite3'), path = join(home, 'global.sqlite3');
-  const db = new DatabaseSync(center.dbPath);
+  // The separate IM process can still be committing the newly bound node.
+  const db = new DatabaseSync(center.dbPath, {timeout: 5000});
   cleanups.push(() => db.close());
   db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('peer','alice',?,'Peer','global','2026-01-01','2026-01-01')").run(node.node);
   let store = new NodeStore(local, 'alice');

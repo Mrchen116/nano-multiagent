@@ -126,7 +126,7 @@ it('uses current PA membership and existing group addressing for source control 
  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
  const ordinary=ctx.messaging.insertMessage('peer','u1','user','I will handle it');
  const addressed=ctx.messaging.insertMessage('peer','u1','user','<mention type="user" target_id="a1"/> Stop observing this chat');
- const reply=ctx.messaging.insertMessage('peer','u1','user','Yes, proceed',[],null,'completed',{interaction_reply:{source_message_id:addressed.id,agent_id:'a',action_id:'confirm'}});
+ const reply=ctx.messaging.insertMessage('peer','u1','user','Yes, proceed',[],null,'completed',{interaction_reply:{source_message_id:addressed.id,source_summary:addressed.content,agent_id:'a',action_id:'confirm',state:{},fields:[]}});
  const binding=service.binding('o1');
  expect(()=>service.ownerMessage(binding,ordinary.id)).toThrow('direct_owner_evidence_required');
  expect(service.ownerMessage(binding,addressed.id)).toMatchObject({conversation_id:'peer',delivery:'participant',sender:{is_owner:true}});
