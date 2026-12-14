@@ -2,7 +2,10 @@
 
 ## 范围与版本
 
-- executed_base / effective_base 为 b63a7d612，validated_at / effective_through 为 9170d2940。独立审查时四个 Python 文件尚未提交，提交内容一致。
+- validated_at: 9170d2940
+- effective_base: b63a7d612
+- effective_through: 9170d2940
+- 独立审查时四个 Python 文件尚未提交，提交内容一致。
 - 总评 Approved。
 
 ## 审查结果
@@ -20,4 +23,6 @@
 
 ## 流程收口
 
-技术审查通过。用户尚未亲自验收，保留 active。
+用户了解两轮测试结果后明确授权合入。仅测试变更，无用户操作变更。目标 develop 仍为 b63a7d612，9170d2940 后仅补充归档文档，原审查覆盖附件完整性和同一任务跟进，验证结果有效。
+
+开放问题：无
