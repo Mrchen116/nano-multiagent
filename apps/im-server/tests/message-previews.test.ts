@@ -211,10 +211,13 @@ describe('POST /im/v1/messages/previews', () => {
 
   it('summarizes interactive messages statically and isolates external shadow sender avatars', async () => {
     const { ctx, db, postPreviews } = setup();
-    const interactiveMsg = ctx.messaging.insertMessage('chat', 'a1', 'agent', '');
-    db.prepare(
-      "INSERT INTO message_interactive(message_id,format,catalog_version,source,registry_json,search_text,preview_title,read_only) VALUES(?,'openui','nano-iui-1','{}','{}','Budget details','Weekly Budget Approval',0)",
-    ).run(interactiveMsg.id);
+    const interactiveMsg = ctx.messaging.insertMessage('chat', 'a1', 'agent', '', [], null, 'completed', {
+      interactive: {
+        format: 'openui',
+        catalog_version: 'nano-iui-1',
+        source: 'root = Card([Title("Weekly Budget Approval", "md")])',
+      },
+    });
 
     db.prepare(
       "UPDATE conversations SET external_source='wechat', external_chat_id='wx1', owner_id='o1' WHERE id='chat'",
