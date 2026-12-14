@@ -138,6 +138,7 @@ export function normalizeMainRuntimeTransition(
   candidate: ConfigurationCandidate,
   options: {
     previousRuntime: MainAgentRuntime;
+    previousExecutionMode?: 'native' | 'super';
     explicitFallbacks?: boolean;
     explicitApprovalMode?: boolean;
     explicitPluginManagement?: boolean;
@@ -180,6 +181,9 @@ export function normalizeMainRuntimeTransition(
   // Preserve dormant settings in Native. For active CLI policies, strip 'dsh' and collapse empty allowed_runtimes to null.
   let nextWorkerPolicy = candidate.worker_policy ?? null;
   if (nextWorkerPolicy && candidate.execution_mode !== 'native') {
+    if (options.previousExecutionMode === 'native' && nextWorkerPolicy.allowed_runtimes.includes('dsh')) {
+      fail(422, { code: 'invalid_worker_policy', message: 'Choose an available background engine before switching to Super. A CLI main engine cannot use DSH Workers.' });
+    }
     const allowed = nextWorkerPolicy.allowed_runtimes.filter(rt => rt !== 'dsh');
     if (allowed.length === 0) {
       nextWorkerPolicy = null;

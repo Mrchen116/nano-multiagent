@@ -617,7 +617,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       const inheritedApproval = isDshToCli && rawBody.approval_mode === (previous.approval_mode ?? null);
       const inheritedPluginMgmt = isDshToCli && rawFeatures?.plugin_management === (previous.features?.plugin_management === true);
       return normalizeMainRuntimeTransition(c, {
-        previousRuntime: prevRuntime,
+        previousRuntime: prevRuntime, previousExecutionMode: previous.execution_mode,
         explicitFallbacks: Array.isArray(rawBody.model_fallbacks) && rawBody.model_fallbacks.length > 0 && !inheritedFallbacks,
         explicitApprovalMode: 'approval_mode' in rawBody && rawBody.approval_mode != null && !inheritedApproval,
         explicitPluginManagement: rawFeatures?.plugin_management === true && !inheritedPluginMgmt,

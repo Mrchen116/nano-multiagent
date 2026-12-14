@@ -792,7 +792,7 @@ export class PersonalAgentManagement {
               : {}),
           };
           return normalizeMainRuntimeTransition(candidate, {
-            previousRuntime: prevRuntime,
+            previousRuntime: prevRuntime, previousExecutionMode: previous.execution_mode,
             explicitFallbacks: changes.model_fallbacks !== undefined && changes.model_fallbacks.length > 0,
             explicitApprovalMode: Object.hasOwn(changes, 'approval_mode') && changes.approval_mode != null,
             explicitPluginManagement: changes.features?.plugin_management === true,

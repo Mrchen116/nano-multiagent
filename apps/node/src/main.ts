@@ -384,15 +384,18 @@ function reportCliHealthToIm(event: {
 const hostScheduler = new HostScheduler({
   resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
   listAgentIds: () => agents.map(a => a.agentId),
-  isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  isAgentPaused: agentId => stopping || recoveringRoots.has(agentId) || !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   legacyDshHomes: () => [home],
   onError: error => reportError(error),
   deliver: async payload => {
     const agent = agents.find(a => a.agentId === payload.agentId);
-    if (!agent || !runtime.availableFor(agent.agentId)) return { accepted: false };
+    if (!agent || stopping || recoveringRoots.has(agent.agentId) || !runtime.availableFor(agent.agentId)) return { accepted: false };
     const binding = agent.mode === 'global'
       ? await globalProduct.heartbeatBinding(agent)
       : await product.heartbeatBinding(agent);
+    // A switch can retire the binding while it is being resolved. Leave the reminder due.
+    if (stopping || recoveringRoots.has(agent.agentId) ||
+        (agent.mode === 'global' && store.bindingFor(agent.agentId, binding.conversationId)?.sessionId !== binding.sessionId)) return { accepted: false };
     await runtime.product.request('session.submit', {
       sessionId: binding.sessionId,
       inputId: payload.messageId,
