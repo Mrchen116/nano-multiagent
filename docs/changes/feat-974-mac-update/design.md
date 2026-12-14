@@ -15,3 +15,6 @@
 
 手动模式沿用 installer_ready + error_code=installer_launch_failed（failed 阶段仍为原重试），从当前 installer.sha256 对应的本地失败标记恢复，换包不继承。所有 Web 入口按同一组合显示手动动作，托盘失败导向电脑页。测试同包重启和不同包。
 真实旅程使用隔离打包 Crewden.app（--isolated-root 跨重启保留）和本机受信发布源，录制 Mac 客户端原窗口点击升级至目标版本重开，核对登录、工作区、设置，对照自动替换失败手动入口及指引。测试进程仅补充恢复边界。
+
+## Windows 扩围（同一 M1）
+Windows shell 6→7，保留现有 PowerShell 同用户重开助手和 Inno PrepareToInstall 停机检查。仅客户端内启动增加 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS，Setup 返回 0 才重开，官网向导不变。双平台共用「立即更新并重启」。Windows 用原生 helper 测试核对静默参数、取消/失败及成功，复用 Windows candidate 上 installer-lifecycle.ps1 的真实 Inno 安装保态检查；本机 Mac 无 Windows 时单列未验，不能用本机结果声称 Windows 真机通过。

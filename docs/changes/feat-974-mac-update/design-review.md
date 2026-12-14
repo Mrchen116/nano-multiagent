@@ -27,3 +27,24 @@ apps/desktop/src/updater.rs:30,395–414,2606–2640 与 tray.rs:821、host_serv
 - R1-C1 accepted，Runbook 增加真实隔离客户端及录制。
 - R1-W1 accepted，delta 定位原场景，保留其他条款。
 - R1-W2 accepted，M1 补齐快照组合与恢复规则。
+
+## Round 2
+
+- reviewer / target 为 Codex /root/design，feat-974-mac-update @ 29ca2fe83
+- review_mode 为 delta，mode_reason 为既有快照状态组合、场景文本及验收计划局部修订
+- started_at 2026-12-14T16:01:47+09:00
+- completed_at 2026-12-14T16:02:01+09:00，duration 14s
+
+**Approved · 0 CRITICAL / 0 WARNING**
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 1。原生替换职责、协议升级、用户约束及 M1 分工未变。
+
+- R1-C1 accepted → closed。design.md 末段明确打包客户端、受信发布源、真实点击与重开录屏、保态和失败指引。config.rs:34 支持隔离根目录，重开时沿用须在实际验收中验证。测试进程仅补充回退证据。
+- R1-W1 accepted → closed。核对 docs/specs/im/desktop-client.md:104–109，delta 精确定位并保留下载校验、进度、首次迁移、未公证指引、保态与 Windows 行为，补齐简中和失败约束。
+- R1-W2 accepted → closed。generated_desktop_http.rs:438,454 允许 installer_ready 与 installer_launch_failed 组合，设计明确其与 failed 重试的区别、同包恢复、换包重置和托盘转电脑页。无需新增接口。
+
+### Issues 与 Recommendations
+
+无。本轮仅裁决设计。
