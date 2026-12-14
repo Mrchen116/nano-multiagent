@@ -150,6 +150,48 @@ const searchPage = z.object({
   messages:z.array(z.object({message_id:string,conversation_id:string,conversation_name:string,sender_name:string,created_at:string,snippet:string,thread_root_message_id:string.optional()})),
   next_cursor:string.optional(),
 });
+const messagePreviewSender = z.object({
+  type: z.enum(['user', 'agent']),
+  id: string,
+  user_id: text,
+  display_name: string,
+  avatar_id: string.optional(),
+  role: z.literal('personal').optional(),
+  avatar_variant: number.nullish(),
+  avatar_version: text,
+});
+const messagePreviewAttachment = z.object({
+  url: string,
+  content_type: string.nullable(),
+  file_name: text,
+  size: number.nullish(),
+  is_image: bool,
+});
+const messagePreviewItem = z.discriminatedUnion('status', [
+  z.object({
+    conversation_id: string,
+    message_id: string,
+    status: z.literal('available'),
+    conversation_title: string,
+    conversation_type: z.enum(['direct', 'group']),
+    thread_root_message_id: string.nullable(),
+    sender: messagePreviewSender,
+    content_excerpt: string,
+    created_at: string,
+    attachments: z.array(messagePreviewAttachment),
+    is_interactive: bool,
+  }),
+  z.object({
+    conversation_id: string,
+    message_id: string,
+    status: z.enum(['restricted', 'unavailable']),
+  }),
+]);
+const messagePreviewsResponse = z.object({ items: z.array(messagePreviewItem) });
+const messagePreviewRefInput = z.object({
+  conversation_id: string.min(1),
+  message_id: string.min(1),
+});
 const unreadThread=z.object({
   root_message_id:string,unread_count:z.int().positive(),root_created_at:string,latest_reply_at:string,
 }) satisfies z.ZodType<UnreadThreadSummary>;
@@ -202,6 +244,7 @@ export const chatHttp = {
   }),none),
   getConversationCommands:endpoint('/im/v1/conversations/:conversation_id/commands','GET',z.object({items:z.array(commands)}),none,none),
   searchMessages:endpoint('/im/v1/messages/search','GET',searchPage,none,z.object({q:string,kind,cursor:string.optional()})),
+  resolveMessagePreviews:endpoint('/im/v1/messages/previews','POST',messagePreviewsResponse,z.object({references:z.array(messagePreviewRefInput).min(1).max(20)}),none),
   messageContext:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id/context','GET',
     z.object({items:z.array(timeline),previous_cursor:string.nullable(),next_cursor:string.nullable(),execution_cleanup_revision:number}),
     none,z.object({direction:z.enum(['around','before','after'])})),

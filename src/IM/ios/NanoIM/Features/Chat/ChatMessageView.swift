@@ -240,9 +240,17 @@ struct ChatMessageView: View {
                 if let targets = notice["updated_targets"].arrayValue { Text(targets.compactMap(\.stringValue).joined(separator: ", ")).font(.caption) }
             }
             if !message.content.isEmpty {
-                // Scroll and receipt updates can leave the rendered message body identical.
-                MarkdownView(text: ChatText.display(message.content, participants: participants), client: client, fillsWidth: intelligentUI)
-                    .equatable()
+                let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
+                let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
+                if !visibleContent.isEmpty {
+                    // Scroll and receipt updates can leave the rendered message body identical.
+                    MarkdownView(text: ChatText.display(visibleContent, participants: participants), client: client, fillsWidth: intelligentUI)
+                        .equatable()
+                }
+                if !extractedRefs.references.isEmpty {
+                    MessageReferenceCardsView(references: extractedRefs.references, chat: chat, client: client)
+                        .textSelection(.disabled)
+                }
             }
             if message.interactive != nil {
                 InteractiveCardView(client: client, message: message, chat: chat,

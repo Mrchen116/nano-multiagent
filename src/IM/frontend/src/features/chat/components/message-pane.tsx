@@ -4,7 +4,14 @@ import { formatHM } from "../message-time";
 import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { ChatComposer } from "./chat-composer";
-import { canReplyMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { canReplyMessage, canShareMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { ForwardMessageModal } from "./forward-message-modal";
+import { MessageReferenceCards } from "./message-reference-cards";
+import {
+  buildCanonicalMessageUrl,
+  extractMessageReferences,
+  splitFoldedMessageContent,
+} from "../message-references";
 import { buildReplacedInteractiveIds, MessageDeliveryStatus, MessageUpdateWaitNotice, timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
@@ -226,6 +233,8 @@ export interface MessagePaneProps {
    * 和聊天页卸载；测试默认用组件内仓库，避免并行文件互相污染。
    */
   composerStore?: Map<string, ComposerSnapshot>;
+  /** All known conversations available as writable Forward destinations. */
+  forwardTargets?: readonly Conversation[];
 }
 
 const NEAR_BOTTOM_PX = 80;
@@ -247,6 +256,7 @@ const NEAR_BOTTOM_PX = 80;
  */
 export function MessagePane({
   conversation,
+  forwardTargets,
   readingPositions,
   initialHistoryStatus,
   savedTopicLinks,
@@ -564,13 +574,13 @@ export function MessagePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openThreadId]);
 
-  const showCopyNotice = useCallback((kind: "success" | "error") => {
+  const showCopyNotice = useCallback((kind: "success" | "error", customMessage?: string) => {
     noticeTokenRef.current += 1;
     const token = noticeTokenRef.current;
     const generation = conversationGenerationRef.current;
-    const message = kind === "success"
+    const message = customMessage ?? (kind === "success"
       ? t("chat.messagePane.copySuccess")
-      : t("chat.messagePane.copyError");
+      : t("chat.messagePane.copyError"));
     setCopyNotice({ noticeToken: token, attemptToken: latestCopyAttemptRef.current?.attemptToken ?? token, conversationGeneration: generation, kind, message });
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
@@ -584,6 +594,60 @@ export function MessagePane({
       });
     }, kind === "success" ? 1600 : 4000);
   }, [t]);
+
+  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [forwardBanner, setForwardBanner] = useState<{ targetId: string; targetTitle: string } | null>(null);
+  const forwardBannerTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (forwardBannerTimerRef.current !== null) window.clearTimeout(forwardBannerTimerRef.current);
+    };
+  }, []);
+
+  const requestCopyLink = useCallback((message: Message, surfaceToken?: number) => {
+    if (!canShareMessage(message)) return;
+    const url = buildCanonicalMessageUrl(
+      conversation.id,
+      message.id,
+      message.thread_root_message_id ?? null,
+    );
+    const writeText = navigator.clipboard?.writeText;
+    if (!writeText) {
+      showCopyNotice("error");
+      return;
+    }
+    writeText
+      .call(navigator.clipboard, url)
+      .then(() => {
+        if (!mountedRef.current) return;
+        if (surfaceToken !== undefined && activeMessageActionRef.current?.surfaceToken === surfaceToken) {
+          closeActionSurface("copy-success");
+        }
+        showCopyNotice("success", t("chat.messagePane.copyLinkSuccess"));
+      })
+      .catch(() => {
+        if (!mountedRef.current) return;
+        showCopyNotice("error");
+      });
+  }, [closeActionSurface, conversation.id, showCopyNotice, t]);
+
+  const openForwardModal = useCallback((message: Message) => {
+    if (!canShareMessage(message)) return;
+    closeActionSurface("dismiss");
+    setForwardingMessage(message);
+  }, [closeActionSurface]);
+
+  const handleForwarded = useCallback((result: { targetConversation: Conversation; messageId: string }) => {
+    setForwardBanner({
+      targetId: result.targetConversation.id,
+      targetTitle: result.targetConversation.title,
+    });
+    if (forwardBannerTimerRef.current !== null) window.clearTimeout(forwardBannerTimerRef.current);
+    forwardBannerTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setForwardBanner(null);
+    }, 4500);
+  }, []);
 
   const publishCopyResult = useCallback((
     attemptToken: number,
@@ -1450,6 +1514,8 @@ export function MessagePane({
                     onFork={onFork}
                     forkPending={forkPending}
                     onCopyRequest={requestCopy}
+                    onCopyLink={requestCopyLink}
+                    onForward={openForwardModal}
                     onMenuRequest={requestMessageMenu}
                     interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
                     interactiveSubmissionId={submittedMessages.get(m.id)}
@@ -1592,6 +1658,32 @@ export function MessagePane({
           {copyNotice.message}
         </div>
       )}
+      {forwardBanner && (
+        <div
+          className="chat-forward-toast"
+          role="status"
+          aria-live="polite"
+          data-testid="forward-success-toast"
+        >
+          <span>{t("chat.forward.sentToast", { title: forwardBanner.targetTitle })}</span>
+          <Link
+            to={`/chat/${encodeURIComponent(forwardBanner.targetId)}`}
+            className="chat-forward-toast-link"
+            onClick={() => setForwardBanner(null)}
+          >
+            {t("chat.forward.openTarget")}
+          </Link>
+        </div>
+      )}
+      <ForwardMessageModal
+        open={Boolean(forwardingMessage)}
+        sourceConversation={conversation}
+        sourceMessage={forwardingMessage}
+        conversations={forwardTargets ?? [conversation]}
+        selfUserId={selfUserId ?? ""}
+        onClose={() => setForwardingMessage(null)}
+        onForwarded={handleForwarded}
+      />
 
       {/* Message actions are shared by mouse, keyboard and touch across timeline & thread. */}
       {activeSurface && activeMessage && (
@@ -1637,6 +1729,16 @@ export function MessagePane({
                 surfaceToken: activeSurface.surfaceToken,
               })
             }
+            onCopyLink={
+              canShareMessage(activeMessage)
+                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
+                : undefined
+            }
+            onForward={
+              canShareMessage(activeMessage)
+                ? () => openForwardModal(activeMessage)
+                : undefined
+            }
             onFork={() => {
               closeActionSurface("branch");
               onFork?.(activeSurface.messageId);
@@ -1658,6 +1760,8 @@ export function MessagePane({
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
           onCopyRequest={requestCopy}
+          onCopyLink={requestCopyLink}
+          onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           renderAvatar={message => renderMessageAvatar(message, "thread")}
           renderQuote={quote => replyPreview(quote, conversation.participants, zh, directory)}
@@ -2028,6 +2132,8 @@ function MessageBubble({
   onOpenThread,
   forkPending = false,
   onCopyRequest,
+  onCopyLink,
+  onForward,
   onMenuRequest,
   interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, onRetryProcessing, isGroup = false, showSender = true,
 }: {
@@ -2066,6 +2172,8 @@ function MessageBubble({
     codeElement?: HTMLElement;
     surfaceToken?: number;
   }): void;
+  onCopyLink?(message: Message): void;
+  onForward?(message: Message): void;
   onMenuRequest(payload: MessageMenuRequestPayload & {
     message?: Message;
     source?: "timeline" | "thread";
@@ -2090,8 +2198,9 @@ function MessageBubble({
     Boolean(message.kernel_message_id);
   const forkAvailable = forkEligible && agentOnline && !forkPending;
   const hasCopyableBody = Boolean(message.content);
+  const shareEligible = canShareMessage(message);
   const replyAvailable = !readOnly && Boolean(onReply) && canReplyMessage(message);
-  const hasMessageActions = hasCopyableBody || forkEligible || replyAvailable || Boolean(workHref);
+  const hasMessageActions = hasCopyableBody || shareEligible || forkEligible || replyAvailable || Boolean(workHref);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const { cardRef, cardProps } = useMessageActionTriggers({
@@ -2192,6 +2301,8 @@ function MessageBubble({
                 onReply={replyAvailable ? ()=>onReply?.(message) : undefined}
                 onOpenThread={!readOnly && onOpenThread ? () => onOpenThread(message.id) : undefined}
                 onCopy={handleCopy}
+                onCopyLink={shareEligible && onCopyLink ? () => onCopyLink(message) : undefined}
+                onForward={shareEligible && onForward ? () => onForward(message) : undefined}
                 onFork={handleFork}
               />
             </div>
@@ -2683,6 +2794,15 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
     .filter(({attachment}) => !shownAttachments.has(attachment.url));
 
   const workspaceOwnerAgentId = message.pa_agent_id ?? (isAgent ? message.sender.id : null);
+  const extractedRefs = useMemo(
+    () => (message.content ? extractMessageReferences(message.content) : { references: [], foldedLines: [] }),
+    [message.content],
+  );
+  const { visibleText, foldedUrls } = useMemo(
+    () => splitFoldedMessageContent(message.content ?? "", extractedRefs.foldedLines),
+    [message.content, extractedRefs.foldedLines],
+  );
+  const foldedOnly = Boolean(message.content) && !visibleText && foldedUrls.length > 0;
 
   return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
     {message.content && (
@@ -2691,19 +2811,34 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
         data-history-chat={message.conversation_id}
         data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
           (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
-        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
+        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
       >
-        {isHuman && !message.pa_agent_id
-          ? renderInlineContent(
-              message.content,
-              participants,
-              interactiveMentionIds,
-              onMentionClick,
-              onActorClick,
-              (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
-            )
-          : <MarkdownContent content={message.content} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />}
+        {visibleText && (
+          isHuman && !message.pa_agent_id
+            ? renderInlineContent(
+                visibleText,
+                participants,
+                interactiveMentionIds,
+                onMentionClick,
+                onActorClick,
+                (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+              )
+            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />
+        )}
+        {foldedUrls.length > 0 && (
+          <span className="sr-only">
+            {foldedUrls.map((url, idx) => (
+              <React.Fragment key={`${url}-${idx}`}>
+                {(visibleText || idx > 0) ? <br /> : null}
+                <a data-im-bare-url={url} href={url}>{url}</a>
+              </React.Fragment>
+            ))}
+          </span>
+        )}
       </div>
+    )}
+    {extractedRefs.references.length > 0 && (
+      <MessageReferenceCards references={extractedRefs.references} />
     )}
     {!!message.task_cards?.length && (
       <MessageTaskCards

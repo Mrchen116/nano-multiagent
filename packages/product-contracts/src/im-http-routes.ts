@@ -175,6 +175,7 @@ const routes = {
   '/im/v1/me/security': read,
   '/im/v1/me/timezone': route({ PATCH: 'json' }),
   '/im/v1/message-receipts': route({ POST: 'json' }),
+  '/im/v1/messages/previews': route({ POST: 'json' }),
   '/im/v1/messages/search': read,
   '/im/v1/node-update/report': route({ POST: 'json' }),
   '/im/v1/nodes': read,

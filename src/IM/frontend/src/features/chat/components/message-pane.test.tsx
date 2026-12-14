@@ -157,9 +157,12 @@ describe("MessagePane", () => {
     const rightClick = createEvent.contextMenu(bubble, {button: 2, buttons: 2});
     Object.defineProperty(rightClick, "pointerType", {value: "mouse"});
     fireEvent(bubble, rightClick);
+    const menu = screen.getByRole("menu");
     const action = screen.getByRole("menuitem", {name: /^(Execution record|执行记录)$/i});
     expect(action).toHaveAttribute("href", "/settings/agents/a-planner?view=work&message_id=m2");
     expect(screen.queryByTestId("message-thread-m2")).toBeNull();
+    // Copy link & Forward appear before Execution record on shareable read-only replies; roving navigation reaches Work.
+    fireEvent.keyDown(menu, {key: "End"});
     expect(action).toHaveFocus();
   });
 
@@ -1142,6 +1145,9 @@ describe("MessagePane", () => {
       await waitFor(() =>
         expect(screen.getByRole("menuitem", { name: /^Reply$/i })).toHaveFocus()
       );
+      // Reply -> Thread -> Copy -> Copy link -> Forward -> Branch from here
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
       fireEvent.keyDown(menu, { key: "ArrowDown" });
       fireEvent.keyDown(menu, { key: "ArrowDown" });
       fireEvent.keyDown(menu, { key: "ArrowDown" });
