@@ -516,10 +516,17 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         )
         assert set(wf["on"]) == {"workflow_dispatch", "workflow_call"}
     steps = jobs["desktop-contracts"]["steps"]
-    lifecycle = next(step["run"] for step in steps if "desktop-windows-host.test.mjs" in step.get("run", ""))
+    lifecycle = next(
+        step["run"]
+        for step in steps
+        if "desktop-windows-host.test.mjs" in step.get("run", "")
+    )
     # The step body is PowerShell, even though the outer condition uses Actions syntax.
     for package in ("package_node", "package_win"):
-        assert "if ('${{ needs.changes.outputs." + package + " }}' -ne 'true')" in lifecycle
+        assert (
+            "if ('${{ needs.changes.outputs." + package + " }}' -ne 'true')"
+            in lifecycle
+        )
     native = str(steps)
     for check in (
         "platform-conformance",
