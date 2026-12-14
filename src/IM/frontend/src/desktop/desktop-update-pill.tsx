@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
-  AutoUpdateSwitch, UpdateProgress, downloadSize, installerActionLabel, localizeUpdaterError,
+  AutoUpdateSwitch, UpdateProgress, downloadSize, installerActionLabel, installerDescription, localizeUpdaterError,
   switchActionLabel, updateCommands, updateFacts, useUpdateLanguage,
 } from "./desktop-update-presentation";
 import { isDesktopClient } from "./desktop-context";
@@ -36,7 +36,7 @@ export function DesktopRailUpdatePill() {
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { isWin, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
   const onNodesPage = location.pathname.startsWith("/settings/nodes");
   const hasFailedInstaller = snap.phase === "failed" && snap.mode === "installer";
@@ -55,6 +55,7 @@ export function DesktopRailUpdatePill() {
         type="button"
         className={`desktop-rail-update-pill${justUpdated ? " mint" : ""}`}
         data-testid="desktop-rail-update-trigger"
+        disabled={snap.phase === "installer_ready" && !isDismissed && !onNodesPage}
         onClick={() => {
           if (justUpdated) {
             actions.dismissUpdated.onClick();
@@ -74,7 +75,7 @@ export function DesktopRailUpdatePill() {
             actions.retry.onClick();
           } else if (hotReady) {
             actions.apply.onClick();
-          } else if (snap.phase === "installer_ready" || (installerNotice && snap.phase === "available")) {
+          } else if (installerNotice && snap.phase === "available") {
             actions.install.onClick();
           }
         }}
@@ -227,15 +228,7 @@ export function DesktopRailUpdatePill() {
           </p>
           <p className="desktop-capsule-copy">
             {snap.phase === "installer_ready"
-              ? isWin
-                ? text(
-                    "点一下即可自动关闭旧窗口、覆盖升级并重新打开。",
-                    "Click once to smoothly close, upgrade, and reopen Crewden.",
-                  )
-                : text(
-                    "新版磁盘映像已准备妥当，账号与本地工作区全部保留。",
-                    "Disk image verified—your account and workspaces stay intact.",
-                  )
+              ? installerDescription(manualInstall, text)
               : text(
                   "从当前服务受信源安全下载，登录会话与工作区完整保留。",
                   "Downloaded securely from your server’s trusted release feed.",
@@ -244,9 +237,9 @@ export function DesktopRailUpdatePill() {
           {snap.phase === "downloading_installer" && (
             <UpdateProgress progress={snap.progress} fallback={text("正在核验…", "Verifying…")} testId="desktop-installer-progress" />
           )}
-          {snap.phase === "installer_ready" && !isWin && (
+          {manualInstall && (
             <div className="desktop-mac-dmg-steps" data-testid="desktop-mac-dmg-guide">
-              1. {text("将弹出窗口中的 Crewden 拖入 Applications 替换后重开。", "Drag Crewden into Applications to replace, then reopen.")}
+              1. {text("将弹出窗口中的 Crewden 拖入「应用程序」替换后重开。", "Drag Crewden into Applications to replace, then reopen.")}
               {needsGatekeeperHint && (
                 <>
                   <br />
@@ -271,7 +264,7 @@ export function DesktopRailUpdatePill() {
                   disabled={updater.applyPending}
                   data-testid="desktop-capsule-installer-cta"
                 >
-                  {installerActionLabel(snap, text)}
+                  {installerActionLabel(snap, text, updater.applyPending)}
                 </button>
                 <button {...actions.later} className="desktop-btn compact">
                   {text("稍后", "Later")}
@@ -318,7 +311,7 @@ export function DesktopNarrowUpdateBanner() {
   if (location.pathname.startsWith("/settings/nodes") || location.pathname === "/me") return null;
 
   const snap = updater.snapshot;
-  const { isWin, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
+  const { manualInstall, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
 
   if (justUpdated) {
@@ -385,9 +378,9 @@ export function DesktopNarrowUpdateBanner() {
           </strong>
           <span>
             {snap.phase === "installer_ready"
-              ? isWin
-                ? text("点一下覆盖安装并重开", "Click to install & reopen")
-                : text("拖入 Applications 替换即可", "Drag into Applications")
+              ? !manualInstall
+                ? text("更新后 Crewden 会自动重启", "Click to install & reopen")
+                : text("拖入「应用程序」替换即可", "Drag into Applications")
               : text("账号与本地工作区完整保留", "Keeps account & workspaces")}
           </span>
         </div>
@@ -403,9 +396,7 @@ export function DesktopNarrowUpdateBanner() {
           ) : (
             <button {...actions.install} className="desktop-btn-spark compact">
               {snap.phase === "installer_ready"
-              ? isWin
-                ? text("覆盖升级", "Install")
-                : text("打开映像", "Open DMG")
+              ? installerActionLabel(snap, text, updater.applyPending)
               : text("下载升级", "Upgrade")}
             </button>
           )}
@@ -445,7 +436,7 @@ export function DesktopCompactUpdateBox({
 
   if (!isDesktopClient() || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { isWin, targetVer, hotAvailable, waiting, macInstallerReady, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
   const isHighlight = snap.phase === "ready_to_switch" || (snap.mode === "installer" && snap.phase !== "failed");
 
@@ -529,12 +520,10 @@ export function DesktopCompactUpdateBox({
       );
     } else if (snap.phase === "installer_ready") {
       statusLabel = text(`客户端 v${targetVer} 安装包已就绪`, `Installer v${targetVer} ready`);
-      subLabel = isWin
-        ? text("一键关闭旧窗口覆盖升级", "Smoothly upgrades and reopens")
-        : text("已下载校验新版磁盘映像", "Verified disk image ready");
+      subLabel = installerDescription(manualInstall, text);
       actionNode = (
         <button {...actions.install} className="desktop-um-mini-btn primary">
-          {isWin ? text("立即安装", "Install") : text("打开映像", "Open DMG")}
+          {installerActionLabel(snap, text, updater.applyPending)}
         </button>
       );
     } else {
@@ -565,9 +554,9 @@ export function DesktopCompactUpdateBox({
         </div>
         {actionNode}
       </div>
-      {macInstallerReady && (
+      {manualInstall && (
         <div className="desktop-mac-dmg-steps">
-          {text("拖入 Applications 替换即可", "Drag into Applications to replace")}
+          {text("拖入「应用程序」替换即可", "Drag into Applications to replace")}
           {needsGatekeeperHint
             ? text(
                 "；首次打开若受阻可在「隐私与安全性」点「仍要打开」。",

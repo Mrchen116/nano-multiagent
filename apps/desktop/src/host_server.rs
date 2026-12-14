@@ -1288,7 +1288,7 @@ async fn handle_post_updater_open_installer(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    match crate::updater::open_downloaded_installer(&state) {
+    match crate::updater::open_downloaded_installer(state).await {
         Ok(snap) => Json(snap).into_response(),
         Err(err) => json_error(StatusCode::BAD_REQUEST, err),
     }
