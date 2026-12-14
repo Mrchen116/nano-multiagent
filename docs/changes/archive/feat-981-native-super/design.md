@@ -7,7 +7,7 @@
 
 ## 现状分析
 
-[当前架构](../../../SPEC.md) 将 Global（含 PA）一级委派统一收口到 Worker。DSH global-mode.ts 同时承担公共 Inbox、派工提示和工具，capabilities.ts 禁止根使用原生子 Agent，child-role.ts 用深度判断 Worker。外部 cli-main-runtime.ts 在 global 下创建 workers 并禁用原生子 Agent。现有后台引擎继承节点策略，空策略也会派工，不能用空策略表示 Native。
+[当前架构](../../../../SPEC.md) 将 Global（含 PA）一级委派统一收口到 Worker。DSH global-mode.ts 同时承担公共 Inbox、派工提示和工具，capabilities.ts 禁止根使用原生子 Agent，child-role.ts 用深度判断 Worker。外部 cli-main-runtime.ts 在 global 下创建 workers 并禁用原生子 Agent。现有后台引擎继承节点策略，空策略也会派工，不能用空策略表示 Native。
 
 ## 架构总览
 
