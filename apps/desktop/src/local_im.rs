@@ -1304,7 +1304,8 @@ fn stop_managed_solo_im_blocking(mut proc: ManagedSoloImProcess, paths: &Desktop
     if !had_stdin_guard {
         let _ = proc.child.kill();
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = crate::quit::started().map(|t| t + Duration::from_millis(9200))
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
     loop {
         match proc.child.try_wait() {
             Ok(Some(_)) => break,
@@ -1343,24 +1344,6 @@ pub async fn stop_active_solo_im(state: &HostSharedState) {
         }
     })
     .await;
-}
-
-/// Stop all managed local nodes (first), Solo IM (second), and any Solo `tailscale serve` mapping cleanly during host shutdown.
-pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
-    state.set_notification_session(None);
-    if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
-        let _ = tx.send(true);
-    }
-    let paths = state.paths.clone();
-    let dev = state.dev_repo_root.clone();
-    let locks = state.all_node_lifecycle_locks();
-    let _ = tokio::task::spawn_blocking(move || {
-        let _guards: Vec<_> = locks.iter().map(|l| l.lock().unwrap()).collect();
-        crate::local_node::stop_all_managed_local_nodes(&paths, dev.as_deref());
-    })
-    .await;
-    stop_active_solo_im(state).await;
-    disable_tailscale_serve_for_solo(state).await;
 }
 
 fn pick_solo_im_port(
@@ -1524,7 +1507,7 @@ pub async fn rebootstrap_active_solo_session(
 }
 
 fn is_cancelled(rx: Option<&watch::Receiver<bool>>) -> bool {
-    rx.is_some_and(|r| *r.borrow())
+    crate::quit::started().is_some() || rx.is_some_and(|r| *r.borrow())
 }
 
 /// Spawn (or gracefully restart) the managed `apps/im-server` Solo IM child process with the
@@ -1638,6 +1621,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
             cmd.env_remove("IM_SOLO_ALLOW_LAN");
         }
 
+        if is_cancelled(cancel_rx.as_ref()) { return Err(SoloStartFailure::Cancelled); }
         let mut child = cmd.spawn().map_err(|e| {
             SoloStartFailure::Error(format!(
                 "无法启动本机工作区服务进程（{}）：{}",
@@ -1798,7 +1782,15 @@ pub async fn start_and_rebootstrap_solo_im_process(
             let _ = write_private_json(&state.paths.host_config_path(), &*cfg);
         }
     }
-    *state.solo_im.lock().unwrap() = Some(proc);
+    {
+        let mut slot = state.solo_im.lock().unwrap();
+        if crate::quit::started().is_some() {
+            drop(slot);
+            stop_managed_solo_im_blocking(proc, &state.paths);
+            return Err(SoloStartFailure::Cancelled);
+        }
+        *slot = Some(proc);
+    }
     state.usage.sync_solo(state);
 
     // Bootstrap idempotent local personal account session under storage_key = "solo://local".

@@ -11,6 +11,7 @@ pub mod local_node;
 mod mac_update;
 pub mod notifications;
 mod read_history;
+mod quit;
 pub mod tray;
 pub mod updater;
 
@@ -618,9 +619,7 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = running.take_shutdown_receiver() {
                 let _ = rx.await;
             }
-            running.state.finish_auth_for_exit(DESKTOP_QUIT_GRACE).await;
-            crate::local_im::shutdown_solo_stack_for_exit(&running.state).await;
-            let _ = fs::remove_file(paths.host_state_path());
+            quit::finish(&running.state, async {}).await;
             Ok(())
         });
     }
@@ -655,6 +654,25 @@ pub fn run_from_env() -> Result<(), String> {
         .manage(host_state.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            {
+                // The default AppKit Quit item calls terminate: directly, bypassing our drain.
+                let menu = tauri::menu::Menu::default(&handle)?;
+                if let Some(tauri::menu::MenuItemKind::Submenu(application)) = menu.items()?.first() {
+                    application.remove_at(application.items()?.len() - 1)?;
+                    application.append(&tauri::menu::MenuItem::with_id(
+                        &handle, "application-quit", "退出 Crewden", true, Some("Cmd+Q")
+                    )?)?;
+                }
+                handle.set_menu(menu)?;
+                let coord = coord_setup.clone();
+                let state = state_setup.clone();
+                handle.on_menu_event(move |app, event| {
+                    if event.id().as_ref() == "application-quit" {
+                        coord.quit_after_history(app, state.clone());
+                    }
+                });
+            }
             coord_setup.bind_app(handle.clone(), port, boot_nonce);
             if let Err(err) =
                 install_system_tray(&handle, coord_setup.clone(), state_setup.clone())
@@ -696,9 +714,11 @@ pub fn run_from_env() -> Result<(), String> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let state_run = host_state.clone();
     app.run(move |_app_handle, event| match event {
-        RunEvent::ExitRequested { api, .. } => {
-            if !coord_run.explicit_quit.load(Ordering::SeqCst) {
+        RunEvent::Exit if quit::started().is_none() => quit::system_exit(host_state.clone()),
+        RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() {
                 api.prevent_exit();
+                coord_run.quit_after_history(_app_handle, host_state.clone());
             }
         }
         #[cfg(target_os = "macos")]
@@ -706,7 +726,7 @@ pub fn run_from_env() -> Result<(), String> {
             has_visible_windows,
             ..
         } => {
-            if !has_visible_windows {
+            if !has_visible_windows && !coord_run.explicit_quit.load(Ordering::SeqCst) {
                 coord_run.ensure_main_window_or_report(_app_handle, None);
             }
         }
