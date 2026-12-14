@@ -2,7 +2,10 @@
 
 ## 范围与版本
 
-- executed_base / effective_base 为 develop 的 b1495be56，validated_at / effective_through 为 ea1b57bf7。初审 06fda5cae，修复后由同一独立审查者复验。
+- executed_base: b1495be56
+- validated_at: ea1b57bf7
+- effective_base: 8afca2a02
+- 初审 06fda5cae，修复后由同一独立审查者复验。
 - 范围见 [问题](fix.md) 与 [事后设计](design.md)。整体结论为 Approved。
 
 ## 审查结果
