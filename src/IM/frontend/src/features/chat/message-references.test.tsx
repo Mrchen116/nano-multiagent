@@ -11,6 +11,7 @@ import type { Conversation, Message } from "./chat-types";
 import { conversationPreview } from "./components/conversation-preview";
 import { ForwardMessageModal } from "./components/forward-message-modal";
 import { serializeMessageBody } from "./components/message-content-policy";
+import { invalidateMessagePreviews } from "./message-preview-cache";
 import { MessageReferenceCards } from "./components/message-reference-cards";
 import {
   buildCanonicalMessageUrl,
@@ -213,6 +214,59 @@ describe("MessageReferenceCards", () => {
     expect(restricted.textContent).toBeTruthy();
     expect(restricted.textContent).not.toContain("Secret");
     expect(resolveSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets and refetches mounted preview cards on revocation invalidation so stale content disappears immediately", async () => {
+    let revoked = false;
+    const resolveSpy = vi.spyOn(chatApi, "resolveMessagePreviews").mockImplementation(async () => ({
+      items: [
+        revoked
+          ? { conversation_id: "c_priv", message_id: "m_1", status: "restricted" }
+          : {
+              conversation_id: "c_priv",
+              message_id: "m_1",
+              status: "available",
+              conversation_title: "Secret Room",
+              conversation_type: "group",
+              thread_root_message_id: null,
+              sender: { type: "user", id: "u1", display_name: "Alice", avatar_version: null },
+              content_excerpt: "Confidential roadmap",
+              created_at: "2026-12-14T08:30:00Z",
+              attachments: [],
+              is_interactive: false,
+            },
+      ],
+    }));
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <MessageReferenceCards
+            references={[
+              {
+                conversation_id: "c_priv",
+                message_id: "m_1",
+                thread_root_message_id: null,
+                canonical_url: "https://im.nanoim.win/chat/c_priv?message_id=m_1",
+                standalone: true,
+              },
+            ]}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const beforeCard = await screen.findByTestId("message-ref-card-c_priv-m_1");
+    expect(beforeCard.textContent).toContain("Confidential roadmap");
+
+    revoked = true;
+    invalidateMessagePreviews(queryClient, { conversationId: "c_priv", remove: true });
+
+    const afterCard = await screen.findByTestId("message-ref-restricted-c_priv-m_1");
+    expect(afterCard.textContent).not.toContain("Confidential roadmap");
+    expect(screen.queryByTestId("message-ref-card-c_priv-m_1")).toBeNull();
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
   });
 });
 

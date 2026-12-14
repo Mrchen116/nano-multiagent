@@ -72,7 +72,10 @@ export function ForwardMessageModal({
   }, [conversations, query, selfUserId]);
 
   const selectedConversation = useMemo(
-    () => writableTargets.find((c) => c.id === selectedId) ?? conversations.find((c) => c.id === selectedId) ?? null,
+    () =>
+      writableTargets.find((c) => c.id === selectedId)
+      ?? conversations.find((c) => c.id === selectedId && isForwardTargetWritable(c))
+      ?? null,
     [writableTargets, conversations, selectedId],
   );
 

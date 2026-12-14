@@ -469,7 +469,7 @@ struct MessageReferenceCardsView: View {
                 cardView(for: ref)
             }
         }
-        .task(id: references.map(\.id).joined(separator: ",")) {
+        .task(id: "\(chat.messagePreviewRevision.uuidString)|\(references.map(\.id).joined(separator: ","))") {
             await chat.ensureMessagePreviews(references)
         }
     }
@@ -625,15 +625,22 @@ struct MessageReferenceCardsView: View {
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasicFormatter = ISO8601DateFormatter()
+    private static let hmFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
     private static func shortTime(_ iso: String?) -> String {
         guard let iso else { return "" }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return "" }
-        let out = DateFormatter()
-        out.dateFormat = "HH:mm"
-        return out.string(from: date)
+        guard let date = isoFractionalFormatter.date(from: iso) ?? isoBasicFormatter.date(from: iso) else { return "" }
+        return hmFormatter.string(from: date)
     }
 }
 

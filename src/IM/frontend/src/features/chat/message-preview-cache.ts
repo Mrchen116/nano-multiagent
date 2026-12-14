@@ -121,7 +121,10 @@ export function invalidateMessagePreviews(
     return true;
   };
   if (options?.remove) {
-    queryClient.removeQueries({ predicate });
+    // resetQueries synchronously wipes data on mounted observers (preventing stale revoked content)
+    // and triggers active refetch so mounted cards immediately converge to restricted/updated state.
+    void queryClient.resetQueries({ predicate });
+    queryClient.removeQueries({ predicate, type: "inactive" });
   } else {
     void queryClient.invalidateQueries({ predicate });
   }

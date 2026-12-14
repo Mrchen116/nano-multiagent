@@ -47,6 +47,7 @@ final class ChatStore {
         let fetchedAt: Date
     }
     var messagePreviews: [String: CachedMessagePreview] = [:]
+    var messagePreviewRevision = UUID()
     private var inflightMessagePreviewKeys: Set<String> = []
     private static let messagePreviewTTL: TimeInterval = 60
 
@@ -65,6 +66,7 @@ final class ChatStore {
         } else {
             messagePreviews.removeAll()
         }
+        messagePreviewRevision = UUID()
     }
 
     func ensureMessagePreviews(_ references: [MessageReferenceParser.ExtractedReference]) async {
@@ -1013,12 +1015,15 @@ final class ChatStore {
                 _ = try? await client.session.updateUser()
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
+                invalidateMessagePreviews()
                 NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
                     if event.op == "membership_changed" {
+                        let id = event.data?["conversation_id"].stringValue
+                        invalidateMessagePreviews(conversationID: id)
                         NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
-                        if let id = event.data?["conversation_id"].stringValue {
+                        if let id {
                             await verifyAccess(id)
                         } else {
                             needsList = true; scheduleRefresh()

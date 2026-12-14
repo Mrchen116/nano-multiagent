@@ -141,5 +141,9 @@ final class MessageReferencesTests: XCTestCase {
         let preview = ChatText.plainPreview("看下这个 [message-link]", participants: [])
         XCTAssertFalse(preview.contains("[message-link]"))
         XCTAssertTrue(preview.contains("[消息链接]") || preview.contains("[Message link]"))
+
+        let rawURLPreview = MessageReferenceParser.formatPreviewText("看下这个 \(url)", origin: origin)
+        XCTAssertFalse(rawURLPreview.contains("https://im.nanoim.win/chat/"))
+        XCTAssertTrue(rawURLPreview.contains("[消息链接]") || rawURLPreview.contains("[Message link]"))
     }
 }

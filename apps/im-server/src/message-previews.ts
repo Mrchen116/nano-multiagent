@@ -463,7 +463,7 @@ export function resolveMessagePreviews(
       const readable = formatMentions(msg.content ?? '', participants);
       const sanitized = sanitizeMessagePreviewLinks(readable, origins);
       const interactiveFallback = isInteractive
-        ? String(meta.interactive_title ?? meta.interactive_search_text ?? '').trim()
+        ? (String(meta.interactive_title ?? '').trim() || String(meta.interactive_search_text ?? '').trim())
         : '';
       const excerpt = clampExcerpt(sanitized || interactiveFallback);
 
