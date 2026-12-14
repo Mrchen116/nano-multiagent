@@ -140,7 +140,7 @@ export function HtmlPreviewFrame({
         >
           <div className="chat-file-preview-html-fallback-meta">
             <div className="chat-file-preview-html-fallback-title">
-              {zh ? "浏览器阻止了新标签页打开" : "Browser blocked opening a new tab"}
+              {zh ? "未能自动打开外部链接" : "Could not open external link automatically"}
             </div>
             <div className="chat-file-preview-html-fallback-host" title={pendingExternalLink.hostname}>
               {pendingExternalLink.hostname}
