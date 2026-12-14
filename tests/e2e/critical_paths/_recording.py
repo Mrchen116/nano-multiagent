@@ -123,6 +123,7 @@ def _rewrite_llm_to_stub(
     *,
     provider_name: str | None = None,
     context_window: int | None = None,
+    peer_role: str | None = None,
 ) -> None:
     cfg = yaml.safe_load(src.read_text(encoding="utf-8"))
     llm = cfg.setdefault("llm", {})
@@ -141,6 +142,9 @@ def _rewrite_llm_to_stub(
                 model["context_window"] = context_window
     # Background knowledge/task work is unrelated to these bounded protocol cases.
     for agent in cfg.get("agents", []):
+        if peer_role and agent["agent_id"] == "e2e-peer":
+            agent["initial_role"] = peer_role
+            agent["tool_allowlist"] = ["download_attachment", "read"]
         agent.setdefault("features", {}).update(
             memory_curation=False,
             skill_creation=False,
@@ -392,6 +396,7 @@ def stub_llm_stack(
             _E2E_CONFIG,
             provider_name=provider_name,
             context_window=context_window,
+            peer_role=options.get("peer_role"),
         ),
         extra_env=stub_env,
     ) as stack:

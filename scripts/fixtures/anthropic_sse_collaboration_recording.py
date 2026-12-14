@@ -103,20 +103,11 @@ def _global(body: dict) -> bytes:
     if "J2_CHILD_INITIAL" in joined:
         if "J2_CHILD_REVISION " not in joined:
             return _sse_text("Waiting for the parent's revision.")
-        if "child-report" in results:
-            return _sse_text("Revision sent to parent.")
-        parent = re.search(r"Agent ([^\s]+) sent a message: J2_CHILD_REVISION", joined)
         revision = re.search(r"J2_CHILD_REVISION (AMEND[A-Z0-9]+)", joined)
-        if not parent or not revision:
-            raise ValueError("child request lost parent identity or revision")
-        return _tool(
-            "child-report",
-            "send_message",
-            {
-                "agent": parent[1],
-                "message": "CHILD-REVISED " + revision[1],
-            },
-        )
+        if not revision:
+            raise ValueError("child request lost revision")
+        # The native worker returns its final answer to its parent automatically.
+        return _sse_text("CHILD-REVISED " + revision[1])
     if "check-a" not in results:
         return _tool("check-a", "inbox", {"action": "check"})
     if "read-a" not in results:
@@ -152,9 +143,10 @@ def _global(body: dict) -> bytes:
             raise ValueError("delegate_worker result did not expose its worker_id")
         return _tool(
             "follow-child",
-            "send_message",
+            "delegate_worker",
             {
-                "agent_id": child_id,
+                "action": "send",
+                "worker_id": child_id,
                 "message": "J2_CHILD_REVISION " + revision[0],
             },
         )
