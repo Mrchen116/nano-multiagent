@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { freezeMessage, MessageId } from '@deepseek-ai/dsh-llm';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SubagentPromptRequestId } from '@deepseek-ai/dsh-subagent';
-import { interruptedByHost } from './input-evidence.js';
+import { inputIdsForTurn, interruptedByHost } from './input-evidence.js';
 import type { DescendantReader } from './descendants.js';
 
 type Cut = {seq:number;time:number};
@@ -19,7 +19,12 @@ function interrupted(events: readonly SessionEvent[]): Cut | undefined {
   // DSH may dequeue a settlement notice and shut down before it becomes
   // conversation history. A generic continuation would replay the previous task.
   if (reason.kind === 'aborted' && !events.some(event => event.seq > start.seq && event.seq < last.seq &&
-      (event.type === 'user/message' || event.type === 'step/start'))) return;
+      (event.type === 'user/message' || event.type === 'step/start'))) {
+    // A second shutdown can also claim a recovery prompt before the first step.
+    const claimed = new Set(inputIdsForTurn(events, turn));
+    if (!events.some(event => event.type === 'agent/inbox/spliced' && event.data.inserted.some(
+      message => claimed.has(message.id) && message.source.kind !== 'subagent-settled'))) return;
+  }
   return {seq:last.seq,time:start.time};
 }
 
