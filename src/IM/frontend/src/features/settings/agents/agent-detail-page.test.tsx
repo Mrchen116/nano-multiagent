@@ -769,6 +769,44 @@ describe("agent behavior settings", () => {
     await waitFor(() => expect(apiMocks.reconnect).toHaveBeenCalledWith("agent-core-1", {ticket:"slow",allow_unverified:true}));
   });
 
+  it("refreshes the prompt preview with the unsaved execution mode", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global", execution_mode:"native"}});
+    apiMocks.promptPreviewMock.mockResolvedValue("## Preview");
+    renderDetailPage();
+    expect(await screen.findByRole("radio", {name:/Native/})).toBeChecked();
+    expect(screen.queryByTestId("worker-policy-field")).toBeNull();
+    await user.click(screen.getByRole("button", {name:/Preview stable system prompt/i}));
+    await waitFor(() => expect(apiMocks.promptPreviewMock.mock.calls.at(-1)?.[1].execution_mode).toBe("native"));
+    await user.click(screen.getByRole("radio", {name:/Super/}));
+    expect(screen.getByTestId("worker-policy-field")).toBeVisible();
+    await waitFor(() => expect(apiMocks.promptPreviewMock.mock.calls.at(-1)?.[1].execution_mode).toBe("super"));
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a Native draft after a busy rejection and preserves the old Super policy", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    const worker_policy = { allowed_runtimes: ["codex"], default_runtime: "codex" };
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, capabilities: {...state.capabilities, worker_runtimes:[{runtime:"codex", enabled:false, models:[]}]}, config:{...state.config, work_mode:"global", worker_policy}});
+    apiMocks.updateAgentConfigMock.mockRejectedValueOnce(new AgentConfigRequestError({
+      detail:"reclaim", code:"agent_busy", method:"PATCH", path:"/config", status:409,
+    }));
+    renderDetailPage();
+    expect(await screen.findByRole("radio", {name:/Super/})).toBeChecked();
+    await user.click(screen.getByRole("radio", {name:/Native/}));
+    expect(screen.queryByText(/Codex CLI disabled on node/)).toBeNull();
+    expect(screen.getByText(/new execution context/i)).toBeVisible();
+    await user.click(screen.getByRole("button", {name:/Save Agent/i}));
+    expect(await screen.findByText(/reclaim/i)).toBeVisible();
+    expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1", expect.objectContaining({execution_mode:"native", worker_policy}));
+    expect(screen.getByRole("radio", {name:/Native/})).toBeChecked();
+    await user.click(screen.getByRole("radio", {name:/Super/}));
+    expect(screen.queryByText(/new execution context/i)).toBeNull();
+    expect(await screen.findByText(/Codex CLI disabled on node/)).toBeVisible();
+  });
+
   it("keeps the ACP draft through a failed probe and a declined switch until the node confirms", async () => {
     const user = userEvent.setup();
     const state = makeDetailState();

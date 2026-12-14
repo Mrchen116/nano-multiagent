@@ -1,3 +1,4 @@
+import { ExecutionModeField, type ExecutionMode } from "../settings/agents/execution-mode-field";
 import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
 import type { RuntimeVerification } from "../settings/agents/im-agent-config-api";
 import { useAssistantModel } from './assistant-model';
@@ -27,6 +28,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
   const [name,setName] = useState(state.binding?.display_name ?? text('小助理','My assistant'));
   const [nodeId,setNodeId] = useState(nodes.find(n=>n.status==='online')?.node_id ?? nodes[0]?.node_id ?? '');
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>("native");
   const [scope,setScope] = useState<'team' | 'owner_only'>(soloMode ? 'owner_only' : (state.binding?.collaboration_scope ?? state.creation?.collaboration_scope ?? 'team'));
   const userId = useAuthStore(s => s.user?.id);
   const target = state.binding?.node_id ?? nodeId;
@@ -49,9 +51,9 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     if(result.binding && result.binding.status !== 'pending' && !result.creation) onCreated(result.binding.conversation_id);
   };
   const candidate = {main_runtime:runtime, default_model:api.model};
-  const check = useRuntimeVerification(nodeId, JSON.stringify([name,scope,avatar,state.binding?.binding_id,runtime,api.model,setup.data?.revision]));
+  const check = useRuntimeVerification(nodeId, JSON.stringify([name,scope,executionMode,avatar,state.binding?.binding_id,runtime,api.model,setup.data?.revision]));
   const create = useMutation({onSettled:()=>check.cancel(),mutationFn:(runtime_verification:RuntimeVerification)=>createPersonalAgent({runtime_verification,request_key:createKey.current,node_id:nodeId,
-    ...candidate,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
+    ...candidate,execution_mode:executionMode,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
   const recover = useMutation({mutationFn:()=>createPersonalAgent({request_key:state.creation!.request_key,node_id:state.binding!.node_id,display_name:state.binding!.display_name,collaboration_scope:state.creation?.collaboration_scope ?? state.binding?.collaboration_scope}),onSuccess:finish,onError:refresh});
   const engineUnavailable = ((create.error ?? recover.error) as {code?:string} | null)?.code === 'main_runtime_unavailable';
   const engineHelp = <p className="pa-error" role="alert">
@@ -66,6 +68,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
       {api.model && <label>{text('模型','Model')}<span>{api.field}</span></label>}
+      <ExecutionModeField value={executionMode} onChange={setExecutionMode} disabled={create.isPending}/>
       {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>

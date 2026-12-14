@@ -309,6 +309,8 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await userEvent.click(screen.getByRole("button", { name: /创建 Agent/ }));
 
     await waitFor(() => expect(createCalls).toHaveLength(1));
+    expect(screen.queryByRole("radio", {name:/Native/})).toBeNull();
+    expect(createCalls[0]!.payload).not.toHaveProperty("execution_mode");
     expect(createCalls[0]!.payload.work_mode).toBe("single_thread");
     expect(createCalls[0]!.payload.features).not.toHaveProperty("proactive_planning");
   });

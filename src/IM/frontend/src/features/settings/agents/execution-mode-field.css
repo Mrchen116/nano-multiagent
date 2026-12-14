@@ -1,0 +1,49 @@
+.execution-mode { min-width: 0; text-align: left; font-size: 15px; line-height: 1.55; }
+.execution-heading, .execution-help header { display: flex; align-items: center; font-weight: 600; }
+.execution-heading button, .execution-help header button {
+  display: grid; place-items: center; width: 40px; height: 40px; flex: none;
+  color: #6b43d8; background: none; border: 0; cursor: pointer;
+}
+.execution-mode label.execution-option {
+  display: flex; align-items: center; gap: 10px; margin: 8px 0; padding: 12px;
+  border: 1px solid var(--im-border); border-radius: 12px; cursor: pointer;
+}
+.execution-mode .execution-option:has(:checked) { border-color: #6b43d8; background: #8654fa10; }
+.execution-mode .execution-option input[type=radio] { width: 15px; height: 15px; min-height: 0; padding: 0; flex: none; accent-color: #6b43d8; }
+.execution-option small { display: block; color: var(--im-text-muted); font-size: 14px; }
+.execution-overlay { position: fixed; inset: 0; background: #24193461; z-index: 1200; }
+.execution-help {
+  position: fixed; z-index: 1201; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(770px, 96vw); max-height: 92dvh; overflow: auto; overscroll-behavior: contain;
+  border-radius: 20px; background: white; color: #30263e; line-height: 1.55; box-shadow: 0 16px 75px #21103e33;
+}
+.execution-help header { justify-content: space-between; padding: 14px 14px 12px 24px; position: sticky; top: 0; background: white; border-bottom: 1px solid #e9e6ec; }
+.execution-help h2 { font-size: 19px; }
+.execution-help h3 { font-size: 17px; font-weight: 600; }
+.execution-help strong { color: #6b43d8; }
+.execution-diagrams { display: grid; grid-template-columns: 1fr 1fr; }
+.execution-help figure { margin: 0; padding: 22px; text-align: center; }
+.execution-help figure + figure { border-left: 1px solid #e9e6ec; }
+.execution-help p { margin: 8px auto 20px; max-width: 310px; text-align: left; color: #6d6676; font-size: 14px; }
+.execution-help :is(.root,.worker,.child) { border-radius: 12px; padding: 8px; font-weight: 600; font-size: 14px; }
+.execution-help .root { background: #372b4e; color: white; width: 120px; margin: auto; }
+.execution-help .worker { border: 1px solid #c6b5fa; background: #f3eeff; color: #5732bf; }
+.execution-help .child { border: 1px dashed #aca3bd; color: #625970; font-weight: 500; font-size: 13px; }
+.execution-help .branches { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.execution-help .stem { height: 29px; margin: auto; width: 0; border-left: 1.6px dashed #968baa; }
+.execution-help .fork { height: 18px; border: 1.5px solid #968baa; border-bottom: 0; width: calc(50% + 6px); margin: auto; border-radius: 10px 10px 0 0; }
+.execution-help .neck { height: 14px; width: 0; margin: auto; border-left: 1.5px solid #968baa; }
+.execution-help figure span { font-weight: 500; display: block; }
+.execution-help .direct { width: fit-content; padding: 10px 22px; }
+.execution-help .direct span { margin-top: 7px; border-top: 1px solid #ffffff45; padding-top: 7px; }
+.execution-help .direct ~ .child { width: 155px; margin: auto; }
+.execution-help footer { text-align: center; padding: 12px 16px 18px; font-size: 13px; color: #6d6676; }
+@media (max-width: 670px) {
+  .execution-diagrams { display: block; }
+  .execution-help figure { padding: 16px; }
+  .execution-help figure + figure { border: 0; border-top: 1px solid #e9e6ec; }
+  .execution-help p { margin: 6px auto 12px; }
+  .execution-help h2 { font-size: 16px; }
+  .execution-help header { padding: 6px 8px 6px 16px; }
+  .execution-help .stem { height: 19px; }
+}

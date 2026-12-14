@@ -74,6 +74,7 @@ export interface AgentConfig extends AgentRow {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  execution_mode?: "native" | "super";
   worker_policy?: AgentWorkerPolicy | null;
 }
 
@@ -208,6 +209,7 @@ export interface NodeAgentCreateRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  execution_mode?: "native" | "super";
   worker_policy?: AgentWorkerPolicy | null;
   workspace_root: string | null;
   confirm_existing_workspace?: boolean;
@@ -239,6 +241,7 @@ export interface UpdateAgentConfigRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  execution_mode?: "native" | "super";
   worker_policy?: AgentWorkerPolicy | null;
 }
 
@@ -725,6 +728,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
+      ...(next.work_mode !== "single_thread" && next.execution_mode ? { execution_mode: next.execution_mode } : {}),
       ...(next.worker_policy !== undefined ? {worker_policy:next.worker_policy} : {}),
   }}));
   return normalizeAgentConfigResponse(raw);
@@ -760,6 +764,7 @@ interface PromptPreviewOptions {
   features: Record<string, boolean>;
   tool_ids?: string[];
   work_mode?: "single_thread" | "global";
+  execution_mode?: "native" | "super";
   skill_ids?: string[];
   skills_selection_mode?: AgentConfig["skills_selection_mode"];
 }
