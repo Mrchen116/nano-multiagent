@@ -29,3 +29,28 @@
 - R1-C1 accepted，补独立旅程观察、真实 IM 用户入口、原生驱动休眠证据和内网引擎限制。未改变模型能力。
 - R1-W1 accepted，明确已有条款与例外。
 - R1-W2 accepted，记录现场可用时的对照流程和本机客观限制。
+
+## Round 2
+
+- reviewer: Codex /root/design，target: 3e2b620776acd64bd6274d8e35786247a6d822d2
+- review_mode: closure，mode_reason: 仅修订契约依据、审查与证据安排，技术路径和 M1 责任未变。
+- started_at: 2026-12-14T15:50:27+09:00
+- completed_at: 2026-12-14T15:50:53+09:00，duration: 26 s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。裁决仅适用于设计。
+
+### Coverage 与历史问题闭环
+
+- R1-C1 closed。Author Resolution 已落实至审查编组和「旅程证据」。product-journey-review 独立核验真实 IM 用户 Work API、节点 HTTP 同步、两 Agent 状态与 409 前后历史，具备原始输出和重建计划。协议测试经真实 CLI runtime 休眠和持久 ACP 对端验证同一上下文。私有 CodeAgentCLI 不可得时只支持协议结论，真实模型私聊需按随机口令方案另证，不得把测试对端称为现场引擎。
+- R1-W1 closed。Author Resolution 明确 no spec delta，与 gateway/global-agent.md:674 的重建例外、im/agent-work.md:251–260 的恢复保证一致。无新的外部重置语义。
+- R1-W2 closed。Author Resolution 已列 Desktop 1440×900 同一私聊与 Work 前后对照。内网私聊缺引擎时记录限制并留协议原件。独立 Work 后端补传沿用既有查看方式，按 docs/development/journey-recording.md 后端投递修复范围核验用户接口，结果不能外推为已实测 Desktop 弹层或画面。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
