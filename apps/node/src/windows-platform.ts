@@ -36,6 +36,8 @@ export function windowsHostTimeoutMs(name: WindowsHostCommand): number {
 }
 
 function selectWindowsHost(args: string[]): string {
+  // The standalone host can stop an independent Task Scheduler registration.
+  if (args[0] === 'stop' && process.env.CREWDEN_DESKTOP_EXIT_DEADLINE_MS) return desktopHost;
   const configArg = args[1];
   const desktopActive = typeof configArg === 'string' && configArg.endsWith('.yaml') && existsSync(join(dirname(configArg), '.desktop-active.json'));
   if ((desktopActive || process.env.CREWDEN_DESKTOP_MANAGED === '1') && existsSync(desktopHost)) {

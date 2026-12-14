@@ -3,15 +3,29 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { freezeMessage, MessageId } from '@deepseek-ai/dsh-llm';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SubagentPromptRequestId } from '@deepseek-ai/dsh-subagent';
+import { inputIdsForTurn, interruptedByHost } from './input-evidence.js';
 import type { DescendantReader } from './descendants.js';
 
 type Cut = {seq:number;time:number};
 function interrupted(events: readonly SessionEvent[]): Cut | undefined {
   const last = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
-  if (last?.type !== 'turn/end' || last.data.reason.kind !== 'interrupted') return;
-  const turn = last.data.turn;
+  if (last?.type !== 'turn/end') return;
+  // A clean Gateway shutdown persists its cancellation hook instead of leaving
+  // an open turn for DSH to finalize as interrupted on the next cold start.
+  const {reason, turn} = last.data;
+  if (reason.kind !== 'interrupted' && !(reason.kind === 'aborted' && interruptedByHost(reason, turn, events))) return;
   const start = events.findLast(event => event.type === 'turn/start' && event.data.turn === turn);
-  return start ? {seq:last.seq,time:start.time} : undefined;
+  if (!start) return;
+  // DSH may dequeue a settlement notice and shut down before it becomes
+  // conversation history. A generic continuation would replay the previous task.
+  if (reason.kind === 'aborted' && !events.some(event => event.seq > start.seq && event.seq < last.seq &&
+      (event.type === 'user/message' || event.type === 'step/start'))) {
+    // A second shutdown can also claim a recovery prompt before the first step.
+    const claimed = new Set(inputIdsForTurn(events, turn));
+    if (!events.some(event => event.type === 'agent/inbox/spliced' && event.data.inserted.some(
+      message => claimed.has(message.id) && message.source.kind !== 'subagent-settled'))) return;
+  }
+  return {seq:last.seq,time:start.time};
 }
 
 function hasRecoveryRequest(events: readonly SessionEvent[], requestId: string, legacyId: string): boolean {
