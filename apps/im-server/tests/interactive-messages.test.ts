@@ -1,6 +1,7 @@
+import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
-import { Messaging } from '../src/messaging.js';
+import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
 import { Gateway } from '../src/gateway.js';
 import { all, one } from '../src/context.js';
 
@@ -19,6 +20,76 @@ function setup() {
   return {db,ctx,messaging,card,request};
 }
 describe('interactive message persistence', () => {
+  it('does not re-evaluate dynamic action values when reading a published card', () => {
+    const {messaging} = setup();
+    const source = `$draft = "Hello"
+root = Col([TextArea($draft), Button("Pick", @Set($draft, @Pick(["hello", 7])))])`;
+    const random = vi.spyOn(Math,'random').mockReturnValue(0);
+    try {
+      const item = messaging.insertMessage('chat','a1','agent','Pick',[],null,'completed',{interactive:{...interactive,source}});
+      random.mockReturnValue(0.99);
+      expect(messaging.interactions.message(item.id)?.source).toBe(source);
+      expect(messaging.interactions.source(item.id,'chat').source).toBe(source);
+    } finally { random.mockRestore(); }
+  });
+  it('keeps publication retries independent of the unavailable card label', () => {
+    const {db,messaging} = setup();
+    const publish = (text='') => messaging.publishAgent({kind:'gateway',node_id:'n',owner_id:'o1',node_epoch:1},
+      'a','same-card',{to:'chat',text,interactive:{...interactive,format:'openui',catalog_version:'nano-iui-1'}});
+    const first = publish();
+    db.prepare("UPDATE message_interactive SET catalog_version='invalid' WHERE message_id=?").run(first.message_id);
+    expect(publish().message_id).toBe(first.message_id);
+    expect(() => publish('互动卡片不可用')).toThrow('Agent publication identity conflict');
+  });
+  it('isolates damaged cards and snapshots across real HTTP history reads', async () => {
+    const {ctx,db,messaging,card,request} = setup();
+    const add = (content:string, extra = {}) => messaging.insertMessage('chat','a1','agent',content,[],null,'completed',extra);
+    const old = add('',{interactive});
+    const good = add('正常',{interactive});
+    const plain = add('普通消息');
+    const reply = add('话题回复',{interactive,thread_root_id:card.id});
+    db.prepare("UPDATE message_interactive SET catalog_version='invalid' WHERE message_id IN (?,?)").run(card.id,old.id);
+    db.prepare("UPDATE message_interactive SET source='private-marker' WHERE message_id=?").run(reply.id);
+    const app = Fastify();
+    registerMessagingRoutes(app,ctx);
+    try {
+      const base = await app.listen({host:'127.0.0.1',port:0}) + '/im/v1/conversations/chat';
+      const get = async (path:string) => {
+        const res = await fetch(base+path);
+        const body = await res.text();
+        expect(res.status,body).toBe(200);
+        expect(body).not.toContain('private-marker');
+        return JSON.parse(body);
+      };
+      const page = await get('/messages?limit=3&view=summary');
+      expect(page.items.map((item:any)=>item.message.id)).toEqual([old.id,good.id,plain.id]);
+      expect(page.items[0].message.interactive).toBeUndefined();
+      expect(page.items[0].message.content).toBe('互动卡片不可用');
+      expect(page.items[1].message.interactive).toMatchObject(interactive);
+      const previous = await get('/messages?before_message_id='+page.next_before_message_id);
+      expect(previous.items[0].message.content).toBe(card.content);
+      expect(previous.items[0].message.interactive).toBeUndefined();
+      const thread = await get('/threads/'+card.id);
+      expect(thread.root.interactive).toBeUndefined();
+      expect(thread.items[0].message.interactive).toBeUndefined();
+      expect((await get('/messages/'+card.id+'/context?direction=around')).items[0].message.interactive).toBeUndefined();
+      expect(()=>messaging.interactions.readDraft(request())).toThrow();
+      await expect(messaging.sendMessage(request())).rejects.toThrow();
+      db.prepare("UPDATE message_interactive SET registry_json='private-marker' WHERE message_id=?").run(good.id);
+      expect((await get('/messages/'+good.id)).message.interactive).toBeUndefined();
+      db.prepare('UPDATE message_interactive SET registry_json=? WHERE message_id=?')
+        .run(JSON.stringify({source:interactive.source,actions:{bogus:'private-marker'}}),good.id);
+      expect((await get('/messages/'+good.id)).message.interactive).toBeUndefined();
+      const forged = request();
+      forged.body.interaction_reply = {source_message_id:good.id,action_id:'bogus',state:{}};
+      await expect(messaging.sendMessage(forged)).rejects.toThrow('Interactive card unavailable');
+      for (const invalid of ['{','{"private":"private-marker"}']) {
+        db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(invalid,plain.id);
+        const history = await get('/messages');
+        expect(history.items.at(-1).message).toMatchObject({content:'普通消息',interaction_reply:null});
+      }
+    } finally { await app.close(); }
+  });
   it('uses the first visible card title for a pure card preview and keeps ordinary previews', () => {
     const {messaging} = setup();
     const preview = () => messaging.conversation('chat','u1');
@@ -57,6 +128,8 @@ describe('interactive message persistence', () => {
     const first=await messaging.sendMessage(req);
     expect(first).toMatchObject({content:'',interactive});
     expect(await messaging.sendMessage(req)).toMatchObject({id:first.id});
+    await expect(messaging.sendMessage({...req,headers:{...req.headers,'idempotency-key':'bad-version'},
+      body:{sender_type:'agent',interactive:{...interactive,catalog_version:'invalid'}}})).rejects.toThrow();
     for (const empty of [undefined,null,false,'',0]) {
       await expect(messaging.sendMessage({...req,body:{sender_type:'agent',interactive:empty}})).rejects.toThrow();
     }

@@ -93,8 +93,8 @@ export function interactiveTextProjection(source: string): CardText {
   return cardText(evaluateRoot(parsed, {library: validationLibrary, ctx: initialContext(parsed, named), store: null}));
 }
 
-/** Validate a complete Open Intelligent UI program. */
-export function validateInteractiveSource(source: string): InteractiveSchema & CardText {
+/** Parse a complete card without evaluating dynamic expressions during history reads. */
+export function parseInteractiveSource(source: string) {
   if (Buffer.byteLength(source, 'utf8') > 65536 || autoClose(source).wasIncomplete) throw new Error('Interactive source is oversized or incomplete');
   const parsed = parser.parse(source);
   const diagnostics = enrichErrors(parsed.meta.errors, interactiveCatalog, componentNames);
@@ -103,7 +103,12 @@ export function validateInteractiveSource(source: string): InteractiveSchema & C
   if ((!parsed.root && !parsed.rootExpression) || parsed.meta.incomplete) diagnostics.push({source:'parser', code:'parse-failed',
     message:'The complete program must have a renderable root.', hint:'Provide root = Component(...) and complete all statements.'});
   if (diagnostics.length) throw new InteractiveSourceError(diagnostics);
-  const actions: Record<string, string> = {};
+  return {parsed, actions: {} as Record<string, string>};
+}
+
+/** Validate a complete Open Intelligent UI program. */
+export function validateInteractiveSource(source: string): InteractiveSchema & CardText {
+  const {parsed, actions} = parseInteractiveSource(source);
   const sourceStatements = split(tokenize(source));
   const statements = sourceStatements.map(statement => parseExpression(statement.tokens));
   const named = new Map(sourceStatements.map((statement, index) => [statement.id, statements[index]]));

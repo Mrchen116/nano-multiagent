@@ -1,3 +1,4 @@
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
@@ -11,6 +12,14 @@ import { chatAllowed, type ProviderFacts } from './collaboration.js';
 import { isExternalPeerInboundMessage } from './notification-projector.js';
 import { discardThreadUnread, listUnread, recordThreadDelivery, threadAddressesAgent } from './threads.js';
 import { syncMessageFts } from './lexical-search.js';
+
+function publicSnapshot(json: string | null): InteractionSnapshot | null {
+  if (!json) return null;
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return null; }
+  const parsed = chatHttp.getMessageDetail.response.shape.message.shape.interaction_reply.safeParse(value);
+  return parsed.success ? parsed.data ?? null : null;
+}
 
 /** Fixed SQLite columns are distinct from the public JSON projection. */
 export interface MessageRecord {
@@ -51,7 +60,7 @@ export interface MessageEventRecord {event_id:number; conversation_id:string; me
 export interface MessageEventFrame {op:'event'; event_id:number; conversation_id:string; message_id:string|null; event_type:string; delivery_status:string; created_at:string; data:Record<string,unknown>}
 export interface MessageRelayRecord {relay_task_id:string; target_node_id:string; conversation_id:string; message_id:string; payload_json:string; idempotency_key:string; status:string}
 interface Ports {
-  interactions:{message(id:string):MessageInteractive|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
+  interactions:{message(id:string):MessageInteractive|null|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
   agentUserId(agentId:string):string;
   messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
   publish(frame:MessageEventFrame, enabled:boolean):void;
@@ -446,7 +455,7 @@ export class MessageRecords {
       tool_calls:(JSON.parse(m.tool_calls_json??'[]') as ChatToolCall[]).map(call=>withHumanApproval(call,permissions)),
       thinking:JSON.parse(m.thinking_json??'[]'),background_returns:JSON.parse(m.background_returns_json??'[]'),
       reply_process:JSON.parse(m.reply_process_json??'[]'),permission_requests:permissions,
-      token_usage:JSON.parse(m.token_usage_json??'null'),system_notice:JSON.parse(m.system_notice_json??'null'),interaction_reply:JSON.parse(m.interaction_reply_json??'null'),
+      token_usage:JSON.parse(m.token_usage_json??'null'),system_notice:JSON.parse(m.system_notice_json??'null'),interaction_reply:publicSnapshot(m.interaction_reply_json),
     };
     if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
@@ -503,7 +512,9 @@ export class MessageRecords {
         credential_public_key: String(row.live_public_key ?? row.credential_public_key ?? ''),
       }));
     }
-    const interactive=loaded && !loaded.has_interactive ? undefined : this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
+    const interactive=loaded && !loaded.has_interactive ? undefined : this.ports.interactions.message(id);
+    if (interactive) result.interactive=interactive;
+    else if (interactive === null && !result.content.trim()) result.content='互动卡片不可用';
     Object.defineProperties(result,{
       awaiting_permission_at:{value:m.awaiting_permission_at},
       sender_source_id:{value:m.sender_source_id},
