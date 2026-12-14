@@ -1,9 +1,10 @@
-import { ExternalLink, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { Check, Copy, X } from "lucide-react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openDesktopExternal } from "../../../desktop/desktop-api";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import {
   HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS,
   type ValidatedExternalLink,
-  openHtmlPreviewExternalLink,
   useHtmlPreviewBridge,
   validateHtmlPreviewExternalLink,
 } from "./html-preview-bridge";
@@ -15,7 +16,7 @@ export interface HtmlPreviewFrameProps {
   zh: boolean;
 }
 
-/** Sandboxed HTML preview iframe with parent-owned external-link hotspots and popup fallback. */
+/** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
 export function HtmlPreviewFrame({
   previewUrl,
   fileName,
@@ -23,13 +24,20 @@ export function HtmlPreviewFrame({
   zh,
 }: HtmlPreviewFrameProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [pendingExternalLink, setPendingExternalLink] = useState<ValidatedExternalLink | null>(null);
-  const pendingRef = useRef<ValidatedExternalLink | null>(null);
+  const [failedExternalLink, setFailedExternalLink] = useState<ValidatedExternalLink | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const lastAttemptAtRef = useRef(Number.NEGATIVE_INFINITY);
 
-  const updatePendingLink = useCallback((next: ValidatedExternalLink | null) => {
-    pendingRef.current = next;
-    setPendingExternalLink(next);
+  const dismissFailedLink = useCallback(() => {
+    setFailedExternalLink(null);
+    setCopiedLink(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const {
@@ -44,9 +52,9 @@ export function HtmlPreviewFrame({
 
   const handleLoad = useCallback(() => {
     activateDocument();
-    updatePendingLink(null);
+    dismissFailedLink();
     lastAttemptAtRef.current = Number.NEGATIVE_INFINITY;
-  }, [activateDocument, updatePendingLink]);
+  }, [activateDocument, dismissFailedLink]);
 
   const hotspots = useMemo(() => {
     if (!active || !ready) return [];
@@ -63,23 +71,29 @@ export function HtmlPreviewFrame({
   }, [active, ready, externalLinks]);
 
   const handleHotspotClick = useCallback(
-    (link: ValidatedExternalLink) => {
-      if (pendingRef.current) return;
+    (event: MouseEvent<HTMLAnchorElement>, link: ValidatedExternalLink) => {
+      if (!isDesktopClient()) return;
+      event.preventDefault();
       const now = performance.now();
       if (now - lastAttemptAtRef.current < HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS) return;
       lastAttemptAtRef.current = now;
-      openHtmlPreviewExternalLink(link, blocked => updatePendingLink(blocked));
+      setCopiedLink(false);
+      void openDesktopExternal(link.href).catch(() => setFailedExternalLink(link));
     },
-    [updatePendingLink],
+    [],
   );
 
-  const handleFallbackOpen = useCallback(() => {
-    const link = pendingRef.current;
-    if (!link) return;
-    if (openHtmlPreviewExternalLink(link, blocked => updatePendingLink(blocked))) {
-      updatePendingLink(null);
+  const handleCopyFailedLink = useCallback(async () => {
+    if (!failedExternalLink) return;
+    try {
+      await navigator.clipboard.writeText(failedExternalLink.href);
+      setCopiedLink(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts.
     }
-  }, [updatePendingLink]);
+  }, [failedExternalLink]);
 
   return (
     <div
@@ -113,9 +127,12 @@ export function HtmlPreviewFrame({
           data-testid="html-preview-external-link-hotspots"
         >
           {hotspots.map(({ key, link, text, rect }) => (
-            <button
+            <a
               key={key}
-              type="button"
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
               className="chat-file-preview-html-hotspot"
               style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
               title={link.href}
@@ -125,13 +142,13 @@ export function HtmlPreviewFrame({
                   ? `打开外部链接 ${text || link.hostname}`
                   : `Open external link ${text || link.hostname}`
               }
-              onClick={() => handleHotspotClick(link)}
+              onClick={event => handleHotspotClick(event, link)}
             />
           ))}
         </div>
       )}
 
-      {active && pendingExternalLink && (
+      {active && failedExternalLink && (
         <div
           className="chat-file-preview-html-fallback"
           role="status"
@@ -140,29 +157,29 @@ export function HtmlPreviewFrame({
         >
           <div className="chat-file-preview-html-fallback-meta">
             <div className="chat-file-preview-html-fallback-title">
-              {zh ? "未能自动打开外部链接" : "Could not open external link automatically"}
+              {zh ? "未能自动打开外部链接，可复制地址前往" : "Could not open external link automatically. Copy the URL to open it."}
             </div>
-            <div className="chat-file-preview-html-fallback-host" title={pendingExternalLink.hostname}>
-              {pendingExternalLink.hostname}
+            <div className="chat-file-preview-html-fallback-host" title={failedExternalLink.hostname}>
+              {failedExternalLink.hostname}
             </div>
-            <div className="chat-file-preview-html-fallback-url" title={pendingExternalLink.href}>
-              {pendingExternalLink.href}
+            <div className="chat-file-preview-html-fallback-url" title={failedExternalLink.href}>
+              {failedExternalLink.href}
             </div>
           </div>
           <div className="chat-file-preview-html-fallback-actions">
             <button
               type="button"
               className="chat-file-preview-btn chat-file-preview-btn--primary"
-              onClick={handleFallbackOpen}
+              onClick={() => void handleCopyFailedLink()}
             >
-              <ExternalLink size={14} strokeWidth={1.85} />
-              <span>{zh ? "打开链接" : "Open link"}</span>
+              {copiedLink ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={1.85} />}
+              <span>{copiedLink ? (zh ? "已复制" : "Copied") : (zh ? "复制链接" : "Copy link")}</span>
             </button>
             <button
               type="button"
               className="chat-file-preview-close"
               aria-label={zh ? "关闭链接提示" : "Dismiss link prompt"}
-              onClick={() => updatePendingLink(null)}
+              onClick={dismissFailedLink}
             >
               <X size={15} strokeWidth={2} />
             </button>

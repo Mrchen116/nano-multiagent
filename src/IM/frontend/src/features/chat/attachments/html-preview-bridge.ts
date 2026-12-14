@@ -1,7 +1,6 @@
 import { htmlPreviewBridgeMarker } from "@nano/product-contracts/window-bridge";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { openDesktopExternal } from "../../../desktop/desktop-api";
-import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin } from "../../../desktop/desktop-context";
 import { isCurrentImOrigin } from "../../navigation/in-app-im-link";
 
 export interface HtmlPreviewRect {
@@ -150,25 +149,6 @@ export function parseHtmlPreviewExternalLinks(
     }
   }
   return links;
-}
-
-/** Open a validated external link on Desktop (system browser) or Web (noopener new tab). */
-export function openHtmlPreviewExternalLink(
-  link: ValidatedExternalLink,
-  onFallback: (link: ValidatedExternalLink) => void,
-  openWindow: (url: string, target: string, features: string) => Window | null = (u, t, f) =>
-    window.open(u, t, f),
-): boolean {
-  if (isDesktopClient()) {
-    void openDesktopExternal(link.href).catch(() => onFallback(link));
-    return true;
-  }
-  const opened = openWindow(link.href, "_blank", "noopener,noreferrer");
-  if (!opened) {
-    onFallback(link);
-    return false;
-  }
-  return true;
 }
 
 /** Parent-side hook for receiving untrusted external-link geometry from a sandboxed HTML iframe. */

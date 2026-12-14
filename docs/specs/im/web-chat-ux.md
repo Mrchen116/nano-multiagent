@@ -606,11 +606,11 @@ Web 与 Desktop 共享的前端聊天消息与话题附件卡片 SHALL 对 `.htm
 - **THEN** 弹窗默认以宽幅沙箱 iframe（`sandbox="allow-scripts"`、`referrerPolicy="no-referrer"`，不授予 `allow-same-origin`、`allow-top-navigation`、`allow-forms` 或 `allow-popups`）加载服务端专用预览地址，呈现网页样式与内联脚本交互
 - **AND** 切换至「源码」按需读取原始附件前缀（512 KiB 截断上限）展示带行号代码并支持复制，非 UTF-8 或源码加载失败仅在源码视图内降级而不破坏渲染预览；下载按钮始终下载未修改的原始字节；超过 10 MiB 预览上限或会话失效/登出时明确提示降级或自动关闭弹窗
 
-#### Scenario: HTML 预览内合法外部链接安全打开与弹窗拦截兜底
+#### Scenario: HTML 预览内合法外部链接安全打开与失败兜底
 - **GIVEN** HTML 附件包含可见的 `https://` 或 `http://` 外部链接以及可能的非安全协议或同源链接
 - **WHEN** 用户在渲染预览中悬停并点击合法外部链接
-- **THEN** 仅允许经父页校验的绝对 `http(s)` 外部链接通过父页自有热点按钮打开（Web 端新标签页 `noopener,noreferrer`，Desktop 端系统默认浏览器，不泄露 IM 凭据），拒绝 `javascript:`、`data:`、相对路径、内嵌凭据或指向当前 IM 站点的链接；文档内 `#` 锚点保持在文档内原生定位
-- **AND** 浏览器拦截新窗口打开时，预览底部展示目标主机名与完整 URL，提供「打开链接」手动操作与关闭提示按钮；切换至「源码」页签时隐藏外链热点，切回「预览」后自动重新同步热点位置
+- **THEN** 仅允许经父页校验的绝对 `http(s)` 外部链接通过父页自有原生链接热点打开（Web 端由浏览器原生 `<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">` 直接新开标签页且支持右键复制/原生预览，Desktop 端经系统默认浏览器打开，不泄露 IM 凭据），拒绝 `javascript:`、`data:`、相对路径、内嵌凭据或指向当前 IM 站点的链接；文档内 `#` 锚点保持在文档内原生定位
+- **AND** 当 Desktop 端系统唤起外部浏览器失败时，预览底部展示中性提示、目标主机名与完整 URL，并提供「复制链接」与关闭提示按钮；切换至「源码」页签时隐藏外链热点，切回「预览」后自动重新同步热点位置
 
 ### Requirement: Web IM 桌面与移动端个人导航按视口隔离并使用统一产品图标与通俗术语
 

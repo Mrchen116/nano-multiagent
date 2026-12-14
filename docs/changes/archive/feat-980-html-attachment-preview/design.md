@@ -176,4 +176,4 @@ sequenceDiagram
 
 ## 7. Changelog
 
-<!-- 设计定稿后若实施期产生实质变化，在此按条记录 -->
+- 2026-12-15：将父层外链热点由 `<button onClick={window.open}>` 升级为父页自有原生 `<a href target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">`（修复 `window.open(..., "noopener,noreferrer")` 恒返回 `null` 导致 Web 端每次成功打开新标签页仍误弹兜底框的问题，并天生支持原生悬停地址预览、右键复制与 `⌘+点击`）；Desktop 端点击继续拦截走 `openDesktopExternal`，仅在系统唤起失败时展示中性底栏与「复制链接」兜底操作。

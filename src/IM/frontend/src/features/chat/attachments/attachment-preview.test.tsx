@@ -22,10 +22,24 @@ import {
 vi.mock("../../auth/auth-fetch", () => ({
   authFetch: vi.fn(),
 }));
+vi.mock("../../../desktop/desktop-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../desktop/desktop-context")>();
+  return {
+    ...actual,
+    isDesktopClient: vi.fn(() => false),
+  };
+});
+vi.mock("../../../desktop/desktop-api", () => ({
+  openDesktopExternal: vi.fn(),
+}));
 
+import { openDesktopExternal } from "../../../desktop/desktop-api";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import { authFetch } from "../../auth/auth-fetch";
 
 const mockedAuthFetch = vi.mocked(authFetch);
+const mockedIsDesktopClient = vi.mocked(isDesktopClient);
+const mockedOpenDesktopExternal = vi.mocked(openDesktopExternal);
 
 describe("attachmentPreviewKind", () => {
   test("classifies markdown, csv/tsv, text/code, pdf, and html/htm for inline preview", () => {
@@ -161,6 +175,8 @@ describe("AttachmentChip in-page preview modal", () => {
   beforeEach(() => {
     setLanguage("en");
     mockedAuthFetch.mockReset();
+    mockedIsDesktopClient.mockReturnValue(false);
+    mockedOpenDesktopExternal.mockReset();
     useAuthStore.setState({
       accessToken: "test-token",
       user: { id: "u1", username: "demo", display_name: "Demo", role: "member", owner_id: "u1" } as any,
@@ -310,7 +326,7 @@ describe("AttachmentChip in-page preview modal", () => {
     );
   });
 
-  test("opens sandboxed HTML preview modal, toggles source view cleanly, and handles external links & popup fallback", async () => {
+  test("opens sandboxed HTML preview modal, toggles source view cleanly, and renders native external links with Desktop copy fallback", async () => {
     const rawHtml = "<!doctype html><html><body><h1>Dashboard</h1><a href=\"https://example.com/report\">Open</a></body></html>";
     mockedAuthFetch.mockImplementation(async (input) => {
       const url = String(input);
@@ -326,8 +342,6 @@ describe("AttachmentChip in-page preview modal", () => {
       }
       return new Response(rawHtml, { status: 200, headers: { "content-type": "text/html" } });
     });
-
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
 
     render(
       <AttachmentChip
@@ -378,9 +392,9 @@ describe("AttachmentChip in-page preview modal", () => {
         },
       }));
     });
-    expect(screen.queryByRole("button", { name: /Open external link Stale/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open external link Stale/i })).not.toBeInTheDocument();
 
-    // Valid links + unsafe javascript: link -> only safe https: hotspot is rendered
+    // Valid links + unsafe javascript: link -> only safe https: native anchor hotspot is rendered
     act(() => {
       window.dispatchEvent(new MessageEvent("message", {
         source: fakeFrameWindow,
@@ -397,16 +411,31 @@ describe("AttachmentChip in-page preview modal", () => {
       }));
     });
 
-    const hotspot = await screen.findByRole("button", { name: /Open external link Open/i });
+    const hotspot = await screen.findByRole("link", { name: /Open external link Open/i });
+    expect(hotspot).toHaveAttribute("href", "https://example.com/report");
+    expect(hotspot).toHaveAttribute("target", "_blank");
+    expect(hotspot).toHaveAttribute("rel", "noopener noreferrer");
+    expect(hotspot).toHaveAttribute("referrerpolicy", "no-referrer");
     expect(hotspot).toHaveAttribute("title", "https://example.com/report");
-    expect(screen.queryByRole("button", { name: /Evil/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Evil/i })).not.toBeInTheDocument();
 
-    // Clicking hotspot when popup is blocked displays fallback bar with real host & URL
+    // On Web, native anchor opens without showing any false popup-blocked banner
+    expect(screen.queryByTestId("html-preview-external-link-fallback")).not.toBeInTheDocument();
+
+    // On Desktop, failed external browser launch shows neutral fallback banner with Copy link CTA
+    mockedIsDesktopClient.mockReturnValue(true);
+    mockedOpenDesktopExternal.mockRejectedValueOnce(new Error("launch failed"));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     await userEvent.click(hotspot);
-    expect(openSpy).toHaveBeenCalledWith("https://example.com/report", "_blank", "noopener,noreferrer");
+    expect(mockedOpenDesktopExternal).toHaveBeenCalledWith("https://example.com/report");
     const fallback = await screen.findByTestId("html-preview-external-link-fallback");
     expect(fallback).toHaveTextContent("example.com");
     expect(fallback).toHaveTextContent("https://example.com/report");
+    await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(writeText).toHaveBeenCalledWith("https://example.com/report");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    mockedIsDesktopClient.mockReturnValue(false);
 
     // Switching to Source loads raw HTML and hides hotspot overlay without unmounting iframe
     await userEvent.click(screen.getByRole("tab", { name: "Source" }));

@@ -5099,11 +5099,13 @@ a.im-md-link--in-app:hover {
 }
 
 .chat-file-preview-html-hotspot {
+  display: block;
   position: absolute;
   padding: 0;
   border: 0;
   border-radius: 3px;
   background: transparent;
+  text-decoration: none;
   cursor: pointer;
   pointer-events: auto;
   outline: none;
