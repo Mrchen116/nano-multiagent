@@ -6,7 +6,7 @@ IM Server 已存消息的读取与对应互动入口。
 
 ## 最终结构
 
-列表、定位、详情、话题经 MessageRecords.projectMessage。Interactions.message 返回 undefined 表示无卡，null 表示存储损坏，正常返回白名单字段。publicCard 复用现行 HTTP 字段契约与源码检查，并检查动作表可解析。source 拒绝损坏卡片，发送时的可选私有背景跳过坏卡。publicSnapshot 仅返回契约解析后的字段。
+列表、定位、详情、话题经 MessageRecords.projectMessage。Interactions.message 返回 undefined 表示无卡，null 表示存储损坏，正常返回白名单字段。publicCard 复用现行 HTTP 字段契约与静态语法检查，核对保存的源码和动作表，不重新执行动态表达式。发布仍执行完整校验，同键重试对比持久正文。source 拒绝损坏卡片，发送时的可选私有背景跳过坏卡。publicSnapshot 仅返回契约解析后的字段。
 
 ## 关键决策
 
@@ -40,4 +40,4 @@ IM Server 已存消息的读取与对应互动入口。
 
 ## Canonical 文档影响
 
-待验收后归入 docs/specs/im/conversations-messages.md。历史页、定位、话题与详情 MUST 在单卡无效时保留原消息及正文，无正文时给出不可交互的可读提示，不返回损坏卡片、私有草稿或注册表。损坏的提交快照视为缺失。
+待验收后归入 docs/specs/im/conversations-messages.md。历史页、定位、话题与详情 MUST 在单卡无效时保留原消息及正文，无正文时给出不可交互的可读提示，不返回损坏卡片、私有草稿或注册表。损坏的提交快照视为缺失。保持消息 ID、排序、游标和同键重试语义。

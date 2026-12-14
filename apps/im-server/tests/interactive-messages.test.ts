@@ -20,6 +20,27 @@ function setup() {
   return {db,ctx,messaging,card,request};
 }
 describe('interactive message persistence', () => {
+  it('does not re-evaluate dynamic action values when reading a published card', () => {
+    const {messaging} = setup();
+    const source = `$draft = "Hello"
+root = Col([TextArea($draft), Button("Pick", @Set($draft, @Pick(["hello", 7])))])`;
+    const random = vi.spyOn(Math,'random').mockReturnValue(0);
+    try {
+      const item = messaging.insertMessage('chat','a1','agent','Pick',[],null,'completed',{interactive:{...interactive,source}});
+      random.mockReturnValue(0.99);
+      expect(messaging.interactions.message(item.id)?.source).toBe(source);
+      expect(messaging.interactions.source(item.id,'chat').source).toBe(source);
+    } finally { random.mockRestore(); }
+  });
+  it('keeps publication retries independent of the unavailable card label', () => {
+    const {db,messaging} = setup();
+    const publish = (text='') => messaging.publishAgent({kind:'gateway',node_id:'n',owner_id:'o1',node_epoch:1},
+      'a','same-card',{to:'chat',text,interactive:{...interactive,format:'openui',catalog_version:'nano-iui-1'}});
+    const first = publish();
+    db.prepare("UPDATE message_interactive SET catalog_version='invalid' WHERE message_id=?").run(first.message_id);
+    expect(publish().message_id).toBe(first.message_id);
+    expect(() => publish('互动卡片不可用')).toThrow('Agent publication identity conflict');
+  });
   it('isolates damaged cards and snapshots across real HTTP history reads', async () => {
     const {ctx,db,messaging,card,request} = setup();
     const add = (content:string, extra = {}) => messaging.insertMessage('chat','a1','agent',content,[],null,'completed',extra);

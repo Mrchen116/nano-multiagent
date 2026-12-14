@@ -808,12 +808,14 @@ export class Messaging {
     if (previous) {
       this.access(principal, previous.conversation_id, agentId);
       const saved = this.message(previous.message_id);
+      // A display-only fallback for a damaged card is not part of the original publication.
+      const storedText = this.records.find(previous.message_id)?.content;
       const savedInteractive = this.interactions.publication(previous.message_id);
       const normalizedText = this.normalizeExistingReferences(previous.conversation_id, p.text.trim());
       const normalizedAttachments = (p.attachments ?? []).map(item =>
         typeof item.url === 'string' ? this.normalizeExistingReferences(previous.conversation_id, item.url) : item.url,
       );
-      if (saved.reply_to?.message_id !== p.reply_to_message_id || saved.thread_root_message_id !== p.in_thread_of || saved.content !== normalizedText || sortedJsonAscii(saved.attachments.map(item => item.url)) !== sortedJsonAscii(normalizedAttachments)
+      if (saved.reply_to?.message_id !== p.reply_to_message_id || saved.thread_root_message_id !== p.in_thread_of || storedText !== normalizedText || sortedJsonAscii(saved.attachments.map(item => item.url)) !== sortedJsonAscii(normalizedAttachments)
         || sortedJsonAscii(saved.task_cards ?? []) !== sortedJsonAscii(p.task_cards ?? [])
         || sortedJsonAscii(savedInteractive ?? null) !== sortedJsonAscii(interactive ?? null)
         || this.resolveTarget(agentId, p.to) !== previous.conversation_id) fail(409, 'Agent publication identity conflict');

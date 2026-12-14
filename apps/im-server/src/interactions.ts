@@ -7,7 +7,7 @@ import { interactiveResponse, type InteractionDraftField, type InteractionSnapsh
 import { body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable } from './identity.js';
 import { conversationAccess } from './conversation-access.js';
-import { InteractiveSourceError, interactionState, validateInteractiveSource, type InteractiveSchema } from './interactive-source.js';
+import { InteractiveSourceError, interactionState, parseInteractiveSource, validateInteractiveSource, type InteractiveSchema } from './interactive-source.js';
 import { syncMessageFts } from './lexical-search.js';
 
 // Keep the validation boundary around one stored card, outside SQLite and access checks.
@@ -19,9 +19,10 @@ function publicCard(row: Row): MessageInteractive | null {
   });
   if (!parsed.success || !parsed.data) return null;
   try {
-    const {actions} = validateInteractiveSource(parsed.data.source);
+    const {actions} = parseInteractiveSource(parsed.data.source);
     // A syntactically valid registry must not introduce actions absent from the card.
-    if (!isDeepStrictEqual(JSON.parse(row.registry_json).actions, actions)) return null;
+    const registry = JSON.parse(row.registry_json);
+    if (registry.source !== parsed.data.source || !isDeepStrictEqual(registry.actions, actions)) return null;
   } catch { return null; }
   return parsed.data;
 }
