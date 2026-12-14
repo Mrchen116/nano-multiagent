@@ -72,3 +72,16 @@ spec、delta 和 M1 已覆盖双端「立即更新并重启」。Mac 同 R2，R1
 
 ### Author Resolutions
 - R3-C1 accepted，Windows 实机 Runbook 补充真实更新入口录屏与证据边界。
+
+## Round 4
+
+- reviewer / target 为 Codex /root/design，feat-974-mac-update @ 65c98e2fe
+- review_mode 为 closure，mode_reason 为仅补 Windows 实机验收计划
+- started_at 2026-12-14T16:03:25+09:00
+- completed_at 2026-12-14T16:03:32+09:00，duration 7s
+
+**Approved · 0 CRITICAL / 0 WARNING**
+
+### 历史问题闭环
+
+R3-C1 accepted → closed。design.md 第 22 行明确由独立 Windows 用户在已登录候选版点击，经真实 Inno 包无确认安装至新版自动恢复，全程录屏并比对版本、设置、工作区及系统未重启，另验拒绝安装。原脚本只作补充。缺现场保持 active，实际平台验收仍待完成。
