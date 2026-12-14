@@ -18,3 +18,5 @@
 
 ## Windows 扩围（同一 M1）
 Windows shell 6→7，保留现有 PowerShell 同用户重开助手和 Inno PrepareToInstall 停机检查。仅客户端内启动增加 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS，Setup 返回 0 才重开，官网向导不变。双平台共用「立即更新并重启」。Windows 用原生 helper 测试核对静默参数、取消/失败及成功，复用 Windows candidate 上 installer-lifecycle.ps1 的真实 Inno 安装保态检查；本机 Mac 无 Windows 时单列未验，不能用本机结果声称 Windows 真机通过。
+
+Windows 实机 Runbook：独立 Windows 用户安装旧候选（含本次实现），受信隔离 IM 提供更高宿主协议的真实 Inno 包，在已登录窗口记录版本、设置与工作区标记。录制桌面窗口从用户点击「立即更新并重启」至无需确认自动退出、安装和新版界面恢复，核验上述状态及系统未重启；另以占用更新任务触发拒绝，核查未启动新版。原 lifecycle 脚本仅为补充。无可用 Windows 现场则保留该项为未验、unit active，不宣称完成平台验收。

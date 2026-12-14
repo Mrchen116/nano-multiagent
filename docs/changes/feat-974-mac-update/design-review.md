@@ -48,3 +48,27 @@ retained_from: Round 1。原生替换职责、协议升级、用户约束及 M1 
 ### Issues 与 Recommendations
 
 无。本轮仅裁决设计。
+
+## Round 3
+
+- reviewer / target 为 Codex /root/design，feat-974-mac-update @ fd746478c
+- review_mode 为 full，mode_reason 为用户扩围至 Windows，新增宿主协议和安装行为
+- started_at 2026-12-14T16:02:33+09:00
+- completed_at 2026-12-14T16:02:56+09:00，duration 23s
+
+**Issues Found · 1 CRITICAL / 0 WARNING**
+
+### Coverage
+
+spec、delta 和 M1 已覆盖双端「立即更新并重启」。Mac 同 R2，R1-C1、R1-W1、R1-W2 保持 closed。Windows 协议提升隔离旧宿主，local_node.rs:1613–1650 已由同用户助手等待 Setup 返回 0，CrewdenDesktop.iss:13,99 使用当前用户权限并有安装前停机入口。仅改应用内传参可保留官网向导，复用原按钮无需新原型。单 M1 无并行冲突，无迁移和模型影响。
+
+### Issues
+
+- **R3-C1** design.md Windows 扩围。现有 installer-lifecycle.ps1:19–22,100–115 由脚本直接执行安装包，随后脚本主动启动 headless-host，绕过被修改的用户入口和助手。即使点击仍出现向导、助手没有重开，原检查也能通过。请在 product-journey-review 明确隔离 Windows 实际打包客户端从受信源获取更新、点击至目标版本同用户自动重开且保态的录屏验收，核对无向导且系统未重启。现有安装及助手测试作补充。缺 Windows 现场应标必验未决，不能据 Mac 放行。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+- R3-C1 accepted，Windows 实机 Runbook 补充真实更新入口录屏与证据边界。
