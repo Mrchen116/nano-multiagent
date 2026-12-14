@@ -18,3 +18,9 @@ macOS arm64，开发二进制，Node 25.8.2（非发布包指定版本）。隔�
 - pnpm --filter @nano/node... run build 后，pnpm exec vitest run apps/node/tests/desktop-exit.test.ts 覆盖未发布与锁竞争、独立工具组。相关生命周期四文件 23 项通过，运行时六文件 48 项通过（含真实 DSH 受控模型和长工具中断恢复）。修订后重跑退出两项通过。
 - 现场原始证据保留在本机 /tmp/crew976 下的 b1、b3、b4、a1–a3、multi、native3、native4、ui3.mov、gui7、dsh6、test7、runtime/check 及 /tmp/crew976-review-auth-current.log。录屏只捕获隔离应用窗口，不能据此证明托盘入口。
 - 托盘图标的 macOS 辅助功能位置落在屏幕外，未实点菜单。未操作系统关机重启，未完成 Windows 实机、原生客户端重新登录续办、真实外部模型或挂起 WebView 写入的端到端验证。关机通知最多等待 250ms，操作系统提前终止时不保证全部写入完成。
+
+## CI 修订后复测
+
+- 39018d452 重建 DSH 后，原生 Cmd+Q 忙时再测 1.162s，窗口消失 422ms，IM 存活、模型流中断、两进程消失、重启恢复。原始日志 /tmp/crew976/gui9。
+- 同子会话审批、模型与工具恢复及三类出队来源共 6 项通过，见 /tmp/crew976/claims-green 与 /tmp/crew976-review-claims-closure.log。
+- [Windows CI](https://github.com/Mrchen116/nano-multiagent/runs/151491771440) 在早期 b73f3bd17 的 PR 合成提交编译并执行原生任务回收测试，包含独立任务、陈旧 PID 与卡死 Job。未覆盖真实 Windows 桌面操作。
