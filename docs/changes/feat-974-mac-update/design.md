@@ -12,3 +12,6 @@
 |交付|change-code-review、product-journey-review|审查 diff、协议及真实 Mac 隔离应用替换、重开与失败恢复记录|
 ## Runbook
 构建临时 Crewden.app 与真实 DMG，用隔离目录和本机测试进程触发正式更新实现，核对退出顺序、新版启动标志、旧版保留与回退。前端组件测试覆盖中英文按钮和手动指引。记录 macOS 更新操作（无旧版对照），不改生产应用或数据。
+
+手动模式沿用 installer_ready + error_code=installer_launch_failed（failed 阶段仍为原重试），从当前 installer.sha256 对应的本地失败标记恢复，换包不继承。所有 Web 入口按同一组合显示手动动作，托盘失败导向电脑页。测试同包重启和不同包。
+真实旅程使用隔离打包 Crewden.app（--isolated-root 跨重启保留）和本机受信发布源，录制 Mac 客户端原窗口点击升级至目标版本重开，核对登录、工作区、设置，对照自动替换失败手动入口及指引。测试进程仅补充恢复边界。
