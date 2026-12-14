@@ -50,3 +50,18 @@
 #### Scenario: Native 的对外回复
 - **WHEN** Native 主 Agent 使用原生子 Agent
 - **THEN** 主 Agent 收到提醒，让帮手仅向它报告，由主 Agent 对外发送。外部 CLI 可能共享同一助手的工具，提醒不保证硬隔离。既有来源、审批及工具权限继续生效。
+
+### Requirement: Global 主 Agent 专属产品聊天工具
+
+#### Scenario: 内部执行者需要资料或交付
+- **GIVEN** 普通 Global Agent 或 PA 使用内部一级或二级执行者
+- **WHEN** 普通后台执行者（未移交话题）需要产品聊天资料、公开汇报或交付成果
+- **THEN** 通过原生内部通信向父级请求或回传，由主 Agent 使用现有权限查询并决定发送。
+- **AND** Native 的 DSH 根主 Agent 在权限内通过 `target`/`text` 公开发言，保留 `agent`/`message` 内部通信，以及引擎允许的 `subagent`、`list_agents` 和 `interrupt_agent`，不提供 Nano 的 Worker 工具。外部 CLI 内部子执行的工具继承与发言提醒见本页「Native 的对外回复」。
+- **AND** Super 模式下 Global / PA 根主 Agent 的 `send_message` 仅用于对外公开 IM 消息（不再提供或接受 `agent`/`agent_id` 内部转发分支，且不再享有内部转发免审旁路），对已派发 Worker 的补充、纠偏、收回话题与停止统一通过 `delegate_worker` 完成，只读查看统一通过 `read_worker` 完成；Global / PA 根主 Agent（及显式 root fork）隐藏仅覆盖 DSH 子会话的原生 `list_agents` 与 `interrupt_agent`。
+- **AND** DSH 普通子 Agent 与 Nano Worker 的工具列表没有 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`read_worker`、`delegate_worker`、`send_user_message` 或 `send_message` 的 `target`/`text` 公开分支；DSH 子代理保留原生 `agent`/`message` 内部通信及 `subagent`/`list_agents`/`interrupt_agent`，外部 CLI Worker 保留绑定的父级回报通道与既有审批桥，直接调用受限产品入口（含 `download_attachment` 与 `read_worker`）也不能越过主 Agent 身份限制。仅被宿主显式绑定单条受支持话题的一级直交 Worker（不含其派生的二级子代理或 fork）在持有期间获得宿主锁死该话题的最小作用域线程协作工具（`thread_read`、`thread_reply`、`parent_report`、`thread_handback`），仍不获得任意会话查询/发送、全局 Inbox、`ROLE.md`/`MEMORY.md` 写入、主机管理或任何 PA 专属高危工具，话题交还或收回后立即失效。Global/PA 根主 Agent 固定提供 `download_attachment`，仅 Super 额外固定提供 `read_worker`，分别免审批执行受控下载与只读观测（产物与读出内容均不视作人类授权来源）。
+
+#### Scenario: 新建、fork 和恢复角色一致
+- **WHEN** Global 子 Agent 被创建、fork 或恢复到原会话
+- **THEN** 使用同一主/子工具边界，不因旧历史或配置继承恢复主 Agent 专属产品聊天或 `read_worker` 权限，也不因旧历史保留已失效的话题直交写权限；当前提示不要求普通子 Agent 消费主 Inbox 或向用户公开回复。
+- **AND** 主 Agent 的产品读取/发送、来源权限与真实投递检查保持，主 PA 的代表发送仍为主 PA 专属；`single_thread` 模式保持既有聊天、发送与原生子代理行为不变。
