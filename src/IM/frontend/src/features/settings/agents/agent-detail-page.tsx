@@ -4,6 +4,7 @@ import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature,
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
+import { ownerIdForUser } from './agent-ownership';
 import { useAuthStore } from '../../auth/auth-store';
 import "./agent-settings.css";
 import {AgentOverviewPanel, AgentSessionsPanel} from "./agent-summary-panels";
@@ -1163,13 +1164,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
     lifecycleState?.desired === "disabled" && !closed
   );
-  const self = useAuthStore(s => s.user?.id);
+  const selfOwner = useAuthStore(s => ownerIdForUser(s.user));
   const settings = useAgentSettingsState(agentId);
-  const deletion = useAgentDeletion(agentId, closed && !personal && !!self && settings.query.data?.config.owner_id === self);
+  const canManageOwner = Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
+  const deletion = useAgentDeletion(agentId, closed && !personal && canManageOwner);
   const currentDeletion = closed && deletion.query.data?.revision === lifecycleState?.revision;
   const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
-  const canManageRole = !!self && detailQuery.data?.config.owner_id === self;
+  const canManageRole = canManageOwner;
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
@@ -1724,7 +1726,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     setDraft(next);
   };
 
-  const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />;
+  const savedName = detailQuery.data!.config.display_name || agentId;
   const overviewSignature = activeSection === "overview" && !personal && detailQuery.data?.config.signature?.trim();
   const detailPanel = (
     <form
@@ -1735,9 +1737,15 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       <header className="im-agent-panel-header">
         <AgentIdentity
           avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />}
-          name={detailQuery.data!.config.display_name || agentId}
+          name={savedName}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
           device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
+          <AgentLifecycleAction
+            lifecycle={lifecycle}
+            canManage={!deleting && canManageOwner}
+            online={displayedNodeStatus === "online"}
+            name={savedName}
+          />
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
@@ -1751,7 +1759,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         </AgentIdentity>
         {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
-        {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
+        {(currentDeletion || deleting) && !personal && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
@@ -1932,10 +1940,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             </dl>
           </details>
         </section>
-            <div className="agent-management">
-              {management}
-              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} />}
-            </div>
+            {currentDeletion && !personal && canManageOwner && (
+              <div className="agent-management">
+                <AgentDeletionControls deletion={deletion} name={savedName} online={displayedNodeStatus === "online"} />
+              </div>
+            )}
             </> : activeSection==="abilities" ? <>
         <section className="im-agent-card" tabIndex={-1} data-group="features">
           <h3 className="im-agent-card-title">{zh?"助手能做什么":"Features"}</h3>

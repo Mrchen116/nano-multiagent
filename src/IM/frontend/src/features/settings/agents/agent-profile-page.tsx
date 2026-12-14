@@ -2,7 +2,8 @@ import { MessageCircle } from "lucide-react";
 import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, overviewPath } from "./agent-detail-navigation";
 import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
-import { AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
+import { AgentLifecycleAction, AgentLifecycleStatus, confirmedDisabled, useAgentLifecycle } from './agent-lifecycle';
+import { isOwnedAgentContact } from './agent-ownership';
 import "./agent-settings.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -22,7 +23,8 @@ import "../../people/people-directory.css";
 export function AgentProfilePage() {
   const { agentId } = useParams();
   const lifecycle = useAgentLifecycle(agentId ?? "");
-  const self = useAuthStore(s => s.user?.id);
+  const user = useAuthStore(s => s.user);
+  const self = user?.id;
   const { t, i18n } = useTranslation();
   const l = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
   const [params, setParams] = useSearchParams();
@@ -31,7 +33,7 @@ export function AgentProfilePage() {
   const workRequested = params.get("view") === "work";
   const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: ({signal}) => listContacts("", "agent", signal) });
   const agent = query.data?.find(a => a.agent_id === agentId);
-  const isOwner = Boolean(agent && (agent.owner_user_id ?? agent.owner_id) === self);
+  const isOwner = isOwnedAgentContact(agent, user);
   const ownerConfigQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "config"],
     queryFn: () => getAgentConfig(agentId!),
@@ -59,6 +61,10 @@ export function AgentProfilePage() {
       : workRequest(workReads.view(agentId!,{view:'summary',message_id:messageId || undefined}),signal),
   });
   const stopped = lifecycle.query.data;
+  const closed = Boolean(stopped && confirmedDisabled(stopped));
+  const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
+    stopped?.desired === "disabled" && !closed
+  );
   const deletion = useAgentDeletion(agentId ?? "", query.data !== undefined && (!!agent
     ? isOwner && agent.role !== "personal" && workRequested && stopped?.desired === "disabled" && stopped.observed === "disabled" && stopped.applied_revision === stopped.revision
     : !workRequested && !!self), !workRequested);
@@ -112,7 +118,17 @@ export function AgentProfilePage() {
       <header className="im-agent-panel-header">
         <AgentIdentity
           avatar={<Avatar id={agent.user_id} size={46} status={contactPresenceStatus(agent)} />}
-          name={agent.display_name} device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
+          name={agent.display_name}
+          badge={<AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} compact />}
+          device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
+          {isOwner && (
+            <AgentLifecycleAction
+              lifecycle={lifecycle}
+              canManage={isOwner && !deletionState}
+              online={agent.status === "online"}
+              name={agent.display_name || agentId}
+            />
+          )}
           {isOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
             <button
               type="button"
@@ -124,7 +140,8 @@ export function AgentProfilePage() {
             </button>
         </AgentIdentity>
         {!work && signature && <OverviewSignature key={signature} text={signature} />}
-        <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
+        {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />}
+        {isOwner && deletionState && <AgentDeletionStatus deletion={deletion} online={agent.status === "online"} />}
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <AgentNavigation owner={isOwner} work={canViewWork} plugins={!isExternalCli}

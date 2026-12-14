@@ -535,3 +535,48 @@ struct AgentContractsTests {
     #expect(body["expected_revision"] as? Int == 4)
     #expect(body["request_id"] as? String == "request")
 }
+
+@MainActor
+@Test func lifecycleStoreSyncsBroadcastsConvergesConfirmationAndRespectsOnlineState() throws {
+    let store = AgentLifecycleStore()
+    store.bind(agentID: "agent-1")
+
+    let enabled = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"enabled","revision":2,"applied_revision":2,"observed":"enabled"}"#.utf8)
+    )
+    store.applyBroadcast(enabled, expectedAgentID: "agent-1")
+    #expect(store.action(online: true) == .disable)
+    #expect(store.accessibilityLabel(online: true, displayName: "Muse").contains("Muse"))
+
+    // Open confirmation dialog, then receive a newer disabled snapshot from another page.
+    store.confirmDisable = true
+    let disabled = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"disabled","revision":3,"applied_revision":3,"observed":"disabled"}"#.utf8)
+    )
+    store.applyBroadcast(disabled, expectedAgentID: "agent-1")
+    #expect(store.isConfirmedDisabled)
+    #expect(store.action(online: true) == .enable)
+    #expect(!store.confirmDisable)
+
+    // Stale revision or mismatched agent ID must be ignored.
+    store.applyBroadcast(enabled, expectedAgentID: "agent-1")
+    #expect(store.state?.revision == 3)
+    let otherAgent = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-2","desired":"enabled","revision":9,"applied_revision":9,"observed":"enabled"}"#.utf8)
+    )
+    store.applyBroadcast(otherAgent, expectedAgentID: "agent-1")
+    #expect(store.state?.agent_id == "agent-1")
+
+    // Retry is actionable when online, blocked when offline.
+    let unconfirmed = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"disabled","revision":4,"applied_revision":3,"observed":"stop_unconfirmed"}"#.utf8)
+    )
+    store.applyBroadcast(unconfirmed, expectedAgentID: "agent-1")
+    #expect(store.action(online: true) == .retry)
+    #expect(store.action(online: false) == nil)
+    #expect(store.actionError == nil)
+}

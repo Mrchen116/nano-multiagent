@@ -35,14 +35,32 @@ it('explains that chat retains messages without processing them while stopping',
   await screen.findByText('New messages are kept, but this Agent will not process them.');
   expect(screen.queryByRole('button')).toBeNull();
 });
-it('stops while offline without saving a draft and cannot enable until cleanup is confirmed', async () => {
+it('requires lightweight confirmation before stopping, supports cancel/Escape focus return, and stops while offline without saving a draft', async () => {
   let state = snapshot();
   const fetch = vi.fn(async (_url, init) => {
     if (init?.method === 'PUT') state = snapshot('disabled', 'stopping', 2);
     return Response.json(state);
   });
   vi.stubGlobal('fetch', fetch); mount();
-  await userEvent.click(await screen.findByRole('button', { name: 'Disable Agent' }));
+  const trigger = await screen.findByRole('button', { name: 'Disable Agent' });
+  await userEvent.click(trigger);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(trigger).toHaveFocus();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+
+  await userEvent.click(trigger);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(trigger).toHaveFocus();
+
+  await userEvent.click(trigger);
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm disable' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
   await screen.findByText('The node is offline. Disabling will continue when it reconnects.');
   expect(screen.getByRole('button', { name: 'Disabling…' })).toBeDisabled();
   expect(screen.queryByText('Disabled')).toBeNull();
@@ -67,6 +85,7 @@ it('rereads a disable conflict and resubmits the same intent at the latest revis
   });
   vi.stubGlobal('fetch', fetch); mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Disable Agent' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm disable' }));
   await waitFor(() => expect(writes).toBe(2));
   const bodies = fetch.mock.calls.filter(([,init]) => init?.method === 'PUT').map(([,init]) => JSON.parse(init.body));
   expect(bodies.map(b => [b.enabled, b.expected_revision])).toEqual([[false,1],[false,3]]);
@@ -128,6 +147,7 @@ it('keeps a confirmed directory badge when the same stop request returns its ear
   const key=['contacts','u','agents'];
   client.setQueryData(key,[{agent_id:'a',lifecycle_disabled:false}]);
   await userEvent.click(await screen.findByRole('button',{name:'Disable Agent'}));
+  await userEvent.click(screen.getByRole('button',{name:'Confirm disable'}));
   // The open directory already applied the node's confirmation.
   client.setQueryData(key,[{agent_id:'a',lifecycle_disabled:true}]);
   finishStop(Response.json(snapshot('disabled','stopping',2)));
@@ -148,4 +168,24 @@ it('stops background lifecycle polling when the agent returns 404', async () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('closes an open disable popover unconditionally when switching to another enabled agent', async () => {
+  setLanguage('en');
+  useAuthStore.setState({ user: { id: 'u' } as never });
+  const client = createTestQueryClient();
+  vi.stubGlobal('fetch', vi.fn(async (url) => {
+    const id = String(url).includes('/b/') ? 'b' : 'a';
+    return Response.json({ ...snapshot('enabled', 'enabled', 1), agent_id: id });
+  }));
+  function Switchable({ agentId, name }: { agentId: string; name: string }) {
+    const lifecycle = useAgentLifecycle(agentId);
+    return <AgentLifecycleAction lifecycle={lifecycle} canManage online name={name} />;
+  }
+  const view = render(withQueryClient(client, <Switchable agentId="a" name="Alpha" />));
+  await userEvent.click(await screen.findByRole('button', { name: 'Disable Agent Alpha' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('Disable Alpha?');
+  view.rerender(withQueryClient(client, <Switchable agentId="b" name="Beta" />));
+  await screen.findByRole('button', { name: 'Disable Agent Beta' });
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

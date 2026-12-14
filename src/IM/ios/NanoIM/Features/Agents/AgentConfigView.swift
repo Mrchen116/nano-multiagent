@@ -444,6 +444,7 @@ struct AgentConfigView: View {
                 canManage: lifecycleUserID != nil && config?.owner_id == lifecycleUserID,
                 online: online,
                 configuration: true,
+                displayName: config?.display_name ?? agentID,
                 deletionName: (personal || onDeleted == nil) ? nil : config?.display_name,
                 deletionInProgress: $deleting,
                 onDeleted: onDeleted.map { finished in
