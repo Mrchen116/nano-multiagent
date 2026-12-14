@@ -1,6 +1,8 @@
+import {nativeRuntimeHome} from './helpers/native-runtime-home.js';
+import {registerNoopTaskHosts} from './helpers/noop-task-hosts.js';
 import {execFileSync, spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdtemp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, stat, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {afterEach, expect, it} from 'vitest';
@@ -215,4 +217,71 @@ it('reclaims a plugin child after the inspection completes',async()=>{
   expect(processAlive(pid)).toBe(false);
   expect(await readdir(root)).toEqual([]);
   expect(inspector.metrics().preview_active).toBe(0);
+},15000);
+
+it.skipIf(process.platform==='win32')('recovers a legacy Windows lease after PID reuse without stopping the new process',async()=>{
+  const {root,home,inspector,input}=await fixture();
+  const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
+  await mkdir(dir,{recursive:true});
+  const unrelated=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+  const exited=new Promise(resolve=>unrelated.once('exit',resolve));
+  cleanups.push(async()=>{unrelated.kill();await exited;});
+  const lease=join(dir,'inspection.json');
+  await writeFile(lease,JSON.stringify({id,pid:unrelated.pid}));
+  const {mtimeMs}=await stat(lease);
+  const restarted=new ConfigurationInspector({root});
+  cleanups.push(()=>restarted.close());
+  // Only simulate Windows process discovery. Keep real leases, liveness probes and catalog workers.
+  const platform=Object.getOwnPropertyDescriptor(process,'platform')!;
+  const path=process.env.PATH;
+  try {
+    process.env.PATH=home+':'+path;
+    Object.defineProperty(process,'platform',{value:'win32'});
+    const snapshot=(startMs?:number)=>writeFile(join(home,'powershell.exe'),
+      `#!/bin/sh\necho '${JSON.stringify({command:'conhost.exe',startMs})}'\n`,{mode:0o700});
+    await snapshot();
+    await expect(inspector.initialize()).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+    await snapshot(Math.floor(mtimeMs));
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+    expect(await readdir(dir)).toEqual(['inspection.json']);
+    await snapshot(Math.ceil(mtimeMs)+1000);
+    await restarted.initialize();
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+    process.env.PATH=path;
+  }
+  expect(restarted.metrics().preview_orphan_total).toBe(1);
+  await expect(restarted.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+  expect(await readdir(root)).toEqual([]);
+  expect(processAlive(unrelated.pid!)).toBe(true);
+},15000);
+
+it('executes a configured chat turn while the shared inspector refuses catalog recovery',async()=>{
+  const {root,inspector,input}=await fixture();
+  const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,'inspection.json'),JSON.stringify({id,pid:process.pid}));
+  const runtime=await nativeRuntimeHome('nano-inspection-chat-');
+  let client:RuntimeClient|undefined;
+  cleanups.push(()=>runtime.removeHome(client,'SIGKILL'));
+  await runtime.installTestPlugin('chat-fixture','chat.mjs',`
+    export const name='chat-fixture';
+    export const inject=['llm'];
+    export function apply(ctx) {
+      ctx.on('llm/stream',async function*(){
+        yield {type:'block-end',index:0,block:{type:'text',text:'chat-ok'}};
+        yield {type:'finish',reason:{kind:'stop'}};
+      });
+    }`);
+  client=runtime.startClient({inspector});
+  registerNoopTaskHosts(client);
+  await client.rpc.request('initialize',{protocol:1,agents:[{...input.config,mode:'single_thread'}],bindings:[]});
+  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+  const sessionId='chat',inputId='question';
+  await client.rpc.request('session.ensure',{sessionId,agentId:'a',revision:'1',ownerId:'owner',cwd:runtime.home});
+  await client.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'hello'}],
+    source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+  await expect.poll(()=>client!.rpc.request('session.lookup',{sessionId,inputId}),{timeout:5000})
+    .toMatchObject({accepted:true,terminal:{kind:'completed'}});
+  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
 },15000);
