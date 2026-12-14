@@ -148,6 +148,7 @@ describe("Desktop update capsule", () => {
       }
       if (url === "/desktop/v1/updater/open-installer" && init?.method === "POST") {
         calls.push("open-installer");
+        currentSnap = { ...currentSnap, error_code: "installer_launch_failed" };
         return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
@@ -188,14 +189,19 @@ describe("Desktop update capsule", () => {
     });
     window.dispatchEvent(new Event("crewden:updater-changed"));
 
+    expect(await screen.findByText("立即更新并重启")).toBeVisible();
+    expect(screen.queryByTestId("desktop-mac-dmg-guide")).toBeNull();
+    expect(screen.getByTestId("desktop-rail-update-trigger")).toBeDisabled();
+    await user.click(screen.getByTestId("desktop-capsule-installer-cta"));
+    expect(await screen.findByText("打开安装包")).toBeVisible();
     const dmgGuide = await screen.findByTestId("desktop-mac-dmg-guide");
-    expect(dmgGuide).toHaveTextContent("Applications");
+    expect(dmgGuide).toHaveTextContent("应用程序");
     expect(dmgGuide).toHaveTextContent("仍要打开");
     expect(document.body.textContent).not.toMatch(
       /shell_protocol|incompatible|SHA-256|relay_gated/i,
     );
 
     await user.click(screen.getByTestId("desktop-capsule-installer-cta"));
-    await waitFor(() => expect(calls).toContain("open-installer"));
+    await waitFor(() => expect(calls.filter(c => c === "open-installer")).toHaveLength(2));
   });
 });

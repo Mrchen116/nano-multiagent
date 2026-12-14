@@ -9,12 +9,21 @@ import { MePage } from "../features/me/me-page";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner } from "./desktop-update-pill";
+import { installerActionLabel } from "./desktop-update-presentation";
 import { DesktopClientUpdateCard } from "./desktop-client-update-card";
 import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
 import { settingsNode } from "../test/agent-settings-fixtures";
 
 describe("Desktop update entry points", () => {
   registerUpdaterEnvironment();
+
+  it("uses the same English restart action on both platforms and names the manual fallback", () => {
+    const english = (_zh: string, en: string) => en;
+    const ready = makeSnapshot({ phase: "installer_ready", mode: "installer", platform: "darwin-arm64" });
+    expect(installerActionLabel(ready, english, false)).toBe("Update & restart");
+    expect(installerActionLabel({ ...ready, platform: "win32-x64" }, english, false)).toBe("Update & restart");
+    expect(installerActionLabel({ ...ready, error_code: "installer_launch_failed" }, english, false)).toBe("Open installer");
+  });
 
   it.each([
     ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],
@@ -28,6 +37,26 @@ describe("Desktop update entry points", () => {
     }));
     renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
     expect(await screen.findByText(message)).toBeVisible();
+  });
+
+  it.each([
+    ["settings", <DesktopClientUpdateCard />],
+    ["menu", <DesktopCompactUpdateBox />],
+    ["narrow", <DesktopNarrowUpdateBanner />],
+  ] as const)("offers one-click install and restart from %s", async (_entry, element) => {
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
+    const snap = makeSnapshot({ platform: "win32-x64", mode: "installer", phase: "installer_ready",
+      error_code: null, target: {version: "1.4.0"} });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
+      if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
+      return Response.json({ownership: "unbound", node_name: "Fixture computer"});
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderRouter({ routes: [{path: "/chat", element}], initialEntries: ["/chat"] });
+    expect(await screen.findByText("立即更新并重启")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", {name: "立即更新并重启"}));
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === "/desktop/v1/updater/open-installer")).toBe(true));
   });
 
   it.each([

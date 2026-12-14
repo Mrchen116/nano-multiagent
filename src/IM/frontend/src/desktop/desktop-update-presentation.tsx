@@ -25,7 +25,7 @@ export function updateFacts(snap: DesktopUpdaterSnapshot) {
       phase === "available" || phase === "downloading_installer" || phase === "installer_ready"
     ),
     justUpdated: phase === "up_to_date" && Boolean(snap.just_updated_version),
-    macInstallerReady: !isWin && mode === "installer" && phase === "installer_ready",
+    manualInstall: !isWin && mode === "installer" && phase === "installer_ready" && snap.error_code === "installer_launch_failed",
     needsGatekeeperHint: !isWin && target?.macos_distribution !== "developer-id-notarized",
   };
 }
@@ -42,15 +42,24 @@ export function updateCommands(snap: DesktopUpdaterSnapshot, updater: MergedDesk
     cancel: command(() => updater.triggerCancel(), updater.cancelPending),
     apply: command(() => updater.triggerApply(), updater.applyPending),
     retry: command(() => updater.triggerRetry(), updater.checkPending || updater.applyPending),
-    install: command(() => snap.phase === "installer_ready" ? updater.triggerOpenInstaller() : updater.triggerApply()),
+    install: command(() => snap.phase === "installer_ready" ? updater.triggerOpenInstaller() : updater.triggerApply(), updater.applyPending),
     later: command(() => updater.triggerDismiss("capsule")),
     dismissUpdated: command(() => updater.triggerDismiss("just_updated")),
   };
 }
 
-export function installerActionLabel(snap: DesktopUpdaterSnapshot, text: Text) {
+export function installerActionLabel(snap: DesktopUpdaterSnapshot, text: Text, pending: boolean) {
+  if (pending && snap.phase === "installer_ready") return text("正在准备安装…", "Preparing installation…");
   if (snap.phase !== "installer_ready") return text("下载并升级客户端", "Download & upgrade");
-  return snap.platform === "win32-x64" ? text("立即覆盖升级", "Install & restart") : text("打开新版映像", "Open disk image");
+  return updateFacts(snap).manualInstall
+    ? text("打开安装包", "Open installer")
+    : text("立即更新并重启", "Update & restart");
+}
+
+export function installerDescription(manual: boolean, text: Text) {
+  return manual
+    ? text("自动更新未完成，请手动安装。", "Automatic update failed. Install manually.")
+    : text("新版本已下载完成。更新后 Crewden 会自动重启，账号和工作区将保留。", "The update is ready. Crewden will restart and keep your account and workspaces.");
 }
 
 export function switchActionLabel(pending: boolean, text: Text) {
