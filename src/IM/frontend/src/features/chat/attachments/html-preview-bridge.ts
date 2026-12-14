@@ -212,12 +212,10 @@ export function useHtmlPreviewBridge({
       },
       "*",
     );
-    if (!keepReady) {
-      readyTimerRef.current = window.setTimeout(() => {
-        readyTimerRef.current = null;
-        setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
-      }, HTML_PREVIEW_READY_FALLBACK_MS);
-    }
+    readyTimerRef.current = window.setTimeout(() => {
+      readyTimerRef.current = null;
+      setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
+    }, HTML_PREVIEW_READY_FALLBACK_MS);
   }, [clearReadyTimer, nonce]);
 
   useEffect(() => {
