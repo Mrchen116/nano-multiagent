@@ -88,6 +88,11 @@ internal static class DesktopGatewayHost {
             dynamic task = FindTask(folder, taskKey);
             switch (call.Name) {
                 case WindowsHostCall.Stop:
+                    long deadline;
+                    if (Int64.TryParse(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_EXIT_DEADLINE_MS"), out deadline)) {
+                        StopForExit(task, config, pipeKey, call, deadline);
+                        return 0;
+                    }
                     if (task == null) {
                         dynamic standalone = FindTask(folder, StandaloneKey(config));
                         if (standalone != null) {
@@ -125,7 +130,11 @@ internal static class DesktopGatewayHost {
                     if (Enabled(task) != enable) throw new Exception("Windows did not apply the requested desktop login setting");
                     if (start) {
                         string origin = call.ArgOrigin != null ? Convert.ToBase64String(Utf8.GetBytes(call.ArgOrigin)) : "-";
-                        task.Run(origin);
+                        string fence = Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_EXIT_FILE");
+                        if (File.Exists(fence)) throw new Exception("Desktop is exiting");
+                        dynamic started = task.Run(origin);
+                        // A concurrent stop may have observed no instance before task.Run.
+                        if (File.Exists(fence)) started.Stop();
                     }
                     call.Write(enable ? "enabled" : "disabled"); return 0;
                 default: throw new Exception("Unknown DesktopGatewayHost command");
@@ -136,6 +145,36 @@ internal static class DesktopGatewayHost {
                 File.AppendAllText(Path.Combine(Path.GetDirectoryName(args[1]), "gateway.log"), ex.ToString() + Environment.NewLine);
             return 1;
         }
+    }
+
+    // Never fall through to the standalone task or kill by PID on Desktop quit.
+    // Keep the specific instance so a later login cannot be stopped by this request.
+    static void StopForExit(dynamic task, string config, string pipeKey, WindowsHostCall call, long deadline) {
+        if (task == null) return;
+        dynamic actions = task.Definition.Actions;
+        if (actions.Count != 1 || actions[1].Type != 0 ||
+            !String.Equals(Path.GetFileName((string)actions[1].Path), "DesktopGatewayHost.exe", StringComparison.OrdinalIgnoreCase) ||
+            !((string)actions[1].Arguments).StartsWith("serve " + Quote(config) + " ", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Refusing to stop an unrelated task");
+        dynamic instances = task.GetInstances(0);
+        if (instances.Count == 0) return;
+        dynamic instance = instances[1];
+        // The synchronous pipe reply waits for Job drain, which may use a much
+        // longer grace on an existing installation. Bound both connect and reply.
+        Exception error = null;
+        var request = new Thread(() => {
+            try { Request(pipeKey, WindowsPipeCall.Stop(call.ArgPid, call.ArgBirth)); }
+            catch (Exception ex) { error = ex; }
+        });
+        request.IsBackground = true;
+        request.Start();
+        int remaining = (int)Math.Max(0L, Math.Min(5000L, deadline - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 500));
+        if (request.Join(remaining)) {
+            if (error == null) return;
+            if (!(error is TimeoutException || error is IOException)) throw error;
+        }
+        // Closing this verified host's job handle kills its descendants too.
+        instance.Stop();
     }
 
     static string Hash24(string config) {

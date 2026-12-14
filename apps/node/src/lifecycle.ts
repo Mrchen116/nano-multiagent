@@ -27,6 +27,14 @@ import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import type { NodeRelease } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
+// Capture the host's per-launch fence before applying any workspace environment.
+const exitFile = process.env.CREWDEN_DESKTOP_EXIT_FILE;
+function desktopExiting() {
+  return Boolean(exitFile && existsSync(exitFile));
+}
+function checkDesktopStart() {
+  if (desktopExiting()) throw new Error("Desktop is exiting");
+}
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const entry = fileURLToPath(new URL("./cli.js", import.meta.url));
 const root = resolve(dirname(entry), "../../..");
@@ -39,6 +47,7 @@ export interface GatewayState {
   connected?: boolean;
   entry?: string;
   node_exec?: string;
+  desktop_managed?: boolean;
   release?: NodeRelease;
 }
 // Cold startup after Windows logon can take over a minute on an ordinary desktop.
@@ -212,6 +221,7 @@ async function withLockTransitionGuard<T>(
   lockDir: string,
   selfBirth: string,
   fn: () => Promise<T>,
+  acquiring = false,
 ): Promise<T> {
   const ownerRoot = lockOwnerDir(lockDir);
   const guardDir = lockGuardDir(lockDir);
@@ -220,6 +230,7 @@ async function withLockTransitionGuard<T>(
   const myMarkerName = `owner-${process.pid}-${birthTag}.json`;
   const deadline = Date.now() + 15000;
   for (;;) {
+    if (acquiring) checkDesktopStart();
     let createdDir = false;
     try {
       await mkdir(guardDir, { mode: 0o700 });
@@ -373,6 +384,7 @@ async function acquireProcessLock(
           throw error;
         }
       },
+      true,
     );
     if (acquired) {
       return {
@@ -493,9 +505,12 @@ export async function claimGateway(config: string) {
     connected: false,
     entry,
     node_exec: process.execPath,
+    desktop_managed: process.env.CREWDEN_DESKTOP_MANAGED === "1",
     release: await loadNodeRelease(),
   };
+  checkDesktopStart();
   await atomicPrivate(statePath(config), state);
+  checkDesktopStart();
   return {
     async ready(runtimePid: number) {
       state.ready = true;
@@ -555,6 +570,57 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
   if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();
 }
+/** Stop a verified Desktop gateway without waiting on, stealing or writing another CLI's lease. */
+export async function stopForDesktopExit(configPath: string, deadline: number) {
+  const path = await realpath(configPath);
+  const dir = dirname(path);
+  const active = JSON.parse(await readFile(join(dir, ".desktop-active.json"), "utf8"));
+  if (active?.managed_by !== "crewden-desktop" || !desktopExiting() || !Number.isSafeInteger(deadline))
+    throw new Error("Refusing unverified Desktop shutdown");
+  // Give a cancelling start time to publish or reap its child. No state unlink here:
+  // the writer may still own a newer generation after we observe its PID.
+  const waitUntil = Math.min(Date.now() + 200, deadline);
+  while (existsSync(join(dir, ".gateway-lifecycle.lock")) && Date.now() < waitUntil)
+    await delay(20);
+  const observed = await gatewayState(path);
+  if (observed && (observed.config_path !== path || observed.desktop_managed === false ||
+      !Number.isSafeInteger(observed.pid) || observed.pid <= 1 || !observed.process_start))
+    throw new Error("Refusing to stop a foreign gateway");
+  if (process.platform === "win32") {
+    // The pipe validates the exact live Job member and creation FILETIME itself.
+    // An extra WMI boot query can consume the entire shutdown budget.
+    const state = observed;
+    await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""},
+      {timeoutMs:Math.max(1, deadline - Date.now())});
+    return;
+  }
+  if (!observed) return;
+  const state = await ownedState(path, observed);
+  if (!state) return;
+  // Only our detached foreground CLI owns this group. A stale Desktop pointer
+  // alone must never authorize killing a manually launched node or its shell.
+  const {stdout} = await exec("/bin/ps", ["-ww", "-p", String(state.pid), "-o", "pgid=,command="]);
+  const match = stdout.trim().match(/^(\d+)\s+(.+)$/);
+  const command = `${state.node_exec} ${state.entry} --foreground --config ${path}`;
+  if (!match || Number(match[1]) !== state.pid || !state.entry || !state.node_exec ||
+      !(match[2] === command || match[2].startsWith(command + " --im-service-url ")))
+    throw new Error("Refusing to stop an unrelated process group");
+  if ((await processBirth(state.pid)) !== state.process_start) return;
+  process.kill(state.pid, "SIGTERM");
+  const gracefulUntil = Math.min(Date.now() + 5000, deadline - 500);
+  while (Date.now() < gracefulUntil) {
+    if ((await processBirth(state.pid)) !== state.process_start) return;
+    await delay(50);
+  }
+  if ((await processBirth(state.pid)) === state.process_start)
+    process.kill(-state.pid, "SIGKILL");
+  while (Date.now() < deadline) {
+    if ((await processBirth(state.pid)) !== state.process_start) return;
+    await delay(25);
+  }
+  throw new Error("Desktop gateway exceeded its shutdown deadline");
+}
+
 /** Serializes public lifecycle commands and rechecks process birth before every signal. */
 export async function manageGateway(
   configPath: string,
@@ -694,6 +760,7 @@ export async function manageGateway(
       const deadline = Date.now() + startup * 1000;
       const runtimeLockPath = join(dirname(path), ".gateway-runtime.lock");
       while (Date.now() < deadline) {
+        checkDesktopStart();
         const state = await gatewayState(path);
         if (state && (state.ready || action === "ensure-started") && await ownedState(path, state)) return state;
         if (hasExited?.()) {
@@ -730,7 +797,7 @@ export async function manageGateway(
             }
           }
         }
-        await delay(poll * 1000);
+        await delay(exitFile ? Math.min(100, poll * 1000) : poll * 1000);
       }
       const detail = await extractLogFailure();
       throw new Error(
@@ -740,8 +807,10 @@ export async function manageGateway(
     const background = async () => {
       let childExited = false;
       const fd = await open(log, "a", 0o600);
+      let child: ReturnType<typeof spawn>;
       try {
-        const child = spawn(
+        checkDesktopStart();
+        child = spawn(
           process.execPath,
           [entry, "--foreground", "--config", path, ...args],
           {
@@ -762,13 +831,20 @@ export async function manageGateway(
       } finally {
         await fd.close();
       }
-      return waitForStartup(() => childExited);
+      try {
+        return await waitForStartup(() => childExited);
+      } finally {
+        // Until publication, only this launcher holds the detached child's identity.
+        if (desktopExiting() && !childExited && (await gatewayState(path))?.pid !== child.pid)
+          child.kill("SIGKILL");
+      }
     };
     let autostart = "disabled";
     let failure: string | undefined;
     let state: GatewayState;
     if (process.platform === "win32") {
       if (args.length && (args.length !== 2 || args[0] !== "--im-service-url")) throw new Error("Unknown Windows start arguments");
+      checkDesktopStart();
       const enabled = await windowsHost("start", {config:path, graceMs:String(Math.ceil(grace * 1000)),
         autostart:String(config.gateway?.autostart !== false), originFlag:args[0], origin:args[1]});
       state = await waitForStartup();

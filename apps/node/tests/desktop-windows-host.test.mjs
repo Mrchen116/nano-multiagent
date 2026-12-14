@@ -109,6 +109,10 @@ test(
         const [legacyPid, legacyDsh] = await waitJson(join(connDir, 'pids.json'));
         assert.match(await runDesktop('birth', String(legacyPid)), /^\d+$/);
 
+        await exec(desktopHost, ['stop', config, '0', ''], {
+          env: {...process.env, CREWDEN_DESKTOP_EXIT_DEADLINE_MS:String(Date.now()+2000)}, timeout:3000,
+        });
+        assert.match(await runDesktop('birth', String(legacyPid)), /^\d+$/);
         assert.equal(await runDesktop('retire-standalone', config, String(legacyPid), ''), 'retired');
         for (let i = 0; i < 40 && (await runDesktop('birth', String(legacyPid))); i++) await delay(50);
         assert.equal(await runDesktop('birth', String(legacyPid)), '');
@@ -160,6 +164,19 @@ test(
       // Turning off login autostart must not kill the currently running job
       assert.equal(await runDesktop('birth', String(recoveredPid)), recoveredBirth);
       await runDesktop('stop', config, String(recoveredPid), recoveredBirth);
+      // A wedged child with a 30s grace must still go down with its desktop Job.
+      await rm(join(connDir, 'pids.json'), { force:true });
+      await writeFile(join(connDir, 'mode'), 'wedged');
+      await runDesktop('start', config, '30000', 'false');
+      const [blocked, descendant] = await waitJson(join(connDir, 'pids.json'));
+      const identity = await runDesktop('birth', String(blocked));
+      await exec(desktopHost, ['stop', config, String(blocked), identity], {
+        env: {...process.env, CREWDEN_DESKTOP_EXIT_DEADLINE_MS:String(Date.now()+3000)}, timeout:4000,
+      });
+      for (const pid of [blocked, descendant]) {
+        for (let i=0; i<30 && await runDesktop('birth',String(pid)); i++) await delay(50);
+        assert.equal(await runDesktop('birth',String(pid)), '');
+      }
     } finally {
       if (controller && controller.process.exitCode === null) controller.process.kill();
       await exec(

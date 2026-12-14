@@ -34,7 +34,7 @@ import {
 } from './browser-pairing.js';
 import { NodeConfiguration, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { bindDevice } from './device-binding.js';
-import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth } from './lifecycle.js';
+import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth, stopForDesktopExit } from './lifecycle.js';
 import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
 import { buildServicePath, buildWorkerProbeEnv, configuredWorkerPath, splitServicePath } from './service-path.js';
 import { windowsHost } from './windows-platform.js';
@@ -1049,6 +1049,11 @@ export async function controlLocalNodeLifecycle(input: {
   const config = await NodeConfiguration.read(configPath);
   if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
     throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
+  }
+
+  if (input.action === 'stop' && input.preserveUserStopped && process.env.CREWDEN_DESKTOP_EXIT_DEADLINE_MS) {
+    await stopForDesktopExit(config.path, Number(process.env.CREWDEN_DESKTOP_EXIT_DEADLINE_MS));
+    return { ok: true, autostart: config.value.gateway?.autostart !== false, running: false, active_tasks: 0 };
   }
 
   if (input.action === 'autostart-on' || input.action === 'autostart-off') {
