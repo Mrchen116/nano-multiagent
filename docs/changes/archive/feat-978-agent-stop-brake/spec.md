@@ -2,8 +2,8 @@
 
 ## Relations
 
-- 承接并修正 [feat-942-agent-details](../archive/feat-942-agent-details/spec.md)（Web/桌面助手详情改版）与 [feat-952-ios-agent-parity](../archive/feat-952-ios-agent-parity/spec.md)（iOS 助手详情对齐）中停用入口下沉过深的问题。
-- 关联 current specs：[docs/specs/im/agents-nodes.md](../../specs/im/agents-nodes.md)、[docs/specs/im/ios-client.md](../../specs/im/ios-client.md)、[docs/development/frontend-experience-cases.md](../../development/frontend-experience-cases.md)。
+- 承接并修正 [feat-942-agent-details](../feat-942-agent-details/spec.md)（Web/桌面助手详情改版）与 [feat-952-ios-agent-parity](../feat-952-ios-agent-parity/spec.md)（iOS 助手详情对齐）中停用入口下沉过深的问题。
+- 关联 current specs：[docs/specs/im/agents-nodes.md](../../../specs/im/agents-nodes.md)、[docs/specs/im/ios-client.md](../../../specs/im/ios-client.md)、[docs/development/frontend-experience-cases.md](../../../development/frontend-experience-cases.md)。
 
 ## 原始需求
 
@@ -30,13 +30,13 @@
 ## 现状与契约差异核查
 
 1. **Web / 桌面端实现已退化且偏离现行契约**：
-   - 现行 [agents-nodes.md](../../specs/im/agents-nodes.md) 与 [frontend-experience-cases.md](../../development/frontend-experience-cases.md)（「操作权重」）要求主人在智能体详情与工作视图中直接触达紧急停用控制。
-   - `feat-942`（`bb67d33c2`）重构详情页后，顶部 `AgentIdentity` 右侧仅保留「设置」齿轮与「发消息」，工作视图 [agent-profile-page.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-profile-page.tsx) 移除了 `AgentLifecycleAction`；唯一入口沉至 [agent-detail-page.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx) 的「⚙️ 设置 (`?view=config`) → 滚动穿过 5 张配置卡片 → 最底部『设备与路径』下方」，且左侧快速目录无对应锚点。
-   - 同时 [agent-detail-page.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx) 使用 `draft.owner_id === user.id` 判断可见性，而服务端 [agent-lifecycle.ts](../../../apps/im-server/src/agent-lifecycle.ts) 与 iOS [AgentConfigView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift) 均以 `user.owner_id === profile.owner_id` 鉴权；当账号的 `user.id !== user.owner_id` 时，Web 端合法主人也会完全看不到按钮。
+   - 现行 [agents-nodes.md](../../../specs/im/agents-nodes.md) 与 [frontend-experience-cases.md](../../../development/frontend-experience-cases.md)（「操作权重」）要求主人在智能体详情与工作视图中直接触达紧急停用控制。
+   - `feat-942`（`bb67d33c2`）重构详情页后，顶部 `AgentIdentity` 右侧仅保留「设置」齿轮与「发消息」，工作视图 [agent-profile-page.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-profile-page.tsx) 移除了 `AgentLifecycleAction`；唯一入口沉至 [agent-detail-page.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx) 的「⚙️ 设置 (`?view=config`) → 滚动穿过 5 张配置卡片 → 最底部『设备与路径』下方」，且左侧快速目录无对应锚点。
+   - 同时 [agent-detail-page.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx) 使用 `draft.owner_id === user.id` 判断可见性，而服务端 [agent-lifecycle.ts](../../../../apps/im-server/src/agent-lifecycle.ts) 与 iOS [AgentConfigView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift) 均以 `user.owner_id === profile.owner_id` 鉴权；当账号的 `user.id !== user.owner_id` 时，Web 端合法主人也会完全看不到按钮。
 2. **iOS 端入口同样偏深**：
-   - [AgentsView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentsView.swift)（概览页）与 [AgentWorkView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentWorkView.swift)（工作页）将 `AgentLifecycleControls` 放在页面最底部，且传入 `groupDisableAction: true`，在 [AgentLifecycleView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentLifecycleView.swift) 中进一步收折进 `··· 管理助手` 二级菜单，点开后才出现「停用 Agent」。
+   - [AgentsView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentsView.swift)（概览页）与 [AgentWorkView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentWorkView.swift)（工作页）将 `AgentLifecycleControls` 放在页面最底部，且传入 `groupDisableAction: true`，在 [AgentLifecycleView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentLifecycleView.swift) 中进一步收折进 `··· 管理助手` 二级菜单，点开后才出现「停用 Agent」。
 3. **本次对现行契约的刻意调整**：
-   - 现行 [agents-nodes.md](../../specs/im/agents-nodes.md) 原规定 Web 端「立即提交停用，不需二次确认」。按本次用户决策，Web / 桌面与 iOS 统一为**停用触发轻量二次确认，重新启用一键直开**；设计阶段将在 delta-spec 中明确更新该条行为契约。
+   - 现行 [agents-nodes.md](../../../specs/im/agents-nodes.md) 原规定 Web 端「立即提交停用，不需二次确认」。按本次用户决策，Web / 桌面与 iOS 统一为**停用触发轻量二次确认，重新启用一键直开**；设计阶段将在 delta-spec 中明确更新该条行为契约。
 
 ## 用户场景与验收标准
 

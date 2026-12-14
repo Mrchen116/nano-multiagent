@@ -14,29 +14,29 @@
 基线为 `origin/develop`（`8afca2a02`）：
 
 1. **Web / 桌面端**：
-   - `AgentDetailPage`（[agent-detail-page.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx)）与 `AgentProfilePage`（[agent-profile-page.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-profile-page.tsx)）共享 `AgentIdentity` 顶栏组件（[agent-detail-navigation.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-detail-navigation.tsx)）。
+   - `AgentDetailPage`（[agent-detail-page.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx)）与 `AgentProfilePage`（[agent-profile-page.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-profile-page.tsx)）共享 `AgentIdentity` 顶栏组件（[agent-detail-navigation.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-detail-navigation.tsx)）。
    - `feat-942` 改版后，顶栏右侧 `.agent-actions` 仅保留 `AgentSettingsButton`（⚙️）和「发消息」按钮；`AgentProfilePage`（`?view=work`）移除了 `AgentLifecycleAction` 且未传入 `badge`；`AgentDetailPage` 将 `AgentLifecycleAction` 放在 `activeSection === "config"` 最底部的 `.agent-management` 中（5 张配置卡片下方），`SettingsIndex` 也无锚点。
-   - 样式冲突历史遗留：[agent-details.css](../../../src/IM/frontend/src/features/settings/agents/agent-details.css) L27-31 存在高优先级旧覆盖 `.agent-home .agent-actions .im-agent-lifecycle-action { color: var(--im-text-muted); background: transparent; border: 0; padding: 6px; }`，且 L159（`max-width: 48%`）、L218（`max-width: none`）、L219（32px 齿轮）与 `agent-settings.css:106`（`<=767px` 时 `min-height: 40px`）存在断点冲突，`.agent-identity` 缺少窄屏换行。
-   - 权限判断缺陷：`agent-detail-page.tsx` 使用 `const self = useAuthStore(s => s.user?.id)` 与 `draft.owner_id` 对比，而服务端 [agent-lifecycle.ts](../../../apps/im-server/src/agent-lifecycle.ts)、[agent-deletion.ts](../../../apps/im-server/src/agent-deletion.ts) 及 iOS [AgentConfigView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift) 均以 `user.owner_id === profile.owner_id` 判定。当账号 `user.id !== user.owner_id` 时，Web 端合法主人看不到启停与删除按钮。
-   - [agent-lifecycle.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-lifecycle.tsx) 的 `AgentLifecycleAction` 当前点击「停用 Agent」直接 `mutation.mutate('disable')`，无轻量确认层。
+   - 样式冲突历史遗留：[agent-details.css](../../../../src/IM/frontend/src/features/settings/agents/agent-details.css) L27-31 存在高优先级旧覆盖 `.agent-home .agent-actions .im-agent-lifecycle-action { color: var(--im-text-muted); background: transparent; border: 0; padding: 6px; }`，且 L159（`max-width: 48%`）、L218（`max-width: none`）、L219（32px 齿轮）与 `agent-settings.css:106`（`<=767px` 时 `min-height: 40px`）存在断点冲突，`.agent-identity` 缺少窄屏换行。
+   - 权限判断缺陷：`agent-detail-page.tsx` 使用 `const self = useAuthStore(s => s.user?.id)` 与 `draft.owner_id` 对比，而服务端 [agent-lifecycle.ts](../../../../apps/im-server/src/agent-lifecycle.ts)、[agent-deletion.ts](../../../../apps/im-server/src/agent-deletion.ts) 及 iOS [AgentConfigView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift) 均以 `user.owner_id === profile.owner_id` 判定。当账号 `user.id !== user.owner_id` 时，Web 端合法主人看不到启停与删除按钮。
+   - [agent-lifecycle.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-lifecycle.tsx) 的 `AgentLifecycleAction` 当前点击「停用 Agent」直接 `mutation.mutate('disable')`，无轻量确认层。
 2. **iOS 端**：
-   - 概览页 `AgentProfileView`（[AgentsView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentsView.swift)）将 `AgentLifecycleControls(..., groupDisableAction: true)` 放在最底部（工作、计划、管理项、助手资料之后），被折叠进 `··· 管理助手` 菜单；`header` 中 `if shownContact.lifecycle_disabled == true { ... } else if let status = shownContact.status` 互斥显示，既隐藏了节点在线状态，又与 `/lifecycle` 存在 0–3 秒轮询割裂。
-   - 工作页 `AgentWorkView`（[AgentWorkView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentWorkView.swift)）把 `AgentLifecycleControls` 放在右上角 `...`（且受 `if let root, tab == .records` 门禁）推入的二级页面「更多工作信息」的 `workDetails` 中，叠加 `groupDisableAction: true` 菜单，停用需 4 次点击 + 页面跳转。
-   - 配置页 `AgentConfigView`（[AgentConfigView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift)）顶部卡片底部为 `Toggle("启用 Agent")` + `.confirmationDialog`，但与概览/工作页尚未通过进程内状态通知做到返回即同步。
+   - 概览页 `AgentProfileView`（[AgentsView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentsView.swift)）将 `AgentLifecycleControls(..., groupDisableAction: true)` 放在最底部（工作、计划、管理项、助手资料之后），被折叠进 `··· 管理助手` 菜单；`header` 中 `if shownContact.lifecycle_disabled == true { ... } else if let status = shownContact.status` 互斥显示，既隐藏了节点在线状态，又与 `/lifecycle` 存在 0–3 秒轮询割裂。
+   - 工作页 `AgentWorkView`（[AgentWorkView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentWorkView.swift)）把 `AgentLifecycleControls` 放在右上角 `...`（且受 `if let root, tab == .records` 门禁）推入的二级页面「更多工作信息」的 `workDetails` 中，叠加 `groupDisableAction: true` 菜单，停用需 4 次点击 + 页面跳转。
+   - 配置页 `AgentConfigView`（[AgentConfigView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift)）顶部卡片底部为 `Toggle("启用 Agent")` + `.confirmationDialog`，但与概览/工作页尚未通过进程内状态通知做到返回即同步。
 3. **随包说明**：
-   - [web-im-and-agents.md](../../../packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md) 第 71 行仍写「均在配置页受控执行」，需同步为「启停在智能体页顶部操作，永久删除在设置页受控执行」。
+   - [web-im-and-agents.md](../../../../packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md) 第 71 行仍写「均在配置页受控执行」，需同步为「启停在智能体页顶部操作，永久删除在设置页受控执行」。
 
 ## 架构总览
 
 本次不新增或修改任何服务端 HTTP/WS 接口、共享 schema 或节点运行时逻辑，完全复用既有 `/im/v1/agents/:agent_id/lifecycle`（`GET` / `PUT`）与 `/lifecycle/retry`（`POST`）及 `agent.lifecycle.changed` 实时事件：
 
 - **Web / 桌面端**（共享 `src/IM/frontend/src`）：
-  - 升级 `AgentLifecycleAction`（[agent-lifecycle.tsx](../../../src/IM/frontend/src/features/settings/agents/agent-lifecycle.tsx)）：增加图标与清晰刹车层级样式，为 `disable` 动作内置锚定轻量确认 Popover（复用现有 [bind-anchored-popover.ts](../../../src/IM/frontend/src/features/chat/components/bind-anchored-popover.ts) + `createPortal`），`enable` 与 `retry` 保持一键直发。
+  - 升级 `AgentLifecycleAction`（[agent-lifecycle.tsx](../../../../src/IM/frontend/src/features/settings/agents/agent-lifecycle.tsx)）：增加图标与清晰刹车层级样式，为 `disable` 动作内置锚定轻量确认 Popover（复用现有 [bind-anchored-popover.ts](../../../../src/IM/frontend/src/features/chat/components/bind-anchored-popover.ts) + `createPortal`），`enable` 与 `retry` 保持一键直发。
   - 将 `AgentLifecycleAction` 放回 `AgentDetailPage` 与 `AgentProfilePage` 的 `AgentIdentity` 顶栏 `.agent-actions`（置于 `⚙️` 左侧，与「发消息」拉开主次层级）；从 `AgentDetailPage` 的 `config` 底部移除重复停用按钮，且 `.agent-management` 容器仅在 `currentDeletion && !personal && canManageOwner` 成立时渲染（不留空白容器）。
   - 抽离共享 `isOwnedAgentContact(agent, user)` 与 `ownerIdForUser(user)` helper，统一修复 `AgentDetailPage`、`AgentProfilePage` 及相关目录组件中的拥有者判断（对齐 `user.owner_id`）；补齐 `AgentProfilePage`（`?view=work`）的 `!deletionState` 保护、`AgentDeletionStatus`、紧凑 `已停用` 徽标与 `showLifecycleNotice` 过滤。
-  - 清理 [agent-details.css](../../../src/IM/frontend/src/features/settings/agents/agent-details.css) 中冲突的旧规则和窄屏断点，统一宽窄屏顶栏高度、换行与 Popover 样式。
+  - 清理 [agent-details.css](../../../../src/IM/frontend/src/features/settings/agents/agent-details.css) 中冲突的旧规则和窄屏断点，统一宽窄屏顶栏高度、换行与 Popover 样式。
 - **iOS 端**（原生 SwiftUI `src/IM/ios/NanoIM/Features/Agents/`）：
-  - 在 [AgentLifecycleView.swift](../../../src/IM/ios/NanoIM/Features/Agents/AgentLifecycleView.swift) 引入共享的 `@Observable @MainActor final class AgentLifecycleStore` 与进程内通知 `Notification.Name.crewdenAgentLifecycleChanged`（携带 `agentID` 与 `AgentLifecycleSnapshot`），并在任意页写操作成功时即时广播；同时移除 `groupDisableAction`（废弃 `··· 管理助手` 二级折叠菜单）。
+  - 在 [AgentLifecycleView.swift](../../../../src/IM/ios/NanoIM/Features/Agents/AgentLifecycleView.swift) 引入共享的 `@Observable @MainActor final class AgentLifecycleStore` 与进程内通知 `Notification.Name.crewdenAgentLifecycleChanged`（携带 `agentID` 与 `AgentLifecycleSnapshot`），并在任意页写操作成功时即时广播；同时移除 `groupDisableAction`（废弃 `··· 管理助手` 二级折叠菜单）。
   - `AgentProfileView`（概览页）：移除底部控件，在 `owned == true` 时挂载单一 `AgentLifecycleStore`；首屏 `header` 操作行并排展示「发消息」与刹车按钮，操作行下方仅展示停用中/离线/失败/错误与已停用恢复提示（**不重复输出**「已停用」胶囊）；`header` 名称下方以 `owned ? (lifecycle.state?.canEnable ?? (shownContact.lifecycle_disabled == true)) : (shownContact.lifecycle_disabled == true)` 作为单一权威源独立并列展示「已停用」胶囊与节点在线/离线状态（非主人访客不额外轮询 `/lifecycle`）。
   - `AgentWorkView`（工作页）：移除二级页 `workDetails` 中的停用入口；对根视图（`sessionID == nil && canManage`）挂载单一 `AgentLifecycleStore`，在导航栏 `.topBarTrailing` **跨全部三个 Tab（工作记录 / 派工关系 / 关联执行）且独立于 `root` 加载态**常驻紧凑刹车按钮（位于 `...` 左侧，现有 `...` 继续单独受 `if let root, tab == .records` 门禁）；Tab 栏下方按需展示紧凑状态/重试条（正常启用态零占位）。
   - `AgentConfigView`（配置页）：顶部身份卡底部的 `Toggle("启用 Agent")` + 永久删除控件接入同一 `AgentLifecycleStore` / `crewdenAgentLifecycleChanged` 广播及带智能体名称的原生确认标题，确保三页（概览 / 工作 / 配置）状态切换零延迟同步并自然覆盖 `settings/iOS` 旅程。
@@ -169,7 +169,7 @@
 ## 随包内置 Skill 核对
 
 - 核对 `packages/personal-assistant/assets/skills/` 后命中 1 处位置说明：
-  - [packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md](../../../packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md)（第 71 行）：原表述「均在配置页受控执行」需同步更新为说明智能体页顶部（概览/工作/设置等视图）可直接停用与启用（停用含轻量确认、启用一键直开），已停用的独立 Agent 永久删除仍在设置页受控执行。
+  - [packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md](../../../../packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md)（第 71 行）：原表述「均在配置页受控执行」需同步更新为说明智能体页顶部（概览/工作/设置等视图）可直接停用与启用（停用含轻量确认、启用一键直开），已停用的独立 Agent 永久删除仍在设置页受控执行。
 - 其余专项 Skill 与 `nano-interactive-ui` 不涉及本次变更。
 
 ## 本次审查安排
