@@ -20,3 +20,8 @@
 - 最终 delta 校对：独立审查通过，归档无产品变化。Preview 66b54ed09 经临时索引检查不能直接套用，驱动恢复逻辑、测试夹具和 Inbox 上下文不同。
 - 关键旅程录屏：本机缺内网 CodeAgentCLI，未录 Windows Desktop，未验证私有模型与 WSL。Work 后台补传以用户接口核对。
 - 回收：测试关闭隔离进程和临时库，保留 PR worktree。仅交付草稿，不合入、不部署、不写现场。
+
+## PR #757 CI 增量复审
+
+- validated_at: 719eec7d7
+- 独立 change-code-review（review，patch，81afbb844..719eec7d7）Approved。Windows 作业 151456750104 在进入宿主测试前解析失败。保留 Actions 选路与两组退出码检查，仅 PowerShell 内部两处使用 -ne。新增契约检查修前失败，修后本地 129 项通过，独立复跑选路契约 102 项通过。此次变更不涉及产品实现，保留前述验证。
