@@ -285,7 +285,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     remoteOperation: remoteUpdate?.operation ?? null,
     localNodeId: sameOwnerLocalNodeId,
     checkPending: checkMutation.isPending,
-    applyPending: applyMutation.isPending,
+    applyPending: applyMutation.isPending || openInstallerMutation.isPending,
     cancelPending: cancelMutation.isPending,
     prefsPending: prefsMutation.isPending,
     recoverPending: recoverMutation.isPending,

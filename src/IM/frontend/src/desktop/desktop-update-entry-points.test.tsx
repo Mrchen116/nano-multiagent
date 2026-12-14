@@ -34,6 +34,26 @@ describe("Desktop update entry points", () => {
     ["settings", <DesktopClientUpdateCard />],
     ["menu", <DesktopCompactUpdateBox />],
     ["narrow", <DesktopNarrowUpdateBanner />],
+  ] as const)("offers one-click install and restart from %s", async (_entry, element) => {
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
+    const snap = makeSnapshot({ platform: "win32-x64", mode: "installer", phase: "installer_ready",
+      error_code: null, target: {version: "1.4.0"} });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
+      if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
+      return Response.json({ownership: "unbound", node_name: "Fixture computer"});
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderRouter({ routes: [{path: "/chat", element}], initialEntries: ["/chat"] });
+    expect(await screen.findByText("立即更新并重启")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", {name: "立即更新并重启"}));
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === "/desktop/v1/updater/open-installer")).toBe(true));
+  });
+
+  it.each([
+    ["settings", <DesktopClientUpdateCard />],
+    ["menu", <DesktopCompactUpdateBox />],
+    ["narrow", <DesktopNarrowUpdateBanner />],
   ] as const)("retries a failed installer download directly from %s", async (_entry, element) => {
     setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
     const snap = makeSnapshot({ platform: "win32-x64", mode: "installer", phase: "failed",

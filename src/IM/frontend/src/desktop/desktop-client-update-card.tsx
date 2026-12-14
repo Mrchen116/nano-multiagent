@@ -1,7 +1,7 @@
 import { isDesktopClient } from "./desktop-context";
 import "./desktop.css";
 import {
-  AutoUpdateSwitch, UpdateProgress, installerActionLabel, localizeUpdaterError,
+  AutoUpdateSwitch, UpdateProgress, installerActionLabel, installerDescription, localizeUpdaterError,
   switchActionLabel, updateCommands, updateFacts, useUpdateLanguage,
 } from "./desktop-update-presentation";
 import { useDesktopUpdater } from "./use-desktop-updater";
@@ -16,7 +16,7 @@ export function DesktopClientUpdateCard() {
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { isWin, targetVer, hotAvailable, waiting, macInstallerReady, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
 
   let badgeClass = "online";
@@ -140,15 +140,7 @@ export function DesktopClientUpdateCard() {
           : text(`🚀 客户端 v${targetVer} 可升级`, `🚀 Client v${targetVer} available`);
     description =
       snap.phase === "installer_ready"
-        ? isWin
-          ? text(
-              "新版安装程序已校验完毕，点击即可自动关闭旧窗口、覆盖安装并重新打开，会话与工作区完整保留。",
-              "Verified installer is ready. Click once to smoothly close, upgrade, and reopen Crewden.",
-            )
-          : text(
-              "新版磁盘映像已准备完毕，账号登录态、连接的服务地址与本地工作区全部保留。",
-              "Verified disk image is ready. Your account session, server address, and local workspaces are preserved.",
-            )
+        ? installerDescription(manualInstall, text)
         : snap.phase === "downloading_installer"
           ? text(
               "正在从当前服务受信源安全下载并校验新版客户端安装包，下载期间可照常聊天与工作。",
@@ -170,7 +162,7 @@ export function DesktopClientUpdateCard() {
           disabled={updater.applyPending}
           data-testid="desktop-client-installer-btn"
         >
-          {installerActionLabel(snap, text)}
+          {installerActionLabel(snap, text, updater.applyPending)}
         </button>
       );
   } else if (snap.phase === "failed") {
@@ -201,10 +193,10 @@ export function DesktopClientUpdateCard() {
           {(snap.phase === "preparing" || snap.phase === "downloading_installer") && snap.progress && (
             <UpdateProgress progress={snap.progress} maxWidth={380} />
           )}
-          {macInstallerReady && (
+          {manualInstall && (
             <div className="desktop-mac-dmg-steps" style={{ marginTop: 10 }}>
               {text(
-                "将弹出窗口中的 Crewden 拖入 Applications 替换后重开即可",
+                "将弹出窗口中的 Crewden 拖入「应用程序」替换后重开即可",
                 "Drag Crewden into Applications in the opened window to replace, then reopen",
               )}
               {needsGatekeeperHint

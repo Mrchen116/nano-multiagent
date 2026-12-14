@@ -1626,7 +1626,7 @@ fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<std::proces
         "-Command",
         r#"
 $ErrorActionPreference = 'Stop'
-$setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER)
+$setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS')
 [Console]::Out.WriteLine('started')
 $setup.WaitForExit()
 if ($setup.ExitCode -eq 0) { Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP }
@@ -1678,10 +1678,11 @@ pub fn launch_verified_installer(
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("/usr/bin/open")
+        let status = Command::new("/usr/bin/open")
             .arg(installer_path)
             .status()
             .map_err(|e| format!("Failed to open disk image: {e}"))?;
+        if !status.success() { return Err("Could not open installer".into()); }
         return Ok(());
     }
 
@@ -1713,7 +1714,7 @@ mod tests {
         fs::write(&desktop, "@echo off\r\necho opened>\"%~dp0reopened\"\r\n").unwrap();
 
         for exit_code in [2, 4, 0] {
-            fs::write(&setup, format!("@exit /b {exit_code}\r\n")).unwrap();
+            fs::write(&setup, format!("@if not \"%*\"==\"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS\" exit /b 99\r\n@exit /b {exit_code}\r\n")).unwrap();
             // A cancelled or failed setup must never try to start a desktop, even
             // if the installed path is missing after an interrupted overwrite.
             let missing = dir.path().join("missing desktop.exe");
