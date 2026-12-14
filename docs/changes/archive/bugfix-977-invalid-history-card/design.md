@@ -40,4 +40,4 @@ IM Server 已存消息的读取与对应互动入口。
 
 ## Canonical 文档影响
 
-待验收后归入 docs/specs/im/conversations-messages.md。历史页、定位、话题与详情 MUST 在单卡无效时保留原消息及正文，无正文时给出不可交互的可读提示，不返回损坏卡片、私有草稿或注册表。损坏的提交快照视为缺失。保持消息 ID、排序、游标和同键重试语义。
+已归入 [会话与消息](../../../specs/im/conversations-messages.md) 的损坏互动卡片条款。
