@@ -3,13 +3,17 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { freezeMessage, MessageId } from '@deepseek-ai/dsh-llm';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SubagentPromptRequestId } from '@deepseek-ai/dsh-subagent';
+import { interruptedByHost } from './input-evidence.js';
 import type { DescendantReader } from './descendants.js';
 
 type Cut = {seq:number;time:number};
 function interrupted(events: readonly SessionEvent[]): Cut | undefined {
   const last = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
-  if (last?.type !== 'turn/end' || last.data.reason.kind !== 'interrupted') return;
-  const turn = last.data.turn;
+  if (last?.type !== 'turn/end') return;
+  // A clean Gateway shutdown persists its cancellation hook instead of leaving
+  // an open turn for DSH to finalize as interrupted on the next cold start.
+  const {reason, turn} = last.data;
+  if (reason.kind !== 'interrupted' && !(reason.kind === 'aborted' && interruptedByHost(reason, turn, events))) return;
   const start = events.findLast(event => event.type === 'turn/start' && event.data.turn === turn);
   return start ? {seq:last.seq,time:start.time} : undefined;
 }

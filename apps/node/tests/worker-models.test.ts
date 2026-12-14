@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -356,3 +356,31 @@ describe('zero-token worker model discovery, caching, and node configuration val
     ).toThrow(/Change the model choices of these assistants first: Dev/);
   });
 });
+
+it.each(['auth', 'models'])('reaps a pending %s probe on Gateway shutdown', async phase => {
+  const root = await makeTempDir('nano-stalled-probe-');
+  const marker = join(root, 'pid');
+  const executable = await makeStubScript(root, 'codex', `
+    const fs = require('node:fs');
+    if (process.argv[2] === 'login' && ${JSON.stringify(phase)} === 'models') process.exit(0);
+    fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+    setTimeout(() => process.exit(1), 30000);
+  `);
+  const controller = new AbortController();
+  const manager = new WorkerModelCatalogManager(
+    () => root, () => baseNodeConfig(root),
+    async () => [{runtime:'codex', available:true, resolved_path:executable, detail:'found'}],
+    () => process.env, {signal: controller.signal, timeoutMs:30000, authTimeoutMs:30000},
+  );
+  const pending = manager.refresh();
+  try {
+    await expect.poll(() => readFile(marker, 'utf8').catch(() => '')).not.toBe('');
+  } finally {
+    controller.abort();
+  }
+  await pending;
+  const pid = Number(await readFile(marker, 'utf8'));
+  await expect.poll(() => {
+    try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  }).toBe(true);
+}, 5000);
