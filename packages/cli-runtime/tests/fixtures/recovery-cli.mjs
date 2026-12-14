@@ -8,6 +8,8 @@ const log = data => appendFileSync(join(import.meta.dirname, 'wire'), JSON.strin
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
 const sessionId = 'session';
 let promptId;
+let history = '';
+const memory = join(import.meta.dirname, 'memory');
 log({ cwd: process.cwd(), args: process.argv.slice(2), pid: process.pid });
 
 createInterface({ input: process.stdin }).on('line', line => {
@@ -25,7 +27,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (mode === 'handshake') return;
   if (method === 'session/cancel' && mode === 'permission') return;
   const answer = result => send({ id, result });
-  const text = mode === 'empty' ? '' : 'READY';
+  let text = mode === 'empty' ? '' : 'READY';
   const chunk = (sessionUpdate, value) => send({
     method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text: value } } },
   });
@@ -35,8 +37,16 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'config/read') return answer({ config: { mcp_servers: { external: {} } } });
   if (method === 'initialize') return answer({
     protocolVersion: 1,
-    agentCapabilities: mode === 'restore' ? { loadSession: true, sessionCapabilities: { resume: {} } } : {},
+    agentCapabilities: mode.startsWith('restore') ? { loadSession: true, sessionCapabilities: { resume: {} } } : {},
   });
+  if (method === 'session/new' && mode === 'new-no-id') return answer({});
+  if ((method === 'session/resume' && mode.startsWith('restore-resume')) ||
+      (method === 'session/load' && mode.startsWith('restore-load'))) {
+    if (mode.endsWith('-conflict')) return answer({ sessionId: 'other' });
+    if (mode.endsWith('-malformed')) return answer(null);
+    if (params.sessionId === sessionId) history = readFileSync(memory, 'utf8');
+    return answer({});
+  }
   if (method === 'session/resume') return send({ id, error: { code: -32601, message: 'Method not found' } });
   if (method === 'session/load') return answer({});
   if (method === 'thread/start' || method === 'thread/resume') return answer({ thread: { id: sessionId } });
@@ -51,6 +61,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   if (method !== 'turn/start' && method !== 'session/prompt' && msg.type !== 'user') return;
+  if (method === 'session/prompt' && mode.startsWith('restore-')) {
+    text = 'previous tokens:' + history;
+    const token = params.prompt[0].text.match(/token-[123]/)?.[0];
+    if (token) appendFileSync(memory, ' ' + token);
+  }
   promptId = id;
   if (method === 'turn/start') answer({ turn: { id: 't' } });
   if (mode === 'crash') process.exit(9);

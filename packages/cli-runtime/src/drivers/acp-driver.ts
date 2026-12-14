@@ -567,7 +567,10 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       for (const method of methods) {
         try {
           const loaded = await request<SessionSetup>(method, restore);
-          restored = method === 'session/load' ? { sessionId: options.sessionId, ...loaded } : loaded;
+          if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded))
+            throw new Error(`${displayName} returned a malformed ${method} response`);
+          // ACP restore responses omit the ID. Keep any explicit echo for the identity check below.
+          restored = { sessionId: options.sessionId, ...loaded };
           break;
         } catch (error) {
           // Only a missing method permits a second protocol choice. Auth, network and model failures stand.
