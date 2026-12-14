@@ -15,8 +15,13 @@ import {
 import { buildReplacedInteractiveIds, MessageDeliveryStatus, MessageUpdateWaitNotice, timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
-import { AgentActivityPopover, type AgentActivityAnchor } from "./agent-activity-popover";
-import { ActorProfilePopover, type ActorProfileAnchor } from "./actor-profile-popover";
+import {
+  AvatarTriggerButton,
+  IdentityCardPopover,
+  isExternalUnmappedActor,
+  resolveIdentitySubject,
+  type IdentityCardAnchor,
+} from "./identity-card-popover";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
 import React, {
@@ -85,7 +90,6 @@ import { remarkMention } from "./remark-mention";
 import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
-import { PersonPopover, type PersonPopoverAnchor } from "./person-popover";
 import {
   editComposerDraft,
   useComposerDraft,
@@ -162,9 +166,8 @@ export interface MessagePaneProps {
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
   draftSeed?: { id: string; conversationId?: string; text: string; replace?: boolean; focusOnly?: boolean } | null;
-  mentionSeed?: { id: string; conversationId: string; userId: string; displayName: string } | null;
-  onMentionSeedConsumed?: () => void;
   contacts?: Contact[];
+  teamDiscoveryEnabled?: boolean;
   onStartDirectChat?(contact: Contact): Promise<void> | void;
   /** feat-430: enabled skills for this conversation's agent(s), for the slash picker. */
   slashSkills?: SlashSkillCandidate[];
@@ -278,9 +281,8 @@ export function MessagePane({
   messages: messagesProp,
   mentionCandidates,
   draftSeed = null,
-  mentionSeed = null,
-  onMentionSeedConsumed,
   contacts,
+  teamDiscoveryEnabled = true,
   onStartDirectChat,
   onComposeMessage,
   onCredentialConverged,
@@ -447,30 +449,22 @@ export function MessagePane({
 
   const onDraftSeedConsumedRef = useRef(onDraftSeedConsumed);
   onDraftSeedConsumedRef.current = onDraftSeedConsumed;
-  const onMentionSeedConsumedRef = useRef(onMentionSeedConsumed);
-  onMentionSeedConsumedRef.current = onMentionSeedConsumed;
 
-  const insertPersonMention = useCallback((userId: string, displayName: string, rootId?: string) => {
+  const insertMention = useCallback((target: { userId: string; displayName: string }, rootId?: string) => {
     const id = rootId ? threadDraftKey(conversation.id, rootId) : conversation.id;
     const base = composerSnapshots.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
-    const label = `@${displayName}`;
+    const label = `@${target.displayName}`;
     const prefix = base.draft && !/\s$/.test(base.draft) ? `${base.draft} ` : base.draft;
-    const draft = `${prefix}${label} `;
-    const draftMentions = [...base.draftMentions, { label, type: "user" as const, target_id: userId }];
-    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft, draftMentions, revision: randomUuid() }, conversation.id);
-    else editDraft({ draft, draftMentions, slashDismissed: false });
+    const nextDraft = `${prefix}${label} `;
+    const nextMentions = [...base.draftMentions, { label, type: "user" as const, target_id: target.userId }];
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
     requestAnimationFrame(() => {
-      const el = rootId ? document.querySelector<HTMLTextAreaElement>(".chat-thread-column textarea") : composerRef.current;
+      const el = rootId ? threadInputRef.current : composerRef.current;
       el?.focus();
-      el?.setSelectionRange(draft.length, draft.length);
+      el?.setSelectionRange(nextDraft.length, nextDraft.length);
     });
   }, [composerSnapshots, conversation.id, editDraft]);
-
-  useEffect(() => {
-    if (!mentionSeed || mentionSeed.conversationId !== conversation.id) return;
-    insertPersonMention(mentionSeed.userId, mentionSeed.displayName);
-    onMentionSeedConsumedRef.current?.();
-  }, [mentionSeed?.id, mentionSeed?.conversationId, conversation.id, insertPersonMention]);
 
   useEffect(() => {
     if (!draftSeed) return;
@@ -1070,129 +1064,137 @@ export function MessagePane({
     if (el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) onLoadOlder();
   }, [hasMoreHistory, isLoadingHistory, messages.length, onLoadOlder]);
 
-  const [activityAnchor, setActivityAnchor] = useState<AgentActivityAnchor | null>(null);
-  const [actorCardAnchor, setActorCardAnchor] = useState<ActorProfileAnchor | null>(null);
-  const [personAnchor, setPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
+  const [identityAnchor, setIdentityAnchor] = useState<IdentityCardAnchor | null>(null);
   const visibleHumansById = useMemo(
     () => new Map((contacts ?? []).filter(c => c.kind === "human" && c.user_id !== selfUserId).map(c => [c.user_id, c])),
     [contacts, selfUserId]
   );
-  const interactiveMentionIds = useMemo(
-    () => (conversation.external_source || !onStartDirectChat ? undefined : new Set(visibleHumansById.keys())),
-    [conversation.external_source, onStartDirectChat, visibleHumansById]
-  );
-  const closeActivity = useCallback(() => {
-    setActivityAnchor(current => {
-      current?.element.focus({preventScroll: true});
-      return null;
-    });
-  }, []);
-  const closeActorCard = useCallback(() => {
-    setActorCardAnchor(null);
-  }, []);
-  const closePersonPopover = useCallback(() => {
-    setPersonAnchor(current => {
-      if (current?.element.isConnected) current.element.focus({preventScroll: true});
+  const closeIdentityCard = useCallback(() => {
+    setIdentityAnchor(current => {
+      if (current?.element.isConnected) current.element.focus({ preventScroll: true });
       return null;
     });
   }, []);
   useEffect(() => {
-    setActivityAnchor(null);
-    setActorCardAnchor(null);
-    setPersonAnchor(null);
+    setIdentityAnchor(null);
   }, [conversation.id]);
   useEffect(() => {
-    setActivityAnchor(current => current?.element.isConnected ? current : null);
-    setPersonAnchor(current => current?.element.isConnected ? current : null);
+    setIdentityAnchor(current => current?.element.isConnected ? current : null);
   }, [openThreadId]);
-  const openActivity = useCallback((next: AgentActivityAnchor) => {
-    setActorCardAnchor(null);
-    setPersonAnchor(null);
-    setActivityAnchor(current => current?.element === next.element ? null : next);
-  }, []);
-  const openPersonPopover = useCallback((next: PersonPopoverAnchor) => {
-    setActivityAnchor(null);
-    setActorCardAnchor(null);
-    setPersonAnchor(current => current?.element === next.element ? null : next);
-  }, []);
-  const handleMentionChipClick = useCallback((targetId: string, element: HTMLElement) => {
-    if (!visibleHumansById.has(targetId)) return;
-    openPersonPopover({ userId: targetId, element });
-  }, [visibleHumansById, openPersonPopover]);
-  const actorContextRef = useRef({
-    globalAgentIds,
-    manageableWorkAgentIds,
-    selfUserId,
-    visibleHumansById,
-    externalSource: conversation.external_source,
-    hasDirectChat: Boolean(onStartDirectChat),
-  });
-  actorContextRef.current = {
-    globalAgentIds,
-    manageableWorkAgentIds,
-    selfUserId,
-    visibleHumansById,
-    externalSource: conversation.external_source,
-    hasDirectChat: Boolean(onStartDirectChat),
-  };
-  const openActorCard = useCallback((actor: Actor, element: HTMLElement) => {
-    const {
-      globalAgentIds: globals,
-      manageableWorkAgentIds: manageable,
-      selfUserId: selfId,
-      visibleHumansById: visibleHumans,
-      externalSource,
-      hasDirectChat,
-    } = actorContextRef.current;
-    if (actor.type === "agent" && !actor.is_deleted && globals.includes(actor.id)) {
-      setActorCardAnchor(null);
-      setPersonAnchor(null);
-      setActivityAnchor(current =>
+
+  const directAgent = conversation.type === "direct"
+    && !conversation.is_observer
+    && conversation.direct_kind !== "agent-agent"
+    ? conversation.participants.find(participant => participant.type === "agent")
+    : undefined;
+
+  const peer = kind === "direct-user" && selfUserId && !conversation.external_source
+    ? conversation.participants.find(p => p.type === "user" && !p.is_deleted
+        && !isExternalUnmappedActor(p) && (p.user_id ?? p.id) !== selfUserId)
+    : undefined;
+  const directHuman = peer && visibleHumansById.get(peer.user_id ?? peer.id);
+  const humanProfile = teamDiscoveryEnabled && directHuman ? `/people/${encodeURIComponent(directHuman.user_id)}` : undefined;
+
+  const openIdentityCard = useCallback(
+    (
+      actor: Actor,
+      element: HTMLElement,
+      options?: { inDirectWithPeer?: boolean; workRecordDeleted?: boolean },
+    ) => {
+      setIdentityAnchor(current =>
         current?.element === element
           ? null
-          : { agentId: actor.id, name: actor.display_name ?? actor.id, element },
+          : {
+              actor,
+              element,
+              inDirectWithPeer: options?.inDirectWithPeer,
+              workRecordDeleted: options?.workRecordDeleted,
+            },
       );
-      return;
-    }
-    const humanId = actor.user_id ?? actor.id;
-    if (actor.type !== "agent" && !externalSource && hasDirectChat && humanId && visibleHumans.has(humanId)) {
-      setActivityAnchor(null);
-      setActorCardAnchor(null);
-      setPersonAnchor(current => (current?.element === element ? null : { userId: humanId, element }));
-      return;
-    }
-    setActivityAnchor(null);
-    setPersonAnchor(null);
-    setActorCardAnchor(current =>
-      current?.element === element
-        ? null
-        : {
-            type: actor.type === "agent" ? "agent" : "user",
-            id: actor.id,
-            userId: actor.user_id,
-            name: actor.display_name ?? actor.id,
-            role: actor.role,
-            avatarVariant: actor.avatar_variant,
-            isSelf: Boolean(
-              selfId &&
-                actor.type !== "agent" &&
-                (actor.id === selfId || actor.user_id === selfId),
-            ),
-            canConfigure: actor.type === "agent" && manageable.includes(actor.id),
-            element,
-          },
-    );
-  }, []);
+    },
+    [],
+  );
 
-  function eligibleHumanSenderId(m: Message): string | null {
-    if (conversation.external_source || !onStartDirectChat) return null;
-    if (!(isGroup || conversation.is_observer)) return null;
-    if (m.sender.type !== "user") return null;
-    if (m.sender.avatar_id?.startsWith("external:")) return null;
-    const uid = m.sender_user_id || m.sender.user_id || m.sender.id;
-    if (!uid || uid === selfUserId || !visibleHumansById.has(uid)) return null;
-    return uid;
-  }
+  const isDirectPeerActor = useCallback(
+    (actor: Actor, senderUserId?: string): boolean => {
+      if (conversation.type !== "direct" || conversation.is_observer) return false;
+      if (actor.type === "agent") return Boolean(directAgent && directAgent.id === actor.id);
+      if (actor.type === "user") {
+        const uid = senderUserId || actor.user_id || actor.id;
+        return Boolean(peer && (peer.user_id ?? peer.id) === uid);
+      }
+      return false;
+    },
+    [conversation.type, conversation.is_observer, directAgent, peer],
+  );
+
+  const handleActorClick = useCallback(
+    (actor: Actor, element: HTMLElement) => {
+      if (isExternalUnmappedActor(actor)) return;
+      openIdentityCard(actor, element, { inDirectWithPeer: isDirectPeerActor(actor) });
+    },
+    [openIdentityCard, isDirectPeerActor],
+  );
+
+  const handleMentionChipClick = useCallback(
+    (targetId: string, resolvedDisplayName: string, element: HTMLElement) => {
+      const participant = conversation.participants.find(
+        p => (p.user_id || p.id) === targetId || p.id === targetId,
+      );
+      const contact = (contacts ?? []).find(
+        c => c.user_id === targetId || (c.kind === "agent" && c.agent_id === targetId),
+      );
+      const actor: Actor = participant
+        ? { ...participant, display_name: participant.display_name ?? resolvedDisplayName }
+        : contact
+          ? {
+              type: contact.kind === "agent" ? "agent" : "user",
+              id: contact.agent_id ?? contact.user_id,
+              user_id: contact.user_id,
+              display_name: contact.display_name,
+              ...(contact.role === "personal" ? { role: "personal" as const } : {}),
+              ...(contact.avatar_variant !== undefined ? { avatar_variant: contact.avatar_variant } : {}),
+              ...(contact.avatar_version !== undefined ? { avatar_version: contact.avatar_version } : {}),
+            }
+          : resolveMentionActor(targetId, resolvedDisplayName, conversation.participants);
+      if (isExternalUnmappedActor(actor)) return;
+      openIdentityCard(actor, element, { inDirectWithPeer: isDirectPeerActor(actor) });
+    },
+    [conversation.participants, contacts, openIdentityCard, isDirectPeerActor],
+  );
+
+  const quickMentionTargetFor = useCallback(
+    (message: Message, surface: "timeline" | "thread"): { userId: string; displayName: string } | null => {
+      if (!isGroup || conversation.external_source || conversation.can_write === false || conversation.dissolved_at) {
+        return null;
+      }
+      if (surface === "thread" ? !openThreadId : composerBusy) return null;
+      const { sender } = message;
+      if (sender.type === "system" || isExternalUnmappedActor(sender)) return null;
+      if (
+        sender.type === "user" &&
+        selfUserId &&
+        (sender.id === selfUserId || message.sender_user_id === selfUserId)
+      ) {
+        return null;
+      }
+      const participant =
+        sender.type === "agent"
+          ? conversation.participants.find(p => p.type === "agent" && !p.is_deleted && p.id === sender.id)
+          : conversation.participants.find(
+              p =>
+                p.type === "user" &&
+                !p.is_deleted &&
+                (p.user_id ?? p.id) === (message.sender_user_id || sender.user_id || sender.id),
+            );
+      if (!participant) return null;
+      return {
+        userId: participant.user_id || message.sender_user_id || participant.id,
+        displayName: participant.display_name || sender.display_name || participant.id,
+      };
+    },
+    [isGroup, conversation.external_source, conversation.can_write, conversation.dissolved_at, conversation.participants, openThreadId, composerBusy, selfUserId],
+  );
 
   const signatures = useMemo(() => new Map((contacts ?? []).flatMap(contact =>
     contact.kind === "agent" && contact.agent_id && contact.role !== "personal" && contact.signature?.trim()
@@ -1208,42 +1210,35 @@ export function MessagePane({
       <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
     </span>;
 
-    if (sender.type === "agent" && !message.work_record_deleted && globalAgentIds.includes(sender.id)) {
-      return <button type="button" className="chat-agent-activity-trigger"
-        aria-label={t("chat.agentActivity.trigger", {name})}
-        aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
-        data-activity-anchor={anchorKey}
-        onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
-      >{avatar}</button>;
+    if (sender.type === "system" || isExternalUnmappedActor(sender)) {
+      return avatar;
     }
 
-    if (sender.type === "agent" && !sender.is_deleted && !message.work_record_deleted && signatures.has(sender.id)) {
-      return <button type="button" className="chat-agent-activity-trigger"
-        aria-label={t("chat.actorCard.trigger", {name})} aria-haspopup="dialog"
-        aria-expanded={actorCardAnchor?.element.dataset.activityAnchor === anchorKey}
-        data-activity-anchor={anchorKey} onClick={event => openActorCard(sender, event.currentTarget)}
-      >{avatar}</button>;
-    }
+    const actorWithUserId: Actor = sender.user_id ? sender : { ...sender, user_id: message.sender_user_id };
+    const mobileQuickTarget = isMobile ? quickMentionTargetFor(message, surface) : null;
 
-    const userId = eligibleHumanSenderId(message);
-    if (userId) {
-      return <button type="button" className="chat-person-popover-trigger"
-        aria-label={t("chat.personPopover.trigger", {name})}
-        aria-haspopup="dialog" aria-expanded={personAnchor?.element.dataset.personAnchor === anchorKey}
-        data-person-anchor={anchorKey}
-        onClick={event => openPersonPopover({userId, element: event.currentTarget})}
-      >{avatar}</button>;
-    }
-
-    return avatar;
+    return (
+      <AvatarTriggerButton
+        ariaLabel={t("chat.identityCard.trigger", { name })}
+        ariaExpanded={identityAnchor?.element.dataset.identityAnchor === anchorKey}
+        dataAnchor={anchorKey}
+        onClick={element =>
+          openIdentityCard(actorWithUserId, element, {
+            inDirectWithPeer: isDirectPeerActor(actorWithUserId, message.sender_user_id),
+            workRecordDeleted: Boolean(message.work_record_deleted),
+          })
+        }
+        onLongPress={
+          mobileQuickTarget
+            ? () => insertMention(mobileQuickTarget, surface === "thread" ? openThreadId ?? undefined : undefined)
+            : undefined
+        }
+      >
+        {avatar}
+      </AvatarTriggerButton>
+    );
   }
 
-  const directAgent = conversation.type === "direct"
-    && !conversation.is_observer
-    && conversation.direct_kind !== "agent-agent"
-    ? conversation.participants.find(participant =>
-        participant.type === "agent" && !participant.is_deleted && (globalAgentIds.includes(participant.id) || signatures.has(participant.id)))
-    : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
     ...conversation.participants,
@@ -1269,23 +1264,9 @@ export function MessagePane({
     />
   ) : null;
 
-  const peer = kind === "direct-user" && selfUserId && !conversation.external_source
-    ? conversation.participants.find(p => p.type === "user" && !p.is_deleted
-        && !p.avatar_id?.startsWith("external:") && (p.user_id ?? p.id) !== selfUserId)
+  const directSignature = directAgent && directAgent.role !== "personal" && !directAgent.id.startsWith("pa_")
+    ? signatures.get(directAgent.id)
     : undefined;
-  const directHuman = peer && visibleHumansById.get(peer.user_id ?? peer.id);
-  const humanProfile = directHuman && `/people/${encodeURIComponent(directHuman.user_id)}`;
-  const directSignature = directAgent && signatures.get(directAgent.id);
-  const showActivity = directAgent && globalAgentIds.includes(directAgent.id);
-  const agentActivityTrigger = directAgent && (
-    <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
-      aria-label={t(showActivity ? "chat.agentActivity.trigger" : "chat.actorCard.trigger", {name: directAgent.display_name ?? directAgent.id})}
-      aria-haspopup="dialog"
-      aria-expanded={(showActivity ? activityAnchor : actorCardAnchor)?.element.dataset.activityAnchor === "header"}
-      data-activity-anchor="header"
-      onClick={event => openActorCard(directAgent, event.currentTarget)}
-    >{isMobile ? conversation.title : headerAvatar}</button>
-  );
 
   function workHrefFor(message: Message) {
     const { sender } = message;
@@ -1364,18 +1345,52 @@ export function MessagePane({
             </svg>
           </button>
         )}
-        {!isMobile && (agentActivityTrigger ?? headerAvatar)}
+        {!isMobile && (
+          directAgent ? (
+            <button
+              type="button"
+              className="chat-identity-trigger"
+              aria-label={t("chat.identityCard.trigger", { name: directAgent.display_name ?? directAgent.id })}
+              aria-haspopup="dialog"
+              aria-expanded={identityAnchor?.element.dataset.identityAnchor === "header-avatar"}
+              data-identity-anchor="header-avatar"
+              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}
+            >
+              {headerAvatar}
+            </button>
+          ) : humanProfile ? (
+            <Link to={humanProfile} className="chat-identity-trigger" tabIndex={-1} aria-hidden="true">
+              {headerAvatar}
+            </Link>
+          ) : (
+            headerAvatar
+          )
+        )}
         <div className="chat-pane-header-body">
           <h2 className="chat-pane-title">
-            {humanProfile ? <Link to={humanProfile}>{conversation.title}</Link>
-              : isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}
+            {humanProfile ? (
+              <Link to={humanProfile}>{conversation.title}</Link>
+            ) : directAgent ? (
+              <button
+                type="button"
+                className="chat-pane-title-trigger"
+                aria-haspopup="dialog"
+                aria-expanded={identityAnchor?.element.dataset.identityAnchor === "header-title"}
+                data-identity-anchor="header-title"
+                onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}
+              >
+                {conversation.title}
+              </button>
+            ) : (
+              conversation.title
+            )}
           </h2>
           {humanProfile && directHuman?.signature && (
             <Link to={humanProfile} className="chat-pane-signature" title={directHuman.signature}>{directHuman.signature}</Link>
           )}
           {directAgent && directSignature && (
             <button type="button" className="chat-pane-signature" title={directSignature} aria-haspopup="dialog"
-              onClick={event => openActorCard(directAgent, event.currentTarget)}>{directSignature}</button>
+              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}>{directSignature}</button>
           )}
           {isGroup && <div className="chat-pane-header-meta">
             {!conversation.is_observer && onOpenConfig
@@ -1499,9 +1514,12 @@ export function MessagePane({
                     selfUserId={selfUserId}
                     workHref={workHrefFor(m)}
                     avatar={renderMessageAvatar(m, "timeline")}
-                    onActorClick={openActorCard}
-                    interactiveMentionIds={interactiveMentionIds}
-                    onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick}
+                    onActorClick={handleActorClick}
+                    onMentionClick={handleMentionChipClick}
+                    onQuickMentionSender={!isMobile ? (() => {
+                      const target = quickMentionTargetFor(m, "timeline");
+                      return target ? () => insertMention(target) : undefined;
+                    })() : undefined}
                     conversationId={conversation.id}
                     readOnly={conversation.can_write === false}
                     participants={conversation.participants}
@@ -1568,7 +1586,6 @@ export function MessagePane({
                         isGroup={isGroup}
                         interactiveReadOnly
                         availableMessageIds={anchoredMessageIds}
-                        interactiveMentionIds={interactiveMentionIds}
                       />
                     }
                     onRetry={retryItem}
@@ -1618,32 +1635,29 @@ export function MessagePane({
         />
       )}
 
-      {activityAnchor && globalAgentIds.includes(activityAnchor.agentId) && <AgentActivityPopover
-        key={activityAnchor.agentId} anchor={activityAnchor} signature={signatures.get(activityAnchor.agentId)} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
-      {actorCardAnchor && <ActorProfilePopover
-        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} signature={actorCardAnchor.type === "agent" ? signatures.get(actorCardAnchor.id) : undefined} onClose={closeActorCard} />}
-      {personAnchor && visibleHumansById.has(personAnchor.userId) && onStartDirectChat && (() => {
-        const fromThread = Boolean(personAnchor.element.closest(".chat-thread-column"));
+      {identityAnchor && (() => {
+        const subject = resolveIdentitySubject({
+          actor: identityAnchor.actor,
+          contacts,
+          selfUserId,
+          teamDiscoveryEnabled,
+          inDirectWithPeer: identityAnchor.inDirectWithPeer,
+          workRecordDeleted: identityAnchor.workRecordDeleted,
+          canStartDirectChat: Boolean(onStartDirectChat),
+          nodeNameOverride:
+            identityAnchor.actor.type === "agent"
+              ? agentNodeNames[identityAnchor.actor.id] ?? (identityAnchor.actor.id === directAgent?.id ? nodeName : null)
+              : null,
+          globalAgentIds,
+          manageableWorkAgentIds,
+        });
         return (
-          <PersonPopover
-            key={personAnchor.userId}
-            anchor={personAnchor}
-            contact={visibleHumansById.get(personAnchor.userId)!}
-            canMention={
-              isGroup
-              && !conversation.external_source
-              && conversation.can_write !== false
-              && !conversation.dissolved_at
-              && (fromThread ? Boolean(openThreadId) : !composerBusy)
-              && conversation.participants.some(p => !p.is_deleted && p.type === "user" && (p.user_id ?? p.id) === personAnchor.userId)
-            }
+          <IdentityCardPopover
+            key={`${subject.kind}:${subject.id}`}
+            anchor={identityAnchor}
+            subject={subject}
             onMessage={onStartDirectChat}
-            onMention={contact =>
-              fromThread && openThreadId
-                ? insertPersonMention(contact.user_id, contact.display_name, openThreadId)
-                : insertPersonMention(contact.user_id, contact.display_name)
-            }
-            onClose={closePersonPopover}
+            onClose={closeIdentityCard}
           />
         );
       })()}
@@ -1763,23 +1777,27 @@ export function MessagePane({
           onCopyLink={requestCopyLink}
           onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
+          quickMentionFor={!isMobile ? (message => {
+            const target = quickMentionTargetFor(message, "thread");
+            return target && openThreadId ? () => insertMention(target, openThreadId) : undefined;
+          }) : undefined}
           renderAvatar={message => renderMessageAvatar(message, "thread")}
           renderQuote={quote => replyPreview(quote, conversation.participants, zh, directory)}
           renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
             bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
             availableMessageIds={context?.availableMessageIds}
-            participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
+            participants={conversation.participants} onActorClick={handleActorClick} readOnly={conversation.can_write===false} isGroup={isGroup}
             interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || context?.replacedIds.has(message.id))}
             submittedMessageId={submittedMessageId} onSend={sendCard} historyProcess={historyProcess}
             onComposeMessage={onComposeMessage} onCredentialConverged={onCredentialConverged} onNavigateMessage={locate}
-            interactiveMentionIds={interactiveMentionIds}
-            onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
+            onMentionClick={handleMentionChipClick} />}
           renderSystemNotice={message => (
             <SystemNoticeBody
               message={message}
               isDirectChat={kind === "direct-agent"}
               participants={conversation.participants}
-              onActorClick={openActorCard}
+              onActorClick={handleActorClick}
+              onMentionClick={handleMentionChipClick}
               onRetryProcessing={onRetryProcessing}
             />
           )}
@@ -2119,8 +2137,8 @@ function MessageBubble({
   workHref,
   avatar,
   onActorClick,
-  interactiveMentionIds,
   onMentionClick,
+  onQuickMentionSender,
   availableMessageIds,
   conversationId,
   participants,
@@ -2153,8 +2171,8 @@ function MessageBubble({
   workHref?: string;
   avatar: React.ReactNode;
   onActorClick?(actor: Actor, element: HTMLElement): void;
-  interactiveMentionIds?: ReadonlySet<string>;
-  onMentionClick?(targetId: string, element: HTMLElement): void;
+  onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
+  onQuickMentionSender?(): void;
   availableMessageIds?: ReadonlySet<string>;
   conversationId: string;
   participants?: Actor[];
@@ -2234,6 +2252,7 @@ function MessageBubble({
           isDirectChat={isDirectChat}
           participants={participants}
           onActorClick={onActorClick}
+          onMentionClick={onMentionClick}
           onRetryProcessing={onRetryProcessing}
         />
       </div>
@@ -2251,9 +2270,21 @@ function MessageBubble({
       <div className="chat-bubble-column flex flex-col min-w-0">
         {(!isUser || message.pa_agent_id) && (showSender || message.pa_agent_id || message.delegation) && (
           <div className="chat-bubble-meta" aria-label={message.pa_agent_id ? t('pa.senderLabel', {name:message.sender.display_name ?? message.sender.id}) : undefined}>
-            <span className="chat-bubble-sender">
-              {message.sender.display_name ?? message.sender.id}
-            </span>
+            {!isUser && onQuickMentionSender ? (
+              <button
+                type="button"
+                className="chat-bubble-sender chat-sender-mention-btn"
+                aria-label={t("chat.identityCard.mentionSender", { name: message.sender.display_name ?? message.sender.id })}
+                title={t("chat.identityCard.mentionSender", { name: message.sender.display_name ?? message.sender.id })}
+                onClick={onQuickMentionSender}
+              >
+                {message.sender.display_name ?? message.sender.id}
+              </button>
+            ) : (
+              <span className="chat-bubble-sender">
+                {message.sender.display_name ?? message.sender.id}
+              </span>
+            )}
             {message.pa_agent_id ? <span className="pa-delegation pa-delegation--represented">{t('pa.sentOnBehalf')}</span> : message.delegation ? <span className="pa-delegation">{message.delegation.label}</span> : null}
           </div>
         )}
@@ -2279,7 +2310,7 @@ function MessageBubble({
             submittedMessageId={interactiveSubmissionId} onSend={onInteractionSend} onComposeMessage={onComposeMessage}
             onCredentialConverged={onCredentialConverged}
             historyProcess={historyProcess} availableMessageIds={availableMessageIds}
-            interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick}
+            onMentionClick={onMentionClick}
             onNavigateMessage={id => document.getElementById(`chat-message-${id}`)?.scrollIntoView({block:"center",behavior:"smooth"})} />
 
           {/* Desktop fine-pointer / keyboard toolbar. */}
@@ -2373,12 +2404,14 @@ function SystemNoticeBody({
   isDirectChat,
   participants,
   onActorClick,
+  onMentionClick,
   onRetryProcessing,
 }: {
   message: Message;
   isDirectChat?: boolean;
   participants?: Actor[];
   onActorClick?: (actor: Actor, anchor: HTMLElement) => void;
+  onMentionClick?: (targetId: string, displayName: string, element: HTMLElement) => void;
   onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -2424,11 +2457,11 @@ function SystemNoticeBody({
           <MarkdownContent
             content={parsedOperator.restMarkdown}
             participants={participants}
-            onActorClick={onActorClick}
+            onMentionClick={onMentionClick}
           />
         </>
       ) : (
-        <MarkdownContent content={message.content} participants={participants} onActorClick={onActorClick} />
+        <MarkdownContent content={message.content} participants={participants} onMentionClick={onMentionClick} />
       )}
     </>
   );
@@ -2497,12 +2530,10 @@ function resolveMentionActor(
   );
 }
 
-function MentionChip({ targetId, displayName, participants, onMentionClick, onActorClick }: {
+function MentionChip({ targetId, displayName, onMentionClick }: {
   targetId: string;
   displayName: string;
-  participants?: Actor[];
-  onMentionClick?(targetId: string, element: HTMLElement): void;
-  onActorClick?(actor: Actor, element: HTMLElement): void;
+  onMentionClick?(targetId: string, resolvedDisplayName: string, element: HTMLElement): void;
 }) {
   const directory = useMentionDirectory();
   if (displayName === "unknown") {
@@ -2510,17 +2541,15 @@ function MentionChip({ targetId, displayName, participants, onMentionClick, onAc
     if (name) return <span className="chat-mention-chip">@{name}</span>;
     return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
   }
-  const actor = !onMentionClick && onActorClick ? resolveMentionActor(targetId, displayName, participants) : null;
-  if (!onMentionClick && actor?.type !== "agent") {
+  if (!onMentionClick) {
     return <span className="chat-mention-chip" data-target-id={targetId}>@{displayName}</span>;
   }
   return (
     <button type="button" className="chat-mention-chip chat-mention-chip--interactive"
-      data-target-id={targetId} aria-haspopup={onMentionClick ? undefined : "dialog"}
+      data-target-id={targetId} aria-haspopup="dialog"
       onClick={event => {
         event.stopPropagation();
-        if (onMentionClick) onMentionClick(targetId, event.currentTarget);
-        else if (actor) onActorClick?.(actor, event.currentTarget);
+        onMentionClick(targetId, displayName, event.currentTarget);
       }}>
       @{displayName}
     </button>
@@ -2574,22 +2603,14 @@ const MarkdownContent = React.memo(function MarkdownContent({
   content,
   participants,
   onCopyCode,
-  onActorClick,
-  interactiveMentionIds,
   onMentionClick,
 }: {
   content: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
-  onActorClick?(actor: Actor, element: HTMLElement): void;
-  interactiveMentionIds?: ReadonlySet<string>;
-  onMentionClick?(targetId: string, element: HTMLElement): void;
+  onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
 }) {
   const { t } = useTranslation();
-  const actorClickRef = useRef(onActorClick);
-  actorClickRef.current = onActorClick;
-  const participantsRef = useRef(participants);
-  participantsRef.current = participants;
   // CR-3: participantMap 和 components 用 useMemo，仅 participants 变化时重建，
   // 保证 react-markdown 的 components 引用稳定，不触发不必要的 pipeline 重建。
   const participantMap = useMemo(() => mentionNameMap(participants), [participants]);
@@ -2609,9 +2630,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
       }
 
       return <MentionChip targetId={targetId} displayName={mentionDisplayName(targetId, participantMap)}
-        participants={participantsRef.current}
-        onMentionClick={interactiveMentionIds?.has(targetId) ? onMentionClick : undefined}
-        onActorClick={actorClickRef.current && ((actor, element) => actorClickRef.current?.(actor, element))} />;
+        onMentionClick={onMentionClick} />;
     },
     a: (props: any) => {
       const { node: _node, children, href, ...rest } = props;
@@ -2655,7 +2674,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
     pre: ({ node: _node, ...props }) => (
       <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
     ),
-  }), [participantMap, onCopyCode, interactiveMentionIds, onMentionClick, t]);
+  }), [participantMap, onCopyCode, onMentionClick, t]);
 
   return (
     <div className="im-md">
@@ -2678,9 +2697,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
 function renderInlineContent(
   text: string,
   participants: Actor[] | undefined,
-  interactiveMentionIds: ReadonlySet<string> | undefined,
-  onMentionClick: ((targetId: string, element: HTMLElement) => void) | undefined,
-  onActorClick: ((actor: Actor, element: HTMLElement) => void) | undefined,
+  onMentionClick: ((targetId: string, displayName: string, element: HTMLElement) => void) | undefined,
   linkOpensInNewTab: (url: string) => string,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
@@ -2694,8 +2711,7 @@ function renderInlineContent(
   return segments.map((seg, idx) => {
     if (seg.kind === "mention") {
       return <MentionChip key={idx} targetId={seg.target_id} displayName={mentionDisplayName(seg.target_id, participantMap)}
-        participants={participants} onActorClick={onActorClick}
-        onMentionClick={interactiveMentionIds?.has(seg.target_id) ? onMentionClick : undefined} />;
+        onMentionClick={onMentionClick} />;
     }
     // Text segment: apply inline markdown within it
     return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
@@ -2756,9 +2772,9 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
 }
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */
-function MessageContents({message, participants, onActorClick, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
+function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
   submittedMessageId, onSend, onComposeMessage, onCredentialConverged, historyProcess, availableMessageIds, onNavigateMessage,
-  interactiveMentionIds, onMentionClick}: {
+  onMentionClick}: {
   message: Message;
   participants?: Actor[];
   onActorClick?(actor: Actor, element: HTMLElement): void;
@@ -2774,8 +2790,7 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
   historyProcess?: MessagePaneProps["historyProcess"];
   availableMessageIds?:ReadonlySet<string>;
   onNavigateMessage(id:string):void;
-  interactiveMentionIds?:ReadonlySet<string>;
-  onMentionClick?(targetId:string,element:HTMLElement):void;
+  onMentionClick?(targetId:string,displayName:string,element:HTMLElement):void;
 }) {
   const {t} = useTranslation();
   const isHuman = message.sender.type === "user";
@@ -2818,12 +2833,10 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
             ? renderInlineContent(
                 visibleText,
                 participants,
-                interactiveMentionIds,
                 onMentionClick,
-                onActorClick,
                 (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
               )
-            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />
+            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} />
         )}
         {foldedUrls.length > 0 && (
           <span className="sr-only">

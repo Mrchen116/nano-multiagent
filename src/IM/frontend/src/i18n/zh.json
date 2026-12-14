@@ -1583,6 +1583,24 @@
       "idLabel": "唯一标识",
       "openAccount": "账号资料"
     },
+    "identityCard": {
+      "trigger": "查看{{name}}的名片",
+      "mentionSender": "提及 {{name}}",
+      "myPersonalAssistant": "我的个人助手",
+      "ownerPersonalAssistant": "{{owner}}的个人助手",
+      "ownerPersonalAssistantSuffix": "的个人助手",
+      "managedByMe": "我管理",
+      "managedByOwner": "由 {{owner}} 管理",
+      "managedByPrefix": "由",
+      "managedBySuffix": "管理",
+      "agentRole": "数字员工",
+      "disabledBadge": "已停用",
+      "disabledNotice": "该助手已停用，暂不接收新消息。",
+      "deletedBadge": "已删除",
+      "unavailableNotice": "当前无法联系此对象。",
+      "openingChat": "正在打开…",
+      "workRecords": "工作记录"
+    },
     "agentActivity": {
       "starting": "启动中",
       "trigger": "查看{{name}}的工作状态",

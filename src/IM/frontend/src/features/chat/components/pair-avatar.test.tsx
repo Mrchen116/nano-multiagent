@@ -209,12 +209,12 @@ describe("Sidebar and MessagePane pair-avatar integration", () => {
     // Observer MessagePane desktop header: pair avatar, NO single-agent activity trigger
     const observerHeader = screen.getByTestId("observer-pane").querySelector(".chat-pane-header")!;
     expect(observerHeader.querySelector(".chat-pair-avatar")).not.toBeNull();
-    expect(observerHeader.querySelector(".chat-agent-activity-trigger")).toBeNull();
+    expect(observerHeader.querySelector(".chat-identity-trigger")).toBeNull();
 
     // Normal direct-agent MessagePane header: keeps single Avatar + activity trigger
     const normalHeader = screen.getByTestId("normal-pane").querySelector(".chat-pane-header")!;
     expect(normalHeader.querySelector(".chat-pair-avatar")).toBeNull();
-    expect(normalHeader.querySelector(".chat-agent-activity-trigger")).not.toBeNull();
+    expect(normalHeader.querySelector(".chat-identity-trigger")).not.toBeNull();
 
     // Unified loading-state MessagePane: pair avatar on desktop, hidden on mobile
     expect(screen.getByTestId("pending-observer").querySelector(".chat-pair-avatar")).not.toBeNull();

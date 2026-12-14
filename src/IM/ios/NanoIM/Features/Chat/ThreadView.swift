@@ -63,6 +63,9 @@ struct ThreadView: View {
     let openChat: (String) -> Void
     @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
+    @State private var card: ChatCardTarget?
+    @State private var peer: Contact?
+    @State private var mentionDirectory = ContactDirectoryPages(allPages: true)
     @State private var window = ThreadReplyWindow()
     @State private var cached: [CachedThreadReply] = []
     @State private var acceptedCleanup: Int?
@@ -180,7 +183,12 @@ struct ThreadView: View {
                 }
             }
         }
-        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
+        .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: liveConversation, openChat: openChat))
+        .modifier(ConversationContacts(store: store, conversation: liveConversation, openChat: openChat, card: $card, peer: $peer))
+        .task(id: liveConversation.type == "group" ? conversation.id : "") {
+            guard liveConversation.type == "group" else { return }
+            await mentionDirectory.reload(store.client, kind: nil, search: "")
+        }
         .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
                           participants: liveConversation.participants, messages: visibleMessages, contacts: $workContacts)
         .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }
@@ -424,6 +432,54 @@ struct ThreadView: View {
         geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 48
     }
 
+    private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
+        guard message.sender.type != "system",
+              message.sender.avatar_id?.hasPrefix("external:") != true
+        else { return nil }
+        let actor = liveConversation.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
+            ?? ActorRef(
+                avatar_id: message.sender.avatar_id,
+                type: message.sender.type,
+                id: message.sender.id,
+                display_name: message.sender.display_name,
+                user_id: message.sender.user_id ?? message.sender_user_id,
+                is_stale: message.sender.is_stale,
+                is_deleted: message.sender.is_deleted,
+                role: message.sender.role,
+                avatar_variant: message.sender.avatar_variant,
+                avatar_version: message.sender.avatar_version
+            )
+        return { card = ChatCardTarget(actor: actor) }
+    }
+
+    private func appendMention(_ actor: ActorRef) {
+        let separator = draft.isEmpty || draft.last?.isWhitespace == true ? "" : " "
+        let text = draft + separator + ChatText.mention(actor, participants: liveConversation.participants) + " "
+        draft = text
+        selection = NSRange(location: text.utf16.count, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
+    }
+
+    private func quickMentionAction(_ message: ChatMessage) -> (() -> Void)? {
+        guard writable,
+              let actor = ChatIdentityPresentation.canQuickMention(
+                  message: message,
+                  in: liveConversation,
+                  selfID: store.user.id
+              )
+        else { return nil }
+        return { appendMention(actor) }
+    }
+
+    private func contactForMention(_ actor: ActorRef) -> Contact? {
+        if actor.type == "agent" {
+            return store.agentContacts[actor.id]
+                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
+        }
+        let uid = actor.user_id ?? actor.id
+        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
+    }
+
     private func row(_ message: ChatMessage, showTimestamp: Bool) -> some View {
         VStack(spacing: 10) {
             if showTimestamp, let date = nanoDate(message.created_at) {
@@ -434,12 +490,14 @@ struct ThreadView: View {
                             participants: liveConversation.participants, showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
                             readOnly: !writable, locateQuote: locate,
                             openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                            openCard: cardAction(message),
+                            onLongPressMention: quickMentionAction(message),
+                            contextMenuActions: { AnyView(threadMessageActions(message)) },
                             refreshed: { store.threadRevision += 1 })
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
         .animation(.easeInOut(duration: 0.25), value: highlightedID == message.id)
         .id(message.id)
-        .contextMenu { threadMessageActions(message) }
         .accessibilityElement(children: .contain)
         .accessibilityActions { threadMessageActions(message) }
     }
@@ -572,7 +630,11 @@ struct ThreadView: View {
                                     AvatarView(id: .actor(actor), size: 32)
                                     Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
                                     Spacer()
-                                    Text(actor.type == "agent" ? L("助手", "Assistant") : L("真人", "Person")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
+                                        actor: actor,
+                                        contact: contactForMention(actor),
+                                        user: store.user
+                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
                                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }

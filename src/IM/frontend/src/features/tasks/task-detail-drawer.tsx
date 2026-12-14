@@ -49,8 +49,8 @@ export interface TaskDetailDrawerProps {
   onDeletedRoot?(): void;
 }
 
-function isAgentPopoverEvent(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest(".chat-agent-activity"));
+function isIdentityCardEvent(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-identity-card="true"]'));
 }
 
 function formatCompactTime(iso: string, lang: string): string {
@@ -96,15 +96,15 @@ export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
           aria-label={t("tasks.nodeDetails")}
           aria-describedby={undefined}
           onEscapeKeyDown={event => {
-            if (document.querySelector(".chat-agent-activity, .tasks-more-dropdown")) {
+            if (document.querySelector('[data-identity-card="true"], .tasks-more-dropdown')) {
               event.preventDefault();
             }
           }}
           onPointerDownOutside={event => {
-            if (isAgentPopoverEvent(event.target)) event.preventDefault();
+            if (isIdentityCardEvent(event.target)) event.preventDefault();
           }}
           onInteractOutside={event => {
-            if (isAgentPopoverEvent(event.target)) event.preventDefault();
+            if (isIdentityCardEvent(event.target)) event.preventDefault();
           }}
         >
           <Dialog.Title className="sr-only">{t("tasks.nodeDetails")}</Dialog.Title>
@@ -219,12 +219,6 @@ function TaskDetailDrawerContent({
       conversation &&
         (conversation.visibility === "public" || conversation.title !== assigneeDisplayName),
     );
-  const canConfigureAgent = Boolean(
-    node.assignee?.type === "agent" &&
-      node.assignee.id.startsWith("pa_") &&
-      conversation?.visibility === "private" &&
-      conversation?.can_write,
-  );
   const creatorLabel = stripRawActorId(actorName(node.created_by) || node.updated_by || "");
   const timeLabel = formatCompactTime(node.updated_at, i18n.language);
   const noteLabel = node.change_note?.trim() || "";
@@ -335,7 +329,6 @@ function TaskDetailDrawerContent({
             assignee={node.assignee}
             graphId={graph.graph_id}
             nodeId={node.id}
-            canConfigureAgent={canConfigureAgent}
             canEdit={node.can_edit}
             onAssignClick={() => onEdit({ graph, node })}
           />

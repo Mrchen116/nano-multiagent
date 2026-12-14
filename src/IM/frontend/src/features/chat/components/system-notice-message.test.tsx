@@ -180,14 +180,15 @@ describe("structured system notice", () => {
     expect(sysText).not.toContain("u_5mguhd");
     expect(sysText).not.toContain("pa_75ec7e281fe6");
 
-    // Click operator name -> opens human profile card with disambiguating ID
+    // Click operator name -> opens unified self identity card without leaking raw user_id
     await userEvent.click(screen.getByRole("button", { name: "查看Test User的名片" }));
     const userDialog = await screen.findByRole("dialog", { name: /Test User/ });
-    expect(userDialog.textContent).toContain("u_5mguhd");
+    expect(userDialog.textContent).toContain("本人");
+    expect(userDialog.textContent).not.toContain("u_5mguhd");
 
-    // Click @mention chip -> switches to PA profile card with disambiguating agent ID
+    // Click @mention chip -> switches to PA identity card without leaking raw agent_id
     await userEvent.click(screen.getByText("@PA · 个人助手"));
     const agentDialog = await screen.findByRole("dialog", { name: /PA · 个人助手/ });
-    expect(agentDialog.textContent).toContain("pa_75ec7e281fe6");
+    expect(agentDialog.textContent).not.toContain("pa_75ec7e281fe6");
   });
 });

@@ -59,6 +59,7 @@ struct AgentActivityView: View {
     let user: AuthUser
     let contact: Contact
     let canManage: Bool
+    var showMessageAction = true
     let onOpenChat: @MainActor (String) -> Void
     static let compactDetent = PresentationDetent.height(AgentActivityPresentation.compactHeight)
     @Binding var detent: PresentationDetent
@@ -66,6 +67,7 @@ struct AgentActivityView: View {
     @Binding var expandToLarge: Bool
     @Binding var isSummaryVisible: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     private var agentID: String { contact.agent_id ?? contact.id }
     private var path: String { agentPath(agentID) + "/work/activity" }
     @State private var page: AgentActivityPage?
@@ -73,6 +75,8 @@ struct AgentActivityView: View {
     @State private var cursor: String?
     @State private var expanded = true
     @State private var paging = false
+    @State private var dmBusy = false
+    @State private var dmError = false
     @State private var error: String?
     @State private var measuredContentHeight: CGFloat = AgentActivityPresentation.compactHeight
 
@@ -85,6 +89,7 @@ struct AgentActivityView: View {
                     AvatarView(id: .contact(contact), size: 70, online: page?.node_connection_state == "online")
                     VStack(alignment: .leading, spacing: 5) {
                         Text(contact.display_name).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        ownerAttributionRow
                         if let page {
                             Text(error == nil ? AgentActivityPresentation.headline(for: page) : L("暂时无法更新近况", "Activity could not be refreshed")).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
                         } else if error == nil {
@@ -156,24 +161,52 @@ struct AgentActivityView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if page != nil || error != nil {
-                    HStack(spacing: 10) {
-                        NavigationLink {
-                            AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: contact.display_name)
-                                .onAppear { enterSecondaryView() }
-                        } label: {
-                            Label(L("查看工作记录", "View work records"), systemImage: "clock.arrow.circlepath")
-                                .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                                .foregroundStyle(NanoTheme.accentForeground).background(NanoTheme.accent, in: Capsule())
-                        }
-                        if canManage {
-                            NavigationLink {
-                                AgentConfigView(client: client, agentID: agentID, personal: contact.role == "personal").onAppear { enterSecondaryView() }
+                if dmError {
+                    Text(L("无法打开私聊，请重试。", "Couldn’t open direct chat. Try again."))
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                if page != nil || error != nil || (showMessageAction && contact.lifecycle_disabled != true) {
+                    VStack(spacing: 10) {
+                        if showMessageAction && contact.lifecycle_disabled != true {
+                            Button {
+                                dmBusy = true; dmError = false
+                                Task {
+                                    defer { dmBusy = false }
+                                    do { try await client.message(contact, from: user, open: onOpenChat) }
+                                    catch { dmError = true }
+                                }
                             } label: {
-                                Image(systemName: "gearshape").font(.title3).frame(width: 48, height: 48)
-                                    .background(NanoTheme.surface, in: Circle())
-                                    .overlay { Circle().strokeBorder(NanoTheme.border) }
-                                    .accessibilityLabel(L("助手设置", "Assistant settings"))
+                                Label(L("发消息", "Message"), systemImage: "message.fill")
+                            }
+                            .buttonStyle(.crewdenPrimaryFull)
+                            .disabled(dmBusy)
+                        }
+                        if page != nil || error != nil {
+                            HStack(spacing: 10) {
+                                NavigationLink {
+                                    AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: contact.display_name)
+                                        .onAppear { enterSecondaryView() }
+                                } label: {
+                                    Label(L("查看工作记录", "View work records"), systemImage: "clock.arrow.circlepath")
+                                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                                        .foregroundStyle(showMessageAction && contact.lifecycle_disabled != true ? NanoTheme.ink : NanoTheme.accentForeground)
+                                        .background(showMessageAction && contact.lifecycle_disabled != true ? NanoTheme.canvas : NanoTheme.accent, in: Capsule())
+                                        .overlay {
+                                            if showMessageAction && contact.lifecycle_disabled != true {
+                                                Capsule().strokeBorder(NanoTheme.border)
+                                            }
+                                        }
+                                }
+                                if canManage {
+                                    NavigationLink {
+                                        AgentConfigView(client: client, agentID: agentID, personal: contact.role == "personal").onAppear { enterSecondaryView() }
+                                    } label: {
+                                        Image(systemName: "gearshape").font(.title3).frame(width: 48, height: 48)
+                                            .background(NanoTheme.surface, in: Circle())
+                                            .overlay { Circle().strokeBorder(NanoTheme.border) }
+                                            .accessibilityLabel(L("助手设置", "Assistant settings"))
+                                    }
+                                }
                             }
                         }
                     }
@@ -201,6 +234,27 @@ struct AgentActivityView: View {
         }
         .onChange(of: typeSize) { _, _ in syncSummaryDetent() }
         .workRefresh(client: client, agentID: agentID, every: 15) { await refresh() }
+    }
+
+    @ViewBuilder
+    private var ownerAttributionRow: some View {
+        let subtitle = contact.agentOwnershipSubtitle(for: user)
+        if ChatIdentityPresentation.showsOwnerLink(for: contact, user: user, teamDiscoveryEnabled: teamDiscoveryEnabled),
+           let ownerUID = contact.owner_user_id {
+            NavigationLink {
+                PersonProfileView(client: client, user: user, userID: ownerUID, onOpenChat: onOpenChat)
+                    .onAppear { enterSecondaryView() }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(subtitle)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(NanoTheme.accent)
+            }
+        } else {
+            Text(subtitle).font(.caption).foregroundStyle(NanoTheme.muted)
+        }
     }
 
     private func enterSecondaryView() {

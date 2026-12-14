@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { renderRouter } from "../../../test/render-router";
 import { authFetch } from "../../auth/auth-fetch";
-import { AgentActivityPopover } from "./agent-activity-popover";
+import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
 
 vi.mock("../../auth/auth-fetch", () => ({authFetch: vi.fn()}));
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => {}}));
@@ -21,8 +21,17 @@ it("shows active assignments on open and links each to its available records", a
       {...worker, session_id: "old", title: "核对部署清单"},
     ],
   })));
-  const anchor = {agentId: "root", name: "Global", element: document.createElement("button")};
-  renderRouter({initialEntries: ["/"], routes: [{path: "/", element: <AgentActivityPopover signature="整理你的日程" anchor={anchor} canConfigure={false} onClose={() => {}} />}]});
+  const actor = { type: "agent" as const, id: "root", display_name: "Global" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({
+    actor,
+    globalAgentIds: ["root"],
+    signatureOverride: "整理你的日程",
+  });
+  renderRouter({
+    initialEntries: ["/"],
+    routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} /> }],
+  });
   const toggle = await screen.findByRole("button", {name: /2 个执行中/});
   expect(screen.getByText("整理你的日程")).toBeVisible();
   expect(screen.queryByText(/个待授权/)).toBeNull();

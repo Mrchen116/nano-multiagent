@@ -84,6 +84,24 @@ it("declutters TaskDetailDrawer with clickable Agent avatar popover and floating
       if (url.includes("/runtime")) {
         return Response.json({ state: "idle" });
       }
+      if (url.includes("/contacts")) {
+        return Response.json({
+          items: [
+            {
+              user_id: "u-pa-demo",
+              kind: "agent",
+              role: "personal",
+              agent_id: "pa_demo",
+              owner_id: TEST_AUTH_USER.id,
+              owner_user_id: TEST_AUTH_USER.id,
+              display_name: "PA · 个人助手",
+              work_mode: "global",
+              status: "online",
+            },
+          ],
+          next_cursor: null,
+        });
+      }
       if (url.includes("/work/activity")) {
         return Response.json({
           agent_id: "pa_demo",
@@ -180,14 +198,124 @@ it("declutters TaskDetailDrawer with clickable Agent avatar popover and floating
   await userEvent.click(within(drawer).getByRole("button", { name: "更多" }));
   expect(within(drawer).getByRole("menuitem", { name: "删除" })).toBeVisible();
 
-  // Clicking Assignee avatar/name pill opens Chat-consistent AgentActivityPopover
-  await userEvent.click(within(drawer).getByRole("button", { name: "查看PA · 个人助手的工作状态" }));
+  // Clicking Assignee avatar/name pill opens unified IdentityCardPopover
+  await userEvent.click(within(drawer).getByRole("button", { name: "查看PA · 个人助手的名片" }));
   const activityPopover = await screen.findByRole("dialog", { name: "PA · 个人助手" });
-  expect(within(activityPopover).getByText("工作状态")).toBeVisible();
-  expect(await within(activityPopover).findByRole("link", { name: /打开工作记录/ })).toHaveAttribute(
+  expect(within(activityPopover).getByText("我的个人助手")).toBeVisible();
+  expect(within(activityPopover).getByText("主 Agent")).toBeVisible();
+  expect(await within(activityPopover).findByRole("link", { name: /工作记录/ })).toHaveAttribute(
     "href",
     "/settings/agents/pa_demo?view=work",
   );
+  // Escape dismisses the identity card without closing the underlying TaskDetailDrawer.
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "PA · 个人助手" })).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "节点详情" })).toBeVisible();
+});
+
+it("never queries work/activity for single-thread or colleague PA assignees in TaskDetailDrawer", async () => {
+  setLanguage("en");
+  useAuthStore.getState().setSession({ access_token: TEST_ACCESS_TOKEN, user: TEST_AUTH_USER });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("EventSource", class { addEventListener() {} removeEventListener() {} close() {} });
+  const requestedUrls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("/runtime")) return Response.json({ state: "idle" });
+      if (url.includes("/contacts")) {
+        return Response.json({
+          items: [
+            {
+              user_id: "u-lin",
+              kind: "human",
+              display_name: "Lin Xia",
+              username: "linxia",
+            },
+            {
+              user_id: "u-ag-single",
+              kind: "agent",
+              agent_id: "qa_bot",
+              owner_id: "u-lin",
+              owner_user_id: "u-lin",
+              owner_display_name: "Lin Xia",
+              display_name: "QA Bot",
+              work_mode: "single_thread",
+              status: "online",
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      return Response.json({});
+    }),
+  );
+
+  const node: TaskNode = {
+    id: "n2",
+    container_id: null,
+    title: "Run regression suite",
+    description: "",
+    mode: "none",
+    status: "doing",
+    assignee: { type: "agent", id: "qa_bot", display_name: "QA Bot" },
+    created_by: { type: "user", id: "u-lin", display_name: "Lin Xia" },
+    result: "",
+    derived_from_id: null,
+    selected_candidate_id: null,
+    selection_reason: "",
+    links: [],
+    order: 0,
+    created_at: "2026-11-26T00:24:15Z",
+    updated_at: "2026-11-26T00:24:15Z",
+    updated_by: "Lin Xia",
+    last_chat_id: "c1",
+    last_chat_title: "QA",
+    can_edit: true,
+    can_delete: false,
+  };
+  const graph: TaskGraph = {
+    schema_version: 2,
+    graph_id: "tg_single",
+    root_node_id: "n2",
+    revision: 1,
+    relative_url: "/tasks/tg_single",
+    created_at: "2026-11-26T00:24:15Z",
+    updated_at: "2026-11-26T00:24:15Z",
+    updated_by: "u-lin",
+    conversation: { id: "c1", title: "QA", visibility: "public", dissolved_at: null, is_member: true, can_write: true },
+    nodes: [node],
+    dependencies: [],
+  };
+
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
+  render(
+    withMemoryRouter(
+      client,
+      <TaskDetailDrawer
+        graph={graph}
+        node={node}
+        busy={false}
+        error=""
+        onClose={() => {}}
+        onSelect={() => {}}
+        onEnter={() => {}}
+        onDiscuss={() => {}}
+        onCopy={() => {}}
+        onEdit={() => {}}
+        onAct={async () => {}}
+      />,
+    ),
+  );
+
+  const drawer = await screen.findByRole("dialog", { name: /details/i });
+  await userEvent.click(within(drawer).getByRole("button", { name: "View QA Bot’s card" }));
+  const card = await screen.findByRole("dialog", { name: "QA Bot" });
+  expect(within(card).getByRole("link", { name: "Lin Xia" })).toHaveAttribute("href", "/people/u-lin");
+  expect(within(card).getByRole("button", { name: "Message" })).toBeVisible();
+  expect(requestedUrls.some(url => url.includes("/work/activity"))).toBe(false);
 });
 
 it("renders structured event_cue, external_state, and human_reply with wait_asked_user clearly and offers quick Close on waiting drawer", async () => {
