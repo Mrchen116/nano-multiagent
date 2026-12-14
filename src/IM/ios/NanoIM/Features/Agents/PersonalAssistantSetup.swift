@@ -19,6 +19,7 @@ struct AssistantCreationDraft: Equatable {
     var name = L("小助理", "My assistant")
     var variant = 0
     var collaborationScope = "team"
+    var executionMode: AgentExecutionMode = .native
     var mainRuntime: String = "dsh"
     var defaultModel: String = ""
     var reasoningEffort = ""
@@ -107,6 +108,7 @@ struct AssistantCreationDraft: Equatable {
         ]
         // A retry must defer to the binding, even if the team became single-member since creation.
         if key != pendingKey {
+            input["execution_mode"] = .string(executionMode.rawValue)
             input["collaboration_scope"] = .string(teamDiscoveryEnabled ? (scope ?? "owner_only") : "owner_only")
         }
         if let avatar { input["avatar_variant"] = .number(Double(avatar)) }
@@ -412,12 +414,22 @@ struct PersonalAssistantSetup: View {
             } else if !draft.defaultModel.isEmpty {
                 Label(setup.label(draft.defaultModel), systemImage: "checkmark.circle").font(.subheadline)
             }
+            if !continuing {
+                ExecutionModePicker(selection: $draft.executionMode, disabled: busy)
+                if draft.executionMode == .super {
+                    Text(L("后台执行引擎跟随节点默认，创建后可在运行设置中修改。", "Background engines use node defaults. Change them in runtime settings after setup."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name, onVerified: { verifiedSetupID = $0 }) }
     }
 
     private func restoreDraft() {
         let saved = UserDefaults.standard.dictionary(forKey: draftKey)
+        if let raw = saved?["executionMode"] as? String, let mode = AgentExecutionMode(rawValue: raw) {
+            draft.executionMode = mode
+        }
         draft.name = saved?["name"] as? String ?? draft.name
         draft.requestKey = saved?["key"] as? String ?? draft.requestKey
         draft.previousRequestKey = saved?["previousKey"] as? String
@@ -429,6 +441,7 @@ struct PersonalAssistantSetup: View {
         guard boundChat == nil else { return }
         var saved: [String: Any] = ["key": draft.requestKey, "name": draft.name, "node": draft.nodeID,
                                     "variant": draft.variant, "scope": draft.collaborationScope]
+        saved["executionMode"] = draft.executionMode.rawValue
         saved["previousKey"] = draft.previousRequestKey
         UserDefaults.standard.set(saved, forKey: draftKey)
     }

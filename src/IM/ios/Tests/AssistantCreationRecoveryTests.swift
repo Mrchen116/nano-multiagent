@@ -2,6 +2,14 @@ import XCTest
 @testable import NanoIM
 
 final class AssistantCreationRecoveryTests: XCTestCase {
+    func testNewAssistantDefaultsToNativeAndResumeDefersToPendingOperation() {
+        var draft = AssistantCreationDraft(nodeID: "old")
+        XCTAssertEqual(draft.submission(for: .init())["execution_mode"], .string("native"))
+        draft.executionMode = .super
+        XCTAssertEqual(draft.submission(for: .init())["execution_mode"], .string("super"))
+        XCTAssertNil(draft.submission(for: pending())["execution_mode"])
+    }
+
     private func pending(avatar: Int? = 4) -> NativePersonalAgentState {
         .init(binding: .init(agent_id: "pa", display_name: "研究助手", status: "pending", node_id: "old",
                              avatar_variant: avatar, collaboration_scope: "owner_only"),

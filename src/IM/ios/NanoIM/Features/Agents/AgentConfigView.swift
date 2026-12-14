@@ -600,7 +600,7 @@ struct AgentConfigView: View {
             return draft.reasoning_effort.isEmpty ? L("模型固定或未报告", "Fixed or unreported") : reasoningLevelLabel(draft.reasoning_effort)
         }()
 
-        return CrewdenSection(L("模型与执行", "Model & execution"), footer: draft.work_mode == "global" || personal
+        return CrewdenSection(L("模型与执行", "Model & execution"), footer: global && draft.execution_mode == .super
             ? L("主引擎负责对话和决策。遇到耗时的任务，助手可交给后台引擎处理。", "The main engine handles conversations and decisions. Background engines can take on longer tasks.")
             : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
             if global { connectionControls(config) }
@@ -620,7 +620,7 @@ struct AgentConfigView: View {
                 }
 
                 if isExternalCli && !personal {
-                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply."))
                         .font(.caption)
                         .foregroundStyle(NanoTheme.muted)
                         .padding(.horizontal, 14)
@@ -749,8 +749,11 @@ struct AgentConfigView: View {
                     .padding(.bottom, 12)
                 }
             }
-            // Background execution engines (Global / PA only)
-            if draft.work_mode != "single_thread" || personal {
+            if global {
+                CrewdenDivider()
+                ExecutionModePicker(selection: $draft.execution_mode, saved: config.execution_mode ?? .super, disabled: configurationDisabled)
+            }
+            if global && draft.execution_mode == .super {
                 CrewdenDivider()
                 AgentWorkerPolicySection(
                     draft: $draft,
@@ -1037,6 +1040,9 @@ struct AgentConfigView: View {
         DisclosureGroup(title) {
             VStack(alignment: .leading, spacing: 5) {
                 if global {
+                    Text(L("执行架构 · ", "Execution mode · ") + settings.execution_mode.title)
+                }
+                if global && settings.execution_mode == .super {
                     Text(L("后台执行引擎与模型", "Background engines & models")).fontWeight(.medium)
                     Text(settings.worker_policy?.reviewSummary(catalog: capabilities?.worker_runtimes)
                          ?? L("跟随节点默认", "Inheriting node defaults"))
@@ -1264,7 +1270,9 @@ struct AgentConfigView: View {
                     conflicted = true
                     return .conflicted
                 }
-                if switching, let api = error as? APIError, api.status < 500 {
+                if (error as? APIError)?.code == "agent_busy" {
+                    self.error = agentError(error)
+                } else if switching, let api = error as? APIError, api.status < 500 {
                     self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
                 } else {
                     self.error = agentError(error)

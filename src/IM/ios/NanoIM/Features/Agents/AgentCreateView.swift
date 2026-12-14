@@ -476,7 +476,7 @@ struct AgentCreateView: View {
                     if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
                 if isExternalCli {
-                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply."))
                         .font(.caption)
                         .foregroundStyle(NanoTheme.muted)
                         .padding(.horizontal, 14)
@@ -586,7 +586,11 @@ struct AgentCreateView: View {
                     .padding(.bottom, 12)
                 }
             }
-            if draft.work_mode != "single_thread" {
+            if draft.work_mode == "global" {
+                CrewdenDivider()
+                ExecutionModePicker(selection: $draft.execution_mode, disabled: busy || pending)
+            }
+            if draft.work_mode == "global" && draft.execution_mode == .super {
                 CrewdenDivider()
                 AgentWorkerPolicySection(
                     draft: $draft,
@@ -791,6 +795,9 @@ func isAgentStateConflict(_ error: Error) -> Bool {
 func agentError(_ error: Error) -> String {
     if let error = error as? APIError {
         if error.code == "config_apply_pending" { return L("已提交，等待节点确认。请重读状态，勿重复保存。", "Submitted; waiting for the node. Reload status before saving again.") }
+        if error.code == "agent_busy" {
+            return L("仍在使用原配置，草稿已保留。请等待助手完成、结束后台工作或收回被接管的话题后再切换。", "The current configuration remains active and your draft is preserved. Wait for the assistant to finish, stop background work or take back delegated threads before switching.")
+        }
         if error.code == "agent_node_offline" { return L("所属节点离线，草稿已保留，请恢复连接后重试。", "The node is offline. Your draft is preserved; reconnect before trying again.") }
         if error.status == 409 { return L("状态冲突；草稿已保留，请重读并核对。", "State conflict; draft preserved. Reload and review.") + "\n" + error.detail }
         if error.status == 403 || error.status == 404 { return L("当前账号无法访问，或资源已移除。", "This account cannot access the resource, or it was removed.") + "\n" + error.detail }

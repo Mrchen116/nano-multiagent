@@ -77,13 +77,33 @@ final class LocalFirstLaunchUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["Agents"].tap()
         app.navigationBars.buttons["New assistant"].tap()
+        let native = app.buttons["execution-mode.native"]
+        let superMode = app.buttons["execution-mode.super"]
+        for _ in 0..<4 where !superMode.isHittable { app.swipeUp() }
+        ready(superMode, "execution mode")
+        XCTAssertTrue(native.isSelected)
+        capture("execution-native")
+        superMode.tap()
+        XCTAssertTrue(superMode.isSelected)
+        capture("execution-super")
+        app.buttons["execution-mode.help"].tap()
+        let close = app.buttons["execution-mode.close"]
+        ready(close, "execution help")
+        capture("execution-help")
+        app.swipeUp()
+        capture("execution-help-workers")
+        close.tap()
+        ready(superMode, "preserved selection")
+        XCTAssertTrue(superMode.isSelected)
+        native.tap()
         let name = app.textFields["For example: Research assistant"]
+        for _ in 0..<3 where !name.isHittable { app.swipeDown() }
         enter("Atlas", in: name, stage: "assistant name")
         let slug = expectation(for: NSPredicate(format: "value == 'atlas'"), evaluatedWith: app.textFields["Agent ID"])
         wait(for: [slug], timeout: 10)
         let create = app.navigationBars.buttons["Create"]
-        let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: create)
-        wait(for: [ready], timeout: 10)
+        let createReady = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: create)
+        wait(for: [createReady], timeout: 10)
         capture("assistant-draft")
         create.tap()
         XCTAssertTrue(app.staticTexts["Assistant created"].waitForExistence(timeout: 15))
@@ -91,6 +111,7 @@ final class LocalFirstLaunchUITests: XCTestCase {
         capture("assistant-created")
         app.buttons["Close"].tap()
 
+        checkExecutionSwitch()
         openPreferences()
         let signature = app.textFields["Signature"]
         enter("Atlas", in: signature, stage: "signature")
@@ -102,6 +123,41 @@ final class LocalFirstLaunchUITests: XCTestCase {
         save.tap()
         XCTAssertTrue(app.staticTexts["Saved"].waitForExistence(timeout: 10))
         try checkConsent()
+    }
+
+    private func checkExecutionSwitch() {
+        let atlas = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Atlas'")).firstMatch
+        ready(atlas, "new assistant in directory")
+        atlas.tap()
+        let settings = app.buttons["Assistant settings"]
+        let superMode = app.buttons["execution-mode.super"]
+        func openSettings() {
+            ready(settings, "assistant settings")
+            settings.tap()
+            XCTAssertTrue(superMode.waitForExistence(timeout: 10))
+            for _ in 0..<4 where !superMode.isHittable { app.swipeUp() }
+            ready(superMode, "execution mode in settings")
+        }
+        openSettings()
+        XCTAssertTrue(app.buttons["execution-mode.native"].isSelected)
+        superMode.tap()
+        XCTAssertTrue(message("Saving starts a new execution context").waitForExistence(timeout: 5))
+        capture("execution-switch")
+        let save = app.buttons["Save changes"]
+        ready(save, "switch to Super")
+        save.tap()
+        XCTAssertTrue(message("take back delegated threads").waitForExistence(timeout: 10))
+        XCTAssertTrue(superMode.isSelected)
+        capture("execution-busy")
+        ready(save, "retry after busy rejection")
+        save.tap()
+        XCTAssertTrue(message("Configuration confirmed").waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openSettings()
+        XCTAssertTrue(superMode.isSelected)
+        capture("execution-readback")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
     }
 
     private func openPreferences() {

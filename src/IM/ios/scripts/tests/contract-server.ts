@@ -16,6 +16,7 @@ const journey = process.argv.includes('NanoIMJourney');
 const consent: boolean[][] = [];
 const saves: number[] = [];
 const creations: unknown[] = [];
+const switches: unknown[] = [];
 const verifications: unknown[] = [];
 let searched = false;
 const companyRequests: { action: string; media?: string; bytes: Buffer[] }[] = [];
@@ -29,8 +30,8 @@ function observe(message: unknown) {
     // Reject the first save before the handler writes anything. Retry goes through real IM.
     fastify.addHook('preHandler', async (request, reply) => {
       if (request.method === 'POST' && request.url === '/im/v1/nodes/journey/agents') {
-        const {agent_id, main_runtime, signature_mode} = request.body as Record<string, unknown>;
-        creations.push({agent_id, main_runtime, signature_mode});
+        const {agent_id, main_runtime, signature_mode, execution_mode} = request.body as Record<string, unknown>;
+        creations.push({agent_id, main_runtime, signature_mode, execution_mode});
       }
       if (request.method === 'PATCH' && request.url === '/im/v1/me' && !saves.length) {
         return reply.code(503).send({detail: 'test outage'});
@@ -108,7 +109,7 @@ try {
       socket: {readyState: 1, send() {}, close() {}},
     } as Connection);
     Object.assign(gateway, {request: async (_node: string, method: string, args: Record<string, any>) => {
-      if (method === 'node.capabilities.resolve') return {capabilities: {
+      if (method === 'node.capabilities.resolve' || method === 'agent.capabilities.resolve') return {capabilities: {
         models: [], tools: [], skills: [],
         // This computer exposes no task tools, so creation must not enable their dependents.
         features: ['task_graph', 'proactive_planning'].map(key => ({key, default_on: false})),
@@ -120,7 +121,14 @@ try {
         return {status: 'verified', ticket: 'journey-ticket'};
       }
       if (method === 'agent.create') assert.deepEqual(args.runtime_verification, {ticket: 'journey-ticket'});
-      if (method === 'agent.create') return {
+      if (method === 'agent.config.apply') {
+        switches.push(args.agent.execution_mode);
+        if (switches.length === 1) return {
+          status: 'rejected', operation_id: args.operation_id, candidate_fingerprint: args.candidate_fingerprint,
+          error_code: 'agent_busy', message: 'Active work',
+        };
+      }
+      if (method === 'agent.create' || method === 'agent.config.apply') return {
         status: 'applied', operation_id: args.operation_id, candidate_fingerprint: args.candidate_fingerprint,
         agent: {...args.agent, workspace_root: join(directory, args.agent.agent_id), workspace_is_default: true},
       };
@@ -147,8 +155,10 @@ try {
   if (journey) {
     assert.ok(searched, 'Missing directory query');
     assert.deepEqual(verifications, [['verify', 'codex']]);
-    assert.deepEqual(creations, [{agent_id: 'atlas', main_runtime: 'codex', signature_mode: 'auto'}]);
+    assert.deepEqual(creations, [{agent_id: 'atlas', main_runtime: 'codex', signature_mode: 'auto', execution_mode: 'native'}]);
     assert.equal(db.prepare("SELECT main_runtime FROM agent_profiles WHERE agent_id='atlas'").get()?.main_runtime, 'codex');
+    assert.deepEqual(switches, ['super', 'super']);
+    assert.equal(db.prepare("SELECT execution_mode FROM agent_profiles WHERE agent_id='atlas'").get()?.execution_mode, 'super');
     assert.deepEqual(saves, [503, 200]);
     assert.equal(identity.user(admin.user.id)?.signature, 'Atlas');
     assert.deepEqual(consent, [[true, true], [false, false]]);
