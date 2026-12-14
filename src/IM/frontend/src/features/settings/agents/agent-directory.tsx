@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
+import { isOwnedAgentContact } from "./agent-ownership";
 import { AgentGroups, configuredPersonalAgent, matchesAgent, PersonalAgentEntry, usePersonalAgentEntry } from "./personal-agent-entry";
 import type { publicAgentsFromContacts } from "./public-agents";
 
@@ -17,13 +18,14 @@ export function AgentDirectory({ agents, activeId, rail = false, isMobile, onSel
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const self = useAuthStore(s => s.user?.id);
+  const user = useAuthStore(s => s.user);
+  const self = user?.id;
   const { isSoloPersonalOnly } = useSoloWorkspaceState();
   const personal = usePersonalAgentEntry();
   const binding = configuredPersonalAgent(personal.data);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<"mine" | "team">();
-  const mine = (agent: DirectoryAgent) => !!self && (agent.owner_user_id ?? agent.owner_id) === self;
+  const mine = (agent: DirectoryAgent) => isOwnedAgentContact(agent, user);
   const active = agents.find(agent => agent.agent_id === activeId);
   const query = search.trim().toLowerCase();
   const team = !isSoloPersonalOnly && (selection ? selection === "team" : !!self && !!active && !mine(active) && active.role !== "personal");

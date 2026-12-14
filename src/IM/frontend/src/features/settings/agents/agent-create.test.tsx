@@ -331,6 +331,15 @@ describe("agent create page", () => {
     await user.selectOptions(scope, "owner_only");
     expect(screen.getByText(/Hidden from teammates; collaborates only with you and your own assistants/i)).toBeInTheDocument();
 
+    expect(screen.getByRole("radio", {name:/Native/})).toBeChecked();
+    expect(screen.queryByRole("button", { name: "delegate_worker" })).toBeNull();
+    await user.click(screen.getByRole("radio", {name:/Super/}));
+    const help = screen.getByRole("button", {name:"About execution modes"});
+    await user.click(help);
+    expect(screen.getAllByRole("figure")).toHaveLength(2);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(help).toHaveFocus());
+    expect(screen.getByRole("radio", {name:/Super/})).toBeChecked();
     {
       for (const tool of ["inbox", "conversations", "read_messages", "search_messages", "threads", "send_message", "download_attachment", "delegate_worker", "read_worker"]) expect(screen.getByRole("button", { name: tool })).toHaveAttribute("aria-pressed", "true");
       await user.click(screen.getByRole("button", { name: "delegate_worker" }));
@@ -361,6 +370,7 @@ describe("agent create page", () => {
         model_fallbacks: [],
         reasoning_effort: "max",
         work_mode: "global",
+        execution_mode: "super",
         worker_policy: null,
         workspace_root: null,
         confirm_existing_workspace: false
@@ -786,6 +796,7 @@ describe("agent create prompt preview", () => {
     expect(body).not.toHaveProperty("initial_role");
     expect(body).not.toHaveProperty("custom_prompt");
     expect(body).toHaveProperty("skill_ids");
+    expect(body).toHaveProperty("execution_mode", "native");
     expect(body.work_mode).toBe("global");
     expect(body.workspace_mode).toBe("default");
     expect(body.workspace_root).toBeNull();

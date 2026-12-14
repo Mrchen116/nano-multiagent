@@ -1,6 +1,185 @@
+import Observation
 import SwiftUI
 
 enum AgentLifecycleAction { case disable, enable, retry }
+
+extension Notification.Name {
+    /// Broadcast whenever any native surface receives a confirmed lifecycle write so sibling pages sync immediately.
+    static let crewdenAgentLifecycleChanged = Notification.Name("Crewden.Agent.LifecycleChanged")
+}
+
+private enum AgentLifecycleNotificationKey {
+    static let snapshot = "snapshot"
+}
+
+extension Notification {
+    var agentLifecycleSnapshot: AgentLifecycleSnapshot? {
+        userInfo?[AgentLifecycleNotificationKey.snapshot] as? AgentLifecycleSnapshot
+    }
+}
+
+/// Shared observable lifecycle state so header/toolbar brake controls and status banners stay in sync without duplicate polling.
+@Observable
+@MainActor
+final class AgentLifecycleStore {
+    private(set) var agentID: String = ""
+    private(set) var state: AgentLifecycleSnapshot?
+    private(set) var busy = false
+    private(set) var pendingAction: AgentLifecycleAction?
+    private(set) var error: String?
+    private(set) var actionError: String?
+    private(set) var readFailed = false
+    var confirmDisable = false
+    private var requestGeneration = 0
+    private var refreshing = false
+
+    func bind(agentID: String) {
+        guard self.agentID != agentID else { return }
+        self.agentID = agentID
+        state = nil
+        busy = false
+        pendingAction = nil
+        error = nil
+        actionError = nil
+        readFailed = false
+        confirmDisable = false
+        refreshing = false
+        requestGeneration += 1
+    }
+
+    func action(online: Bool) -> AgentLifecycleAction? {
+        if state?.action == .retry && (!online || state?.error_code == "node_upgrade_required") { return nil }
+        return state?.action
+    }
+
+    var isConfirmedDisabled: Bool {
+        state?.canEnable == true && !readFailed
+    }
+
+    func shortLabel(online: Bool) -> String {
+        if busy { return pendingAction == .enable ? L("正在启用…", "Enabling…") : L("正在停用…", "Disabling…") }
+        switch action(online: online) {
+        case .disable: return L("停用", "Disable")
+        case .enable: return L("启用", "Enable")
+        case .retry: return L("重试停用", "Retry")
+        case nil: return state == nil ? L("读取中…", "Loading…") : L("正在停用…", "Disabling…")
+        }
+    }
+
+    func fullLabel(online: Bool) -> String {
+        if busy { return pendingAction == .enable ? L("正在启用…", "Enabling…") : L("正在停用…", "Disabling…") }
+        switch action(online: online) {
+        case .disable: return L("停用 Agent", "Disable Agent")
+        case .enable: return L("启用 Agent", "Enable Agent")
+        case .retry: return L("重试停用", "Retry disabling")
+        case nil: return state == nil ? L("读取状态…", "Loading state…") : L("正在停用…", "Disabling…")
+        }
+    }
+
+    func accessibilityLabel(online: Bool, displayName: String?) -> String {
+        let base = fullLabel(online: online)
+        guard let displayName, !displayName.isEmpty else { return base }
+        return "\(base) \(displayName)"
+    }
+
+    func symbolName(online: Bool) -> String {
+        switch action(online: online) {
+        case .enable: return "play.fill"
+        case .retry: return "arrow.clockwise"
+        case .disable, nil: return "power"
+        }
+    }
+
+    func applyBroadcast(_ snapshot: AgentLifecycleSnapshot, expectedAgentID: String) {
+        guard snapshot.agent_id == expectedAgentID else { return }
+        if agentID != expectedAgentID { bind(agentID: expectedAgentID) }
+        if let current = state, snapshot.revision < current.revision { return }
+        requestGeneration += 1
+        state = snapshot
+        readFailed = false
+        error = nil
+        actionError = nil
+        if snapshot.action != .disable { confirmDisable = false }
+    }
+
+    func refresh(client: IMClient, agentID: String) async {
+        bind(agentID: agentID)
+        guard !busy, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let generation = requestGeneration
+        let path = agentPath(agentID) + "/lifecycle"
+        do {
+            let value: AgentLifecycleSnapshot = try await client.get(path)
+            guard !Task.isCancelled, generation == requestGeneration, self.agentID == agentID else { return }
+            if let current = state, value.revision < current.revision { return }
+            if let current = state, value.revision > current.revision { actionError = nil }
+            state = value
+            readFailed = false
+            error = nil
+            if value.action != .disable { confirmDisable = false }
+        } catch {
+            guard !Task.isCancelled, generation == requestGeneration, self.agentID == agentID else { return }
+            readFailed = true
+            self.error = L("无法读取 Agent 状态，请刷新后重试。", "Could not read the Agent status. Refresh and try again.")
+        }
+    }
+
+    func change(_ action: AgentLifecycleAction, client: IMClient, agentID: String, canManage: Bool) async {
+        bind(agentID: agentID)
+        guard canManage, !busy, !readFailed, let state, state.action == action else { return }
+        busy = true
+        pendingAction = action
+        requestGeneration += 1
+        actionError = nil
+        confirmDisable = false
+        defer {
+            busy = false
+            pendingAction = nil
+        }
+        let path = agentPath(agentID) + "/lifecycle"
+        let requestID = UUID().uuidString
+        do {
+            let result: AgentLifecycleSnapshot
+            if action == .retry {
+                result = try await client.send(path + "/retry", body: ["request_id": requestID])
+            } else {
+                do {
+                    result = try await client.send(path, method: "PUT", body: AgentLifecycleChange(enabled: action == .enable, request_id: requestID, expected_revision: state.revision))
+                } catch let conflict as APIError where conflict.status == 409 {
+                    let latest: AgentLifecycleSnapshot = try await client.get(path)
+                    self.state = latest
+                    guard action == .disable else { throw conflict }
+                    if latest.desired == "disabled" { result = latest }
+                    else { result = try await client.send(path, method: "PUT", body: AgentLifecycleChange(enabled: false, request_id: requestID, expected_revision: latest.revision)) }
+                }
+            }
+            guard !Task.isCancelled, self.agentID == agentID else { return }
+            self.state = result
+            self.readFailed = false
+            self.error = nil
+            if result.action != .disable { confirmDisable = false }
+            NotificationCenter.default.post(
+                name: .crewdenAgentLifecycleChanged,
+                object: client,
+                userInfo: [AgentLifecycleNotificationKey.snapshot: result]
+            )
+        } catch {
+            if !Task.isCancelled, self.agentID == agentID {
+                actionError = L("操作未完成，请重试。", "The action did not finish. Try again.")
+            }
+        }
+    }
+
+    func triggerPrimary(client: IMClient, agentID: String, canManage: Bool, online: Bool) {
+        guard canManage, !busy, !readFailed, let next = action(online: online) else { return }
+        if next == .disable {
+            confirmDisable = true
+        } else {
+            Task { await change(next, client: client, agentID: agentID, canManage: canManage) }
+        }
+    }
+}
 
 struct AgentLifecycleSnapshot: Decodable, Sendable {
     var agent_id: String
@@ -88,7 +267,205 @@ struct AgentLifecycleChatNotice: View {
     }
 }
 
-/// A page supplies either its configuration Toggle or one native action row.
+enum AgentLifecycleBrakeStyle { case header, toolbar }
+
+/// Direct brake button shared by the Overview hero action row and the Work navigation toolbar.
+struct AgentLifecycleBrakeButton: View {
+    let store: AgentLifecycleStore
+    let client: IMClient
+    let agentID: String
+    let canManage: Bool
+    let online: Bool
+    var displayName: String? = nil
+    var style: AgentLifecycleBrakeStyle = .header
+
+    var body: some View {
+        let action = store.action(online: online)
+        let disabled = store.busy || store.readFailed || action == nil
+        let isDestructive = action == .disable || action == .retry
+        let isEnable = action == .enable
+        let label = store.shortLabel(online: online)
+        let symbol = store.symbolName(online: online)
+
+        Button {
+            store.triggerPrimary(client: client, agentID: agentID, canManage: canManage, online: online)
+        } label: {
+            switch style {
+            case .header:
+                HStack(spacing: 6) {
+                    if !store.busy {
+                        Image(systemName: symbol)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text(label)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+                .foregroundStyle(
+                    isDestructive ? Color(red: 0.64, green: 0.20, blue: 0.20)
+                        : isEnable ? NanoTheme.accent
+                        : NanoTheme.muted
+                )
+                .background(
+                    isDestructive ? Color(red: 1.0, green: 0.96, blue: 0.95)
+                        : isEnable ? NanoTheme.softAccent
+                        : NanoTheme.surface,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(
+                            isDestructive ? Color(red: 0.92, green: 0.78, blue: 0.77)
+                                : isEnable ? NanoTheme.accent.opacity(0.32)
+                                : NanoTheme.border,
+                            lineWidth: 1
+                        )
+                }
+            case .toolbar:
+                Label(label, systemImage: symbol)
+                    .labelStyle(.titleAndIcon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(
+                        isDestructive ? Color(red: 0.64, green: 0.20, blue: 0.20)
+                            : isEnable ? NanoTheme.accent
+                            : NanoTheme.muted
+                    )
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+        .accessibilityLabel(store.accessibilityLabel(online: online, displayName: displayName))
+    }
+}
+
+/// Inline status, offline notice, retry/refresh feedback rendered only when actionable or disabled.
+struct AgentLifecycleFeedbackBanner: View {
+    let store: AgentLifecycleStore
+    let client: IMClient
+    let agentID: String
+    let online: Bool
+    var showDisabledPill = false
+    var compactBanner = false
+
+    var body: some View {
+        let showDisabled = store.isConfirmedDisabled
+        let detail = store.busy ? nil : store.state?.disablingFeedback(online: online)
+        let activeError = store.actionError ?? store.error
+        let visible = (showDisabled && (showDisabledPill || !compactBanner))
+            || detail != nil
+            || activeError != nil
+            || store.readFailed
+
+        if visible {
+            VStack(alignment: .leading, spacing: 4) {
+                if showDisabled {
+                    if showDisabledPill {
+                        HStack(spacing: 6) {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .warm)
+                            Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                    } else {
+                        Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                }
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
+                }
+                if let activeError {
+                    Text(activeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+                if store.readFailed {
+                    Button(L("刷新状态", "Refresh state")) {
+                        Task { await store.refresh(client: client, agentID: agentID) }
+                    }
+                    .buttonStyle(.crewdenChipAccent)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compactBanner ? EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20) : EdgeInsets())
+            .background(compactBanner ? NanoTheme.surface : Color.clear)
+            .overlay(alignment: .bottom) {
+                if compactBanner { Divider() }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+private struct AgentLifecycleSyncModifier: ViewModifier {
+    let store: AgentLifecycleStore
+    let client: IMClient
+    let agentID: String
+    let enabled: Bool
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard enabled else { return }
+                Task { await store.refresh(client: client, agentID: agentID) }
+            }
+            .task(id: "\(agentID)-\(enabled)-\(scenePhase == .active)") {
+                guard enabled, scenePhase == .active else { return }
+                repeat {
+                    await store.refresh(client: client, agentID: agentID)
+                    try? await Task.sleep(for: .seconds(3))
+                } while !Task.isCancelled
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
+                guard enabled, note.object as? IMClient === client, let snapshot = note.agentLifecycleSnapshot else { return }
+                store.applyBroadcast(snapshot, expectedAgentID: agentID)
+            }
+    }
+}
+
+private struct AgentLifecycleDialogModifier: ViewModifier {
+    @Bindable var store: AgentLifecycleStore
+    let client: IMClient
+    let agentID: String
+    let canManage: Bool
+    let displayName: String?
+
+    private var title: String {
+        if let displayName, !displayName.isEmpty {
+            return L("停用 \(displayName)？", "Disable \(displayName)?")
+        }
+        return L("停用该 Agent？", "Disable this Agent?")
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(title, isPresented: $store.confirmDisable, titleVisibility: .visible) {
+                Button(L("确认停用", "Confirm disable"), role: .destructive) {
+                    Task { await store.change(.disable, client: client, agentID: agentID, canManage: canManage) }
+                }
+            } message: {
+                Text(L("停用后该 Agent 将停止处理新消息与任务，稍后可随时重新启用。", "This Agent will stop processing new messages and tasks until you re-enable it."))
+            }
+    }
+}
+
+extension View {
+    /// Keep an AgentLifecycleStore polled while active and synced immediately across pushed pages.
+    func agentLifecycleSync(store: AgentLifecycleStore, client: IMClient, agentID: String, enabled: Bool) -> some View {
+        modifier(AgentLifecycleSyncModifier(store: store, client: client, agentID: agentID, enabled: enabled))
+    }
+
+    /// Present the native disable confirmation dialog at page level instead of inside toolbar buttons.
+    func agentLifecycleDialog(store: AgentLifecycleStore, client: IMClient, agentID: String, canManage: Bool, displayName: String?) -> some View {
+        modifier(AgentLifecycleDialogModifier(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName))
+    }
+}
+
+/// Configuration-page lifecycle toggle and deletion entry backed by the shared AgentLifecycleStore.
 struct AgentLifecycleControls: View {
     let client: IMClient
     let agentID: String
@@ -96,50 +473,23 @@ struct AgentLifecycleControls: View {
     let online: Bool
     var configuration = false
     var compact = false
-    var groupDisableAction = false
+    var displayName: String? = nil
     var deletionName: String? = nil
     var deletionInProgress: Binding<Bool> = .constant(false)
     var onDeleted: (() -> Void)? = nil
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var state: AgentLifecycleSnapshot?
-    @State private var busy = false
-    @State private var error: String?
-    @State private var actionError: String?
-    @State private var confirmDisable = false
-    @State private var readFailed = false
-    @State private var requestGeneration = 0
+    @State private var store = AgentLifecycleStore()
     private var deleting: Bool { deletionInProgress.wrappedValue }
-    private var path: String { agentPath(agentID) + "/lifecycle" }
-    private var action: AgentLifecycleAction? {
-        if state?.action == .retry && (!online || state?.error_code == "node_upgrade_required") { return nil }
-        return state?.action
-    }
-    private var actionLabel: String {
-        if busy { return action == .enable ? L("正在启用…", "Enabling…") : L("正在停用…", "Disabling…") }
-        switch action {
-        case .disable: return L("停用 Agent", "Disable Agent")
-        case .enable: return L("启用 Agent", "Enable Agent")
-        case .retry: return L("重试停用", "Retry disabling")
-        case nil: return state == nil ? L("读取状态…", "Loading state…") : L("正在停用…", "Disabling…")
-        }
-    }
-    private var hasFeedback: Bool {
-        (state?.canEnable == true && !readFailed)
-            || (!compact && !busy && state?.disablingFeedback(online: online) != nil)
-            || (!compact && (actionError != nil || error != nil))
-            || (readFailed && !compact)
-    }
 
     var body: some View {
-        // Keep the 3s lifecycle polling task mounted on a permanent container even when no status text is shown.
+        let action = store.action(online: online)
         VStack(alignment: .leading, spacing: 6) {
             if canManage && !deleting {
-                if configuration && !busy && (action == .disable || action == .enable) {
-                    Toggle(isOn: Binding(get: { state?.desired == "enabled" }, set: { enabled in
+                if configuration && !store.busy && (action == .disable || action == .enable) {
+                    Toggle(isOn: Binding(get: { store.state?.desired == "enabled" }, set: { enabled in
                         if enabled {
-                            Task { await change(.enable) }
+                            Task { await store.change(.enable, client: client, agentID: agentID, canManage: canManage) }
                         } else {
-                            confirmDisable = true
+                            store.confirmDisable = true
                         }
                     })) {
                         Text(L("启用 Agent", "Enable Agent"))
@@ -147,115 +497,35 @@ struct AgentLifecycleControls: View {
                             .foregroundStyle(NanoTheme.ink)
                     }
                     .tint(NanoTheme.accent)
-                    .disabled(readFailed)
+                    .disabled(store.readFailed)
                     .frame(minHeight: 36)
-                } else if groupDisableAction && action == .disable && !busy {
-                    Menu {
-                        Button(actionLabel, role: .destructive) { confirmDisable = true }
-                    } label: {
-                        Label(L("管理助手", "Manage assistant"), systemImage: "ellipsis.circle")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(NanoTheme.ink)
-                    }
-                    .disabled(readFailed)
                 } else {
-                    actionButton
+                    Button(store.fullLabel(online: online), role: action == .disable || action == .retry ? .destructive : nil) {
+                        store.triggerPrimary(client: client, agentID: agentID, canManage: canManage, online: online)
+                    }
+                    .buttonStyle(CrewdenButtonStyle(action == .disable || action == .retry ? .destructive : .secondary))
+                    .disabled(store.busy || store.readFailed || action == nil)
                 }
             }
-            if hasFeedback {
-                VStack(alignment: .leading, spacing: 4) {
-                    if state?.canEnable == true && !readFailed {
-                        if compact {
-                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
-                        } else {
-                            HStack(spacing: 6) {
-                                CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .warm)
-                            }
-                            Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
-                                .font(.caption)
-                                .foregroundStyle(NanoTheme.muted)
-                        }
-                    }
-                    if !compact && !busy, let detail = state?.disablingFeedback(online: online) {
-                        Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
-                    }
-                    if !compact, let activeError = actionError ?? error {
-                        Text(activeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if readFailed && !compact {
-                        Button(L("刷新状态", "Refresh state")) {
-                            actionError = nil
-                            Task { await refresh() }
-                        }
-                        .buttonStyle(.crewdenChipAccent)
-                    }
+            if compact {
+                if store.isConfirmedDisabled {
+                    CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .contain)
+            } else {
+                AgentLifecycleFeedbackBanner(
+                    store: store,
+                    client: client,
+                    agentID: agentID,
+                    online: online,
+                    showDisabledPill: true
+                )
             }
-            if canManage, let deletionName, state?.canEnable == true || deleting {
+            if canManage, let deletionName, store.state?.canEnable == true || deleting {
                 AgentDeletionControl(client: client, agentID: agentID, name: deletionName, online: online, deleting: deletionInProgress, onDeleted: onDeleted)
             }
         }
-        .confirmationDialog(L("停用该 Agent？", "Disable this Agent?"), isPresented: $confirmDisable, titleVisibility: .visible) {
-            Button(L("停用 Agent", "Disable Agent"), role: .destructive) { Task { await change(.disable) } }
-        } message: {
-            Text(L("停用后该 Agent 将停止处理新消息与任务，稍后可随时重新启用。", "This Agent will stop processing new messages and tasks until you re-enable it."))
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            repeat { await refresh(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
-        }
-    }
-    private var actionButton: some View {
-        Button(actionLabel, role: action == .disable || action == .retry ? .destructive : nil) {
-            guard let action else { return }
-            if action == .disable {
-                confirmDisable = true
-            } else {
-                Task { await change(action) }
-            }
-        }
-        .buttonStyle(CrewdenButtonStyle(action == .disable || action == .retry ? .destructive : .secondary))
-        .disabled(busy || readFailed || action == nil)
-    }
-    private func refresh() async {
-        guard !busy else { return }
-        let generation = requestGeneration
-        do {
-            let value: AgentLifecycleSnapshot = try await client.get(path)
-            guard !Task.isCancelled, generation == requestGeneration else { return }
-            state = value; readFailed = false
-            error = nil
-        } catch {
-            guard !Task.isCancelled, generation == requestGeneration else { return }
-            readFailed = true
-            self.error = L("无法读取 Agent 状态，请刷新后重试。", "Could not read the Agent status. Refresh and try again.")
-        }
-    }
-    private func change(_ action: AgentLifecycleAction) async {
-        guard canManage, !busy, !readFailed, let state, state.action == action else { return }
-        busy = true; requestGeneration += 1; actionError = nil
-        defer { busy = false }
-        let requestID = UUID().uuidString
-        do {
-            let result: AgentLifecycleSnapshot
-            if action == .retry {
-                result = try await client.send(path + "/retry", body: ["request_id": requestID])
-            } else {
-                do {
-                    result = try await client.send(path, method: "PUT", body: AgentLifecycleChange(enabled: action == .enable, request_id: requestID, expected_revision: state.revision))
-                } catch let conflict as APIError where conflict.status == 409 {
-                    let latest: AgentLifecycleSnapshot = try await client.get(path)
-                    self.state = latest
-                    guard action == .disable else { throw conflict }
-                    if latest.desired == "disabled" { result = latest }
-                    else { result = try await client.send(path, method: "PUT", body: AgentLifecycleChange(enabled: false, request_id: requestID, expected_revision: latest.revision)) }
-                }
-            }
-            guard !Task.isCancelled else { return }
-            self.state = result
-        } catch { if !Task.isCancelled { actionError = L("操作未完成，请重试。", "The action did not finish. Try again.") } }
+        .agentLifecycleSync(store: store, client: client, agentID: agentID, enabled: true)
+        .agentLifecycleDialog(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? deletionName)
     }
 }
 

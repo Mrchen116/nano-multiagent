@@ -395,13 +395,15 @@ export class CliMainRuntime {
    *
    * Args:
    *   agentId: Global or personal Agent already held by the Inbox coordinator.
+   *   idleOnly: Refuse an architecture change before interrupting any active turn.
    *   switching: True when leaving this engine and its worker/session bindings.
    * Raises:
    *   Error: Background work cannot migrate, or teardown was not confirmed.
    */
-  async recoverAgent(agentId: string, switching: boolean): Promise<void> {
+  async recoverAgent(agentId: string, switching: boolean, idleOnly = false): Promise<void> {
     const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId);
     if (slots.some(slot => slot.activeTurn?.hasBackgroundInput ||
+        (idleOnly && (slot.activeTurn || slot.state === 'running' || slot.queuedInputs.length || slot.workers?.hasActiveWorkers())) ||
         (switching && (slot.workers?.hasActiveWorkers() ||
           slot.queuedInputs.some(item => item.source.channel !== 'inbox'))))) {
       throw Object.assign(new Error('Agent has active workers or queued background inputs'), { code: 'agent_busy' });
@@ -842,7 +844,8 @@ export class CliMainRuntime {
         const nextRt = cfg.mainRuntime && cfg.mainRuntime !== 'dsh' ? cfg.mainRuntime : undefined;
         // Seamless CLI <-> CLI hot switch: drain active turns, persist per-conversation handoff
         // snapshots, clear old CLI session bindings, and close old CLI processes.
-        if (prevRt && nextRt && prevRt !== nextRt) {
+        const architectureChanged = (prev?.executionMode ?? 'super') !== (cfg.executionMode ?? 'super');
+        if (prevRt && nextRt && (prevRt !== nextRt || architectureChanged)) {
           await this.drainAgent(cfg.agentId);
           const ledger = this.ledgerFor(cfg.agentId);
           for (const sess of ledger.listSessionsForAgent(cfg.agentId)) {
@@ -862,6 +865,7 @@ export class CliMainRuntime {
           for (const slot of this.sessions.values()) {
             if (slot.agentId !== cfg.agentId) continue;
             await this.closeSessionSlot(slot);
+            if (architectureChanged) this.sessions.delete(slot.sessionId);
           }
         }
         this.registerAgent(cfg);
@@ -1680,7 +1684,8 @@ export class CliMainRuntime {
     const enabledTools = cliMainToolsForConfig(cfg);
     const allowedSet = new Set(enabledTools);
 
-    if (!slot.workers && cfg.mode === 'global') {
+    const superMode = cfg.mode === 'global' && cfg.executionMode !== 'native';
+    if (!slot.workers && superMode) {
       slot.workers = new LocalCliWorkers({
         agentId: slot.agentId,
         rootSessionId: slot.sessionId,
@@ -1773,7 +1778,7 @@ export class CliMainRuntime {
         },
         computer: this.options.computer,
         surfaceLock: this.options.surfaceLock,
-        workers: slot.workers,
+        workers: superMode ? slot.workers : undefined,
         scheduler: this.options.hostScheduler ? this.options.hostScheduler.asBridge() : this.options.scheduler,
         credentials: this.options.credentials,
         dynamicMcp: this.options.dynamicMcp,
@@ -1837,8 +1842,8 @@ export class CliMainRuntime {
         },
         computer: mcpEndpoints.computerLaunch,
         addDirs: promptData.addDirs,
-        disallowedTools: cfg.mode === 'global' ? ['Agent', 'Task'] : undefined,
-        prohibitNativeSubagents: cfg.mode === 'global',
+        disallowedTools: superMode ? ['Agent', 'Task'] : undefined,
+        prohibitNativeSubagents: superMode,
         streamPartial: true,
         executableOverride: this.options.executableOverrides?.[runtime],
         onStreamDelta: (turnId, delta) => {
@@ -1964,7 +1969,7 @@ export class CliMainRuntime {
     signal: AbortSignal,
   ): Promise<{ allow: boolean; reason: string; report?: boolean }> {
     const cfg = this.agents.get(slot.agentId);
-    if (cfg?.mode === 'global' && isNativeSubagentToolName(toolName)) {
+    if (cfg?.mode === 'global' && cfg.executionMode !== 'native' && isNativeSubagentToolName(toolName)) {
       return {
         allow: false,
         reason: 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.',

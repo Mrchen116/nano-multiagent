@@ -115,6 +115,14 @@ it.each(cliWorkerRuntimes)('%s Work preserves exact focus, live activity, tool r
   });
   expect((await read('/activity?after_session=child')).body).toMatchObject({sessions: [{session_id: 'running'}], next_cursor: null});
 
+  const profiles = new DatabaseSync(f.dbPath);
+  try {
+    expect((await read('/activity')).body.execution_mode).toBe('super');
+    profiles.exec("UPDATE agent_profiles SET execution_mode='native' WHERE agent_id='global'");
+    expect((await read('/activity')).body).toMatchObject({execution_mode:'native', running_count:1});
+    profiles.exec("UPDATE agent_profiles SET execution_mode='super' WHERE agent_id='global'");
+  } finally { profiles.close(); }
+
   const graph = await read('/delegation?window=2h&limit=1');
   expect(graph.status, graph.body).toBe(200);
   expect(graph.body).toMatchObject({

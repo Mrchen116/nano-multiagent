@@ -58,6 +58,15 @@ describe("cli main runtime frontend UX", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps inactive Super engines when changing the Native main runtime", () => {
+    const patch = patchForMainRuntimeChange({
+      execution_mode: "native",
+      tool_allowlist: [],
+      worker_policy: {allowed_runtimes:["dsh"], default_runtime:"dsh"},
+    }, "codex");
+    expect(patch.worker_policy).toEqual({allowed_runtimes:["dsh"], default_runtime:"dsh"});
+  });
+
   it("strips dsh from worker_policy and clears DSH-only fields when switching to external CLI", () => {
     const patchOnlyDsh = patchForMainRuntimeChange(
       {
@@ -354,6 +363,8 @@ describe("cli main runtime frontend UX", () => {
     const createButton = screen.getByRole("button", { name: "创建个人助手" });
     fireEvent.click(choice);
     expect(createButton).toHaveAccessibleName("创建个人助手");
+    expect(screen.getByRole("radio", {name:/Native/})).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", {name:/Super/}));
     fireEvent.click(createButton);
     expect(saveUsage).not.toHaveBeenCalled();
 
@@ -361,6 +372,7 @@ describe("cli main runtime frontend UX", () => {
       expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({
         node_id: "n1",
         main_runtime: "codex",
+        execution_mode: "super",
         runtime_verification:{ticket:"abc"},
         collaboration_scope: "team",
       }));
@@ -377,6 +389,7 @@ describe("cli main runtime frontend UX", () => {
         description: "",
         profile_version: 2,
         main_runtime: "antigravity",
+        execution_mode: "native",
         collaboration_scope: "team",
         default_model: null,
         model_fallbacks: [],
@@ -399,6 +412,7 @@ describe("cli main runtime frontend UX", () => {
       display_name: "Switch",
       description: "",
       main_runtime: "antigravity",
+      execution_mode: "native",
       skills: [],
       tool_allowlist: [],
       collaboration_scope: "team",
@@ -408,8 +422,10 @@ describe("cli main runtime frontend UX", () => {
       approval_mode: null,
       worker_policy: null,
     });
+    expect(updated.execution_mode).toBe("native");
     expect(updated.main_runtime).toBe("antigravity");
     const [, init] = fetchSpy.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body)).execution_mode).toBe("native");
     expect(JSON.parse(String(init?.body)).main_runtime).toBe("antigravity");
   });
 });

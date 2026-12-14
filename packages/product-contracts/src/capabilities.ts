@@ -180,6 +180,7 @@ export const rootCredentialTools = ['external_credential', 'dynamic_mcp'] as con
  * Args:
  *   mode: Agent work mode; an unknown or absent mode has no cross-chat fixed tools.
  *   role: Session role (`root`, `personal`, or `subagent`).
+ *   executionMode: Native roots omit Nano Worker delegation and inspection.
  *   contextEnabled: Whether the default context-window plugin tools are enabled.
  */
 export function fixedTools(
@@ -187,10 +188,11 @@ export function fixedTools(
   role: 'root' | 'personal' | 'subagent' = 'root',
   contextEnabled = true,
   mainRuntime: MainAgentRuntime = 'dsh',
+  executionMode?: 'native' | 'super',
 ): string[] {
   return [
     ...((mode === 'global' || mode === 'single_thread') && role !== 'subagent' ? [...rootCredentialTools] : []),
-    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
+    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', ...(executionMode === 'native' ? [] : ['delegate_worker', 'read_worker']), 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
     ...(contextEnabled && mainRuntime === 'dsh' ? [...contextWindowTools] : []),
   ];
 }

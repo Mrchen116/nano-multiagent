@@ -384,15 +384,18 @@ function reportCliHealthToIm(event: {
 const hostScheduler = new HostScheduler({
   resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
   listAgentIds: () => agents.map(a => a.agentId),
-  isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  isAgentPaused: agentId => stopping || recoveringRoots.has(agentId) || !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   legacyDshHomes: () => [home],
   onError: error => reportError(error),
   deliver: async payload => {
     const agent = agents.find(a => a.agentId === payload.agentId);
-    if (!agent || !runtime.availableFor(agent.agentId)) return { accepted: false };
+    if (!agent || stopping || recoveringRoots.has(agent.agentId) || !runtime.availableFor(agent.agentId)) return { accepted: false };
     const binding = agent.mode === 'global'
       ? await globalProduct.heartbeatBinding(agent)
       : await product.heartbeatBinding(agent);
+    // A switch can retire the binding while it is being resolved. Leave the reminder due.
+    if (stopping || recoveringRoots.has(agent.agentId) ||
+        (agent.mode === 'global' && store.bindingFor(agent.agentId, binding.conversationId)?.sessionId !== binding.sessionId)) return { accepted: false };
     await runtime.product.request('session.submit', {
       sessionId: binding.sessionId,
       inputId: payload.messageId,
@@ -1440,7 +1443,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
   eventSources: { eventInbox, managedEventSources },
   proactive: {
-    available: agentId => !stopping && !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && relay.ready,
+    available: agentId => !stopping && !updateHolding && !recoveringRoots.has(agentId) && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && relay.ready,
   },
 });
 tasks = paRuntime.tasks;
@@ -1573,9 +1576,9 @@ function changesRoute(previous:AgentConfiguration|undefined, next:AgentConfigura
   return !previous || (previous.mainRuntime ?? 'dsh') !== (next.mainRuntime ?? 'dsh') ||
     previous.provider !== next.provider || previous.model !== next.model;
 }
-async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?:number) {
+async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?:number,idleOnly=false) {
   const id=current.agentId;
-  if (recoveringRoots.has(id)) return;
+  if (recoveringRoots.has(id) && !idleOnly) return;
   const deadlineAt=Math.min(expires ?? Infinity, Date.now()+9000);
   const busy=()=>Object.assign(new Error('Cannot safely interrupt the current work'),{code:'agent_busy'});
   const revision=store.lifecycle.assert(id);
@@ -1590,10 +1593,10 @@ async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?
   store.lifecycle.assert(id,revision);
   if (current.mainRuntime && current.mainRuntime !== 'dsh') {
     if (!cliMainRuntime) throw busy();
-    await cliMainRuntime.recoverAgent(id,switching);
+    await cliMainRuntime.recoverAgent(id,switching,idleOnly);
   } else {
     const snapshot=await runtime.request('session.handoff.snapshot',{
-      agentId:id,sessionId:binding.sessionId,recover:true,deadlineAt:Math.min(deadlineAt,Date.now()+5000),
+      agentId:id,sessionId:binding.sessionId,recover:true,idleOnly,deadlineAt:Math.min(deadlineAt,Date.now()+5000),
     }) as {busy:boolean;summary:string};
     if (snapshot.busy) throw busy();
     recoveringRoots.set(id,snapshot.summary);
@@ -1627,7 +1630,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       throw Object.assign(new Error('Verify the current selection again.'),{error_code:'runtime_verification_expired'});
   },
   persist: candidate => configuration.persist(candidate),
-  prepare: async (candidate, intent) => {
+  prepare: async (candidate, intent, replay) => {
     const previous = agents.find(agent => agent.agentId === candidate.agent_id);
     const withdrawHeartbeat = previous?.features?.heartbeat === true && candidate.features.heartbeat !== true;
     if (withdrawHeartbeat && !heartbeat.hold(candidate.agent_id, intent.operation_id)) {
@@ -1684,9 +1687,20 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       const prepared = await runtime.request('configuration.prepare', {operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint,
         config: next, ...(configuration.isFreshDefaultWorkspace(candidate.agent_id) ? {freshDefaultWorkspace:true} : {}),
         ...(initialRole === undefined ? {} : {initialRole})}) as import('@nano/personal-assistant').ConfigurationPreparation;
-      if (prepared.ready && previous?.mode==='global' && changesRoute(previous,next)) {
+      if (prepared.ready && replay) return {...prepared,transition:replay};
+      const changeArchitecture = previous?.mode === 'global' && (previous.executionMode ?? 'super') !== (next.executionMode ?? 'super');
+      if (prepared.ready && previous?.mode==='global' && (changeArchitecture || changesRoute(previous,next))) {
         try {
-          await recoverRoot(previous,previousRuntime!==candidateRuntime,intent.authorization_deadline);
+          const id = previous.agentId;
+          const delegated = () => changeArchitecture && store.threadDelegations.listActive(id).length > 0;
+          const reclaim = {ready:false,error_code:'agent_busy',message:'Please reclaim delegated threads before changing execution mode.'};
+          if (delegated()) return reclaim;
+          await recoverRoot(previous,changeArchitecture || previousRuntime!==candidateRuntime,intent.authorization_deadline, changeArchitecture);
+          if (delegated()) return reclaim;
+          if (changeArchitecture) {
+            const oldSessionId = store.bindingFor(id,`global:${id}`)?.sessionId ?? null;
+            return {...prepared, transition:{oldSessionId,fromMode:previous.executionMode ?? 'super',fromRuntime:previousRuntime}};
+          }
         } catch (error) {
           reportError(error);
           return {ready:false,error_code:'agent_busy',message:'Cannot safely interrupt this work. Check active tasks and try again.'};
@@ -1708,7 +1722,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
     configuration.releaseWorkspace(candidate.agent_id);
     if (runtime.availableFor(candidate.agent_id)) await runtime.request('configuration.release', {agentId: candidate.agent_id, operationId: intent.operation_id});
   },
-  apply: async (candidate, intent) => {
+  apply: async (candidate, intent, transition) => {
     const next = configuration.runtime(candidate);
     const previous = agents.find(agent => agent.agentId === next.agentId);
     if (previous && next.collaborationScope === 'owner_only') {
@@ -1726,7 +1740,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
     const nextRuntime = next.mainRuntime ?? 'dsh';
     const runtimeChanged = Boolean(previous && prevRuntime !== nextRuntime);
     const crossingDshBoundary = Boolean(previous && (prevRuntime === 'dsh') !== (nextRuntime === 'dsh'));
-    if (runtimeChanged) {
+    if (runtimeChanged && !transition) {
       const activeBindings = store.bindings(next.agentId).filter(b => !b.conversationId.startsWith('history:'));
       if (prevRuntime !== 'dsh' && cliMainRuntime) {
         if (previous?.mode !== 'global') await cliMainRuntime.drainAgent(next.agentId);
@@ -1782,6 +1796,23 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
     }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
+    if (transition) {
+      const id = next.agentId;
+      const conversationId = `global:${id}`;
+      if (crossingDshBoundary && prevRuntime !== 'dsh') await cliMainRuntime?.unregisterAgent(id);
+      if (transition.fromRuntime === 'dsh' && nextRuntime !== 'dsh') hostScheduler.importLegacyDshSchedules(id);
+      const old = transition.oldSessionId && store.bindingForSession(transition.oldSessionId);
+      if (old) {
+        // A crash after the binding transaction must not rotate the replacement a second time.
+        if (store.bindingFor(id,conversationId)?.sessionId === old.sessionId) store.rotateAgentSessions(id,next.revision);
+        const current = store.bindingFor(id,conversationId)!;
+        // Global user text lives in committed Inbox reads, not the model's wake notices.
+        const content = inbox.architectureHandoff(id,old.sessionId);
+        if (content.trim()) handoffStore.save({agentId:id,conversationId,fromRuntime:transition.fromRuntime,toRuntime:nextRuntime,content});
+        globalProduct.recordRuntimeSwitch({...old,conversationId},current,nextRuntime,next.mainRuntimeDisplayName);
+        hostScheduler.rebindAgentSessions(id,current.sessionId);
+      }
+    }
     if (previous) {
       // Omitted optional settings belong to the old engine. Keep references, not stale values.
       for (const key of Object.keys(previous) as (keyof AgentConfiguration)[]) {
@@ -1804,13 +1835,19 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   },
 });
 
+// A committed local write may still point at the old session until its receipt is reconciled.
+for (const {transition,candidate} of operations.pending()) {
+  if (!transition) continue;
+  recoveringRoots.set(candidate.agent_id, '');
+  await globalProduct.holdRecovery(candidate.agent_id);
+}
 history = new ConversationHistory({ agents, store, runtime: runtime.product, externalConversation: (agentId, source, chatId) => external.historyConversation(agentId, source, chatId) });
 for (const partition of runtime.partitions.values()) installPartitionConsumers(partition);
 heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: runtime.product, lifecycle: store.lifecycle, onError: reportError,
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
-  available: agentId => !stopping && !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
+  available: agentId => !stopping && !updateHolding && !recoveringRoots.has(agentId) && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
@@ -1987,6 +2024,7 @@ agentLifecycle = new NodeAgentLifecycle({
   },
   start: async agentId => {
     await runtime.startAgent(agentId);
+    if (recoveringRoots.has(agentId)) await operations.recover();
     const state = store.lifecycle.snapshot(agentId)!;
     const frozen = await relay.request('task.execution.frozen_schedules', {node_id:config.node.node_id,agent_id:agentId}, {priority:'control'});
     const partition = runtime.forAgent(agentId);

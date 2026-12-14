@@ -125,12 +125,13 @@ export function AgentSettingsButton({ active, onClick }: {active: boolean; onCli
 }
 
 /** Keep the original deep links. Only show the tools relevant to the selected area. */
-export function AgentNavigation({ owner, work, plugins, active, select }: {
+export function AgentNavigation({ owner, work, plugins, active, select, trailing }: {
   owner: boolean;
   work: boolean;
   plugins: boolean;
   active: View;
   select: (view: View) => void;
+  trailing?: ReactNode;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -157,14 +158,17 @@ export function AgentNavigation({ owner, work, plugins, active, select }: {
     config:zh?"助手设置":"Agent settings", channels:zh?"外部连接":"Channels",
   };
   return <>
-    <nav className="agent-tabs" aria-label={t("agents.detail.sections.navLabel")}>
-      {primary.map(id => {
-        const Icon = icons[id];
-        return <button key={id} type="button" aria-pressed={parent===id} onClick={() => select(id)}>
-          {Icon && <Icon size={16} aria-hidden="true" />}{labels[id] ?? t(`agents.detail.sections.${id}`)}
-        </button>;
-      })}
-    </nav>
+    <div className="agent-tabs-row">
+      <nav className="agent-tabs" aria-label={t("agents.detail.sections.navLabel")}>
+        {primary.map(id => {
+          const Icon = icons[id];
+          return <button key={id} type="button" aria-pressed={parent===id} onClick={() => select(id)}>
+            {Icon && <Icon size={16} aria-hidden="true" />}{labels[id] ?? t(`agents.detail.sections.${id}`)}
+          </button>;
+        })}
+      </nav>
+      {trailing}
+    </div>
     {secondary.length > 0 && <nav className="agent-subnav" aria-label={zh?"本页选项":"Section options"}>
       {secondary.map(id => <button key={id} type="button" aria-pressed={active===id}
         onClick={() => { if (active!==id) select(id); }}>{sublabels[id] ?? t(`agents.detail.sections.${id}`)}</button>)}

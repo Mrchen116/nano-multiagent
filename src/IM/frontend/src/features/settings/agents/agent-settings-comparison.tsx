@@ -45,6 +45,7 @@ export function AgentSettingsComparison({ latest, draft, capabilities, disabled,
   compare(zh ? "操作审批" : "Approval", c => c.approval_mode || inherit);
   compare(t("agents.form.behavior.scope"), c =>
     t(`agents.form.behavior.${c.collaboration_scope === "owner_only" ? "ownerOnly" : c.collaboration_scope}`));
+  compare(zh ? "执行架构" : "Execution mode", c => c.execution_mode === "native" ? "Native" : "Super");
   compare(zh ? "后台执行引擎" : "Background engines", c => {
     const policy = c.worker_policy;
     if (!policy) return inherit;

@@ -3,6 +3,41 @@ import Testing
 @testable import NanoIM
 
 struct AgentContractsTests {
+    @Test func executionModeDefaultsAndLegacyReadback() throws {
+        var draft = AgentDraft()
+        #expect(draft.payload(creating: true)["execution_mode"] == .string("native"))
+        draft.work_mode = "single_thread"
+        #expect(draft.payload(creating: true)["execution_mode"] == nil)
+        let old = #"{"agent_id":"a","owner_id":"o","display_name":"A","description":"","tool_allowlist":[],"collaboration_scope":"team","model_fallbacks":[],"work_mode":"global","profile_version":1,"features":{}}"#
+        let legacy = try JSONDecoder().decode(AgentConfig.self, from: Data(old.utf8))
+        #expect(legacy.draft.payload(version: 1, personal: true)["execution_mode"] == .string("super"))
+        var saved = legacy
+        saved.execution_mode = .native
+        let latest = try JSONDecoder().decode(AgentConfig.self, from: JSONEncoder().encode(saved))
+        var editing = legacy.draft
+        editing.display_name = "B"
+        editing.rebaseUneditedFields(from: legacy.draft, onto: latest.draft)
+        #expect(editing.execution_mode == .native)
+        #expect(editing.display_name == "B")
+        editing.execution_mode = .super
+        editing.rebaseUneditedFields(from: latest.draft, onto: latest.draft)
+        #expect(editing.execution_mode == .super)
+    }
+
+    @Test func nativeKeepsDormantWorkerSettingsAcrossRuntimeChange() {
+        var draft = AgentDraft()
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh")
+        let policy = draft.payload()["worker_policy"]
+        #expect(policy != .null)
+        draft.switchMainRuntime(to: "codex")
+        #expect(draft.payload(personal: true)["worker_policy"] == policy)
+        #expect(draft.workerPolicyValidationError(capabilities: nil, serverRevoked: ["dsh"]) == nil)
+        draft.execution_mode = .super
+        #expect(draft.workerPolicyValidationError(capabilities: nil, serverRevoked: ["dsh"]) != nil)
+        let message = agentError(APIError(status: 409, detail: "Busy", code: "agent_busy"))
+        #expect(message.contains("收回") || message.contains("take back"))
+    }
+
     @Test func signatureRequiresExplicitPublicationAndUsesUnicodeScalars() throws {
         let legacy = #"{"agent_id":"a","owner_id":"u","display_name":"Agent","description":"private","tool_allowlist":[],"collaboration_scope":"team","model_fallbacks":[],"work_mode":"global","profile_version":8,"features":{}}"#
         var config = try JSONDecoder().decode(AgentConfig.self, from: Data(legacy.utf8))
@@ -220,6 +255,17 @@ struct AgentContractsTests {
         #expect(create["work_mode"] == .string("global"))
         #expect(create["skills_selection_mode"] == .string("explicit_denylist"))
         #expect(create["tool_allowlist"] == .array([]))
+        var stale = caps
+        stale.fixed_tools = ["delegate_worker", "read_worker"]
+        stale.tools += ["delegate_worker", "read_worker"].map { AgentOption(name: $0) }
+        draft.fixed_tools = stale.fixed_tools ?? []
+        let direct = draft.previewPayload(capabilities: stale, creating: true, customWorkspace: true)
+        #expect(direct["execution_mode"] == .string("native"))
+        #expect(direct["tool_ids"] == .array(["conversations","download_attachment","inbox","read_messages","search_messages","send_message","threads"].map(JSONValue.string)))
+        #expect(!draft.toolOptions(capabilities: stale, personal: true).options.contains { $0.name == "delegate_worker" })
+        draft.execution_mode = .super
+        #expect(draft.previewPayload(capabilities: stale, creating: false, customWorkspace: false)["execution_mode"] == .string("super"))
+        #expect(draft.toolOptions(capabilities: stale, personal: true).enabled.contains("read_worker"))
         let preview = draft.previewPayload(capabilities: caps, creating: true, customWorkspace: true)
         #expect(preview["initial_role"] == nil)
         #expect(preview["custom_prompt"] == nil)
@@ -380,6 +426,7 @@ struct AgentContractsTests {
         var draft = AgentDraft()
         draft.display_name = "Dev"
         draft.work_mode = "global"
+        draft.execution_mode = .super
         #expect(draft.payload(version: 1)["worker_policy"] == .null)
         #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
 
@@ -467,6 +514,7 @@ struct AgentContractsTests {
     @Test func cliMainRuntimeSwitchStripsDshFieldsAndHealthLabels() {
         var draft = AgentDraft()
         draft.display_name = "CLI Eng"
+        draft.execution_mode = .super
         draft.default_model = "gpt-4o"
         draft.model_fallbacks = ["gpt-4.1"]
         draft.features = ["plugin_management": true, "dreaming": true]
@@ -534,4 +582,49 @@ struct AgentContractsTests {
     #expect(body["enabled"] as? Bool == false)
     #expect(body["expected_revision"] as? Int == 4)
     #expect(body["request_id"] as? String == "request")
+}
+
+@MainActor
+@Test func lifecycleStoreSyncsBroadcastsConvergesConfirmationAndRespectsOnlineState() throws {
+    let store = AgentLifecycleStore()
+    store.bind(agentID: "agent-1")
+
+    let enabled = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"enabled","revision":2,"applied_revision":2,"observed":"enabled"}"#.utf8)
+    )
+    store.applyBroadcast(enabled, expectedAgentID: "agent-1")
+    #expect(store.action(online: true) == .disable)
+    #expect(store.accessibilityLabel(online: true, displayName: "Muse").contains("Muse"))
+
+    // Open confirmation dialog, then receive a newer disabled snapshot from another page.
+    store.confirmDisable = true
+    let disabled = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"disabled","revision":3,"applied_revision":3,"observed":"disabled"}"#.utf8)
+    )
+    store.applyBroadcast(disabled, expectedAgentID: "agent-1")
+    #expect(store.isConfirmedDisabled)
+    #expect(store.action(online: true) == .enable)
+    #expect(!store.confirmDisable)
+
+    // Stale revision or mismatched agent ID must be ignored.
+    store.applyBroadcast(enabled, expectedAgentID: "agent-1")
+    #expect(store.state?.revision == 3)
+    let otherAgent = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-2","desired":"enabled","revision":9,"applied_revision":9,"observed":"enabled"}"#.utf8)
+    )
+    store.applyBroadcast(otherAgent, expectedAgentID: "agent-1")
+    #expect(store.state?.agent_id == "agent-1")
+
+    // Retry is actionable when online, blocked when offline.
+    let unconfirmed = try JSONDecoder().decode(
+        AgentLifecycleSnapshot.self,
+        from: Data(#"{"agent_id":"agent-1","desired":"disabled","revision":4,"applied_revision":3,"observed":"stop_unconfirmed"}"#.utf8)
+    )
+    store.applyBroadcast(unconfirmed, expectedAgentID: "agent-1")
+    #expect(store.action(online: true) == .retry)
+    #expect(store.action(online: false) == nil)
+    #expect(store.actionError == nil)
 }

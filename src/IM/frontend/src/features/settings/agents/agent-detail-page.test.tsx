@@ -217,9 +217,9 @@ describe("agent detail page", () => {
     expect(screen.getByLabelText("App ID")).toHaveValue("draft-app-id");
   });
 
-  it("disables immediately without saving or replacing the current configuration draft", async () => {
+  it("disables from the top header with lightweight confirmation without saving or replacing the current configuration draft", async () => {
     const original = useAuthStore.getState().user;
-    useAuthStore.setState({user: {id: "owner-1"} as never});
+    useAuthStore.setState({user: {id: "user-legacy-1", owner_id: "owner-1"} as never});
     let lifecycle = lifecycleFixture("agent-core-1");
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       if (String(url).includes("/lifecycle")) {
@@ -234,8 +234,14 @@ describe("agent detail page", () => {
       const name = await screen.findByDisplayValue("Core Planner");
       await userEvent.clear(name);
       await userEvent.type(name, "Unsaved emergency edit");
-      await userEvent.click(await screen.findByRole("button", {name: "Disable Agent"}));
-      expect(await screen.findByRole("button", {name: "Disabling…"})).toBeDisabled();
+      // Top header uses the saved name (not the unsaved draft) and no duplicate brake exists at the bottom.
+      expect(screen.getAllByRole("button", {name: "Disable Agent Core Planner"})).toHaveLength(1);
+      expect(view.container.querySelector(".agent-management")).toBeNull();
+      await userEvent.click(screen.getByRole("button", {name: "Disable Agent Core Planner"}));
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("Disable Core Planner?");
+      await userEvent.click(screen.getByRole("button", {name: "Confirm disable"}));
+      expect(await screen.findByRole("button", {name: "Disabling… Core Planner"})).toBeDisabled();
       expect(name).toHaveValue("Unsaved emergency edit");
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -258,9 +264,10 @@ describe("agent detail page", () => {
     const view = renderDetailPage();
     try {
       expect(await screen.findByRole("button", {name: "Permanently delete Agent"})).toBeVisible();
-      await userEvent.click(screen.getByRole("button", {name: "Enable Agent"}));
-      await screen.findByRole("button", {name: "Disable Agent"});
+      await userEvent.click(screen.getByRole("button", {name: "Enable Agent Core Planner"}));
+      await screen.findByRole("button", {name: "Disable Agent Core Planner"});
       expect(screen.queryByRole("button", {name: "Permanently delete Agent"})).not.toBeInTheDocument();
+      expect(view.container.querySelector(".agent-management")).toBeNull();
     } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user: original}); }
   });
 
@@ -767,6 +774,44 @@ describe("agent behavior settings", () => {
     await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
     await user.click(await screen.findByRole("button", {name:"Reconnect anyway"}));
     await waitFor(() => expect(apiMocks.reconnect).toHaveBeenCalledWith("agent-core-1", {ticket:"slow",allow_unverified:true}));
+  });
+
+  it("refreshes the prompt preview with the unsaved execution mode", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global", execution_mode:"native"}});
+    apiMocks.promptPreviewMock.mockResolvedValue("## Preview");
+    renderDetailPage();
+    expect(await screen.findByRole("radio", {name:/Native/})).toBeChecked();
+    expect(screen.queryByTestId("worker-policy-field")).toBeNull();
+    await user.click(screen.getByRole("button", {name:/Preview stable system prompt/i}));
+    await waitFor(() => expect(apiMocks.promptPreviewMock.mock.calls.at(-1)?.[1].execution_mode).toBe("native"));
+    await user.click(screen.getByRole("radio", {name:/Super/}));
+    expect(screen.getByTestId("worker-policy-field")).toBeVisible();
+    await waitFor(() => expect(apiMocks.promptPreviewMock.mock.calls.at(-1)?.[1].execution_mode).toBe("super"));
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a Native draft after a busy rejection and preserves the old Super policy", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    const worker_policy = { allowed_runtimes: ["codex"], default_runtime: "codex" };
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, capabilities: {...state.capabilities, worker_runtimes:[{runtime:"codex", enabled:false, models:[]}]}, config:{...state.config, work_mode:"global", worker_policy}});
+    apiMocks.updateAgentConfigMock.mockRejectedValueOnce(new AgentConfigRequestError({
+      detail:"reclaim", code:"agent_busy", method:"PATCH", path:"/config", status:409,
+    }));
+    renderDetailPage();
+    expect(await screen.findByRole("radio", {name:/Super/})).toBeChecked();
+    await user.click(screen.getByRole("radio", {name:/Native/}));
+    expect(screen.queryByText(/Codex CLI disabled on node/)).toBeNull();
+    expect(screen.getByText(/new execution context/i)).toBeVisible();
+    await user.click(screen.getByRole("button", {name:/Save Agent/i}));
+    expect(await screen.findByText(/reclaim/i)).toBeVisible();
+    expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1", expect.objectContaining({execution_mode:"native", worker_policy}));
+    expect(screen.getByRole("radio", {name:/Native/})).toBeChecked();
+    await user.click(screen.getByRole("radio", {name:/Super/}));
+    expect(screen.queryByText(/new execution context/i)).toBeNull();
+    expect(await screen.findByText(/Codex CLI disabled on node/)).toBeVisible();
   });
 
   it("keeps the ACP draft through a failed probe and a declined switch until the node confirms", async () => {

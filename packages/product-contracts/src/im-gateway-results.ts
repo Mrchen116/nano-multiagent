@@ -158,7 +158,7 @@ const directResults={
   'credential.wakeups.ack':z.object({acknowledged:z.array(id)}),
 };
 const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),
-  capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({main_runtime:workerRuntimeSchema.nullable(),default_model:text.nullable(),work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),
+  capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({execution_mode:z.enum(['native','super']).optional(),main_runtime:workerRuntimeSchema.nullable(),default_model:text.nullable(),work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),
     features:z.record(text,flag),skills:strings,tool_allowlist:strings})});
 const managementUrls=z.object({settings:text,chat:text.optional()});
 // These keys belong to the owner UI. The gateway forwards unknown keys, so they must be rejected here.
@@ -196,6 +196,7 @@ const managementAgentSummary=managedPresence({
   workspace_root:text.nullable(),
   workspace_is_default:flag.nullable(),
   work_mode:text,
+  execution_mode:z.enum(['native','super']).optional(),
   collaboration_scope:text,
   default_model:text.nullable(),
   profile_version:integer,
@@ -210,6 +211,7 @@ const managementAgentProfile=z.object({
   workspace_root:text.nullable(),
   workspace_is_default:flag.nullable(),
   work_mode:text,
+  execution_mode:z.enum(['native','super']).optional(),
   collaboration_scope:text,
   default_model:text.nullable(),
   model_fallbacks:strings,

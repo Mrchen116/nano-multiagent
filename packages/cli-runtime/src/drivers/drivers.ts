@@ -463,19 +463,22 @@ async function codex(options: CliWorkerOptions, executable: string) {
         'features.apps': false, 'features.hooks': false, 'features.shell_tool': false,
         'features.multi_agent': false, 'features.multi_agent_v2': false, 'features.goals': false,
         'features.view_image': false, 'features.image_generation': false,
-      } : Object.fromEntries(
-        hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread, options.hostMcp).map(
-          ({ server, launch, tools, approveAll }) => [
-            `mcp_servers.${server}`,
-            {
-              ...launch,
-              required: true,
-              ...(approveAll ? { approval_mode: 'approve' } : {}),
-              tools: Object.fromEntries(tools.map((tool) => [tool, { approval_mode: 'approve' }])),
-            },
-          ],
+      } : {
+        ...(options.prohibitNativeSubagents ? { 'features.multi_agent': false, 'features.multi_agent_v2': false } : {}),
+        ...Object.fromEntries(
+          hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread, options.hostMcp).map(
+            ({ server, launch, tools, approveAll }) => [
+              `mcp_servers.${server}`,
+              {
+                ...launch,
+                required: true,
+                ...(approveAll ? { approval_mode: 'approve' } : {}),
+                tools: Object.fromEntries(tools.map((tool) => [tool, { approval_mode: 'approve' }])),
+              },
+            ],
+          ),
         ),
-      ),
+      },
     };
     const response = await request<{ thread: { id: string }; model?: string }>(
       threadId ? 'thread/resume' : 'thread/start',

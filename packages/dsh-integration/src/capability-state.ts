@@ -61,10 +61,10 @@ export class CapabilityState {
       const before = effectiveCapabilityFeatures(capabilityDraft(previous), definitionsForRole(Boolean(previous.personal), undefined, previous.mode === 'global' ? 'global' : 'single_thread'), catalog);
       const after = effectiveCapabilityFeatures(capabilityDraft(config), definitionsForRole(Boolean(config.personal), undefined, config.mode === 'global' ? 'global' : 'single_thread'), catalog);
       for (const name of Object.keys(before)) if (before[name] && !after[name]) targets.push({kind: 'feature', name});
-      const fixed = fixedTools(config.mode, config.personal ? 'personal' : 'root');
+      const fixed = (value: AgentConfiguration) => fixedTools(value.mode, value.personal ? 'personal' : 'root', true, 'dsh', value.executionMode);
       const inspectableTools = [...new Set([...(catalog.tools ?? []), ...cordisInspectTools])];
-      const beforeTools = new Set([...this.selection(previous, inspectableTools), ...fixed]);
-      const afterTools = new Set([...this.selection(config, inspectableTools), ...fixed]);
+      const beforeTools = new Set([...this.selection(previous, inspectableTools), ...fixed(previous)]);
+      const afterTools = new Set([...this.selection(config, inspectableTools), ...fixed(config)]);
       for (const name of beforeTools) if (!afterTools.has(name)) targets.push({kind: 'tool', name});
       const skill = (value: AgentConfiguration, name: string) =>
         name === 'nano-computer-use'

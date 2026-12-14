@@ -155,3 +155,13 @@ describe('main_runtime shared contracts', () => {
     expect(BUILTIN_MODEL_CATALOG.some(p => p.provider === 'openai-codex')).toBe(true);
   });
 });
+
+it('distinguishes Native from stored Super and rejects an architecture outside Global', () => {
+  const old = {agent_id:'assistant',work_mode:'global'};
+  const native = {...old,execution_mode:'native'};
+  expect(agentConfigurationFingerprint(native)).not.toBe(agentConfigurationFingerprint(old));
+  expect(agentConfigurationFingerprint({...old,execution_mode:'super'})).toBe(agentConfigurationFingerprint(old));
+  expect(canonicalAgentConfiguration(native).execution_mode).toBe('native');
+  expect(() => canonicalAgentConfiguration({...old,execution_mode:'auto'})).toThrow(/execution_mode/);
+  expect(() => canonicalAgentConfiguration({...native,work_mode:'single_thread'})).toThrow(/execution_mode/);
+});

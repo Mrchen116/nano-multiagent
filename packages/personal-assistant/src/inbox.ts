@@ -1254,6 +1254,28 @@ export class InboxStore {
     const digest=content.length>1?JSON.stringify(content.map(block=>hash(JSON.stringify(block)))):hash(JSON.stringify(content));
     this.db.prepare('INSERT INTO read_content VALUES(?,?,?) ON CONFLICT(session_id,call_id) DO UPDATE SET digest=excluded.digest').run(session,call,digest);
   }
+  /** Carry recent, already consumed chat text and confirmed public replies across a root change. */
+  architectureHandoff(agent: string, session: string): string {
+    const messages = this.db.prepare(`SELECT i.target, json_extract(i.payload,'$.message.sender_user_id') AS sender,
+      substr(json_extract(i.payload,'$.message.content'),1,320) AS text
+      FROM ingestions g JOIN inbox i ON i.seq=g.seq
+      WHERE g.session_id=? AND i.agent_id=? AND i.consumed=1
+      AND json_extract(i.payload,'$.message.sender_type')='user'
+      AND NOT coalesce(json_extract(i.payload,'$.metadata.pa_observation'),0)
+      AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)
+      ORDER BY i.seq DESC LIMIT 3`).all(session,agent);
+    if (!messages.length) return '';
+    // Global stores the visible text in source. PA persists a structured send envelope in body.
+    const replies = this.db.prepare(`SELECT target,substr(CASE
+        WHEN source IS NOT NULL THEN json_extract(source,'$.text')
+        WHEN json_valid(body) THEN json_extract(body,'$.text')
+        ELSE body END,1,320) AS text FROM publications
+      WHERE agent_id=? AND state='confirmed' AND substr(id,1,?)=?
+        AND target IN (SELECT value FROM json_each(?))
+      ORDER BY rowid DESC LIMIT 3`).all(agent,session.length+1,session+':',JSON.stringify(messages.map(m => m.target)));
+    return JSON.stringify({recent_messages:messages.reverse(),confirmed_replies:replies.reverse()});
+  }
+
   reviewTargets(session: string, turn: number): string[] {
     return (this.db.prepare('SELECT DISTINCT i.target FROM inbox i JOIN ingestions g ON g.seq=i.seq WHERE g.session_id=? AND g.turn=? AND i.consumed=1').all(session, turn) as { target: string }[]).map(row => row.target);
   }

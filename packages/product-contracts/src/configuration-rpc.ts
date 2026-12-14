@@ -21,6 +21,7 @@ export type AgentConfigurationFields = {
   reasoning_effort?: string | null;
   approval_mode?: 'cc' | 'codex' | null;
   work_mode?: string;
+  execution_mode?: 'native' | 'super';
   worker_policy?: AgentWorkerPolicy | null;
   workspace_root?: string | null;
   features?: Record<string, boolean>;
@@ -83,6 +84,7 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   }
   field(p, 'main_runtime', value => value === null || isMainAgentRuntime(value));
   field(p, 'approval_mode', value => value === null || value === 'cc' || value === 'codex');
+  field(p, 'execution_mode', value => value === 'native' || value === 'super');
   field(p, 'worker_policy', value => {
     try { normalizeAgentWorkerPolicy(value); return true; } catch { return false; }
   });

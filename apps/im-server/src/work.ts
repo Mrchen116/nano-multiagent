@@ -738,7 +738,10 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     rejectDeletedExecution(ctx, viewer, agentId, 'agent', agentId);
     const p = profile(req), root = p.agent_id;
     if (q.after_session !== undefined && typeof q.after_session !== 'string') fail(400, 'invalid_arguments');
-    return workHttp.activity.response.parse(w.activity(root, p.node_id, q.after_session ?? '', boundedLimit(q.limit, 12, 24), viewer.owner_id === p.owner_id));
+    return workHttp.activity.response.parse({
+      ...w.activity(root, p.node_id, q.after_session ?? '', boundedLimit(q.limit, 12, 24), viewer.owner_id === p.owner_id),
+      execution_mode: p.execution_mode,
+    });
   } });
   app.route({ ...workHttp.delegation.route, handler: (req) => {
     const q = query(req, workHttp.delegation.route), root = readable(req);

@@ -1,3 +1,4 @@
+import { ExecutionModeField, type ExecutionMode } from "../settings/agents/execution-mode-field";
 import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
 import { useAssistantModel } from '../personal-agent/assistant-model';
 import { pendingMainRuntime, PersonalAgentPrivacyNote } from '../personal-agent/personal-agent-privacy-note';
@@ -129,6 +130,7 @@ export function OnboardingPage() {
   const defaultOwnerName = (!user.display_name || user.display_name === '本机用户' || user.display_name === 'Local User') ? '' : user.display_name;
   const [ownerName, setOwnerName] = useState<string>(draft.ownerName ?? defaultOwnerName);
   const [avatar, setAvatar] = useState<number>(draft.avatar ?? avatarVariantFor(user.id));
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>(draft.executionMode === "super" ? "super" : "native");
   const [scope, setScope] = useState<'team' | 'owner_only'>(draft.collaborationScope === 'owner_only' ? 'owner_only' : 'team');
   const [viewStep, setViewStep] = useState<number | null>(null);
   const [installMethod, setInstallMethod] = useState<'agent' | 'manual'>('manual');
@@ -320,6 +322,7 @@ export function OnboardingPage() {
     const useExternalCli = effectiveMainRuntime !== 'dsh';
     const input = {
       request_key: key, node_id: node.node_id, display_name: displayName,
+      ...(!existingAgent ? {execution_mode: executionMode} : {}),
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
       ...(!existingAgent || useExternalCli ? {main_runtime:effectiveMainRuntime} : {}),
@@ -375,7 +378,7 @@ export function OnboardingPage() {
   const rawStep = !cliProxy && !editingModel && !soloMode && node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
     : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const step = soloMode && rawStep === 0 ? 1 : rawStep;
-  const check = useRuntimeVerification(currentNodeId ?? "", JSON.stringify([step,existingAgent?.display_name ?? name,existingAgent?.collaboration_scope ?? scope,existingAgent?.avatar_variant ?? avatar,ownerName,effectiveMainRuntime,cliModel,cliEffort,api.model,user.id,setup.data?.revision]));
+  const check = useRuntimeVerification(currentNodeId ?? "", JSON.stringify([step,executionMode,existingAgent?.display_name ?? name,existingAgent?.collaboration_scope ?? scope,existingAgent?.avatar_variant ?? avatar,ownerName,effectiveMainRuntime,cliModel,cliEffort,api.model,user.id,setup.data?.revision]));
   useEffect(() => {
     if (step === 2 && !step2Tab && step2CanContinue) setStep2Tab(activeStep2Tab);
   }, [step, step2Tab, step2CanContinue, activeStep2Tab]);
@@ -415,7 +418,7 @@ export function OnboardingPage() {
     }
   }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
   useDesktopUnsavedForm(cliProxy?.phase === 'open' || editingModel || working || (step === 2 && !existingAgent));
-  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,nameTouched,ownerName,started,avatar,collaborationScope:scope,mainRuntime:cliRuntime,cliModel,cliEffort})); }, [draftKey,requestKey,currentNodeId,name,nameTouched,ownerName,started,avatar,scope,cliRuntime,cliModel,cliEffort]);
+  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,nameTouched,ownerName,started,avatar,collaborationScope:scope,executionMode,mainRuntime:cliRuntime,cliModel,cliEffort})); }, [draftKey,requestKey,currentNodeId,name,nameTouched,ownerName,started,avatar,scope,executionMode,cliRuntime,cliModel,cliEffort]);
   const install = state.data?.install;
   const dualDesktopAware = hasDesktopInstallAwareness(install);
   const windows = !dualDesktopAware && platform === 'windows' && install?.windows_x64 !== undefined;
@@ -898,6 +901,7 @@ export function OnboardingPage() {
                   : api.field || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
+            <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={working}/>
             {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>

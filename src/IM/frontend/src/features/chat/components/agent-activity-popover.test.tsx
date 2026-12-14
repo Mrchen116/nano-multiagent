@@ -35,3 +35,20 @@ it("shows active assignments on open and links each to its available records", a
   fireEvent.click(toggle);
   expect(screen.getByRole("link", {name: "检查登录超时原因"})).toBeVisible();
 });
+
+it.each(["current", "catching_up"])("shows only the Native root while child records are %s", async record_sync_state => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  setLanguage("zh");
+  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+    revision: 1, main_session_id: "main", execution_mode: "native", next_cursor: "more", main_execution: "running",
+    node_connection_state: "online", record_sync_state,
+    latest_tool: {name:"read", label:"周报", status:"running", turn_id:"t", item_id:"i", session_id:"main"},
+    running_count: 1, waiting_permission_count: 0, sessions: [{session_id:"child", title:"查资料", status:"running"}],
+  })));
+  const anchor = {agentId:"native", name:"Native", element:document.createElement("button")};
+  renderRouter({initialEntries:["/"], routes:[{path:"/",element:<AgentActivityPopover anchor={anchor} canConfigure onClose={() => {}}/>}]});
+  expect(await screen.findByText(/周报/)).toBeVisible();
+  expect(screen.getByText("主 Agent")).toBeVisible();
+  expect(screen.getByRole("link",{name:"打开工作记录"})).toBeVisible();
+  expect(screen.queryAllByText(/子 Agent|个执行中|查资料|加载更多/)).toHaveLength(0);
+});

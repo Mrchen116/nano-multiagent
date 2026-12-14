@@ -10,18 +10,18 @@ export const personalBinding = z.looseObject({
   node_id: z.string(), node_epoch: z.number().int(), conversation_id: z.string(), display_name: z.string(),
   status: z.enum(['pending', 'active', 'unavailable']), request_key: z.string().optional(),
   collaboration_scope: scope.optional(), avatar_variant: z.number().nullable().optional(),
-  main_runtime: workerRuntimeSchema.optional(),
+  execution_mode: z.enum(['native','super']).optional(), main_runtime: workerRuntimeSchema.optional(),
 });
 export const personalPolicy = z.object({ revision: z.number().int(), excluded_conversation_ids: z.array(z.string()) });
 export const personalState = z.object({
   binding: personalBinding.nullable(), policy: personalPolicy.nullable(),
-  creation: z.object({ request_key: z.string(), collaboration_scope: scope.optional(), main_runtime: workerRuntimeSchema.optional() }).nullish(),
+  creation: z.object({ request_key: z.string(), collaboration_scope: scope.optional(), execution_mode: z.enum(['native','super']).optional(), main_runtime: workerRuntimeSchema.optional() }).nullish(),
 });
 const createBody = z.object({
   runtime_verification:runtimeVerification.optional(),
   request_key: z.string(), node_id: z.string(), display_name: z.string(), confirm_binding_id: z.string().optional(),
   avatar_variant: z.number().optional(), collaboration_scope: scope.optional(),
-  main_runtime: workerRuntimeSchema.optional(),
+  execution_mode: z.enum(['native','super']).optional(), main_runtime: workerRuntimeSchema.optional(),
   default_model: z.string().nullish(),
   reasoning_effort: z.string().nullish(),
 });

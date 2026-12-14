@@ -14,7 +14,7 @@ import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
-it.each(['cc', 'codex'] as const)('keeps %s ordinary approval inside effective history while PA delivery retains its product boundary',async(rules)=>{
+it.each([['cc','super'], ['codex','super'], ['codex','native']] as const)('keeps %s ordinary approval inside effective history while PA delivery retains its product boundary in %s',async(rules,executionMode)=>{
  const home=await mkdtemp(join(tmpdir(),'pa-owner-approval-'));let client:RuntimeClient|undefined;let logs='';
  try {
   await writeFile(join(home,'fixture.mjs'),`import{appendFile}from'node:fs/promises';
@@ -43,7 +43,7 @@ ctx.on('llm/stream',async function*(o){
    if(['send_message','send_user_message'].includes(call.method)){if(call.args.text==='OWNER_REPRESENTATION')expect(call.args.interactive).toEqual({source:'root = TextContent("Confirmed")',format:'openui',catalog_version:'nano-iui-1'});sent.push(call.args.text);return {status:'sent',message_id:'actual'};}
    throw Error('Unexpected product call '+call.method);
   });
-  const config={agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'main',personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},approval:{...approvalDefaults,globalRoot:home,rules,alwaysAllowTools:['send_user_message'],reviewer:{provider:'fixture',model:'review'}}};
+  const config={agentId:'pa',revision:'1',workspace:home,mode:'global',executionMode,provider:'fixture',model:'main',personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},approval:{...approvalDefaults,globalRoot:home,rules,alwaysAllowTools:['send_user_message'],reviewer:{provider:'fixture',model:'review'}}};
   await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'root',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
   for(const [index,call] of [
@@ -65,6 +65,7 @@ ctx.on('llm/stream',async function*(o){
   const results=observation.events.filter((event:any)=>event.type==='tool/result' && typeof event.surfaceOp !== 'object').map((event:any)=>event.data.message);
   expect(sent,JSON.stringify(results)).toEqual(['CURRENT_OWNER_CHOICE chosen reservation','OWNER_REPRESENTATION']);expect(results[4].isError).not.toBe(true);expect(results[5].isError).toBe(true);expect(results[6].isError).toBe(true);expect(results[7].isError).toBe(true);expect(results[0].isError).not.toBe(true);expect(results[3].isError).toBe(true);expect(JSON.stringify(results[3])).toContain('Explicit restriction');expect(results[1].isError).toBe(true);expect(JSON.stringify(results[1])).toContain('Not authorized');expect(authorityReads).toBe(0);
   const mainInput=await readFile(join(home,'main-input.jsonl'),'utf8');
+  expect(mainInput.includes('If you use native subagents')).toBe(executionMode === 'native');
   expect(mainInput).toContain('Only Dreaming');
   expect(mainInput).toContain('You do not need to be added to an eligible owner conversation to read it');
   expect(mainInput).toContain('use conversations(action=\\"list\\") or search_messages to check available sources');

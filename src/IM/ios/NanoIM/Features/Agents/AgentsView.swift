@@ -384,7 +384,9 @@ struct AgentProfileView: View {
     @State private var contactRevision = 0
     @State private var statusError: String?
     @State private var deleted = false
+    @State private var lifecycle = AgentLifecycleStore()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var shownContact: Contact { refreshedContact ?? contact }
     private var agentID: String { shownContact.agent_id ?? shownContact.user_id }
     private var owned: Bool { shownContact.isManaged(by: user) }
@@ -404,11 +406,9 @@ struct AgentProfileView: View {
                 management
             }
             details
-            if owned {
-                AgentLifecycleControls(client: client, agentID: agentID, canManage: true,
-                                       online: shownContact.status == "online", groupDisableAction: true)
-            }
         }
+            .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: owned)
+            .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: owned, displayName: shownContact.display_name)
             .navigationTitle(owned ? L("概览", "Overview") : L("智能体资料", "Agent profile"))
             .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
             .toolbar {
@@ -467,36 +467,89 @@ struct AgentProfileView: View {
             }
     }
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let online = shownContact.status == "online"
+        let isDisabled = owned
+            ? (lifecycle.state != nil && !lifecycle.readFailed ? lifecycle.isConfirmedDisabled : shownContact.lifecycle_disabled == true)
+            : (shownContact.lifecycle_disabled == true)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 AvatarView(id: .contact(shownContact), size: 58)
                     .padding(5)
                     .background(assistantPaper(agentID, shownContact.avatar_variant), in: RoundedRectangle(cornerRadius: 18))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(shownContact.display_name).font(.title2.bold())
-                    HStack(spacing: 6) {
-                        if shownContact.lifecycle_disabled == true {
+                    HStack(spacing: 8) {
+                        if isDisabled {
                             CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
-                        } else if let status = shownContact.status {
-                            Circle().fill(status == "online" ? Color.green : NanoTheme.muted).frame(width: 7, height: 7)
-                            Text(settingsStatus(status))
                         }
-                        if let owner = shownContact.owner_display_name {
+                        if let status = shownContact.status {
+                            HStack(spacing: 5) {
+                                Circle().fill(status == "online" ? Color.green : NanoTheme.muted).frame(width: 7, height: 7)
+                                Text(settingsStatus(status))
+                            }
+                        }
+                    }.font(.subheadline).foregroundStyle(NanoTheme.muted)
+                    if let owner = shownContact.owner_display_name {
+                        Group {
                             if teamDiscoveryEnabled, let ownerID = shownContact.owner_user_id {
                                 NavigationLink {
                                     PersonProfileView(client: client, user: user, userID: ownerID, onOpenChat: onOpenChat)
                                 } label: {
                                     Label(owner, systemImage: "person").foregroundStyle(NanoTheme.accent)
                                 }.accessibilityLabel(L("管理人，\(owner)", "Manager, \(owner)"))
-                            } else { Text(owner) }
-                        }
-                    }.font(.subheadline).foregroundStyle(NanoTheme.muted)
+                            } else {
+                                Text(owner)
+                            }
+                        }.font(.subheadline).foregroundStyle(NanoTheme.muted)
+                    }
                 }
             }
             if let signature = shownContact.visibleSignature { AgentSignatureLine(text: signature).id(signature) }
-            Button { Task { await openChat() } } label: {
-                Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
-            }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 10) {
+                    Button { Task { await openChat() } } label: {
+                        Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
+                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    if owned {
+                        AgentLifecycleBrakeButton(
+                            store: lifecycle,
+                            client: client,
+                            agentID: agentID,
+                            canManage: true,
+                            online: online,
+                            displayName: shownContact.display_name,
+                            style: .header
+                        )
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button { Task { await openChat() } } label: {
+                        Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
+                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    if owned {
+                        AgentLifecycleBrakeButton(
+                            store: lifecycle,
+                            client: client,
+                            agentID: agentID,
+                            canManage: true,
+                            online: online,
+                            displayName: shownContact.display_name,
+                            style: .header
+                        )
+                    }
+                }
+            }
+            if owned {
+                AgentLifecycleFeedbackBanner(
+                    store: lifecycle,
+                    client: client,
+                    agentID: agentID,
+                    online: online,
+                    showDisabledPill: false
+                )
+            }
         }.padding(.horizontal, 4)
     }
 

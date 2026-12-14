@@ -282,6 +282,24 @@ describe('Custom ACP v1 Main Agent runtime', () => {
     expect(approvalJson).not.toContain(secretValue);
     expect(approvalJson.toLowerCase()).toContain('[redacted]');
 
+    // A same-engine architecture switch retires the old slot and keeps normal approval.
+    await rt.recoverAgent(cfg.agentId, true, true);
+    const native = { ...cfg, revision: 'rev-2', executionMode: 'native' };
+    await rt.request('configuration.apply', native);
+    expect(rt.getSessionState('sess-sec-1')).toBeUndefined();
+    rt.releaseRecovery(cfg.agentId);
+    await rt.request('session.ensure', {
+      ...native, sessionId: 'sess-sec-2', conversationId: 'conv-sec', cwd: paths.workspace, ownerId: 'owner-1',
+    });
+    await rt.request('session.submit', {
+      sessionId: 'sess-sec-2', inputId: 'in-sec-2', content: [{ type: 'text', text: 'use native collaboration' }],
+      source: { kind: 'human', messageId: 'm-sec-2' },
+    });
+    await waitForStatus(rt, 'sess-sec-2', 'idle');
+    const result = await rt.request('session.observe', { sessionId: 'sess-sec-2', afterSeq: -1 });
+    expect(JSON.stringify(result)).toContain('hosted_perm=allow_once');
+    expect(JSON.stringify(approvals)).not.toContain(secretValue);
+
     // Delegated custom ACP worker tool_start/tool_end rawInput must also redact secrets in work details.
     const workerLaunch: ResolvedAcpWorkerLaunchConfig = {
       id: 'acp:sec-worker',

@@ -1595,6 +1595,7 @@ export async function prepareSoloAgentClone(
       roleDefs.filter(feature => finalFeatures[feature.key]).flatMap(feature => feature.requires.tools),
       workMode, 'root', [], canonical.main_runtime,
     ),
+    execution_mode: canonical.execution_mode,
     worker_policy: remappedWorkerPolicy,
     features: finalFeatures,
     workspace_root: workspaceRoot,

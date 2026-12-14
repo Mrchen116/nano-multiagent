@@ -10,11 +10,12 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 
-it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'single_thread',personal:false}])('keeps forks equal and ordinary workers internal across cold resume ($mode, PA=$personal)', async ({mode,personal}) => {
+it.each([{mode:'global',personal:true,native:true},{mode:'global',personal:false,native:true},{mode:'global',personal:false},{mode:'global',personal:true},{mode:'single_thread',personal:false}])('keeps forks equal and ordinary workers internal across cold resume ($mode, PA=$personal, native=$native)', async ({mode,personal,native=false}) => {
+  const superMode = mode === 'global' && !native;
   const home = await mkdtemp(join(tmpdir(), 'global-child-tools-'));
   let client: RuntimeClient | undefined, logs = '';
   const calls: { method: string; sessionId: string }[] = [];
-  const config = { agentId: 'a', revision: '1', mode, workspace: home,
+  const config = { agentId: 'a', revision: '1', mode, ...(native ? {executionMode:'native'} : {}), workspace: home,
     provider: 'deepseek-official', model: 'deepseek-flash',
     toolAllowlist: ['subagent', 'subagent_fork', 'send_message', 'inbox', 'conversations', 'download_attachment', 'read_messages', 'search_messages', 'threads', 'task_graph', ...(personal ? ['agent_creation'] : [])],
     features: { task_graph: true, intelligent_ui: true, memory_curation: false, skill_creation: false },
@@ -34,9 +35,9 @@ ctx.on('llm/stream',async function*(o){
  const key=agent.id+':'+(user?.id??'child');const fresh=!seen.has(key);seen.add(key);
  const text=user?.content.find(b=>b.type==='text')?.text??'';
  let calls=[];
- if(fresh&&agent.id==='root')calls=text.startsWith('resume:')?[${mode==='global'
+ if(fresh&&agent.id==='root')calls=text.startsWith('resume:')?[${superMode
    ? `['delegate_worker',{action:'send',worker_id:text.slice(7),message:'Resume original work'}]`
-   : `['send_message',{agent:text.slice(7),message:'Resume original work'}]`}]:[${JSON.stringify(mode==='global'
+   : `['send_message',{agent:text.slice(7),message:'Resume original work'}]`}]:[${JSON.stringify(superMode
    ? ['delegate_worker',{action:'start',label:'Continuable work',message:'Prepare findings'}]
    : ['subagent',{prompt:'Prepare findings',description:'Continuable work'}])},['subagent_fork',{prompt:'Check findings independently',description:'Fork work'}]];
  const desc=agent.session.snapshotEvents().findLast(e=>agent.session.isOwnSeq(e.seq)&&e.type==='subagent/descriptor')?.data;
@@ -57,18 +58,23 @@ ctx.on('llm/stream',async function*(o){
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: id }) as any).terminal, { timeout: 15000 }).toBeTruthy();
     };
     await start(); await submit('work', 'Delegate independent work');
-    await expect.poll(async () => { const rows = await nativeChildren(home); return rows.filter(row => row.events.some((event: any) => event.type === 'turn/end')).length; }).toBe(3);
+    await expect.poll(async () => { const rows = await nativeChildren(home); return rows.filter(row => row.events.some((event: any) => event.type === 'turn/end')).length; }, {timeout:10000}).toBe(3);
     const before = await snapshots();
     const children = [...new Set(before.filter(row => row.id !== 'root').map(row => row.id))];
     expect(children).toHaveLength(3);
     const root = before.find(row => row.id === 'root');
     const rootNames = root.schemas.map((tool: any) => tool.name);
-    expect(rootNames).toEqual(expect.arrayContaining([...(mode==='global'?['inbox','delegate_worker','read_worker']:[]), 'conversations', 'download_attachment', 'read_messages', 'search_messages', 'threads', 'send_message', ...(personal ? ['send_user_message'] : [])]));
-    if (mode === 'global') {
+    expect(rootNames).toEqual(expect.arrayContaining([...(superMode?['inbox','delegate_worker','read_worker']:[]), 'conversations', 'download_attachment', 'read_messages', 'search_messages', 'threads', 'send_message', ...(personal ? ['send_user_message'] : [])]));
+    if (superMode) {
       expect(rootNames).not.toContain('list_agents');
       expect(rootNames).not.toContain('interrupt_agent');
     } else {
       expect(rootNames).not.toContain('read_worker');
+    }
+    if (native) {
+      expect(rootNames).toEqual(expect.arrayContaining(['inbox', 'subagent']));
+      expect(JSON.stringify(root)).not.toMatch(/delegate_worker|read_worker|nano-worker-runtimes/);
+      expect(JSON.stringify(root.system)).toContain('If you use native subagents, tell them to report results only to you');
     }
     const conversations = root.schemas.find((tool: any) => tool.name === 'conversations');
     expect(conversations.parameters.properties.action.enum).toEqual(['list', 'info', 'create', 'join']);
@@ -97,7 +103,7 @@ ctx.on('llm/stream',async function*(o){
       expect(JSON.stringify(root.system)).toContain('sender.represents');
       expect(JSON.stringify(root.system)).not.toContain('user:<represents.id>');
     }
-    if (mode === 'global') {
+    if (superMode) {
       expect(rootSend.parameters.properties).not.toHaveProperty('agent');
       expect(rootSend.parameters.properties).not.toHaveProperty('agent_id');
       expect(rootSend.parameters.properties).not.toHaveProperty('message');
@@ -108,7 +114,7 @@ ctx.on('llm/stream',async function*(o){
     for (const row of before.filter(row => row.id !== 'root')) {
       if (row.fork) { expect(row.schemas).toEqual(root.schemas); expect(row.tools).toEqual(root.tools); continue; }
       const names = row.schemas.map((tool: any) => tool.name);
-      if (mode === 'single_thread') expect(JSON.stringify(row.system)).toContain('You are an internal execution agent');
+      if (!superMode) expect(JSON.stringify(row.system)).toContain('You are an internal execution agent');
       expect(JSON.stringify(row.system)).not.toContain('Your final prose is delivered to the current conversation.');
       expect(JSON.stringify(row.system)).not.toContain('In Global mode this requires send_message; private prose is not delivery.');
       expect(names).not.toContain('inbox'); expect(names).not.toContain('conversations'); expect(names).not.toContain('download_attachment'); expect(names).not.toContain('read_messages'); expect(names).not.toContain('read_worker'); expect(names).not.toContain('search_messages'); expect(names).not.toContain('threads'); expect(names).not.toContain('send_user_message');expect(names).not.toContain('agent_creation');
@@ -123,7 +129,7 @@ ctx.on('llm/stream',async function*(o){
     expect(calls).toEqual([]);
     const descendants = await nativeChildren(home);
     const visible = await workDescendants(client!.rpc, {sessionId:'root'});
-    expect(visible.map(row=>row.id).sort()).toEqual((mode==='global' ? [...new Set(before.filter(row=>row.parent==='root').map(row=>row.id))] : children).sort());
+    expect(visible.map(row=>row.id).sort()).toEqual((superMode ? [...new Set(before.filter(row=>row.parent==='root').map(row=>row.id))] : children).sort());
     for (const child of descendants) {
       const results = child.events.filter((event: any) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
       const continuable = before.find(row => row.id === child.id).fork === false;
@@ -131,7 +137,7 @@ ctx.on('llm/stream',async function*(o){
       if (continuable) expect(results[0].data.message.isError, JSON.stringify(results[0].data.message)).not.toBe(true);
     }
     const firstChild = before.find(row => row.parent === 'root' && !row.fork).id;
-    if (mode === 'global') {
+    if (superMode) {
       await client!.rpc.request('trajectory.prepare', { observerId: 'root', rootAgentId: 'a', rootSessionId: 'root', sessionId: 'root', ownerId: 'owner', nodeId: 'node', nodeEpoch: 1 });
       const runs = (await client!.rpc.request('trajectory.call', { observerId: 'root', method: 'trajectory/runs' }) as any).value;
       expect([...new Set(runs.map((run:any)=>run.sessionId))].sort()).toEqual(visible.map(row=>row.id).sort());
@@ -388,6 +394,9 @@ yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'fini
     const submit=(inputId:string,text:string)=>submitOwnerText(client!, 'root', inputId, text);
     await submit('task','Read an independent item');
     await expect.poll(()=>readFile(join(home,'child-reading'),'utf8').catch(()=>'' )).toBe('yes');
+    expect(await client.rpc.request('session.handoff.snapshot', {
+      sessionId:'root', agentId:'a', idleOnly:true, recover:true, deadlineAt:Date.now()+5000,
+    })).toMatchObject({busy:true,busyReason:'active_dsh_subagent'});
     const usage=await client.rpc.request('configuration.usage',{agentId:'a'}) as any;
     expect(usage.busy).not.toContainEqual({kind:'tool',name:'read'});
     const applying=client.rpc.request('configuration.apply',{...config,revision:'2',toolAllowlist:['subagent','send_message']});void applying.catch(()=>{});

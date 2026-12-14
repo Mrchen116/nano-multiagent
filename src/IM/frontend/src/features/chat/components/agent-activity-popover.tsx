@@ -132,7 +132,7 @@ export function AgentActivityPopover({anchor, signature, nodeName, canConfigure,
             <small>{label(data.latest_tool.status || "unknown")}</small>
           </p>}
         </div>
-        <div className="chat-agent-activity-children">
+        {data && data.execution_mode !== "native" && <div className="chat-agent-activity-children">
           {active ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
             <span>{label("children")}</span>
             <strong>{t("chat.agentActivity.runningCount", {count: data.running_count!})}</strong>
@@ -152,7 +152,7 @@ export function AgentActivityPopover({anchor, signature, nodeName, canConfigure,
           </li>)}</ul>}
           {expanded && active && (extra.data ? extra.hasNextPage : data.next_cursor) && <button type="button" className="chat-agent-activity-more"
             disabled={extra.isFetching} onClick={() => extra.data ? void extra.fetchNextPage() : void extra.refetch()}>{label("more")}</button>}
-        </div>
+        </div>}
       </>}
       {data && <footer><Link to={`${profile}?view=work`}>{label("open")}<ArrowUpRight size={16} aria-hidden="true" /></Link></footer>}
     </div>,
