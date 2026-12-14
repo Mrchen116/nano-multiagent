@@ -66,7 +66,8 @@ def _consumed(view: dict, target: str, message_id: str) -> dict | None:
         ):
             continue
         messages = call.get("detail", {}).get("messages", [])
-        has_body = any(message.get("id") == message_id for message in messages)
+        # Inbox exposes a short reference; the committed source below carries the full ID.
+        has_body = any(message.get("id") == message_id[:8] for message in messages)
         committed = any(
             fact.get("type") == "inbox_read_committed"
             and any(
@@ -98,9 +99,10 @@ def _followup(view: dict, child_id: str, amendment: str) -> dict | None:
     return next(
         (
             call
-            for call in _tools(view, "send_message")
+            for call in _tools(view, "delegate_worker")
             if call.get("status") == "completed"
-            and call.get("input", {}).get("agent_id") == child_id
+            and call.get("input", {}).get("action") == "send"
+            and call["input"].get("worker_id") == child_id
             and amendment in call.get("input", {}).get("message", "")
         ),
         None,
@@ -219,7 +221,9 @@ def test_global_agent_reads_cross_chat_amendment_and_follows_same_child(
             assert followup["session_id"] == delegation["session_id"] == main_session
             assert followup["seq"] > delegation["seq"]
             assert final["main_session_id"] == main_session
-            assert len(_tools(final, "delegate_worker")) == 1
+            assert [
+                call["input"]["action"] for call in _tools(final, "delegate_worker")
+            ] == ["start", "send"]
             assert {turn["session_id"] for turn in final["turns"]} == {main_session}
             graph = _get(http, f"{base}/delegation")
             linked = [

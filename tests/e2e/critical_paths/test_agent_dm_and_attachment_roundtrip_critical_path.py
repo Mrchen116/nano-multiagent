@@ -21,7 +21,12 @@ from ._recording import (
 
 @pytest.mark.parametrize(
     "stub_llm_stack",
-    [{"script": "anthropic_sse_agent_dm_attachments_recording.py"}],
+    [
+        {
+            "script": "anthropic_sse_agent_dm_attachments_recording.py",
+            "peer_role": "FIXTURE_PEER_AGENT",
+        }
+    ],
     indirect=True,
 )
 def test_agent_dm_and_attachment_roundtrip(
@@ -32,20 +37,12 @@ def test_agent_dm_and_attachment_roundtrip(
     node = client.wait_for_online_node(timeout=40)
     suffix = secrets.token_hex(4)
     coord_id = f"coord-{suffix}"
-    peer_id = f"peer-{suffix}"
+    # Only existing single-thread agents may run; the creation API accepts Global only.
+    peer_id = "e2e-peer"
     token = f"BRIEF_TOKEN_{suffix.upper()}"
     brief_bytes = f"Confidential brief payload: {token}\n".encode()
 
-    client.create_agent(
-        node,
-        peer_id,
-        display_name=f"Peer {suffix}",
-        work_mode="single_thread",
-        collaboration_scope="team",
-        initial_role="FIXTURE_PEER_AGENT",
-        tool_allowlist=["download_attachment", "read"],
-        default_model=stub_llm_stack.llm_model,
-    )
+    client.wait_for_agent_listed(peer_id, timeout=40)
     client.create_agent(
         node,
         coord_id,
