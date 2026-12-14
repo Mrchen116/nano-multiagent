@@ -338,7 +338,7 @@
 - **WHEN** 用户按现有规则停止 Agent 或响应权限请求，且实时通路可用
 - **THEN** 控制作用于真实执行，不等待历史过程全部上传，不因重试绕过撤销或审批边界。
 
-### Requirement: Global / PA 主 Agent 可统一只读观测名下全部一级 Worker 且克制读取
+### Requirement: Super 模式下 Global / PA 主 Agent 可统一只读观测名下全部一级 Worker 且克制读取
 
 Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己派发出的全部一级 Worker（覆盖内置 DSH、Codex CLI、Claude Code、Antigravity CLI 与节点已配置的本地自定义 ACP v1 引擎 `acp:<slug>`），按“列表（`list`）→ 轻量摘要（`summary`）→ 对话/活动深读（`read`）”分层按需获取状态与历史；外部 CLI Worker 的过程历史独立于 Work 同步确认本地持久化，DSH Worker 直接只读其原生会话日志，均不唤醒或打扰目标 Worker、不触发人工审批、也不将 Worker 输出升级为真人授权。
 
@@ -428,7 +428,7 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 - **WHEN** Agent 读取外部来源的本地缓存，而某条消息的完整性无法确认
 - **THEN** 结果明确标示缓存范围及完整性未知，不将其冒充完整消息或编造分段；能够定位已同步原文时可继续回查，不能定位时可如实说明限制
 
-### Requirement: Global / PA 可选将受支持的话题直交一级 Worker 协作并维持确定性护栏
+### Requirement: Super 模式下 Global / PA 可选将受支持的话题直交一级 Worker 协作并维持确定性护栏
 
 Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话题）可在派发一级 Worker（`delegate_worker(action="start", ..., thread_target=...)`）时，可选将单条受支持的话题（`<chat_id>:<root_message_id>`）直接移交给该 Worker 负责多轮对齐与交付；未指定 `thread_target` 的普通后台 Worker 行为保持不变。每名直交 Worker 至多持有一条活跃话题且不注入主 Agent 的 `ROLE.md` 或 `MEMORY.md`、不直接写长期记忆；移交期间宿主实施入站直投、双向写互斥、群聊自动跟进、最小作用域单话题工具与确定性停词/超时/回流护栏。
 
@@ -568,7 +568,7 @@ Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一�
 - **WHEN** 团队成员此前已在原群聊、话题、私聊（含尚未到达十分钟普通群合并提醒窗口的新消息）或任务面板中先行修复、回复或完结了该事项
 - **THEN** 宿主在进入模型首步前刷新本地未读收件箱摘要，并在存在未读会话或话题时提示主会话先读取相关未读内容；配合目标会话/话题自身的发送前复核（`held_for_revalidation`），主会话核实最新进展后原位收口对应任务并静默结束，不发送滞后的马后炮提醒
 
-### Requirement: Global / PA 主 Agent 可按需选择允许的 Worker 运行时、模型与推理强度，默认省略且越权/不可用明确拒绝
+### Requirement: Super 模式下 Global / PA 主 Agent 可按需选择允许的 Worker 运行时、模型与推理强度，默认省略且越权/不可用明确拒绝
 
 Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时（含内置 DSH、Codex、Claude Code、Antigravity 与本地自定义 ACP v1 引擎 `acp:<slug>`）、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；`delegate_worker` 不提供任何能力或权限开关参数，静态工具定义（`runtime` 为 `string`）与静态系统提示词保持跨轮及跨自定义 ACP 增删稳定以维持主会话 Prompt Cache Prefix；动态运行上下文仅列出极简引擎摘要（包含自定义 ACP 引擎显示名称及不可用引擎的脱敏真实原因，且当允许集合含任意自定义 ACP 引擎或存在不可用引擎时即便仅 1 项也输出，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（含 `display_name`，支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附含 `display_name` 的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
 
@@ -621,7 +621,7 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 ### Requirement: 外部 CLI 主 Agent 具备完整宿主产品工具、宿主侧安全门禁、原生子代理禁令、差异化上下文缓冲、15 分钟休眠自愈与健康态联动
 
-当 Global、PA 或 SingleThread 主 Agent 配置为外部 CLI 主运行引擎（`codex` / `claude` / `antigravity`）时，节点宿主在进程内通过零 DSH 依赖的统一本地 MCP 网关为其挂载 Nano 完整产品工具面（含 `agent_management`、`dynamic_mcp` 与独立 `nano-computer`），在 MCP `tools/call` 入口结合当前激活轮次来源上下文强制执行宿主侧安全与人工审批门禁（不依赖 CLI 层自动放行后的 `onPermission`），通过宿主事件账本同步 Work 记录与实时流式输出，禁止 Global / PA 外部 CLI 主 Agent 调用自身原生子代理并将全部后台派工统一收口至 `delegate_worker`，按各 CLI 协议能力差异化处理并发输入注入与发言前复核，并在 15 分钟空闲休眠、底层会话丢失自愈、夜间主动筹划文件交接与 CLI 未登录/限流运行健康态联动上保持全生命周期可靠。
+当 Global、PA 或 SingleThread 主 Agent 配置为外部 CLI 主运行引擎（`codex` / `claude` / `antigravity`）时，节点宿主在进程内通过零 DSH 依赖的统一本地 MCP 网关为其挂载 Nano 完整产品工具面（含 `agent_management`、`dynamic_mcp` 与独立 `nano-computer`），在 MCP `tools/call` 入口结合当前激活轮次来源上下文强制执行宿主侧安全与人工审批门禁（不依赖 CLI 层自动放行后的 `onPermission`），通过宿主事件账本同步 Work 记录与实时流式输出，仅在 Super 禁止 Global / PA 外部 CLI 主 Agent 调用自身原生子代理并将全部后台派工统一收口至 `delegate_worker`，按各 CLI 协议能力差异化处理并发输入注入与发言前复核，并在 15 分钟空闲休眠、底层会话丢失自愈、夜间主动筹划文件交接与 CLI 未登录/限流运行健康态联动上保持全生命周期可靠。
 
 #### Scenario: Global / PA 外部 CLI 主 Agent 通过统一宿主 MCP 网关执行全量产品能力、动态 MCP 即时热挂与有界媒体落盘
 - **GIVEN** 一个以 `codex`、`claude` 或 `antigravity` 作为主运行引擎的 Global 或 PA 主 Agent 正在运行
@@ -630,8 +630,8 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **AND** 通过 `dynamic_mcp` 热挂载新外部服务后，宿主即时注册工具并发出 MCP 工具列表变更通知，同时始终提供静态注册的 `dynamic_mcp(action="describe"|"call")` 兜底入口，确保即便 CLI 未刷新顶层工具列表或白名单也能当轮立即可用，且任何注入到外部 MCP 的受管凭证明文均经宿主精确脱敏、不回流给模型或写入账本
 - **AND** 夜间主动筹划在外部 CLI 模式下将待发早报/交接写入与 `memory/` 平级的独立目录 `<agentHome>/proactive/pending-*.md`，不写入 Git 管理的 `memory/` 目录且不引用 DSH 专属 `notes` 工具
 
-#### Scenario: Global / PA 外部 CLI 主 Agent 禁止调用原生子代理并统一通过 delegate_worker 派工
-- **GIVEN** 一个以 `codex`、`claude` 或 `antigravity` 作为主运行引擎的 Global 或 PA 主 Agent 收到需要并行调研或后台长时处理的任务
+#### Scenario: Super 的 Global / PA 外部 CLI 主 Agent 禁止调用原生子代理并统一通过 delegate_worker 派工
+- **GIVEN** 一个以 `codex`、`claude` 或 `antigravity` 作为主运行引擎的 Super 模式 Global 或 PA 主 Agent 收到需要并行调研或后台长时处理的任务
 - **WHEN** 宿主构建该主 Agent 的首轮启动参数与运行时系统指令，并由主 Agent 发起后台派工
 - **THEN** 宿主在首轮系统指令中明确禁止调用外部 CLI 自身原生 Subagent 机制（对 Claude Code 同时在启动参数显式禁用原生子代理工具并在 `onPermission` 拦截兜底拒回），要求全部后台委派统一使用 `delegate_worker`（并继续沿用节点已开放的跨运行时 Worker 策略、`feat-907` 话题直交 Worker 与 `read_worker` 只读观测）
 - **AND** 派发产生的一级后台 Worker 与既有 DSH 主 Agent 派发的 Worker 一致，统一在 Work 视图中呈现完整派工关系、状态、轮次与汇报，不引入无法观测的嵌套原生子代理黑盒
@@ -666,6 +666,10 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **WHEN** 该外部 CLI 主 Agent 在对话或后台唤醒中遭遇鉴权失败或限流失败
 - **THEN** 宿主按各 CLI 结构化错误规则（含认证失效时复测零 Token 认证探针）准确归类为 `cli_auth_required` 或 `cli_rate_limited`（附经 `sanitizeFailureDetail` 脱敏的诊断摘要），复用既有 `agent.health.report` 通道上报至 IM，呈现橙黄运行异常态、明确修复建议与一键切换主运行引擎入口
 - **AND** 异常态期间宿主自动暂停该 Agent 的 Heartbeat 与 Proactive 周期后台唤醒以避免循环报错消耗配额，待用户重新登录、配额恢复、重试成功或切换至可用引擎后自动恢复健康态与正常调度
+
+#### Scenario: Native 的对外回复
+- **WHEN** Native 主 Agent 使用原生子 Agent
+- **THEN** 主 Agent 收到提醒，让帮手仅向它报告，由主 Agent 对外发送。外部 CLI 可能共享同一助手的工具，提醒不保证硬隔离。既有来源、审批及工具权限继续生效。
 
 ### Requirement: Global 和个人助手可隔离恢复当前主引擎
 

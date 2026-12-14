@@ -49,7 +49,7 @@ flowchart TD
 | `src/IM/ios` | 既有 Swift 原生 iPhone 客户端 |
 | `scripts`、`tests` | 运维和验收工具；Python 仅保留辅助脚本与黑盒回归 |
 
-Global 和 PA 的一级委派由运行层选择本机允许的 DSH（仅 DSH 主 Agent）、Codex CLI、Claude Code 或 Antigravity CLI，使用各自原生的执行循环、账号和会话；外部 CLI 主 Agent 禁止调用自身原生 Subagent 并将后台委派统一收口至 `delegate_worker`；外部 worker 只向所属根会话汇报，并将执行步骤投影到 IM 的工作记录。
+Global 和 PA 按助手固定选择执行架构。Native 由主引擎直接工作，原生子 Agent 按引擎默认机制协作，主 Agent 收到统一对外回复提醒。Super 的一级委派由运行层选择本机允许的 DSH（仅 DSH 主 Agent）、Codex CLI、Claude Code 或 Antigravity CLI，使用各自原生的执行循环、账号和会话；外部 CLI 主 Agent 禁止调用自身原生 Subagent 并将后台委派统一收口至 `delegate_worker`；外部 worker 只向所属根会话汇报，并将执行步骤投影到 IM 的工作记录。
 
 Node 通过 `@nano/dsh-integration/client` 按需管理 DSH stdio 进程客户端，并在进程内装配零 DSH 依赖的 `@nano/cli-runtime` 编排外部 CLI 主 Agent 子进程；产品层（PA）仅依赖 `RuntimePort`，不持有 DSH 或 `cli-runtime` 对象。跨运行时传递的是产品身份、输入来源、操作 ID、持久序号及真实事件。
 
