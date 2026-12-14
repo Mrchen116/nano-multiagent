@@ -1,29 +1,6 @@
 name: Windows installer candidate
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/windows-candidate.yml'
-      - '.github/workflows/node-release.yml'
-      - 'packaging/windows*/**'
-      - 'scripts/build-windows-*'
-      - 'scripts/publish-node-release.mjs'
-      - 'apps/node/**'
-      - 'tests/integration/windows-worker-launch.test.mjs'
-      - 'scripts/migrate_role_memory.py'
-      - 'scripts/migrate_dreaming_protocol.py'
-      - 'tests/unit/test_role_memory_migration.py'
-      - 'tests/unit/test_dreaming_protocol_migration.py'
-      - 'packages/channels/**'
-      - 'packages/dsh-integration/**'
-      - 'packages/personal-assistant/**'
-      - 'packages/product-contracts/**'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'package.json'
-      - '!**/*.md'
-      - 'packages/dsh-integration/assets/**/*.md'
-      - 'packages/personal-assistant/assets/**/*.md'
   workflow_dispatch:
   workflow_call:
     inputs:

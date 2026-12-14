@@ -22,6 +22,7 @@ vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
   getNodeApprovalRules: apiMocks.getNodeApprovalRulesMock,
   createNodeAgent: apiMocks.createNodeAgentMock,
+  verifyRuntime: async () => ({status:"verified",ticket:"verified"}),
   listNodes: apiMocks.listNodesMock,
   listAgentSummaries: apiMocks.listAgentSummariesMock,
   promptPreview: apiMocks.promptPreviewMock,
@@ -343,6 +344,7 @@ describe("agent create page", () => {
     await waitFor(() => {
       expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith("node-1", {
         avatar_variant:14,
+        runtime_verification:{ticket:"verified"},
         agent_id: "agent-new",
         owner_id: "",
         display_name: "Agent New",

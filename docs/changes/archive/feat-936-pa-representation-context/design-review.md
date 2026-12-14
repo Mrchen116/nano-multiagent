@@ -114,3 +114,83 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 Round 3 结论核实通过，0 CRITICAL / 0 WARNING。验收角色与模型按用户指定落实到 Runbook，后续实施使用含新版 daily 模板的基线。
+
+## Round 4
+
+### Metadata
+
+- reviewer: Codex `/root/gate2`（接续线程新 reviewer，独立设计复审）
+- target: `e99645379`，对照 `08ef872ab` 与原归档 `d1adbe1dd`
+- review_mode: full
+- mode_reason: 新增两轮交付要求，基线已纳入外部主引擎及出站授权调整，重新检查来源、工具与验收链。
+- started_at: 2026-12-14T03:16:58+09:00
+- completed_at: 2026-12-14T03:18:14+09:00
+- duration: 76s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 现状与职责。按接续节更新设计前文的旧基线与私聊指引。IM 的 `pa-principal.ts:13–36` 可用原消息账号、委托和绑定核实主人，引用另查原 ID。沿用 `personal-agent.ts:243,420,593` 的审核与观察、`work.ts:555–615` 的历史、`threads.ts:209–246` 的逐项归属。Gateway 保留实际 sender 和独立 principal，复用 `tool-references.ts:264–269,474–483` 的短引用和逆解，IM `messaging.ts:828,1409` 执行寻址及权限。无须新路由、代发权限或迁移。
+- agent-context-review 设计模式。现有 `policy/sources.ts:10` 含直接联系和禁止重问的动作要求，接续决定明确删除。普通委托按职责和权限判断，不能将真人授权、本人代发、接收 PA 主人的同意混同。核验真实请求时分别检查 `global-mode.ts:318–319` 两个工具分支和外部主引擎独立工具投影。工具说明给出可用 ID 和无需既有会话的条件，保留原受众及审核限制。单会话与直交仍受其各自工具范围限制。入站 `personal-security.ts:307,483–566` 的单条与批量均有审核方身份和预算落点，S7/S8 可分别判别正常质疑和冒充。
+- 两份 delta 指向对应 canonical PA 文档。对照 develop 的 Gateway 输入审核条款，连续、批量、卡片、超限与恢复场景保留。新增条款约束可见语义和主动联系能力，允许不同措辞及合规的请求处理方式，不把联系动作固化到身份提示。
+- product-journey-review 设计模式。M1/G1 沿用同一实施范围与独立审查，接续节追加 S9。双方各三套空历史真实 Web 栈，等 PA 带回意见再发第二句，核对发送者、私聊成员、内容、审核、重试与原速录像，足以排除只转达及复用旧私聊。首次直接要求另测。S1–S8 逐项比版本，受提示或审核变化影响的证据须补测。无新界面决策，无需原型。本轮未执行运行验收。
+
+### 历史问题闭环
+
+- R1-W1 · accepted → closed。按 Round 2、3 作者处理，核对 `config/e2e/daily/team.yaml:3–28` 与 develop 无差异，禅有产品职责，无强制来源回复或预设认可指令。保留默认模板，核实实发模型与推理强度。
+- R1-R1 · accepted → closed。核对 `threads.ts:246` 与 `tool-references.ts:692` 的列表根摘录、S4 的同名追问与恢复验证。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R4-R1 · 接续节已要求覆盖外部工具。实施时可把 `packages/cli-runtime/src/mcp/host-gateway.ts:213–218` 单列为核对点，`runtime/cli-main-runtime.ts:35,1767` 使用独立 MCP 注册，需在此同步主动联系说明。勿改变仅供内部回报的 worker 同名工具。
+
+### Author Resolutions
+
+接受 Round 4 结论。外部主引擎独立 MCP 工具描述与来源说明同步，保留其主人授权条件。
+
+## Round 5
+
+### Metadata
+
+- reviewer: Codex `/root/gate2`，接续线程同一独立 reviewer
+- target: `9f53f2e8a`，附核 `bf885d5bb`、`c228180c8`、`c408dcdda`
+- review_mode: delta
+- mode_reason: S9 暴露 PA 会话查询把观察者误示为参与者，变化限于既有 list/info 字段、说明与 M1 复测，核查同时涉及的受众选择和出站审核。
+- retained_from: Round 4。接收方代表关系、引用与线程、入站、S1–S8 及 S9 原始输入和交付判据未变。
+- started_at: 2026-12-14T03:44:01+09:00
+- completed_at: 2026-12-14T03:45:10+09:00
+- duration: 69s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- agent-context-review 设计模式，CONFIRMED。亲读 `/private/tmp/pa936-719` 下 final1 PA 会话 `7b7cd499…` 的 session.v4.jsonl.zstd 及 `wire/1797187374808-7ebusu.json`。Sol 收到 S9 第一句，工具已说明主动私聊。第 5、7 项返回同一私群，仅列主人和三名专业助手，均给出 is_member=true、can_write=true，详情另有 owner_can_read=true。随后 PA 读群、向群提及禅，第 11 项报 destination_not_accessible。可确认权限信息错误及误投尝试，尚未证明校正后必然选对人。
+- `personal-agent.ts:87–99`、`work.ts:255–268,404–422,516–536` 会按主人视角取得观察来源；`messaging.ts:255–260` 已从参与表给出实际成员。复用当前页成员账号判别 PA，参与时保留其真实写状态，观察时两标志为假。查询层负责模型投影，原来源可读判定、主人链接、代发、目标访问控制继续独立。Gateway delta 与既有 owner_can_read 条款相容，未规定额外查询或新协议。
+- `personal-assistant.ts:567,853–867` 的自身发送走 create，`work.ts:275–288` 和 `messaging.ts:1417–1449` 对明确 user 地址按账号取人，保留范围拒绝；代发仍走原路径。`personal-security.ts:350–357,404–410` 区分 PA 当前转达对象和后续行动对象，保留主人选定对象、群受众、下游可见性与材料限制。两项修订符合原设计。
+- M1 双向回归及 G1 真实 Web 复测可对照上述输入、实际审核与收件人。保留误投失败，核对未加入群、已参与会话，以及发至专业助手后由其联系正确主人。沿用原录屏和独立产品旅程审查，未改模板或界面。本轮未验收修后行为。
+
+### 历史问题闭环
+
+R4-R1 · accepted → closed。核对 `packages/cli-runtime/src/mcp/host-gateway.ts:214` 已同步无需已有会话的 user 寻址说明，保持外部引擎独立注册。实际请求由 G1 核实。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+接受 Round 5。用已加载成员区分观察与参与，保持读和代发权限，逐轮确认带回观点后再发送第二句。

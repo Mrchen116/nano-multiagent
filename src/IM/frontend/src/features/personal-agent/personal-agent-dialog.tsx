@@ -1,3 +1,5 @@
+import { runtimeLabel, RuntimeFeedback, useRuntimeVerification } from "../settings/agents/runtime-verification";
+import type { RuntimeVerification } from "../settings/agents/im-agent-config-api";
 import { useAssistantModel } from './assistant-model';
 import { useAuthStore } from '../auth/auth-store';
 import { setupNode } from '../onboarding/onboarding-api';
@@ -37,6 +39,8 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   });
   const api = useAssistantModel(target, setup.isError ? undefined : setup.data);
   const runtime = pendingRuntime ?? api.runtime;
+  const online = nodes.some(node => node.node_id === nodeId && node.status === 'online');
+  const ready = online && setup.isSuccess && !!runtime;
   const createKey = useRef(randomUuid());
   const [avatar,setAvatar] = useState(() => avatarVariantFor(createKey.current));
   const refresh = () => cache.invalidateQueries({queryKey:['personal-agent']});
@@ -44,8 +48,10 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     await Promise.all([refresh(),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']}),cache.invalidateQueries({queryKey:['public-agents']})]);
     if(result.binding && result.binding.status !== 'pending' && !result.creation) onCreated(result.binding.conversation_id);
   };
-  const create = useMutation({mutationFn:()=>createPersonalAgent({request_key:createKey.current,node_id:nodeId,
-    ...(api.model ? {main_runtime:'dsh',default_model:api.model} : {}),display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
+  const candidate = {main_runtime:runtime, default_model:api.model};
+  const check = useRuntimeVerification(nodeId, JSON.stringify([name,scope,avatar,state.binding?.binding_id,runtime,api.model,setup.data?.revision]));
+  const create = useMutation({onSettled:()=>check.cancel(),mutationFn:(runtime_verification:RuntimeVerification)=>createPersonalAgent({runtime_verification,request_key:createKey.current,node_id:nodeId,
+    ...candidate,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
   const recover = useMutation({mutationFn:()=>createPersonalAgent({request_key:state.creation!.request_key,node_id:state.binding!.node_id,display_name:state.binding!.display_name,collaboration_scope:state.creation?.collaboration_scope ?? state.binding?.collaboration_scope}),onSuccess:finish,onError:refresh});
   const engineUnavailable = ((create.error ?? recover.error) as {code?:string} | null)?.code === 'main_runtime_unavailable';
   const engineHelp = <p className="pa-error" role="alert">
@@ -55,7 +61,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   </p>;
   return <Dialog.Root open onOpenChange={open=>{if(!open)onClose();}}><Dialog.Portal><Dialog.Overlay className="pa-dialog-overlay"/><Dialog.Content className="pa-dialog" aria-describedby={!state.binding ? "pa-create-access-notice" : undefined}><Dialog.Title>{state.binding ? text('个人助手','Personal assistant') : text('创建个人助手','Create personal assistant')}</Dialog.Title>
 
-    {!state.binding ? <form onSubmit={e=>{e.preventDefault();recover.reset();create.mutate();}}>
+    {!state.binding ? <form onSubmit={e=>{e.preventDefault();recover.reset(); if (ready && !create.isPending && !check.busy) {create.reset(); void check.start(candidate, create.mutate);}}}>
       <label>{text('名字','Name')}<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required/></label>{!name.trim()&&<p className="pa-error" role="status">{text('请填写助手名字。','Enter a name for your assistant.')}</p>}
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
@@ -74,9 +80,15 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       {target && <PersonalAgentPrivacyNote runtime={runtime} privateScope={soloMode || scope==='owner_only'} />}
       <p id="pa-create-access-notice">{text('助手可按需查询你有权查看的已参与聊天。相关资料会由你配置的模型处理。你随时可以排除某个聊天；PA 看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. You can exclude a chat anytime. Assistant activity does not mark messages read for you.')}</p>
       {!nodes.length && <p><Link to="/onboarding">{text('先连接工作节点和模型','Connect a node and model first')}</Link></p>}
+      {nodeId && !online && <p role="status">{text('电脑离线，请先连接或改选其他电脑。','This computer is offline. Reconnect it or choose another computer.')}</p>}
+      {online && setup.isPending && <p role="status">{text('正在读取可用引擎…','Checking available engines…')}</p>}
+      {online && setup.isError && <p className="pa-error" role="alert">{text('无法读取可用引擎。','Could not load available engines. ')}
+        <button type="button" onClick={()=>void setup.refetch()}>{text('重试','Retry')}</button>
+      </p>}
+      {ready && !create.isError && <RuntimeFeedback check={check} intent="create" target={runtimeLabel(candidate,setup.data?.main_runtimes)}/>}
       {recover.isError && !engineUnavailable && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作节点在线，再重新创建。','Setup failed. Check that your node is online, then create your assistant again.')}</p>}
-      {engineUnavailable ? engineHelp : create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
-      <footer><Dialog.Close className="pa-secondary" type="button">{text('稍后','Later')}</Dialog.Close><button className="im-btn im-btn-primary" disabled={!name.trim()||!nodeId||create.isPending}>{create.isPending?text('正在创建…','Creating…'):text('创建个人助手','Create personal assistant')}</button></footer>
+      {engineUnavailable || (online && setup.isSuccess && !runtime) ? engineHelp : create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
+      <footer><Dialog.Close className="pa-secondary" type="button">{text('稍后','Later')}</Dialog.Close><button className="im-btn im-btn-primary" disabled={!name.trim()||!ready||check.busy||create.isPending}>{create.isPending?text('正在创建…','Creating…'):text('创建个人助手','Create personal assistant')}</button></footer>
     </form> : <>
       {state.binding.status!=='active'&&<p role="status">{text('助手尚未准备完成，创建信息已保留。','Your assistant is not ready; its setup is saved.')}</p>}
       {state.creation && <PersonalAgentPrivacyNote runtime={runtime}

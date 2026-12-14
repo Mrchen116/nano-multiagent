@@ -41,8 +41,10 @@ export class NodeRpc<Connection> {
     const waitsForCliProbe = command === 'node.workers.refresh' || command === 'node.acp_workers.upsert'
       || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
     const slowReply = slowWindowsMutation || command === 'node.agent.signature.request';
-    const carriesDeadline = inspection || slowReply || waitsForCliProbe;
-    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
+    const verification = command === 'node.runtime.verify';
+    const applying = command === 'agent.runtime.reconnect' || command === 'agent.config.apply' || command === 'agent.create';
+    const carriesDeadline = verification || applying || inspection || slowReply || waitsForCliProbe;
+    const timeoutMs = verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);
@@ -81,7 +83,7 @@ export class NodeRpc<Connection> {
   accept(connection: Connection, type: string, payload: unknown): boolean {
     if (!isRecord(payload) || typeof payload.request_id !== 'string') return false;
     const waiter = this.pending.get(payload.request_id);
-    if (!waiter) return inspectionReplies.has(type);
+    if (!waiter) return inspectionReplies.has(type) || type === 'node.runtime.verify.result' || type === 'agent.runtime.reconnect.result';
     if (waiter.connection !== connection || waiter.responseType !== type) return false;
     waiter.complete(payload);
     return true;

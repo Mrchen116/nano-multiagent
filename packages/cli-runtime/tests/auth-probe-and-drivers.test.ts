@@ -41,12 +41,13 @@ describe('buildWindowsSafeSpawnSpec', () => {
     const spec = buildWindowsSafeSpawnSpec(
       'C:\\Tools\\codex.cmd',
       ['login', 'status'],
-      { SystemRoot: 'C:\\Windows' },
+      { SystemRoot: 'C:\\Windows', NANO_CLI_COMMAND: 'user' },
       'win32',
     );
     expect(spec.command).toContain('cmd.exe');
-    expect(spec.args).toEqual(['/d', '/v:off', '/s', '/c', '"%NANO_CLI_COMMAND%"']);
-    expect(spec.env.NANO_CLI_COMMAND).toBe('"C:\\Tools\\codex.cmd" "login" "status"');
+    expect(spec.args).toEqual(['/d', '/v:off', '/s', '/c', '"set "NANO_CLI_COMMAND_="&%NANO_CLI_COMMAND_%"']);
+    expect(spec.env.NANO_CLI_COMMAND).toBe('user');
+    expect(spec.env.NANO_CLI_COMMAND_).toBe('"C:\\Tools\\codex.cmd" "login" "status"');
     expect(spec.windowsVerbatimArguments).toBe(true);
   });
 

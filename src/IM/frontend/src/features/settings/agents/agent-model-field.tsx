@@ -30,7 +30,7 @@ export function defaultModelLabel(external: boolean, model: string | null) {
   return model || "—";
 }
 
-function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
+export function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
   if (runtime === "codex") return "Codex CLI";
   if (runtime === "claude") return "Claude Code";
   if (runtime === "antigravity") return "Antigravity CLI";

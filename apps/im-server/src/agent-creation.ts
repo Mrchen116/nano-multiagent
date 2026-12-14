@@ -140,7 +140,7 @@ export async function readNodeCapabilitiesRaw(
     }
     const scope: CatalogScope = { owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection };
     let legacyFallback: NodeCapabilities | null = null;
-    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true).rpcMs;
+    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true, true).rpcMs;
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw timedOut();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -278,6 +278,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     const mainRuntime = choice.main_runtime;
     let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
+      runtime_verification: b.runtime_verification,
       main_runtime: mainRuntime,
       owner_id: owner,
       display_name: b.display_name,

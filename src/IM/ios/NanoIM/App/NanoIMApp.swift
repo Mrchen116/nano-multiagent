@@ -109,12 +109,12 @@ struct NanoIMApp: App {
                     set: { if !$0 { model.cancelPendingPairSwitch() } }
                 ),
                 presenting: model.pendingPairSwitch
-            ) { _ in
+            ) { pending in
                 Button(L("取消", "Cancel"), role: .cancel) {
                     model.cancelPendingPairSwitch()
                 }
                 Button(L("确认接入", "Switch & Pair")) {
-                    Task { await model.confirmPendingPairSwitch() }
+                    Task { await model.confirmPendingPairSwitch(pending) }
                 }
             } message: { pending in
                 Text(L(
@@ -493,8 +493,9 @@ final class AppModel {
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
-    func confirmPendingPairSwitch() async {
-        guard let pending = pendingPairSwitch else { return }
+    func confirmPendingPairSwitch(_ pending: PendingServerSwitch) async {
+        // Dismissal clears the binding before this Task runs. Never consume a newer prompt.
+        guard !busy, user != nil, pendingPairSwitch == nil || pendingPairSwitch == pending else { return }
         pendingPairSwitch = nil
         await redeemPairing(
             server: pending.origin.absoluteString,
@@ -515,9 +516,8 @@ final class AppModel {
         needsLocalRecovery = false
         defer { busy = false }
 
-        let extracted = PairDeepLink.extractFromUserInput(code)
-        let effectiveServer = extracted.server ?? server
-        let trimmedCode = extracted.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Both entry points already split the link. A code must not override the confirmed server.
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (4...128).contains(trimmedCode.count) else {
             let msg = L("请输入有效的一次性配对码。", "Enter a valid one-time pairing code.")
             if surfaceAlertOnFailure || user != nil {
@@ -529,7 +529,7 @@ final class AppModel {
         }
 
         do {
-            let origin = try parseOrigin(effectiveServer)
+            let origin = try parseOrigin(server)
             let probeClient = ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
             // Redeem FIRST against `origin` via `HTTPTransport` before mutating active origin or purging storage.
             let verifiedPair = try await probeClient.session.verifyPairCode(
@@ -735,9 +735,9 @@ private struct RootTabs: View {
     let signOut: () -> Void
     @State private var avatarContacts: [String:Contact] = [:]
     @State private var selectedTab = 0
-    private struct ChatRoute: Hashable {
-        let conversationID: String
-        let requestID: UUID?
+    private enum ChatRoute: Hashable {
+        case assistantSetup
+        case conversation(String, requestID: UUID?)
     }
     @State private var chatPath: [ChatRoute] = []
     @State private var activeLinkSheet: InAppLinkSheet?
@@ -795,10 +795,26 @@ private struct RootTabs: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $chatPath) {
-                ChatListView(store: chat, currentUser: user, open: openChat)
-                    .navigationDestination(for: ChatRoute.self) { route in
-                        ConversationView(store: chat, conversationID: route.conversationID, openChat: openChat, openInbox: { chatPath = [] })
+                ChatListView(store: chat, currentUser: user, open: openChat) {
+                    chatPath = [.assistantSetup]
+                }
+                .navigationDestination(for: ChatRoute.self) { route in
+                    switch route {
+                    case .assistantSetup:
+                        // Replace setup in the same path. A separate dismissal can pop the new conversation.
+                        PersonalAssistantSetup(client: client, user: user) { id in
+                            guard chatPath.last == .assistantSetup else { return }
+                            openChat(id)
+                            Task { await chat.loadConversations() }
+                        }
+                        .navigationBarBackButtonHidden()
+                        .toolbar { ToolbarItem(placement: .cancellationAction) {
+                            Button(L("稍后", "Later")) { chatPath = [] }
+                        } }
+                    case .conversation(let id, _):
+                        ConversationView(store: chat, conversationID: id, openChat: openChat, openInbox: { chatPath = [] })
                     }
+                }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
                 .badge(Conversation.totalUnreadBadge(chat.conversations))
             if teamDiscoveryEnabled {
@@ -1232,10 +1248,10 @@ private struct RootTabs: View {
         let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
         // Use a fresh route requestID when re-entering the same chat from nested pushed views (e.g. ChatInfoView -> Tasks)
         // so NavigationStack reliably pops back to the conversation timeline.
-        if chatPath.last?.conversationID == id && requestID == nil {
-            chatPath = [ChatRoute(conversationID: id, requestID: UUID())]
+        if case .conversation(id, _)? = chatPath.last, requestID == nil {
+            chatPath = [.conversation(id, requestID: UUID())]
         } else {
-            chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
+            chatPath = [.conversation(id, requestID: requestID)]
         }
     }
     private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {

@@ -10,6 +10,7 @@ import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout';
 export interface ReviewBudget { remaining: number; formatRemaining: number }
 export interface StandaloneRetryControl<T = unknown> {
   timeoutMs?: number;
+  singleAttempt?: boolean;
   reviewBudget?: ReviewBudget;
   decodeReview?: (text: string) => T | undefined;
   decodedReview?: T;
@@ -120,7 +121,7 @@ export function installStandaloneModelRetry(ctx: Context): void {
                 retryableCodes: [],
               }
           : policy;
-        waitMs = planRetry(failure, effectivePolicy, retries, control?.reviewBudget);
+        if (!control?.singleAttempt) waitMs = planRetry(failure, effectivePolicy, retries, control?.reviewBudget);
       }
       else if (invalid && control?.reviewBudget && control.reviewBudget.remaining > 0 && control.reviewBudget.formatRemaining > 0) {
         control.reviewBudget.formatRemaining--;

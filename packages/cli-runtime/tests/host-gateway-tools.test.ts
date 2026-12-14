@@ -9,9 +9,13 @@ import { HostMcpGateway, type HostMcpGatewayOptions } from '../src/mcp/host-gate
 function fixture(options: Partial<HostMcpGatewayOptions> = {}) {
   const onProductCall = vi.fn<HostMcpGatewayOptions['onProductCall']>().mockResolvedValue({ ok: true });
   const onToolTrace = vi.fn();
+  const turn: ReturnType<HostMcpGatewayOptions['getActiveTurn']> = {
+    turnId: 't', sessionId: 's', conversationId: 'c1', inputSource: 'user', interactive: true,
+    isExternalEvent: false, hasDirectOwnerRequest: true, unattendedFallback: 'deny', ownerRequestRefs: new Set(),
+  };
   const gateway = new HostMcpGateway({
     agentId: 'pa', sessionId: 's', mode: 'global', personal: true, agentHome: '.', workspace: '.',
-    isToolAllowed: () => true, getActiveTurn: () => undefined, requestHumanApproval: async () => 'rejected',
+    isToolAllowed: () => true, getActiveTurn: () => turn, requestHumanApproval: async () => 'rejected',
     redaction: new SecretRedactionCore(), onProductCall, onToolTrace, ...options,
   });
   const tools = gateway.listHostTools();
@@ -19,6 +23,12 @@ function fixture(options: Partial<HostMcpGatewayOptions> = {}) {
     gateway.dispatchToolCall(name, args, 'call1', new AbortController().signal);
   return { tools, call, onProductCall, onToolTrace };
 }
+
+it('rejects host calls after the owning turn has ended', async () => {
+  const {call, onProductCall} = fixture({getActiveTurn: () => undefined});
+  expect(await call('task_graph', {action: 'list'})).toMatchObject({isError: true});
+  expect(onProductCall).not.toHaveBeenCalled();
+});
 
 const create = { action: 'create', title: 'Monitor reply', request_key: 'k1', target: 'c1' };
 const update = { op: 'update_task', node_id: 'n1', patch: { status: 'done' } };
@@ -123,6 +133,7 @@ describe('CLI main Host tool availability and receipts', () => {
   it('does not dispatch hidden tools even when a client skips tools/list', async () => {
     const { call, tools, onProductCall } = fixture({ mode: 'single_thread', personal: false });
     expect(tools.map(t => t.name).sort()).toEqual(['download_attachment', 'read_messages', 'search_messages', 'send_message', 'task_graph']);
+    expect(tools.find(t => t.name === 'send_message')?.description).toContain('user:<id>');
     for (const tool of ['inbox', 'events', 'propose_event_source', 'personal_sources', 'agent_creation', 'send_user_message']) {
       expect((await call(tool, { action: 'list' })).isError).toBe(true);
     }
@@ -171,10 +182,6 @@ describe('CLI main Host tool availability and receipts', () => {
     redaction.registerValues(['fake-value']);
     const { call } = fixture({
       redaction, requestHumanApproval: async () => 'allowed-once',
-      getActiveTurn: () => ({
-        turnId: 't', sessionId: 's', conversationId: 'c1', inputSource: 'user', interactive: true,
-        isExternalEvent: false, hasDirectOwnerRequest: true, unattendedFallback: 'deny', ownerRequestRefs: new Set(),
-      }),
       credentials: { runControlledCli: async () => ({ exit_code: 1, stderr: 'fake-value' }) } as unknown as HostMcpGatewayOptions['credentials'],
       dynamicMcp: {
         listTools: () => [{ qualifiedName: 'mcp__demo__read', description: 'demo', inputSchema: { type: 'object' } }],

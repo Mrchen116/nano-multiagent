@@ -1,4 +1,4 @@
-/** Preload in an owned Windows inspection to report completed reads of distinct installed modules. */
+/** Preload in an owned inspection to report completed reads of distinct installed modules. */
 import type { RuntimeNotificationFrame } from '@nano/product-contracts/runtime-rpc';
 import {writeSync} from 'node:fs';
 import {registerHooks} from 'node:module';

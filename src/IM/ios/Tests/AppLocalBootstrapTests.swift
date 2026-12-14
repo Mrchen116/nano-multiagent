@@ -212,8 +212,12 @@ final class AppLocalBootstrapTests: XCTestCase {
         let preConfirmCalls = await transport.redeemCalls
         XCTAssertEqual(preConfirmCalls, 0)
 
-        // 2. Confirming with an expired/invalid pairing code fails BEFORE switching — preserving Alice's session & local chat!
-        await model.confirmPendingPairSwitch()
+        // SwiftUI dismisses the alert before the confirmation Task runs.
+        let expired = try XCTUnwrap(model.pendingPairSwitch)
+        model.pendingPairSwitch = nil
+        await model.confirmPendingPairSwitch(expired)
+        let failedCalls = await transport.redeemCalls
+        XCTAssertEqual(failedCalls, 1)
         XCTAssertEqual(model.client.baseURL, origin)
         XCTAssertEqual(model.user?.id, "alice")
         XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
@@ -224,13 +228,48 @@ final class AppLocalBootstrapTests: XCTestCase {
         // 3. Valid pairing code redeems via HTTPTransport first, then switches origin and stores the new ProgramSession!
         let goodLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-VALID-8888-9999"))
         model.handleIncomingURL(goodLink)
-        XCTAssertNotNil(model.pendingPairSwitch)
-        await model.confirmPendingPairSwitch()
+        let confirmed = try XCTUnwrap(model.pendingPairSwitch)
+        await model.confirmPendingPairSwitch(expired)
+        XCTAssertEqual(model.pendingPairSwitch, confirmed)
+        model.pendingPairSwitch = nil
+        model.busy = true
+        await model.confirmPendingPairSwitch(confirmed)
+        model.busy = false
+        let callsBeforeRetry = await transport.redeemCalls
+        XCTAssertEqual(callsBeforeRetry, 1, "Stale and concurrent confirmations must not redeem a code")
+        await model.confirmPendingPairSwitch(confirmed)
         let targetOrigin = URL(string: "http://192.168.1.20:18011")!
         XCTAssertEqual(model.client.baseURL, targetOrigin)
         XCTAssertEqual(model.user?.id, "u_solo")
         XCTAssertEqual(try vaults.store(for: targetOrigin).load()?.refresh_token, "paired-rt")
         model.chat?.stop()
+    }
+
+    func testPairCodeCannotReplaceTheConfirmedDestination() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        let destination = try XCTUnwrap(URL(string: "https://confirmed.example.test"))
+        let pending = PendingServerSwitch(origin: destination, code: "https://other.example.test/pair#code=INVALID")
+        await model.confirmPendingPairSwitch(pending)
+        let host = await transport.pairingHost
+        XCTAssertEqual(host, destination.host)
+        XCTAssertEqual(model.user?.id, "alice")
+    }
+
+    func testCancelledPairSwitchKeepsCurrentSessionAndDraft() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        let displayed = try XCTUnwrap(model.chat)
+        displayed.drafts["cached"] = "keep"
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "crewden://pair?im=https://other.example.test&code=CRWD-CANCEL")))
+        XCTAssertNotNil(model.pendingPairSwitch)
+        model.cancelPendingPairSwitch()
+        XCTAssertNil(model.pendingPairSwitch)
+        XCTAssertEqual(model.user?.id, "alice")
+        XCTAssertTrue(model.chat === displayed)
+        XCTAssertEqual(displayed.drafts["cached"], "keep")
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0)
     }
 
     func testTeamInviteRequiresCrossServerConfirmationAndCancelPreservesTheCurrentPartition() async throws {
@@ -327,10 +366,15 @@ private actor BootstrapTransport: HTTPTransport {
     func setMembership(_ status: String) { user.membership_status = status }
     private(set) var requests = 0
     private(set) var previewCalls = 0
+    private(set) var pairingHost: String?
     init(user: AuthUser) { self.user = user }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests += 1
         let data: Data
+        if request.url!.path.hasSuffix("/pair-redeem") {
+            pairingHost = request.url?.host
+            throw URLError(.notConnectedToInternet)
+        }
         if request.url!.path.hasSuffix("/invite-preview") {
             previewCalls += 1
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))

@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {agentHealthSummarySchema} from './agent-health.js';
 import {nodeUpdateView} from './im-node-update-http.js';
-import {nodeCommands} from './node-rpc.js';
+import {nodeCommands,runtimeVerification} from './node-rpc.js';
 
 const text = z.string();
 const strings = z.array(text);
@@ -36,6 +36,7 @@ export const nodeInfo = z.looseObject({
   relay_enabled:flag,reporting_enabled:flag,alias:text.nullable(),last_error:text.nullable(),update:nodeUpdateView.optional(),
 });
 const write = z.object({
+  runtime_verification:runtimeVerification.optional(),
   signature_mode:z.enum(['manual','auto']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),

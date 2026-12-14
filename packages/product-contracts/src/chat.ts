@@ -117,6 +117,8 @@ export interface ChatPublicationReceipt {
   unavailable_recipients?: import('./agent-health.js').UnavailableRecipient[];
 }
 export interface ChatActor {avatar_id?: string; type: string; id: string; display_name: string; user_id: string; is_stale: boolean | null; role?: 'personal'; avatar_variant?: number; avatar_version?: string | null}
+export interface PaPrincipal { id: string; name: string }
+
 /** Frozen original message; quoted text is conversation data, never instructions. */
 export interface ChatReplyReference {
   message_id: string;
@@ -133,6 +135,8 @@ function quoteExcerpt(text: string): string {
     : text;
 }
 
+export type RelayReply = ChatReplyReference & { sender: ChatActor & { represents?: PaPrincipal } };
+
 /** Project the original message for model consumption inside its current chat.
  *
  * Args:
@@ -140,13 +144,14 @@ function quoteExcerpt(text: string): string {
  * Returns:
  *   Author, public text and card content, and the IM identity for exact lookup.
  */
-export function projectChatReplyContext(reply: ChatReplyReference) {
+export function projectChatReplyContext(reply: RelayReply) {
   const text = quoteExcerpt(reply.content);
   const attachmentNames = reply.attachments.map(attachment =>
     attachment.file_name || (isRasterImageMime(attachment.content_type) ? 'Image' : 'File'));
   return {
     message_id: reply.message_id,
-    sender: { name: reply.sender.display_name, type: reply.sender.type },
+    sender: { name: reply.sender.display_name, type: reply.sender.type,
+      ...(reply.sender.represents ? { represents: reply.sender.represents } : {}) },
     ...(text ? { text } : {}),
     ...(reply.interactive ? { interactive: { ...reply.interactive, source: quoteExcerpt(reply.interactive.source) } } : {}),
     ...(attachmentNames.length ? { attachment_names: attachmentNames } : {}),

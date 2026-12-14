@@ -197,21 +197,9 @@ export class WorkRecords {
         const isPaRestore = Boolean(
           one(this.db, "SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'", root, node),
         );
-        const otherRow = one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", other.session_id);
-        const otherPayload = otherRow?.payload ? (JSON.parse(otherRow.payload) as SessionMetadata) : undefined;
-        const otherRuntime = otherPayload?.runtime ?? 'dsh';
-        const profileRow = one(this.db, "SELECT main_runtime FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node);
-        const profileRuntime = profileRow?.main_runtime ?? 'dsh';
-        const runtimeChangedOnProfile = Boolean(profileRow) && (
-          (p.runtime !== undefined && p.runtime !== otherRuntime)
-          || profileRuntime !== otherRuntime
-        );
-        const isAuthorizedRuntimeSwitch =
-          Boolean(profileRow) && (
-            p.supersedes_session_id === other.session_id
-            || p.retired_reason === 'runtime_switch'
-            || runtimeChangedOnProfile
-          );
+        // Runtime metadata can arrive ahead of the profile commit. A difference
+        // in runtime alone never authorizes replacement of another live root.
+        const isAuthorizedRuntimeSwitch = p.supersedes_session_id === other.session_id || p.retired_reason === 'runtime_switch';
         if (!isPaRestore && !isAuthorizedRuntimeSwitch) {
           fail(409, "main_session_conflict");
         }
@@ -233,7 +221,7 @@ export class WorkRecords {
         typeof oldPayload.runtime_display_name === "string" && !p.runtime_display_name && sameRuntime
           ? { runtime_display_name: oldPayload.runtime_display_name }
           : {};
-      mergedPayload = { ...preservedSupersedes, ...preservedDisplayName, ...p };
+      mergedPayload = { ...(oldPayload.runtime ? {runtime:oldPayload.runtime} : {}), ...preservedSupersedes, ...preservedDisplayName, ...p };
     }
     this.db
       .prepare(
@@ -248,10 +236,11 @@ export class WorkRecords {
    *   node: Authenticated producer node, supplied by the transport adapter.
    *   p: Decoded batch retaining original payload objects.
    *   historical: HTTP recovery may register an old main execution as history.
+   *   liveSince: HTTP events observed before this registration stay history-only.
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
+  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -309,6 +298,7 @@ export class WorkRecords {
         const available = agentAvailable(this.db, profile);
         const fact = decodeWorkEvent(e).fact;
         const observedAt = e.observed_at ?? now();
+        let live = !historical || (typeof e.observed_at === 'string' && Date.parse(e.observed_at) >= liveSince);
         let firstWorkerRecord = false;
         if (fact?.type === 'worker_state') {
           const {runtime, runtime_display_name, call_id, parent_session_id, title, status} = fact.payload;
@@ -324,17 +314,21 @@ export class WorkRecords {
               // agent.session.ensure pre-created the session row without those fields.
               if (available) {
                 const oldPayload = JSON.parse(String(existing.payload)) as SessionMetadata;
-                const sameRuntime = !oldPayload.runtime || !fact.payload.runtime || oldPayload.runtime === fact.payload.runtime;
-                const nextDisplayName = !oldPayload.runtime_display_name && fact.payload.runtime_display_name && sameRuntime
-                  ? fact.payload.runtime_display_name
-                  : undefined;
+                const runtimeChanged = fact.payload.runtime && fact.payload.runtime !== oldPayload.runtime;
+                const nextDisplayName = runtimeChanged ? fact.payload.runtime_display_name
+                  : oldPayload.runtime_display_name ?? fact.payload.runtime_display_name;
                 const nextSupersedes = !oldPayload.supersedes_session_id && fact.payload.supersedes_session_id
                   ? fact.payload.supersedes_session_id
                   : undefined;
-                if (nextDisplayName || nextSupersedes) {
+                // A historical registration cannot claim the live root. An explicit retirement
+                // still closes its own identity, including intermediate sessions never ensured.
+                const retire = fact.payload.retired && fact.payload.retired_reason === 'runtime_switch';
+                if (runtimeChanged || nextDisplayName !== oldPayload.runtime_display_name || nextSupersedes || retire) {
                   const merged = {
                     ...oldPayload,
-                    ...(nextDisplayName ? { runtime_display_name: nextDisplayName } : {}),
+                    ...(retire ? { retired: true, retired_reason: 'runtime_switch', historical_only: undefined } : {}),
+                    runtime: fact.payload.runtime ?? oldPayload.runtime,
+                    runtime_display_name: nextDisplayName,
                     ...(nextSupersedes ? { supersedes_session_id: nextSupersedes } : {}),
                   };
                   this.db
@@ -342,11 +336,12 @@ export class WorkRecords {
                     .run(JSON.stringify(merged), e.session_id);
                 }
               }
-            } else this.db.prepare('INSERT INTO agent_work_sessions VALUES(?,?,?,?,?,?)').run(e.session_id,e.root_agent_id,node,'global_main',null,JSON.stringify({...e.payload,retired:true,historical_only:true}));
+            } else this.db.prepare('INSERT INTO agent_work_sessions VALUES(?,?,?,?,?,?)').run(e.session_id,e.root_agent_id,node,'global_main',null,JSON.stringify({...e.payload,retired:true,historical_only:!fact.payload.retired}));
           } else this.register(e.root_agent_id, e.session_id, node, fact.payload, !available);
         }
         else if (available || e.type === "session_linked") {
           const session = this.registeredSession(e.root_agent_id, e.session_id);
+          if (session.retired || session.historical_only) live = false;
           if (session.scope === 'worker') {
             const nativeControl = session.runtime === 'dsh' && e.type === 'control_result';
             const nativeDetail = session.runtime === 'dsh' && (e.type === 'model_selected' || e.type === 'injection_consumed');
@@ -423,7 +418,7 @@ export class WorkRecords {
             changedChats.add(row.conversation_id);
         }
         appliedRoots.add(e.root_agent_id);
-        if (!historical) appliedEvents.push(e);
+        if (live) appliedEvents.push(e);
         through = e.seq;
       }
       this.db

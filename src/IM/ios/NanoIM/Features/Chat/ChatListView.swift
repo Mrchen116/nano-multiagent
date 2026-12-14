@@ -4,10 +4,10 @@ struct ChatListView: View {
     @Bindable var store: ChatStore
     var currentUser: AuthUser? = nil
     let open: (String) -> Void
+    let setupAssistant: () -> Void
     @State private var search = ""
     @FocusState private var searching: Bool
     @State private var personal: NativePersonalAgentState?
-    @State private var setupAssistant = false
     private var personalID: String? {
         if let personal { return personal.creation == nil ? personal.binding?.conversation_id : nil }
         return store.conversations.first {
@@ -128,18 +128,6 @@ struct ChatListView: View {
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
             .task { await readPersonal() }
-            // Pushing setup keeps its draft alive when iOS presents a node or engine menu.
-            .navigationDestination(isPresented: $setupAssistant) {
-                PersonalAssistantSetup(client: store.client, user: store.user) { id in
-                    setupAssistant = false
-                    open(id)
-                    Task { await store.loadConversations() }
-                }
-                .navigationBarBackButtonHidden()
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button(L("稍后", "Later")) { setupAssistant = false }
-                } }
-            }
             .refreshable {
                 await store.loadConversations()
                 await readPersonal()
@@ -249,7 +237,7 @@ struct ChatListView: View {
     }
 
     private var setupRow: some View {
-        Button { setupAssistant = true } label: {
+        Button(action: setupAssistant) {
             HStack(spacing: 12) {
                 PortraitPreview(personal: true, variant: 0, size: 50)
                 Text(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续设置个人助手", "Continue assistant setup"))

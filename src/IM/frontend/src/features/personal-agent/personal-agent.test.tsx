@@ -1,3 +1,7 @@
+vi.mock('../settings/agents/im-agent-config-api',async original=>({
+ ...await original<typeof import('../settings/agents/im-agent-config-api')>(),
+ verifyRuntime: vi.fn(async () => ({status:'verified',ticket:'verified'})),
+}));
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { QueryClient } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
@@ -9,6 +13,7 @@ import { listConversations } from '../chat/chat-api';
 import { PersonalAgentDialog } from './personal-agent-dialog';
 import { directAgentStatus, PersonalAgentCollaboration } from './personal-agent-collaboration';
 import * as api from './personal-agent-api';
+import { verifyRuntime } from '../settings/agents/im-agent-config-api';
 import { setupNode } from '../onboarding/onboarding-api';
 vi.mock('../onboarding/onboarding-api');
 import type { Conversation, Message } from '../chat/chat-types';
@@ -22,7 +27,7 @@ function mount(element:React.ReactNode) {
 }
 beforeEach(async()=>{
  vi.resetAllMocks();await act(async()=>setLanguage('en'));
- vi.mocked(setupNode).mockResolvedValue({revision:'1',services:[],models:[],catalog:[],main_runtimes:[]} as any);
+ vi.mocked(setupNode).mockResolvedValue({revision:'1',services:[],models:[{model:'active'}],catalog:[],main_runtimes:[]} as any);
  vi.mocked(api.getPersonalIncidents).mockResolvedValue({items:[]});
  vi.mocked(api.getBlockedPersonalContacts).mockResolvedValue({items:[]});
  vi.mocked(api.getPersonalAgent).mockResolvedValue(state);
@@ -209,4 +214,30 @@ it('does not guess from a different node when the pending engine is explicit',as
  expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
  expect(screen.queryByTestId('pa-external-cli-risk-notice')).toBeNull();
  expect(setupNode).not.toHaveBeenCalled();
+});
+
+it('does not probe while loading or when the selected node has no usable engine',async()=>{
+ let release!:()=>void;
+ vi.mocked(setupNode).mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve({models:[],main_runtimes:[]} as any);}));
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={()=>{}}/>);
+ const submit=screen.getByRole('button',{name:'Create personal assistant'});
+ expect(submit).toBeDisabled();
+ await act(async()=>release());
+ expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models');
+ expect(submit).toBeDisabled();
+ expect(verifyRuntime).not.toHaveBeenCalled();
+ expect(api.createPersonalAgent).not.toHaveBeenCalled();
+});
+
+it('recovers a failed catalog and verifies only the available external engine',async()=>{
+ vi.mocked(setupNode).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({models:[],main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
+ vi.mocked(api.createPersonalAgent).mockResolvedValue(state);
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={()=>{}}/>);
+ await userEvent.click(await screen.findByRole('button',{name:'Retry'}));
+ expect(verifyRuntime).not.toHaveBeenCalled();
+ const submit=screen.getByRole('button',{name:'Create personal assistant'});
+ await waitFor(()=>expect(submit).toBeEnabled());
+ await userEvent.click(submit);
+ await waitFor(()=>expect(api.createPersonalAgent).toHaveBeenCalledTimes(1));
+ expect(verifyRuntime).toHaveBeenCalledExactlyOnceWith('n1',expect.objectContaining({main_runtime:'codex'}));
 });

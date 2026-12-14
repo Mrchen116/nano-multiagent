@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis';
 import { describe, expect, it, vi } from 'vitest';
 import { NanoApproval, classifyDispatchTurn } from '../src/policy/approval.js';
+import { reviewInput } from '../src/policy/codex-context.js';
 import { CodexApproval } from '../src/policy/codex.js';
 
 function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbox') {
@@ -193,6 +194,8 @@ describe('thread-delegated worker approval invariants', () => {
           ]);
           const evidence = await plan.evidence();
           expect(evidence.some((row: any) => row.delegated_thread_dispatch?.parent_assignment_context === 'Inspect checklist')).toBe(true);
+          const transcript = reviewInput(evidence, {name:'thread_reply',arguments:{text:'Checked!'}}, 8192);
+          expect(transcript).toContain('sender_type=agent, sender=PA, represents={"id":"owner","name":"Owner"}');
           expect(evidence.some((row: any) => row.thread_message?.sender_type === 'user' && row.thread_message?.is_owner === true)).toBe(true);
           return {
             kind: 'decision',
@@ -221,6 +224,7 @@ describe('thread-delegated worker approval invariants', () => {
           conversationType: 'group',
           dispatchSummary: 'Inspect checklist',
           recentMessages: [
+            { id: 'm2', sender_type: 'agent', sender_name: 'PA', represents:{id:'owner',name:'Owner'}, text:'Please share the result.' },
             { id: 'm1', sender_type: 'user', sender_name: 'Owner', is_owner: true, text: 'Check checklist.md' },
           ],
         },

@@ -38,6 +38,8 @@ export class CapabilityRequests {
   }
 
   catalog(input:Target,context:NodeRequestContext,reply:Reply<NodeReply<'node.capabilities.resolve'>>) {
+    const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
+    const nodeCatalog = nodeDefaults && this.options.configuration.value.llm.providers.length > 0;
     return this.run(context,reply,async (signal,deadlineAt)=>{
       const {config,agent,workspace} = this.target(input);
       const isZeroApiNode = config.llm.providers.length === 0;
@@ -72,18 +74,18 @@ export class CapabilityRequests {
             workflows: [],
           };
         } else {
-          const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
-          if (nodeDefaults) this.options.inspector.prewarm();
-          catalog = await this.options.inspector.inspect({method:'catalog',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
+          catalog = await this.options.inspector.inspect({method:'catalog',nodeCatalog,config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
             packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
             ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
+          // An existing preview directory needs its own native cwd. Do not race a new spare against that cold read.
+          if (nodeDefaults) this.options.inspector.prewarm();
         }
       }
       const workerRuntimesCatalog = await workerCatalogPromise;
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
-    });
+    },nodeCatalog);
   }
 
   preview(input:Preview,context:NodeRequestContext,reply:Reply<NodeReply<'node.prompt.preview.request'>>) {
@@ -111,10 +113,10 @@ export class CapabilityRequests {
     });
   }
 
-  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>) {
+  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false) {
     const controller = new AbortController();
     this.requests.set(context.requestId,controller);
-    const deadline = Math.min(context.deadlineAt ?? Infinity,Date.now()+inspectionTimeouts(process.platform === 'win32').nodeMs);
+    const deadline = Math.min(context.deadlineAt ?? Infinity,Date.now()+inspectionTimeouts(process.platform === 'win32',nodeCatalog).nodeMs);
     const timer = setTimeout(()=>controller.abort(new InspectionError('catalog_timeout','Capability request deadline exceeded')),Math.max(0,deadline-Date.now()));
     try {
       let result:T | Failure;

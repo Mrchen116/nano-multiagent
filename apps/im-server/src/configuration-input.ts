@@ -1,3 +1,4 @@
+import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {isMainAgentRuntime, normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail,query} from './context.js';
@@ -5,6 +6,8 @@ import {isRecord} from './node-rpc-values.js';
 
 /** Business candidate: no SQL columns, transport IDs, or arbitrary field indexing. */
 export interface ConfigurationCandidate extends AgentConfigurationFields {
+  runtime_verification?: import('@nano/product-contracts').ConfigurationIntent['runtime_verification'];
+  authorization_deadline?: number;
   /** IM identity metadata; excluded from the execution configuration. */
   avatar_variant?: number;
   agent_id: string;
@@ -16,6 +19,7 @@ export interface ConfigurationCandidate extends AgentConfigurationFields {
   node_id?: string | null;
 }
 interface ConfigurationWriteFields extends Omit<AgentConfigurationFields, 'work_mode' | 'features'> {
+  runtime_verification?: ConfigurationCandidate['runtime_verification'];
   work_mode?: string | null;
   features?: Record<string, boolean> | null;
 }
@@ -84,7 +88,9 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   // Explicitly narrow the required fields rather than asserting an HTTP object
   // to a business type. The earlier checks retain their existing error details.
   if (typeof displayName !== 'string') fail(422, 'invalid configuration fields');
-  const input = {...fields,...(mode ? {signature_mode:mode} as const : {}), display_name:displayName,
+  const proof = runtimeVerification.optional().safeParse(p.runtime_verification);
+  if (!proof.success) fail(422,'invalid runtime verification');
+  const input = {...fields,...(mode ? {signature_mode:mode} as const : {}), ...(proof.data && {runtime_verification:proof.data}), display_name:displayName,
     // Creation resolves an omitted mode to the product default; an update that
     // omits it keeps the stored mode instead of resetting it.
     work_mode: create
@@ -114,7 +120,10 @@ export function storedConfigurationCandidate(json: string): ConfigurationCandida
   if (value.initial_role !== undefined && (typeof value.initial_role !== 'string' || value.initial_role.length > 2000)) throw new Error('Invalid stored initial_role');
   const mode=value.signature_mode;
   if (mode!==undefined && mode!=='manual' && mode!=='auto') throw new Error('Invalid stored signature mode');
-  return {...fields,...(mode ? {signature_mode:mode} as const : {}),agent_id:fields.agent_id,...(value.avatar_variant === undefined ? {} : {avatar_variant:parseAvatarVariant(value.avatar_variant)}),...(typeof value.initial_role === 'string' ? {initial_role:value.initial_role} : {})};
+  return {...fields,...(mode ? {signature_mode:mode} as const : {}),
+    ...(value.runtime_verification !== undefined && {runtime_verification:runtimeVerification.parse(value.runtime_verification)}),
+    ...(typeof value.authorization_deadline === 'number' && {authorization_deadline:value.authorization_deadline}),
+    agent_id:fields.agent_id,...(value.avatar_variant === undefined ? {} : {avatar_variant:parseAvatarVariant(value.avatar_variant)}),...(typeof value.initial_role === 'string' ? {initial_role:value.initial_role} : {})};
 }
 
 /** Read the configured resource identity from the HTTP router, never a Row cast. */

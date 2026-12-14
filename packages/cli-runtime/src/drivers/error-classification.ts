@@ -96,7 +96,7 @@ export function classifyCliError(
  *   True when the underlying CLI session appears missing, corrupted, or expired.
  */
 export function isCliSessionLostError(detail: string): boolean {
-  return /session.*not found|thread.*not found|no conversation found|cannot resume|unknown session|unknown thread|invalid session|corrupt.*session|does not support session\/resume/i.test(
+  return /(?:session|thread)\b(?!\/)[^\n]*\b(?:not found|expired|missing)\b|no conversation found|unknown session|unknown thread|invalid session|corrupt.*session|does not support session\/resume/i.test(
     detail,
   );
 }

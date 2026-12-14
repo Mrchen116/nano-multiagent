@@ -1,6 +1,6 @@
 import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
 import { createSingleThread } from './agent-test-ports.js';
-import { agentStores } from './global-agent-fixture.js';
+import { agentStores, createGlobalAgent, testAgent } from './global-agent-fixture.js';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
@@ -84,6 +84,24 @@ it('retains cancelled input and journal evidence while retiring only the disable
     expect(inbox.input('a','old')?.message.content).toBe('hello');expect(inbox.pendingRelays()).toHaveLength(3);
     expect(inbox.throughSeq).toBe(1);expect(inbox.journal(0)).toHaveLength(1);
   }finally{inbox.close();store.close();}
+});
+
+it('allows only a new human retry to reuse a stopped Global message after enabling',async()=>{
+  const {store,inbox}=agentStores();
+  const product=createGlobalAgent({store,inbox,agents:[testAgent('global')],relay:{ready:false,request:async()=>({type:'ack',payload:{}})},
+    runtime:{request:async()=>({accepted:true,durable:true})}});
+  try {
+    const old=store.admitInput(input('old'));
+    inbox.acceptRelay(old,true);
+    product.cancelAgent('a');
+    disableEnable(store);
+    await expect(product.receive(old)).rejects.toThrow('stale_lifecycle');
+    const retry={...old,relay_task_id:'retry',metadata:{...old.metadata,retry_notice_message_id:'notice'}};
+    await expect(product.receive(retry)).rejects.toThrow('stale_lifecycle');
+    await product.receive({...retry,lifecycle_revision:3});
+    expect(inbox.input('a','old')?.relay_task_id).toBe('retry');
+    expect(inbox.admittedWake('a')).toBeGreaterThan(1);
+  }finally{await product.stop();inbox.close();store.close();}
 });
 
 it('does not submit a single-thread input whose image wait crosses disable and enable',async()=>{

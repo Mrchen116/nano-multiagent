@@ -13,8 +13,9 @@ it('recovers a persisted configuration after runtime failure without losing the 
   let current = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: directory, display_name: 'old' });
   const next = { ...current, display_name: 'new', features: { task_graph: false } };
   const intent = { operation_id: 'op', expected_previous_fingerprint: agentConfigurationFingerprint(current), candidate_fingerprint: agentConfigurationFingerprint(next), agent: next };
+  let verified = 0;
   let fail = true; let applied = 0; let persisted = 0; let prepared = 0; let released = 0;
-  const options = { current: () => current, resolve: async (candidate: typeof current) => candidate,
+  const options = { verify: async () => {verified++;}, current: () => current, resolve: async (candidate: typeof current) => candidate,
     prepare: async () => { prepared++; return {ready: true}; },
     release: async () => { released++; },
     persist: async (candidate: typeof current) => { expect(prepared).toBe(1); current = candidate; persisted++; },
@@ -33,6 +34,9 @@ it('recovers a persisted configuration after runtime failure without losing the 
     expect(operations.status('op').status).toBe('applied');
     expect(operations.busy).toBe(false);
     expect(await operations.handle('apply', intent)).toMatchObject({ status: 'applied' });
+    expect(verified).toBe(1);
+    expect(await operations.handle('apply',{...intent,operation_id:'late',authorization_deadline:Date.now()-1})).toMatchObject({status:'rejected',error_code:'runtime_verification_expired'});
+    expect(verified).toBe(1);
     expect([persisted, applied, prepared, released]).toEqual([1, 1, 2, 1]);
     expect(await operations.handle('apply', { ...intent, candidate_fingerprint: 'different' })).toMatchObject({ error_code: 'operation_id_reused' });
     expect(await operations.handle('apply', { ...intent, operation_id: 'stale', agent: { ...next, display_name: 'third' }, candidate_fingerprint: agentConfigurationFingerprint({ ...next, display_name: 'third' }) })).toMatchObject({ error_code: 'operation_conflict' });

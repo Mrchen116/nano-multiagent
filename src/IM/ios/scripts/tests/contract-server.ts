@@ -16,6 +16,7 @@ const journey = process.argv.includes('NanoIMJourney');
 const consent: boolean[][] = [];
 const saves: number[] = [];
 const creations: unknown[] = [];
+const verifications: unknown[] = [];
 let searched = false;
 const companyRequests: { action: string; media?: string; bytes: Buffer[] }[] = [];
 const programResponses = new Set<string>();
@@ -96,7 +97,7 @@ try {
   identity.updateTeamSettings(identity.user(admin.user.id)!, {public_application_enabled: true});
   const person = journey && await registerActiveUser(identity, 'taylor', 'isolated-test-password', 'Taylor');
   if (journey) {
-    // As in cli-main-runtime.test.ts, only node discovery and the apply receipt are synthetic.
+    // Discovery, verification and application use a synthetic node behind the real IM.
     const owner = admin.user.owner_id;
     db.prepare(`INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version)
       VALUES('journey',?,'Journey Mac','online',?,0,'2.7.2')`).run(owner, now);
@@ -114,6 +115,11 @@ try {
         worker_runtimes: [{runtime: 'codex', enabled: true, available: true, ready_for_main: true,
           resolved_path: null, detail: 'ready', model_probe_status: 'unprobed', default_model: null, models: [], checked_at: now}],
       }};
+      if (method === 'node.runtime.verify') {
+        verifications.push([args.action, args.main_runtime]);
+        return {status: 'verified', ticket: 'journey-ticket'};
+      }
+      if (method === 'agent.create') assert.deepEqual(args.runtime_verification, {ticket: 'journey-ticket'});
       if (method === 'agent.create') return {
         status: 'applied', operation_id: args.operation_id, candidate_fingerprint: args.candidate_fingerprint,
         agent: {...args.agent, workspace_root: join(directory, args.agent.agent_id), workspace_is_default: true},
@@ -140,6 +146,7 @@ try {
   }
   if (journey) {
     assert.ok(searched, 'Missing directory query');
+    assert.deepEqual(verifications, [['verify', 'codex']]);
     assert.deepEqual(creations, [{agent_id: 'atlas', main_runtime: 'codex', signature_mode: 'auto'}]);
     assert.equal(db.prepare("SELECT main_runtime FROM agent_profiles WHERE agent_id='atlas'").get()?.main_runtime, 'codex');
     assert.deepEqual(saves, [503, 200]);

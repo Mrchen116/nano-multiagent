@@ -75,6 +75,7 @@ export class AgentLifecycles {
     if(typeof input.request_id!=='string'||!input.request_id.trim()||input.request_id.length>200)fail(422,'request_id_required');
     if(!retry&&!settingsHttp.changeLifecycle.bodySchema.safeParse(input).success)fail(422,'invalid_lifecycle_change');
     const intent=retry?'retry':input.enabled?'enabled':'disabled';
+    let interrupted: ReturnType<ImContext['messaging']['interruptRetries']> = [];
     let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
     const state=transaction(this.ctx.db,()=>{
       const current=lifecycle(this.ctx.db,agentId);
@@ -96,6 +97,7 @@ export class AgentLifecycles {
         this.ctx.db.prepare(`UPDATE agent_lifecycle SET desired=?,revision=?,disabled_through_revision=?,request_id=?,actor_user_id=?,requested_at=?,observed=?,confirmed_at=NULL,error_code=?,error_detail=? WHERE agent_id=?`).run(
           intent,revision,intent==='disabled'?revision:current.disabled_through_revision,input.request_id,userId,now(),intent==='enabled'?'enabling':unsupported?'stop_unconfirmed':'stopping',unsupported?'node_upgrade_required':null,unsupported?'Update this node to confirm all managed execution has stopped':null,agentId);
         if(intent==='disabled') {
+          interrupted=this.ctx.messaging.interruptRetries(agentId);
           this.ctx.db.prepare("UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'").run(now(),agentId);
         }
         withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId);
@@ -109,6 +111,7 @@ export class AgentLifecycles {
     });
     // The persistent barrier and control frame precede any graph projection work.
     this.deliver(state);
+    for (const frame of interrupted) this.ctx.messaging.publishCommitted(frame);
     if(withdrawals.length)this.ctx.messaging.publishMessages(withdrawals,{deferDelivery:true});
     if(state.desired==='disabled') {
       this.interruptMessages(agentId);

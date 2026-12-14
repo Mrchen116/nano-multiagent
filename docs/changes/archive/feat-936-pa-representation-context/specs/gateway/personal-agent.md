@@ -1,6 +1,6 @@
 # Gateway Personal Agent (delta for feat-936)
 
-> 目标契约: [Gateway PA](../../../../specs/gateway/personal-agent.md)
+> 目标契约: [Gateway PA](../../../../../specs/gateway/personal-agent.md)
 
 ## ADDED Requirements
 
@@ -11,12 +11,18 @@
 - **WHEN** Global、单会话 Agent 或另一位 PA 收到具有可核验代表关系的 PA 自身发言
 - **THEN** 接收方能区分发言 PA 和被代表用户，按该用户的权限、自己的职责及请求范围决定是否承接。该语义在跨主人协作、正式查询和恢复中一致。
 - **AND** 具备答复权限和职责的专业 Agent 收到直接联系被代表用户的明确要求时，可按指定去向完成交付，无需仅因 PA 转达而要求用户重发。
+- **AND** 具备主动发信能力的接收方可从 send_message 工具说明获知，用 user:<id> 能在权限内新建私聊，无需双方已有会话。
 
 #### Scenario: 本人确认、权限和历史边界
 
 - **WHEN** 被代表用户无相应权限、特别高危操作要求本人确认，或对方 PA 的要求涉及接收 PA 主人的决定
 - **THEN** 按已有权限和确认规则处理。代表关系不使来信成为真人批准，不替另一位主人作决定。
 - **AND** 引用与历史保留各自来源，不重新发起工作或扩大授权；缺少可信关系时不根据文本猜测归属。
+
+#### Scenario: PA 查找可联系的成员
+
+- **WHEN** PA 在主人参与而自己未加入的会话中查找联系人
+- **THEN** 会话列表与详情仍可按原有来源权限读取，成员与可写标记反映 PA 自身身份，不把主人的群写权限授予 PA。
 
 ## MODIFIED Requirements
 

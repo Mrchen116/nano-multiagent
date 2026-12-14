@@ -59,7 +59,7 @@ function runAuthCommand(
 
     const proc = spawnWindowsSafe(executable, args, {
       cwd: tmpdir(),
-      env: { ...env, NO_COLOR: '1' },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',

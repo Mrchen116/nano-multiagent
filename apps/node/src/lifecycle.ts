@@ -527,7 +527,7 @@ export async function claimGateway(config: string) {
  * Args:
  *   config: Local node configuration owning the stable service environment.
  */
-export function applyGatewayEnvironment(config: NodeConfigurationFile, configPath?: string) {
+export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   const environment = config.gateway?.environment ?? {};
   const ambientPath = process.env.PATH;
   for (const [key, value] of Object.entries(environment)) {
@@ -541,7 +541,8 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
       throw new Error(
         "gateway.environment requires valid string environment values",
       );
-    process.env[key] = value;
+    // bootstrap owns this hidden path. The running service installs it after capturing the user's value.
+    if (key !== "NANO_OWNER_CONFIG_ROOT") process.env[key] = value;
   }
   if (process.platform !== "win32") {
     // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
@@ -550,7 +551,6 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
       basePath: ambientPath,
     });
   }
-  if (configPath) process.env.NANO_BROWSER_PAIRING_FILE = browserPairingFile(configPath, config.node);
   // launchd starts Node before this config is read; assigning the flag alone
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
   if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();

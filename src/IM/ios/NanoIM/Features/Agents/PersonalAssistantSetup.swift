@@ -23,6 +23,11 @@ struct AssistantCreationDraft: Equatable {
     var defaultModel: String = ""
     var reasoningEffort = ""
 
+    func candidate(setupOperationID: String?) -> RuntimeCandidate {
+        .init(node: nodeID, runtime: mainRuntime, model: defaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
+              effort: reasoningEffort, setupOperationID: setupOperationID)
+    }
+
     mutating func selectRuntime(_ next: String) {
         guard next != mainRuntime else { return }
         mainRuntime = next
@@ -133,6 +138,10 @@ struct PersonalAssistantSetup: View {
     @State private var modelError: String?
     @State private var creationError: String?
     @State private var busy = false
+    @State private var runtimeCheck = RuntimeCheck()
+    @State private var verifiedSetupID: String?
+    private var candidate: RuntimeCandidate { draft.candidate(setupOperationID: verifiedSetupID) }
+    private var continuing: Bool { personal?.creation != nil && personal?.binding?.node_id == draft.nodeID }
     @State private var copyDone = false
     @State private var choosingAppearance = false
     @State private var choosingRuntime = false
@@ -166,7 +175,7 @@ struct PersonalAssistantSetup: View {
     }
 
     private var canSubmit: Bool {
-        !busy && error == nil && modelError == nil && canSetIdentity && setupNodeID == draft.nodeID
+        !runtimeCheck.busy && !busy && error == nil && modelError == nil && canSetIdentity && setupNodeID == draft.nodeID
             && (setup?.catalog.allows(draft.mainRuntime) == true || (personal?.creation != nil && personal?.binding?.node_id == draft.nodeID))
             && !(personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -197,6 +206,12 @@ struct PersonalAssistantSetup: View {
                 } else if let onboarding {
                     if canSetIdentity {
                         assistantIdentity
+                        if !continuing {
+                            RuntimeFeedback(client: client, check: runtimeCheck, intent: .create,
+                                            target: candidate.label(setup?.main_runtimes, defaultModel: setup?.default_model)) {
+                                Task { await create(allow: true) }
+                            }
+                        }
                         if let notice = draft.privacyNotice(for: personal, teamDiscoveryEnabled: teamDiscoveryEnabled) {
                             PersonalAssistantPrivacyNote(notice: notice)
                         }
@@ -236,12 +251,14 @@ struct PersonalAssistantSetup: View {
         .navigationTitle(L("设置个人助手", "Set up your assistant")).navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear { restoreDraft() }
-        .onChange(of: draft) { saveDraft() }
+        .onChange(of: draft) { runtimeCheck.cancel(client); saveDraft() }
+        .onChange(of: draft.nodeID) { verifiedSetupID = nil }
+        .onDisappear { runtimeCheck.cancel(client) }
         .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
         .task(id: phase) {
             guard phase == .active else { return }
             repeat {
-                if !busy { await refresh() }
+                if !busy && !runtimeCheck.busy { await refresh() }
                 try? await Task.sleep(for: .seconds(5))
             } while !Task.isCancelled
         }
@@ -396,7 +413,7 @@ struct PersonalAssistantSetup: View {
                 Label(setup.label(draft.defaultModel), systemImage: "checkmark.circle").font(.subheadline)
             }
         }
-        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name) }
+        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name, onVerified: { verifiedSetupID = $0 }) }
     }
 
     private func restoreDraft() {
@@ -470,18 +487,25 @@ struct PersonalAssistantSetup: View {
             modelError = error.localizedDescription
         }
     }
-    private func create() async {
+    private func create(allow: Bool = false) async {
         guard canSubmit, let state = personal else { return }
         refreshID = UUID()
-        busy = true; creationError = nil; error = nil
-        defer { busy = false }
+        creationError = nil; error = nil
+        var receipt: JSONValue?
+        if !continuing {
+            guard let verified = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return }
+            receipt = verified
+        }
+        busy = true
+        defer { busy = false; runtimeCheck.finish() }
         var payload = draft.submission(for: state, teamDiscoveryEnabled: teamDiscoveryEnabled)
+        payload["runtime_verification"] = receipt
         if setup?.ready != true, let bindingID = state.binding?.binding_id {
             payload["confirm_binding_id"] = .string(bindingID)
         }
         saveDraft()
         do {
-            personal = try await client.send("/im/v1/personal-agent", body: payload)
+            personal = try await client.send("/im/v1/personal-agent", body: payload, timeout: agentCreationRequestTimeout)
             if let id = boundChat {
                 UserDefaults.standard.removeObject(forKey: draftKey)
                 openChat(id)

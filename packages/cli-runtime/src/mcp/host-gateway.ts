@@ -123,7 +123,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'conversations',
-    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission.',
+    description: 'List joined or public chats. Use target for info or join, title and optional participant_ids for create. Public read access does not imply write permission. is_member and can_write refer to your own account. For an individual recipient, send_message accepts user:<id> using the member’s account ID.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -211,7 +211,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'send_message',
-    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
+    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -719,6 +719,7 @@ export class HostMcpGateway {
     mode: 'computer' | 'host' = toolName === 'computer_use' ? 'computer' : 'host',
   ): Promise<{ isError?: boolean; content: Array<Record<string, unknown>> }> {
     const turn = this.options.getActiveTurn();
+    if (!turn) return { isError: true, content: [{ type: 'text', text: 'No active CLI turn.' }] };
     this.options.onToolTrace?.({ phase: 'start', callId, tool: toolName, args });
 
     try {
@@ -726,16 +727,18 @@ export class HostMcpGateway {
         throw new Error(`[host-security-gate:tool_disabled] Tool "${toolName}" is not enabled on nano-${mode}.`);
       }
       await this.gate.enforce(toolName, args, turn, signal);
-      const rawResult = await this.executeToolBody(toolName, args, callId, signal);
+      signal.throwIfAborted();
+      if (this.options.getActiveTurn() !== turn) throw new Error('CLI turn ended while awaiting approval.');
+      const rawResult = await this.executeToolBody(toolName, args, callId, signal, turn);
       const scrubbed = this.options.redaction.redactJson(rawResult).value;
       const content = normalizeToolContent(scrubbed);
       const isError = toolResultFailed(toolName, scrubbed);
-      this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError });
+      if (this.options.getActiveTurn() === turn) this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError });
       return { ...(isError ? { isError: true } : {}), content };
     } catch (error) {
       const msg = this.options.redaction.redactText(error instanceof Error ? error.message : String(error));
       const content = [{ type: 'text', text: msg }];
-      this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError: true });
+      if (this.options.getActiveTurn() === turn) this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError: true });
       return { isError: true, content };
     }
   }
@@ -745,6 +748,7 @@ export class HostMcpGateway {
     args: Record<string, unknown>,
     callId: string,
     signal: AbortSignal,
+    turn: ActiveTurnContext,
   ): Promise<unknown> {
     if (toolName === 'task_graph') {
       const invalid = taskGraphArgumentError(args, this.options.mode);
@@ -770,8 +774,8 @@ export class HostMcpGateway {
       }
       const result = await this.options.onProductCall(toolName as ProductCallMethod, args, callId, signal);
       if (toolName === 'inbox' || toolName === 'read_messages') {
-        const turn = this.options.getActiveTurn();
-        if (turn) harvestTurnAuthorityFromMessages(result, turn, toolName === 'inbox' && args.action === 'read');
+        // The next turn cannot inherit authority from a late inbox read.
+        if (this.options.getActiveTurn() === turn) harvestTurnAuthorityFromMessages(result, turn, toolName === 'inbox' && args.action === 'read');
       }
       return result;
     }

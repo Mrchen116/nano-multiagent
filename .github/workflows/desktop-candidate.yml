@@ -1,35 +1,15 @@
 name: Desktop client candidates
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/desktop-candidate.yml'
-      - '.github/workflows/node-release.yml'
-      - 'apps/desktop/**'
-      - 'packaging/desktop/**'
-      - 'scripts/build-desktop-*'
-      - 'scripts/desktop_archive_graph.py'
-      - 'scripts/package-macos-desktop.py'
-      - 'scripts/publish-node-release.mjs'
-      - 'scripts/release-im-image.mjs'
-      - 'apps/im-server/**'
-      - 'apps/node/**'
-      - 'packages/channels/**'
-      - 'packages/dsh-integration/**'
-      - 'packages/dsh-trajectory-viewer/**'
-      - 'packages/personal-assistant/**'
-      - 'packages/product-contracts/**'
-      - 'src/IM/frontend/**'
-      - 'src/IM/shared/**'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'package.json'
-      - '!**/*.md'
-      - 'packages/dsh-integration/assets/**/*.md'
-      - 'packages/personal-assistant/assets/**/*.md'
   workflow_dispatch:
   workflow_call:
     inputs:
+      package_mac:
+        type: boolean
+        default: true
+      package_win:
+        type: boolean
+        default: true
       im_image:
         required: true
         type: string
@@ -48,6 +28,7 @@ permissions:
 
 jobs:
   macos-arm64:
+    if: github.event_name != 'pull_request' || inputs.package_mac
     runs-on: macos-15
     env:
       RELEASE_VERSION: ${{ inputs.version }}
@@ -156,6 +137,7 @@ jobs:
           compression-level: 0
 
   windows-x64:
+    if: github.event_name != 'pull_request' || inputs.package_win
     runs-on: windows-2022
     env:
       RELEASE_VERSION: ${{ inputs.version }}

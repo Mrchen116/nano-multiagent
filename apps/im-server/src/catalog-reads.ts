@@ -103,7 +103,7 @@ export class CatalogReads {
       abort = () => reject(controller.signal.reason ?? unavailable());
       controller.signal.addEventListener('abort',abort,{once:true});
     });
-    const timeoutMs = inspectionTimeouts(scope.connection.managedWindows === true).rpcMs;
+    const timeoutMs = inspectionTimeouts(scope.connection.managedWindows === true, !scope.agent_id).rpcMs;
     const timer = setTimeout(() => controller.abort(Object.assign(new Error('Catalog response timeout'), {statusCode:504})),timeoutMs);
     // A loader may fail synchronously or ignore abort; neither may retain this slot's waiter.
     let loaded: Promise<NodeCapabilities>;

@@ -101,7 +101,10 @@ jobs:
           fi
           VERSION="${TAGS%%,*}"
           VERSION="${VERSION##*:}"
-          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" != "workflow_dispatch" || "$VALIDATION_ONLY" != "true" ]]; then
+            VERSION="${VERSION#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Crewden IM image

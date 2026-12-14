@@ -38,6 +38,7 @@ describe('external main instructions', () => {
     const { prompt } = await promptFor('codex', false, ['inbox', 'send_message']);
     expect(prompt).not.toMatch(/send_user_message|delegate_worker|memory_maintenance|task_graph/);
     expect(prompt).toContain('requester');
+    expect(prompt).toContain('sender.represents');
   });
 });
 

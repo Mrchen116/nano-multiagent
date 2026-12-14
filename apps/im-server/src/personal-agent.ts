@@ -1,5 +1,7 @@
+import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
+import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
@@ -238,6 +240,15 @@ export class PersonalAgents {
     return !this.representedBy(message.id) && facts.is_owner && facts.delivery==='participant' && (facts.conversation_type==='direct' && this.ownerConversation(b,message.conversation_id)
       || facts.conversation_type==='group' && facts.addressed_to_agent);
   }
+  private inputActor(message: Row, displayName: string, isOwner: boolean) {
+    const represents = message.sender_type === 'agent' && paPrincipal(this.db, message.conversation_id, message.id);
+    return {
+      id: message.sender_user_id, name: displayName, type: message.sender_type, is_owner: isOwner,
+      ...(message.sender_source_id ? {source_id: message.sender_source_id} : {}),
+      ...(represents ? {represents} : {}),
+    };
+  }
+
   /** Project the same original facts for authorization and disclosure evidence.
    *
    * Args:
@@ -249,8 +260,7 @@ export class PersonalAgents {
   messageEvidence(b:Row,message:Row):Row {
     const original=this.ctx.messaging.message(message.id),facts=this.sourceFacts(b,message);
     return {id:message.id,conversation_id:message.conversation_id,...facts,
-      sender:{id:message.sender_user_id,name:original.sender.display_name,type:message.sender_type,is_owner:facts.is_owner,
-        ...(message.sender_source_id?{source_id:message.sender_source_id}:{})},
+      sender:this.inputActor(message, original.sender.display_name, facts.is_owner),
       ...(original.pa_agent_id?{pa_agent_id:original.pa_agent_id}:{}),
       content:message.content,created_at:message.created_at,attachments:original.attachments,
       ...(original.reply_to?{reply_to:original.reply_to}:{}),
@@ -264,8 +274,7 @@ export class PersonalAgents {
     return {
       id: message.id,
       ...(needsDecision !== undefined ? { needs_decision: needsDecision } : {}),
-      sender: { id: message.sender_user_id, name: original.sender.display_name, type: message.sender_type, is_owner: facts.is_owner,
-        ...(message.sender_source_id ? { source_id: message.sender_source_id } : {}) },
+      sender: this.inputActor(message, original.sender.display_name, facts.is_owner),
       ...(original.pa_agent_id ? { pa_agent_id: original.pa_agent_id } : {}),
       addressed_to_agent: facts.addressed_to_agent,
       ...(facts.addressed_to_owner ? { addressed_to_owner: true } : {}),
@@ -409,7 +418,7 @@ export class PersonalAgents {
     const ids=this.pendingObservationIds(b,policy.excluded_conversation_ids,limit);
     const items:Row[]=all(this.db,'SELECT * FROM pa_source_events WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id',JSON.stringify(ids)).map(e=>{
         const conversation=e.conversation_id?one(this.db,'SELECT type,external_source FROM conversations WHERE id=?',e.conversation_id):undefined;
-        const rawMessage=e.message_id?this.ctx.messaging.message(e.message_id):null;
+        const rawMessage=e.message_id?agentMessageSources(this.db,this.ctx.messaging.message(e.message_id)):null;
         const message=rawMessage && rawMessage.system_notice && typeof rawMessage.system_notice==='object' && (rawMessage.system_notice as Record<string,unknown>).kind==='agent_processing_failed'
           ? { ...rawMessage, system_notice: projectFailureNoticeForPeerAgent(rawMessage.system_notice as Record<string,unknown>) }
           : rawMessage;
@@ -575,10 +584,15 @@ export class PersonalAgents {
       case 'pa.runtime.status':
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
         this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,Number(args.available));return {recorded:true};
-      case 'pa.input.context':
-        return Array.isArray(args.source_message_ids)
+      case 'pa.input.context': {
+        const context = Array.isArray(args.source_message_ids)
           ? personalInputBatchContext(this.db, args.conversation_id, args.source_message_ids, cid => this.sourceAllowed(b, cid), m => this.messageAllowed(b, m), chat => this.batchConversationMeta(b, chat), (m, needsDecision) => this.compactMessageEvidence(b, m, needsDecision))
           : personalInputContext(this.db,args.source_message_id,m=>this.messageAllowed(b,m),m=>this.messageEvidence(b,m));
+        if (context.source_allowed === false) return context;
+        const assistant = this.ctx.messaging.agentUser(b.agent_id);
+        const owner = one(this.db, 'SELECT id, display_name AS name FROM users WHERE id=?', b.owner_user_id)!;
+        return {...context, review_for: {assistant: {id: assistant.id, name: assistant.display_name}, owner}};
+      }
       case 'pa.incidents.pending': return this.pendingIncidents(principal,args);
       case 'pa.incident.read': return this.incidentRead(principal,args);
       case 'pa.source.admit': return this.admitSource(principal,args);
@@ -618,6 +632,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
+    const proof = runtimeVerification.optional().safeParse(input.runtime_verification);
+    if (!proof.success) fail(422,'invalid runtime verification');
     const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
     const requestedReasoningEffort = typeof input.reasoning_effort === 'string' && input.reasoning_effort.trim() ? input.reasoning_effort.trim() : null;
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
@@ -726,7 +742,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
         try {
-          await ops.create(candidate,u.owner_id,b.node_id);
+          await ops.create({...candidate,runtime_verification:proof.data},u.owner_id,b.node_id);
         } catch(error) {
           discardUncommittedBinding(b,u.owner_id);
           throw error;

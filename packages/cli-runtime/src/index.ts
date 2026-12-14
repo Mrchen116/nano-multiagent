@@ -43,3 +43,4 @@ export * from './runtime/prompt-builder.js';
 export * from './runtime/handoff-store.js';
 export * from './runtime/cli-workers.js';
 export * from './runtime/cli-main-runtime.js';
+export * from './drivers/verify-reply.js';

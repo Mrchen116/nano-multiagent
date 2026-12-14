@@ -82,7 +82,7 @@ export function diagnosticToSetupError(data?: RpcDiagnosticData): ModelSetupErro
 
 /** Verify candidate credentials and every selected model without changing live Agent routes. */
 export async function probeModels(
-  candidate: { provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string },
+  candidate: { provider: string; providers: Record<string, unknown>; models: string[]; reasoning_efforts?: Record<string,string>; api_key?: string },
   signal: AbortSignal,
 ): Promise<ProbeResult> {
   let home: string | undefined;

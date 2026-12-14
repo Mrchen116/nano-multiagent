@@ -10,16 +10,27 @@ export function bindAnchoredPopover(
   measure = (): DOMRect | undefined => anchor.getBoundingClientRect(),
   observeSize = (reposition: () => void): ResizeObserver | null =>
     typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reposition),
+  placement: "side" | "below" = "side",
 ) {
   function position() {
     const rect = measure();
     const panel = card.current;
     if (!rect || !panel) return;
     const gap = 8;
-    const rightSide = rect.right + gap + panel.offsetWidth <= window.innerWidth - gap;
-    const leftSide = rect.left - panel.offsetWidth - gap >= gap;
-    const left = rightSide ? rect.right + gap : leftSide ? rect.left - panel.offsetWidth - gap : rect.left;
-    const top = rightSide || leftSide ? rect.top : rect.bottom + gap;
+    let left = rect.left;
+    let top = rect.bottom + gap;
+    if (placement === "below") {
+      left = rect.right - panel.offsetWidth;
+      const above = rect.top - gap - panel.offsetHeight;
+      if (top + panel.offsetHeight > window.innerHeight - gap && above >= gap) top = above;
+    } else {
+      const rightSide = rect.right + gap + panel.offsetWidth <= window.innerWidth - gap;
+      const leftSide = rect.left - panel.offsetWidth - gap >= gap;
+      if (rightSide || leftSide) {
+        left = rightSide ? rect.right + gap : rect.left - panel.offsetWidth - gap;
+        top = rect.top;
+      }
+    }
     panel.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - panel.offsetWidth - gap))}px`;
     panel.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - panel.offsetHeight - gap))}px`;
   }

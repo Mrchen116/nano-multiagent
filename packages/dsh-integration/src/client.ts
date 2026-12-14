@@ -8,7 +8,7 @@ import { dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { staleRuntimeMessage } from './input-evidence.js';
 import { RpcError, RpcPeer, type RpcFailureSource } from './rpc.js';
-import { cliEnvironmentRestoration } from './local-workers/cli-environment.js';
+import { cliEnvironmentKey, mergeCliEnvironment, nativeCliEnvironment } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -134,15 +134,36 @@ export class RuntimeClient {
     const watchOwner = options.inspectionWorker && process.platform !== 'win32';
     const preload = watchOwner ? ['--import', new URL('./inspection-owner-watch.js', import.meta.url).href] : [];
     if (options.inspectionWorker?.startupProgress) preload.push('--import', new URL('./inspection-startup-progress.js', import.meta.url).href);
-    // DSH captures its credential and proxy environment before serving the first RPC.
-    const bootEnv = {...process.env, ...options.env, ...cliEnvironmentRestoration(options.env)};
+    const bootEnv = mergeCliEnvironment(process.env, {
+      ...options.env, DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',
+      ...(options.inspectionWorker ? {NANO_CONFIGURATION_INSPECTION_ID:options.inspectionWorker.id, NANO_CONFIGURATION_INSPECTION_DEADLINE:options.inspectionWorker.deadlineAt?.toString(), NANO_CONFIGURATION_INSPECTION_REQUEST:options.inspectionWorker.requestId} : {}),
+      ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
+      ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
+    });
+    // dsh-subprocess 0.2.2-rc.5 strips KEY_n but keeps COUNT and VALUE_n. Remove this
+    // workaround once upstream Bash handles the entire indexed Git group consistently.
+    for (const key of Object.keys(bootEnv)) {
+      if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/.test(process.platform === 'win32' ? key.toUpperCase() : key)) delete bootEnv[key];
+    }
+    // A disposable inspector never delegates work. Loading the CLI runtime before
+    // its startup observer would hide real module progress from the idle watchdog.
+    if (!options.inspectionWorker) {
+      // DSH also writes its profile suffix after launch. Carry only differences, never
+      // the full node environment, and restore a user's own value of the carrier too.
+      const native = nativeCliEnvironment();
+      const keys = new Set([...Object.keys(native), ...Object.keys(bootEnv)]);
+      const originals = Object.fromEntries([...keys]
+        .filter(key => native[key] !== bootEnv[key])
+        .map(key => [key, native[key] ?? null]));
+      for (const name of ['DSH_USER_AGENT_SUFFIX', 'DSH_NANO_WORKER_ENV_ORIGINALS']) {
+        const key = cliEnvironmentKey(native, name);
+        originals[key] = native[key] ?? null;
+      }
+      bootEnv[cliEnvironmentKey(bootEnv, 'DSH_NANO_WORKER_ENV_ORIGINALS')] = JSON.stringify(originals);
+      preload.push('--import', new URL('../lib/cli-environment-preload.js', import.meta.url).href);
+    }
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
-      cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
-      env: { ...bootEnv, DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',
-        ...(options.inspectionWorker ? {NANO_CONFIGURATION_INSPECTION_ID:options.inspectionWorker.id, NANO_CONFIGURATION_INSPECTION_DEADLINE:options.inspectionWorker.deadlineAt?.toString(), NANO_CONFIGURATION_INSPECTION_REQUEST:options.inspectionWorker.requestId} : {}),
-        ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
-        ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
-      },
+      cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: bootEnv,
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
     this.rpc = RpcPeer.open('stdio', this.process.stdout, this.process.stdin, (error, source) => {

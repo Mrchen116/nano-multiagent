@@ -27,7 +27,7 @@
 | 刚说“记住/忘掉”但长期记忆未立刻改动 | 文档记忆采用前台只读 + Dreaming 落盘机制；当轮会先遵守，可查 `memory_maintenance(action="status")` 的 `maintenance.backlog`（注意 `sourcesPending: false` 不代表无积压）或按主人要求运行 `memory_maintenance(action="run")`。 |
 | 看不到 `/workflows`、`/deep-research` 或 `ultracode` | 确认该 Agent 已在工具选择中启用 `workflow` 并成功保存，再在下一轮新回复打开 slash 面板；`ultracode` 还要求当前有效模型支持 `xhigh`。 |
 | `workspace_root does not exist` | 创建 config 中的准确目录，或移除显式路径使用默认 workspace。 |
-| Agent 不回复或 LLM 报错 | 核对实际 `default_model`、备用链、provider 协议、上游健康和本次 LLM 日志。节点在线但最近一轮全局处理失败时，头像状态点会转为琥珀色并在单聊 / AI 协作顶部提示异常；主人可直接点击「切换模型」并在失败通知卡上点击「重试处理」。 |
+| Agent 不回复或 LLM 报错 | 核对实际 `default_model`、备用链、provider 协议、上游健康和本次 LLM 日志。助手头像的橙黄点表示在线但运行异常。管理者可点聊天失败提示旁的「···」查看工作记录、切换模型或检查引擎设置。确认不会重复执行后，点原提示旁的「重试」。 |
 | 飞书保存后未连接 / 群普通消息未入上下文 | 查看通道 runtime diagnostics、节点 online、App 凭据、Bot/长连接设置和权限；群背景消息需额外授权 `im:message.group_msg`。 |
 | 个人微信掉线、凭据失效或非本人发消息无回复 | 微信严格仅接收绑定者本人私聊；若上游提示已在别处重绑或凭据失效，在通道页重新扫码绑定并核对 runtime diagnostics。 |
 | 产品回答与现场不一致 | 明确记录差异，以已核实的现场事实描述本机；不要静默把手册或猜测当作运行事实。 |

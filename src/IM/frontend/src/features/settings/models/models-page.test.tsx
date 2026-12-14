@@ -30,6 +30,13 @@ function mount(cache = createTestQueryClient({ queries: { gcTime: 0 } })) {
   render(withDataRouter(cache, router));
   return cache;
 }
+function verifyThenSave(before: SetupStatus, revision: string) {
+  vi.mocked(setupNode).mockImplementation(async (_,input) => {
+    if (input.action === 'verify_save') return {...before,operation:{id:input.operation_id,state:'testing',phase:'verified'}};
+    if (input.action === 'confirm_save') return {...before,revision,operation:{id:input.operation_id,state:'succeeded'}};
+    return before;
+  });
+}
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear(); setLanguage('en');
   useAuthStore.getState().setSession({access_token: 'test', user: TEST_AUTH_USER});
@@ -60,13 +67,37 @@ it('edits multiple model capabilities with a stable service ID and preserves a b
   await userEvent.click(screen.getAllByText('Model capabilities')[1]);
   await userEvent.type(screen.getAllByLabelText('Context window')[1], '64000');
   await userEvent.click(screen.getAllByLabelText('Supports image input')[1]);
-  vi.mocked(setupNode).mockResolvedValue({...snapshot, revision: 'r2', operation: {id: 'save-1', state: 'succeeded'}});
+  verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', {name: 'Save changes'}));
   await screen.findByText(/Model service saved/);
-  const input = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  const input = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
   expect(input).toMatchObject({provider: 'custom-team', revision: 'r1', models: [{id: 'shared'}, {id: 'second', context_window: 64000, input: ['text', 'image']}]});
   expect(input).not.toHaveProperty('api_key');
+  expect(setupNode).toHaveBeenCalledWith('computer',{action:'confirm_save',operation_id:input.operation_id});
 });
+it('saves a rename without a reply confirmation or another request', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  expect(screen.getByText(/Renaming needs no test/)).toHaveTextContent(/small amount of credit/);
+  await userEvent.type(screen.getByLabelText('Service name'), ' revised');
+  vi.mocked(setupNode).mockImplementation(async (_, input) => ({
+    ...snapshot, revision: 'r2', operation: {id: input.operation_id!, state: 'succeeded'},
+  }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText(/Model service saved/)).toBeInTheDocument();
+  expect(vi.mocked(setupNode).mock.calls.map(([, body]) => body.action).filter(action => action !== 'status')).toEqual(['verify_save']);
+});
+it('asks for a replacement key before checking a service on another origin', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
+  const address = screen.getByLabelText(/API URL/);
+  await userEvent.clear(address);
+  await userEvent.type(address,'https://new.test/v1');
+  await userEvent.click(screen.getByRole('button', {name:'Save changes'}));
+  expect(await screen.findByText(/Enter the API key for the new address/)).toBeInTheDocument();
+  expect(vi.mocked(setupNode).mock.calls.every(([,input]) => input.action === 'status')).toBe(true);
+});
+
 it('takes built-in API choices from the catalog and keeps subscription login separate', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', {name: '+ Add service'}));
@@ -86,8 +117,8 @@ it('identifies a denied model and keeps the draft editable without blaming crede
   await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
   await userEvent.clear(screen.getByLabelText('Model ID'));
   await userEvent.type(screen.getByLabelText('Model ID'), 'gpt-6.3-astra');
-  vi.mocked(setupNode).mockResolvedValue({...snapshot, operation: {id: 'edit', state: 'failed',
-    error: {code: 'access_denied', http_status: 403, failed_model: 'gpt-6.3-astra', message: 'raw'}}});
+  vi.mocked(setupNode).mockImplementation(async (_,input) => ({...snapshot, operation: {id: input.operation_id!, state: 'failed',
+    error: {code: 'access_denied', http_status: 403, failed_model: 'gpt-6.3-astra', message: 'raw'}}}));
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent(/gpt-6.3-astra.*403/);
@@ -102,7 +133,7 @@ it('compares conflicts explicitly before reapplying the untouched draft at the n
   await userEvent.clear(screen.getByLabelText('Service name'));
   await userEvent.type(screen.getByLabelText('Service name'), 'My draft');
   const latest = {...snapshot, revision: 'r2', services: [{...service, display_name: 'Remote name'}]};
-  vi.mocked(setupNode).mockImplementation(async (_, input) => input.action === 'save' ? {...latest, error: {code: 'conflict', message: 'Configuration changed'}} : latest);
+  vi.mocked(setupNode).mockImplementation(async (_, input) => input.action === 'verify_save' ? {...latest, error: {code: 'conflict', message: 'Configuration changed'}} : latest);
   await userEvent.click(screen.getByRole('button', {name: 'Save changes'}));
   expect(await screen.findByText('Review the latest configuration')).toBeInTheDocument();
   expect(screen.getByLabelText('Service name')).toHaveValue('My draft');
@@ -110,10 +141,10 @@ it('compares conflicts explicitly before reapplying the untouched draft at the n
   await userEvent.click(screen.getByRole('button', {name: 'Compare latest configuration'}));
   await screen.findByText(/Remote name/);
   await userEvent.click(screen.getByRole('button', {name: 'Reapply my changes after review'}));
-  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'save')).toHaveLength(1);
-  vi.mocked(setupNode).mockResolvedValue({...latest, revision: 'r3', operation: {id: 'saved', state: 'succeeded'}});
+  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'verify_save')).toHaveLength(1);
+  verifyThenSave(latest, 'r3');
   await userEvent.click(screen.getByRole('button', {name: 'Save changes'}));
-  await waitFor(() => expect(setupNode).toHaveBeenCalledWith('computer', expect.objectContaining({action: 'save', revision: 'r2', display_name: 'My draft'})));
+  await waitFor(() => expect(setupNode).toHaveBeenCalledWith('computer', expect.objectContaining({action: 'verify_save', revision: 'r2', display_name: 'My draft'})));
 });
 it('keeps offline drafts and asks for a review after recovery instead of silently refreshing their revision', async () => {
   const cache = mount();
@@ -155,17 +186,38 @@ it('shows dependency names without removing a service and waits for confirmation
   expect(await screen.findByRole('link', {name: 'Research assistant'})).toHaveAttribute('href', '/settings/agents/research');
   expect(screen.getByRole('heading', {name: 'Team service'})).toBeInTheDocument();
 });
-it('does not claim cancellation before the running operation reaches a terminal state', async () => {
+it('cancels only this operation and discards late verification before a new explicit exception', async () => {
   const cache = mount();
   await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
-  const pending = {...snapshot, operation: {id: 'operation', state: 'testing' as const}};
-  vi.mocked(setupNode).mockResolvedValue(pending);
+  let operationID = '';
+  vi.mocked(setupNode).mockImplementation(async (_,input) => {
+    if (input.action === 'verify_save') operationID = input.operation_id;
+    return {...snapshot, operation:{id:operationID,state:input.action === 'cancel' ? 'cancelled' : 'testing'}};
+  });
   await userEvent.click(screen.getByRole('button', {name: 'Save changes'}));
   await userEvent.click(await screen.findByRole('button', {name: 'Cancel verification'}));
-  expect(screen.queryByText(/Verification cancelled without saving/)).not.toBeInTheDocument();
-  vi.mocked(setupNode).mockResolvedValue({...pending, revision: 'r2', operation: {id: 'operation', state: 'succeeded'}});
+  expect(setupNode).toHaveBeenCalledWith('computer',{action:'cancel',operation_id:operationID});
+  expect(await screen.findByText(/Verification cancelled without saving/)).toBeInTheDocument();
+  vi.mocked(setupNode).mockResolvedValueOnce({...snapshot,operation:{id:operationID,state:'testing',phase:'verified'}});
   await act(() => cache.invalidateQueries({queryKey: ['node-setup']}));
-  expect(await screen.findByText(/Model service saved/)).toBeInTheDocument();
+  expect(vi.mocked(setupNode).mock.calls.some(([,body]) => body.action==='confirm_save')).toBe(false);
+  vi.mocked(setupNode).mockResolvedValueOnce(snapshot);
+  await act(() => cache.invalidateQueries({queryKey: ['node-setup']}));
+  await userEvent.click(screen.getByRole('button', {name: /AI Models & API/}));
+  await userEvent.click(screen.getByRole('button', {name: '+ Add service'}));
+  await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Local');
+  await userEvent.type(screen.getByLabelText(/API URL/), 'http://localhost:3322/v1');
+  await userEvent.type(screen.getByLabelText('Model ID'), 'example');
+  vi.mocked(setupNode).mockImplementation(async (_,input) => {
+    if (input.action === 'verify_save') operationID = input.operation_id;
+    return {...snapshot, operation:input.action === 'confirm_save' ? {id:operationID,state:'succeeded',unverified:true}
+      : {id:operationID,state:'testing',phase:'unverified'}};
+  });
+  await userEvent.click(screen.getByRole('button', {name: 'Test and save'}));
+  await userEvent.click(await screen.findByRole('button', {name:'Save anyway'}));
+  expect(await screen.findByText(/Saved without verifying replies/)).toBeInTheDocument();
+  expect(setupNode).toHaveBeenCalledWith('computer',{action:'confirm_save',operation_id:operationID,allow_unverified:true});
 });
 it('offers a connection guide for missing or offline computers without reporting an empty model configuration', async () => {
   vi.mocked(getOnboarding).mockResolvedValue({nodes: [], agents: [], install});
@@ -207,10 +259,10 @@ it('drops the previous catalog defaults from both the editor and the save reques
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(null);
   expect(screen.getByLabelText('Supports image input')).not.toBeChecked();
 
-  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'saved', state: 'succeeded' } });
+  verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
   await screen.findByText(/Model service saved/);
-  const save = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save');
+  const save = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save');
   expect(save?.[1].models).toEqual([{ id: 'text-mini' }]);
 });
 
@@ -296,14 +348,14 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   // Submitting Gemini without API key is blocked client-side.
   await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
   expect(screen.getByRole('alert')).toHaveTextContent(/Gemini API requires an API key/i);
-  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'save')).toHaveLength(0);
+  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'verify_save')).toHaveLength(0);
 
   // Supplying API key sends reasoning_efforts with Gemini 4 fixed levels.
   await userEvent.type(screen.getByLabelText('API Key'), 'gm-live-key');
-  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-gm', state: 'succeeded' } });
+  verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
   await screen.findByText(/Model service saved/);
-  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
   expect(saveCall).toMatchObject({
     protocol: 'google-generative-ai',
     api_key: 'gm-live-key',
@@ -394,10 +446,10 @@ it('keeps Model capabilities open while clearing and typing custom reasoning API
 
   // Toggling reasoning levels off sends explicit reasoning_efforts: null on save.
   await userEvent.click(screen.getByLabelText('Reasoning levels'));
-  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-off', state: 'succeeded' } });
+  verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText(/Model service saved/);
-  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
   expect(saveCall.models?.[0]?.reasoning_efforts).toBeNull();
 });
 

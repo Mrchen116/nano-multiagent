@@ -213,10 +213,11 @@ describe('CLI Dreaming evidence and manual requests', () => {
 
   it('requires request_ref at Host dispatch and refuses arbitrary paths and unsupported legacy imports', async () => {
     const callback = vi.fn(async () => ({ status: 'completed' }));
+    const turn = { turnId: 't', sessionId, conversationId: 'global', inputSource: 'user', interactive: true,
+        isExternalEvent: false, hasDirectOwnerRequest: true, unattendedFallback: 'deny', ownerRequestRefs: new Set([request.requestRef]) } as const;
     const gateway = new HostMcpGateway({
       agentId, sessionId, agentHome: '.', workspace: '.', mode: 'global', personal: true,
-      getActiveTurn: () => ({ turnId: 't', sessionId, conversationId: 'global', inputSource: 'user', interactive: true,
-        isExternalEvent: false, hasDirectOwnerRequest: true, unattendedFallback: 'deny', ownerRequestRefs: new Set([request.requestRef]) }),
+      getActiveTurn: () => turn,
       isToolAllowed: () => true, requestHumanApproval: async () => 'allowed-once', onProductCall: async () => ({}),
       onMemoryMaintenance: callback, redaction: new SecretRedactionCore(),
     });

@@ -34,7 +34,6 @@ export async function fakeCli(
     const fs = require('node:fs');
     const emit = value => console.log(JSON.stringify(value));
     fs.writeFileSync('args', JSON.stringify(process.argv.slice(2)));
-    fs.writeFileSync('env', JSON.stringify(process.env));
     require('node:readline').createInterface({input: process.stdin}).on('line', line => {
       const m = JSON.parse(line);
       fs.appendFileSync('frames', line+'\\n');

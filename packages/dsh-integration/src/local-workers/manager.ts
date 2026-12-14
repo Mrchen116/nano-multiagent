@@ -203,6 +203,7 @@ export function threadWorkerInstructions(options: { runtime?: WorkerRuntime; int
     ...(intelligentUiEnabled
       ? ['- When an interactive visualization, form, or decision card reduces effort, first read the nano-interactive-ui skill and pass interactive={ source } to thread_reply (map any send_message example in the skill to thread_reply without target).']
       : []),
+    '- Host-provided represents on a PA sender identifies who it speaks for. Stay within this thread and the original permissions. Refer requests for delivery elsewhere to your parent.',
     '- Use thread_read to read earlier thread history or download an attachment from this thread via download_attachment_id.',
     '',
     isDsh

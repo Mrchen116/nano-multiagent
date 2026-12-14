@@ -58,22 +58,46 @@ export class UsageFacts {
   if(created)this.emit(a.owner_id,'assistant_ready','assistant_ready',1,Date.now(),meta);
  }catch{}}
  work(node:string,journal:string,e:Row){try{
-  if(!this.ctx.usage?.anyEnabled())return;const a=this.agent(e.root_agent_id);if(!a)return;
+  const starting=e.type==='turn_start'||e.type==='turn_started';
+  const terminal=['turn_end','run_completed','run_failed','run_cancelled'].includes(e.type);
+  if(!starting&&!terminal&&!['worker_state','message_sent','tool_end','model_selected'].includes(e.type))return;
   const at=e.observed_at?Date.parse(e.observed_at):Date.now();if(!Number.isFinite(at))return;
-  const p=e.payload??{},key=`work:${e.root_agent_id}:${e.session_id}:${e.turn_id??p.turn_id??''}`,event=`${node}:${journal}:${e.seq}`,meta=this.meta(a);
-  const session=one(this.ctx.db,'SELECT scope,payload FROM agent_work_sessions WHERE session_id=?',e.session_id);
-  if(session?.scope==='worker'){
-   const workerKey=`worker:${e.session_id}`;
-   if(e.type==='worker_state'&&p.status==='starting'){const owner=this.grant(a.owner_id,at);if(owner){if(this.starts.size>=1000)this.starts.delete(this.starts.keys().next().value!);this.starts.set(workerKey,{at,first:false,owner,meta});}}
-   if(e.type==='worker_state'&&['completed','failed','interrupted'].includes(p.status)){const start=this.starts.get(workerKey);if(this.valid(start?.owner))this.emit(a.owner_id,'worker_runs',workerKey,1,at,meta);this.starts.delete(workerKey);}return;
+  const p=e.payload??{},key=`work:${e.root_agent_id}:${e.session_id}:${e.turn_id??p.turn_id??''}`;
+  // Deltas never touch statistics. Reuse the start's grant and release for
+  // high-frequency tool/model facts without querying the Agent or session.
+  if(e.type==='message_sent')return this.first(key,at);
+  if(e.type==='tool_end'||e.type==='model_selected'){
+   const start=this.starts.get(key);
+   if(!start?.owner||!this.valid(start.owner))return;
+   const event=`${node}:${journal}:${e.seq}`;
+   if(e.type==='tool_end')this.emit(start.owner.owner,toolCategory(String(p.tool_name??p.name??'')),`tool:${event}`,1,at,start.meta);
+   else this.emit(start.owner.owner,modelCategory(String(p.model??'')),`model:${event}`,1,at,start.meta);
+   return;
   }
-  if(e.type==='turn_start'||e.type==='turn_started'){
+  if(!this.ctx.usage?.anyEnabled())return;
+  if(starting||e.type==='worker_state'){
+   const session=one(this.ctx.db,'SELECT scope,payload FROM agent_work_sessions WHERE session_id=?',e.session_id);
+   if(session?.scope==='worker'){
+    if(e.type!=='worker_state')return;
+    const workerKey=`worker:${e.session_id}`;
+    if(p.status==='starting'){
+     const a=this.agent(e.root_agent_id),owner=a&&this.grant(a.owner_id,at);
+     if(a&&owner){if(this.starts.size>=1000)this.starts.delete(this.starts.keys().next().value!);this.starts.set(workerKey,{at,first:false,owner,meta:this.meta(a)});}
+    }else if(['completed','failed','interrupted'].includes(p.status)){
+     const start=this.starts.get(workerKey);
+     if(start?.owner&&this.valid(start.owner))this.emit(start.owner.owner,'worker_runs',workerKey,1,at,start.meta);
+     this.starts.delete(workerKey);
+    }
+    return;
+   }
+   if(!starting)return;
+   const a=this.agent(e.root_agent_id);if(!a)return;
    this.start(a,key,at,p.trigger?.kind==='human'?this.initiator(p.trigger?.source?.messageId):undefined);
-   const runtime=session?.payload?JSON.parse(session.payload).runtime:a.main_runtime;
-   if(['dsh','codex','claude','antigravity'].includes(runtime))this.emit(a.owner_id,runtime,`engine:${key}`,1,at,meta);
+   const start=this.starts.get(key),runtime=session?.payload?JSON.parse(session.payload).runtime:a.main_runtime;
+   if(start?.owner&&['dsh','codex','claude','antigravity'].includes(runtime))this.emit(a.owner_id,runtime,`engine:${key}`,1,at,start.meta);
   }
-  if(e.type==='message_sent')this.first(key,at);
-  if (['turn_end','run_completed','run_failed','run_cancelled'].includes(e.type)) {
+  if (terminal) {
+   const meta=this.starts.get(key)?.meta;
    const status = workTerminalStatus(e.type, p);
    this.finish(key, status, p.elapsed_ms ?? p.duration_ms, p.error, at);
    // Inbox wakes are system inputs. Only a committed reply to a fully read DM
@@ -85,12 +109,10 @@ export class UsageFacts {
         AND u.membership_status='active'`, e.session_id, e.turn_id);
     for (const reply of replies) {
      const grant = this.grant(reply.owner_id, Date.parse(reply.created_at));
-     if (grant) this.emit(grant.owner, 'first_success', 'first_success', 1, at, meta);
+     if (grant) this.emit(grant.owner, 'first_success', 'first_success', 1, at, meta ?? usageNodeMeta(this.ctx,node));
     }
    }
   }
-  if(e.type==='tool_end'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,toolCategory(String(p.tool_name??p.name??'')),`tool:${event}`,1,at,meta);
-  if(e.type==='model_selected'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,modelCategory(String(p.model??'')),`model:${event}`,1,at,meta);
  }catch{/* Optional statistics never throw into Work persistence. */}}
  /** Link an accepted single-thread response to its actual input without retaining message contents. */
  chatStart(agent:string,messageId:string,sourceMessageId?:string,run?:string){try{

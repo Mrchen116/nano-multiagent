@@ -192,6 +192,12 @@ final class CrewdenParityUITests: XCTestCase {
         setup.tap()
         let submit = app.buttons["assistant.setup.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 30))
+        app.buttons["稍后"].tap()
+        XCTAssertTrue(setup.waitForExistence(timeout: 10))
+        setup.tap()
+        XCTAssertTrue(submit.waitForExistence(timeout: 30))
+        let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: submit)
+        wait(for: [ready], timeout: 30)
         capture("crewden-create-pa")
         submit.tap()
         let suggestion = app.buttons["找到第一步"]
@@ -200,6 +206,10 @@ final class CrewdenParityUITests: XCTestCase {
         suggestion.tap()
         XCTAssertTrue((app.textViews.firstMatch.value as? String)?.contains("第一步") == true)
         XCTAssertTrue(app.buttons["发送"].isEnabled)
+        // The first Back must lead to Chats, with no setup screen underneath the conversation.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.textFields["搜索聊天"].waitForExistence(timeout: 10))
+        XCTAssertFalse(submit.exists)
     }
     func testFindAndQuoteHistoricalMessage() throws {
         try launch()
@@ -227,6 +237,53 @@ final class CrewdenParityUITests: XCTestCase {
         app.buttons["发送"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", try required("NANO_UI_REPLY_TEXT"))).firstMatch.waitForExistence(timeout: 10))
     }
+    func testCreateVerifiedGlobalAssistant() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        app.navigationBars.buttons["新建助手"].tap()
+        let field = app.textFields["例如：研究助手"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let name = "Atlas" + UUID().uuidString.prefix(6)
+        field.tap()
+        field.typeText(name)
+        let charge = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "少量额度")).firstMatch
+        XCTAssertTrue(charge.waitForExistence(timeout: 40))
+        capture("create-charge")
+        app.navigationBars.buttons["创建"].tap()
+        if app.buttons["取消验证"].waitForExistence(timeout: 3) { capture("create-verifying") }
+        XCTAssertTrue(app.staticTexts["助手已创建"].waitForExistence(timeout: 50))
+        XCTAssertTrue(app.staticTexts[name].exists)
+        capture("create-result")
+    }
+
+    func testReconnectPersonalAssistant() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let personal = app.buttons["personal-agent-settings"]
+        XCTAssertTrue(personal.waitForExistence(timeout: 20))
+        personal.tap()
+        let runtime = app.buttons["pa-proactive-planning-row"]
+        XCTAssertTrue(runtime.waitForExistence(timeout: 15))
+        runtime.tap()
+        let reconnect = app.buttons["重新连接"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 40))
+        for _ in 0..<5 where !reconnect.isHittable { app.swipeUp() }
+        reconnect.tap()
+        let verify = app.buttons["验证并重新连接"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 6))
+        capture("reconnect-confirm")
+        verify.tap()
+        let cancel = app.buttons["取消验证"]
+        if cancel.waitForExistence(timeout: 3) { capture("reconnect-verifying") }
+        let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "连接已重置")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 45))
+        capture("reconnect-result")
+    }
+
     func testManagePersonalAssistantExclusions() throws {
         try launch()
         let chatID = try required("NANO_UI_POLICY_CHAT")

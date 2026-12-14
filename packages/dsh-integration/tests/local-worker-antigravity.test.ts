@@ -4,13 +4,20 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { cwd, details, fakeCli, frames, mcp, onEnd, onReport, turnUsages } from './helpers/local-worker-cli.js';
 
-it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permission denials, steering, context usage and TMPDIR cleanup', async () => {
+it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permission denials, steering, context usage and inherited user settings', async () => {
+  vi.stubEnv('SSH_CLIENT', 'fixture');
+  vi.stubEnv('TMPDIR', cwd);
+  vi.stubEnv('AGY_CLI_DISABLE_AUTO_UPDATE', 'false');
+  vi.stubEnv('PYTHONUNBUFFERED', '0');
+  vi.stubEnv('NO_COLOR', '');
   vi.stubEnv('SSH_CONNECTION', '10.0.0.1 22 10.0.0.2 22');
   vi.stubEnv('SSH_TTY', '/dev/pts/1');
   vi.stubEnv('BROWSER', '/usr/bin/open');
   const worker = await fakeCli(
     'antigravity',
     `
+    const {SSH_CLIENT, SSH_CONNECTION, SSH_TTY, BROWSER, NO_COLOR, PYTHONUNBUFFERED, AGY_CLI_DISABLE_AUTO_UPDATE, TMPDIR} = process.env;
+    fs.writeFileSync('env', JSON.stringify({SSH_CLIENT, SSH_CONNECTION, SSH_TTY, BROWSER, NO_COLOR, PYTHONUNBUFFERED, AGY_CLI_DISABLE_AUTO_UPDATE, TMPDIR}));
     const answer = (id, result) => emit({jsonrpc:'2.0', id, result});
     const update = upd => emit({jsonrpc:'2.0', method:'session/update', params:{sessionId:'agy-s1', update:upd}});
     if(m.method==='initialize') answer(m.id, {
@@ -66,13 +73,10 @@ it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permissio
   );
   expect(worker.sessionId).toBe('agy-s1');
   const spawnedEnv = JSON.parse(await readFile(join(cwd, 'env'), 'utf8')) as Record<string, string>;
-  expect(spawnedEnv.SSH_CONNECTION).toBeUndefined();
-  expect(spawnedEnv.SSH_TTY).toBeUndefined();
-  expect(spawnedEnv.BROWSER).toBeUndefined();
-  expect(spawnedEnv.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true');
-  const runtimeTmp = spawnedEnv.TMPDIR ?? spawnedEnv.TEMP;
-  expect(runtimeTmp).toBeTruthy();
-  expect(existsSync(runtimeTmp!)).toBe(true);
+  expect(spawnedEnv).toMatchObject({
+    SSH_CLIENT: 'fixture', SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 22', SSH_TTY: '/dev/pts/1',
+    BROWSER: '/usr/bin/open', NO_COLOR: '', PYTHONUNBUFFERED: '0', AGY_CLI_DISABLE_AUTO_UPDATE: 'false', TMPDIR: cwd,
+  });
 
   expect(await worker.send('first')).toEqual(expect.any(String));
   await expect.poll(() => onReport.mock.calls.length).toBe(2);
@@ -138,7 +142,7 @@ it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permissio
   expect(details().at(-1)?.fact).toMatchObject({ type: 'turn_end', payload: { status: 'failed', model: 'gemini-4-carbon' } });
 
   await worker.close();
-  expect(existsSync(runtimeTmp!)).toBe(false);
+  expect(existsSync(cwd)).toBe(true);
 });
 
 it('omits partial token usage when a steered prompt is cancelled and settles out-of-order steer failures without hanging', async () => {
@@ -190,7 +194,8 @@ it('omits partial token usage when a steered prompt is cancelled and settles out
   expect(turnUsages()[1]?.[1]).toBeUndefined();
 });
 
-it('rejects Antigravity startup when signed out or missing auto mode and cleans up TMPDIR', async () => {
+it('rejects Antigravity startup when signed out or missing auto mode without removing the user temp directory', async () => {
+  vi.stubEnv('TMPDIR', cwd);
   await expect(
     fakeCli(
       'antigravity',
@@ -199,8 +204,7 @@ it('rejects Antigravity startup when signed out or missing auto mode and cleans 
       `,
     ),
   ).rejects.toThrow(/not signed in|authenticate/i);
-  const firstEnv = JSON.parse(await readFile(join(cwd, 'env'), 'utf8')) as Record<string, string>;
-  expect(existsSync((firstEnv.TMPDIR ?? firstEnv.TEMP)!)).toBe(false);
+  expect(existsSync(cwd)).toBe(true);
 
   await expect(
     fakeCli(
@@ -212,6 +216,5 @@ it('rejects Antigravity startup when signed out or missing auto mode and cleans 
       `,
     ),
   ).rejects.toThrow(/auto/i);
-  const secondEnv = JSON.parse(await readFile(join(cwd, 'env'), 'utf8')) as Record<string, string>;
-  expect(existsSync((secondEnv.TMPDIR ?? secondEnv.TEMP)!)).toBe(false);
+  expect(existsSync(cwd)).toBe(true);
 });

@@ -2,6 +2,8 @@ import SwiftUI
 
 private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlSettings]
+    struct Node: Decodable, Sendable { let state: String }
+    let node: Node?
     let config: AgentConfig
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?
@@ -144,6 +146,7 @@ struct AgentConfigView: View {
     @State private var capabilities: AgentCapabilities?
     @State private var settingsRead: AgentSettingsRead<JSONValue>?
     @State private var ready = false
+    @State private var nodeOnline = false
     @State private var error: String?
     @State private var capabilityError: String?
     @State private var busy = false
@@ -153,6 +156,22 @@ struct AgentConfigView: View {
     @State private var confirmLeave = false
     @State private var confirmScopeWiden = false
     @State private var confirmRuntimeSwitch = false
+    @State private var runtimeCheck = RuntimeCheck()
+    @State private var reconnecting = false
+    @State private var resetMessage: String?
+    @State private var switchMessage: String?
+    private var global: Bool { personal || config?.work_mode == "global" }
+    private var changesEngine: Bool {
+        guard global, let config else { return false }
+        return (config.main_runtime ?? "dsh") != draft.main_runtime || (config.default_model ?? "") != draft.default_model
+    }
+    private var runtimeNode: String { config?.node_id ?? capabilities?.node_id ?? "" }
+    private var candidate: RuntimeCandidate { .init(node: runtimeNode, draft: draft) }
+    private var currentEngine: String {
+        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(catalog.external, defaultModel: capabilities?.platform_default_model)
+    }
+    private var targetEngine: String { candidate.label(catalog.external, defaultModel: capabilities?.platform_default_model) }
+
     @State private var preview: AgentPrompt?
     @State private var saved = false
     @State private var lifecycleUserID: String?
@@ -171,6 +190,8 @@ struct AgentConfigView: View {
             != config.draft.editableValues(capabilities: capabilities, personal: personal)
     }
 
+    // Reconnecting uses the saved route even if the independent capability refresh failed.
+    private var reconnectDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting || runtimeNode.isEmpty }
     private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
 
     private var serverRevokedRuntimes: [String] {
@@ -180,7 +201,7 @@ struct AgentConfigView: View {
     private var canSave: Bool {
         if draft.main_runtime != (config?.main_runtime ?? "dsh"), !catalog.allows(draft.main_runtime) { return false }
         let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
-        return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ready && !busy && !runtimeCheck.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
@@ -250,17 +271,28 @@ struct AgentConfigView: View {
                     }
                 }
             } footer: {
-                CrewdenSaveBar(
-                    dirty: dirty && !pending && !conflicted,
-                    canSave: canSave,
-                    busy: busy,
-                    onDiscard: discardDraft,
-                    onSave: { Task { await save() } }
-                )
+                VStack(spacing: 0) {
+                    switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
+                    CrewdenSaveBar(
+                        dirty: dirty && !pending && !conflicted,
+                        canSave: canSave,
+                        busy: busy,
+                        onDiscard: discardDraft,
+                        onSave: { Task { await save() } }
+                    )
+                }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: conflicted) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: currentConfig?.profile_version) { _, value in
+                if value != nil { proxy.scrollTo("configuration-status", anchor: .top) }
+            }
+            .onChange(of: pending) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
+        .onChange(of: draft) { runtimeCheck.cancel(client); reconnecting = false; resetMessage = nil }
+        .onChange(of: config?.profile_version) { runtimeCheck.cancel(client) }
+        .onDisappear { runtimeCheck.cancel(client) }
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
             if !enabled, let config { draft.collaboration_scope = config.collaboration_scope }
         }
@@ -303,7 +335,7 @@ struct AgentConfigView: View {
             Button(L("取消", "Cancel"), role: .cancel) {}
             Button(L("确认切换并保存", "Confirm switch and save")) { Task { await save(confirmedRuntimeSwitch: true) } }
         } message: {
-            Text(L("切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。", "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved."))
+            Text(runtimeSwitchMessage)
         }
         .sheet(item: $preview) { value in AgentTextSheet(title: L("提示词预览", "Prompt preview"), text: value.prompt, preview: true) }
         .task { lifecycleUserID = await client.session.currentUser()?.owner_id; await load() }
@@ -321,6 +353,19 @@ struct AgentConfigView: View {
         }
     }
 
+    private var switchFeedback: RuntimeFeedback? {
+        guard changesEngine && !pending && !conflicted else { return nil }
+        return RuntimeFeedback(client: client, check: runtimeCheck, intent: .change, target: targetEngine, current: currentEngine,
+            startsNewSession: (config?.main_runtime ?? "dsh") != draft.main_runtime) {
+                Task { await save(confirmedScopeWiden: true, allow: true) }
+            }
+    }
+
+    private var runtimeSwitchMessage: String {
+        let selection = currentEngine + " → " + targetEngine
+        let handoff = L("新引擎会从近期对话摘要开始。工作文件、记忆、技能和定时任务都会保留。", "The new engine starts with a summary of your recent conversation. Files, memories, skills and schedules are preserved.")
+        return [selection, handoff].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     private var protectDraft: Bool { dirty || pending || roleHasUnsavedChanges }
 
     private func requestChat() {
@@ -499,6 +544,51 @@ struct AgentConfigView: View {
 
     // MARK: - Section 4: Model & Background Engines
 
+    private func connectionControls(_ config: AgentConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L("当前配置 · ", "Current · ") + currentEngine).font(.footnote).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                if !reconnecting && !changesEngine {
+                    Button(L("重新连接", "Reconnect")) { resetMessage = nil; reconnecting = true }
+                        .disabled(reconnectDisabled)
+                }
+            }
+            if reconnecting && !changesEngine {
+                RuntimeFeedback(client: client, check: runtimeCheck, intent: .reconnect, target: currentEngine) {
+                    Task { await reconnect(config, allow: true) }
+                }
+                if !runtimeCheck.busy {
+                    HStack {
+                        Button(L("验证并重新连接", "Verify and reconnect")) { Task { await reconnect(config) } }
+                            .disabled(reconnectDisabled)
+                        Button(L("取消", "Cancel")) { runtimeCheck.cancel(client); reconnecting = false }
+                    }
+                }
+            }
+            if let resetMessage { Text(resetMessage).foregroundStyle(NanoTheme.ink) }
+        }.font(.footnote).buttonStyle(.borderless).padding(14)
+    }
+
+    private func reconnect(_ config: AgentConfig, allow: Bool = false) async {
+        let current = RuntimeCandidate(node: runtimeNode, draft: config.draft)
+        guard !reconnectDisabled, let receipt = await runtimeCheck.authorize(client, candidate: current, allow: allow) else { return }
+        busy = true
+        defer { busy = false; runtimeCheck.finish(); reconnecting = false }
+        do {
+            let result: RuntimeReconnectReply = try await client.send(agentPath(agentID) + "/reconnect", body: ["runtime_verification":receipt])
+            resetMessage = result.ok
+                ? L("连接已重置，下次收到消息时将重新连接。","Connection reset. The next message will reconnect.")
+                : L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(result.message)
+        } catch {
+            if let api = error as? APIError, api.status < 500 {
+                resetMessage = L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(api.code)
+            } else {
+                resetMessage = L("尚未确认重连结果，请刷新设置并检查连接。","Reset not confirmed. Refresh settings and check the connection.")
+            }
+        }
+    }
+
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
@@ -513,6 +603,7 @@ struct AgentConfigView: View {
         return CrewdenSection(L("模型与执行", "Model & execution"), footer: draft.work_mode == "global" || personal
             ? L("主引擎负责对话和决策。遇到耗时的任务，助手可交给后台引擎处理。", "The main engine handles conversations and decisions. Background engines can take on longer tasks.")
             : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
+            if global { connectionControls(config) }
             if capabilities != nil {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
                               computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
@@ -676,6 +767,7 @@ struct AgentConfigView: View {
                     error: error,
                     saved: saved,
                     scopeWidenMessage: scopeWidenMessage,
+                    switchFeedback: switchFeedback,
                     onDiscard: discardDraft,
                     onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) },
                     onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }
@@ -784,6 +876,7 @@ struct AgentConfigView: View {
                         error: error,
                         saved: saved,
                         scopeWidenMessage: scopeWidenMessage,
+                        switchFeedback: switchFeedback,
                         onDiscard: discardDraft,
                         onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
@@ -812,6 +905,7 @@ struct AgentConfigView: View {
                         error: error,
                         saved: saved,
                         scopeWidenMessage: scopeWidenMessage,
+                        switchFeedback: switchFeedback,
                         onDiscard: discardDraft,
                         onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
@@ -934,11 +1028,44 @@ struct AgentConfigView: View {
         }
     }
 
+    private func reviewEngine(_ settings: AgentDraft) -> String {
+        let label = RuntimeCandidate(node: runtimeNode, draft: settings).label(catalog.external, defaultModel: capabilities?.platform_default_model)
+        return settings.default_model.isEmpty ? label + L("（跟随默认）", " (Follow default)") : label
+    }
+
+    private func reviewDetails(_ settings: AgentDraft, title: String) -> some View {
+        DisclosureGroup(title) {
+            VStack(alignment: .leading, spacing: 5) {
+                if global {
+                    Text(L("后台执行引擎与模型", "Background engines & models")).fontWeight(.medium)
+                    Text(settings.worker_policy?.reviewSummary(catalog: capabilities?.worker_runtimes)
+                         ?? L("跟随节点默认", "Inheriting node defaults"))
+                }
+                if settings.main_runtime == "dsh" {
+                    Text(L("备用模型：", "Fallbacks: ") + settings.model_fallbacks.joined(separator: ", "))
+                }
+                Text(L("工具：", "Tools: ") + settings.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", "))
+                Text(L("已禁用技能：", "Disabled skills: ") + settings.skills.joined(separator: ", "))
+                Text(L("推理强度：", "Reasoning effort: ") + (settings.reasoning_effort.isEmpty ? L("默认", "Default") : reasoningLevelLabel(settings.reasoning_effort)))
+                Text(L("协作范围：", "Collaboration scope: ") + (settings.collaboration_scope == "owner_only" ? L("私有", "Private") : settings.collaboration_scope == "project" ? L("项目级", "Project") : L("团队公开", "Team public")))
+                ForEach(settings.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
+                    Text("\(agentFeatureName(key)) · \(settings.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))")
+                }
+                if let every = settings.heartbeat.every {
+                    let hours = settings.heartbeat.active_hours
+                    Text([L("心跳间隔", "Heartbeat interval"), every, hours?.start, hours?.end, hours?.timezone].compactMap { $0 }.joined(separator: " · "))
+                }
+            }
+            .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline)
+    }
+
     private var statusAndActionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             CrewdenFeedbackBanner(
                 error: error,
-                notice: saved ? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
+                notice: saved ? switchMessage ?? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
             )
 
             if pending {
@@ -952,37 +1079,32 @@ struct AgentConfigView: View {
                     }
                 }
             } else if conflicted {
-                CrewdenSection(L("版本冲突核对", "Version conflict"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L("草稿仍在。先重读服务端版本，然后核对差异。", "Your draft is preserved. Reload the server version and review the differences."))
+                        Text(L("设置已在别处更新，草稿已保留。", "Settings changed elsewhere. Your draft has been kept."))
                             .font(.caption)
                             .foregroundStyle(NanoTheme.muted)
-                        Button(L("重读最新配置", "Reload latest configuration")) { Task { await readConflict() } }
-                            .buttonStyle(.crewdenSecondaryFull)
                         if let currentConfig {
-                            DisclosureGroup(L("查看服务端配置", "Inspect server configuration")) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
-                                    if !personal, let signature = currentConfig.signature {
-                                        Text(L("签名", "Signature") + " · " + signature).font(.caption)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L("你的草稿", "Your draft")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Text(draft.display_name).font(.subheadline.weight(.semibold))
+                                if !personal {
+                                    switch draft.signatureIntent {
+                                    case .manual(let text): Text(L("签名 · ", "Signature · ") + text).font(.caption)
+                                    case .auto: Text(L("自动生成签名", "Automatic signature")).font(.caption)
+                                    case nil: if let signature = config?.signature { Text(L("签名 · ", "Signature · ") + signature).font(.caption) }
                                     }
-                                    Text(L("模型", "Model") + ": " + (currentConfig.default_model ?? "—")).font(.caption)
-                                    Text(L("备用模型", "Fallbacks") + ": " + currentConfig.model_fallbacks.joined(separator: ", ")).font(.caption)
-                                    Text(L("工具", "Tools") + ": " + currentConfig.tool_allowlist.filter { $0 != "memory" }.joined(separator: ", ")).font(.caption)
-                                    Text(L("已禁用 Skills: ", "Disabled skills: ") + (currentConfig.skills ?? []).joined(separator: ", ")).font(.caption)
-                                    Text(L("Skills 选择模式", "Skill selection mode") + ": " + (currentConfig.skills_selection_mode ?? "explicit_denylist")).font(.caption)
-                                    Text(L("推理强度", "Reasoning effort") + ": " + (currentConfig.reasoning_effort ?? L("默认", "Default"))).font(.caption)
-                                    Text(L("协作范围", "Collaboration scope") + ": " + (currentConfig.collaboration_scope == "owner_only" ? L("私有（仅自己与名下助手）", "Private (you & your assistants)") : currentConfig.collaboration_scope == "project" ? L("项目级（共处私密群成员）", "Project (shared private group members)") : L("团队公开", "Team public"))).font(.caption)
-                                    ForEach(currentConfig.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
-                                        Text("\(agentFeatureName(key)): \(currentConfig.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))").font(.caption)
-                                    }
-                                    if let heartbeat = currentConfig.heartbeat_json { Text("Heartbeat: " + heartbeat).font(.caption2) }
-                                    Text(L("版本", "Version") + ": \(currentConfig.profile_version)").font(.caption)
                                 }
-                                .padding(.top, 6)
-                                .textSelection(.enabled)
+                                Text(reviewEngine(draft)).font(.caption)
+                                reviewDetails(draft, title: L("其他草稿设置", "Other draft settings"))
+                                Divider().padding(.vertical, 4)
+                                Text(L("最新设置", "Latest settings")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Text(currentConfig.display_name).font(.subheadline.weight(.semibold))
+                                if !personal, let signature = currentConfig.signature { Text(L("签名 · ", "Signature · ") + signature).font(.caption) }
+                                Text(reviewEngine(currentConfig.draft)).font(.caption)
+                                reviewDetails(currentConfig.draft, title: L("其他已保存的设置", "Other saved settings"))
                             }
-                            .font(.subheadline.weight(.medium))
+                            .textSelection(.enabled)
 
                             Button(L("保留草稿，基于此版本继续编辑", "Keep draft and edit against this version")) {
                                 if let config {
@@ -995,7 +1117,7 @@ struct AgentConfigView: View {
                             }
                             .buttonStyle(.crewdenOutlineFull)
 
-                            Button(L("使用服务端配置替换草稿", "Replace draft with server configuration"), role: .destructive) {
+                            Button(L("放弃草稿，使用最新设置", "Discard draft and use latest settings"), role: .destructive) {
                                 self.config = currentConfig
                                 draft = currentConfig.draft
                                 draft.fixed_tools = capabilities?.fixed_tools ?? []
@@ -1003,6 +1125,9 @@ struct AgentConfigView: View {
                                 conflicted = false; self.currentConfig = nil; error = nil
                             }
                             .buttonStyle(.crewdenDestructiveFull)
+                        } else {
+                            Button(L("查看最新设置", "View latest settings")) { Task { await readConflict() } }
+                                .buttonStyle(.crewdenSecondaryFull).disabled(busy)
                         }
                     }
                 }
@@ -1076,20 +1201,20 @@ struct AgentConfigView: View {
                 draft = value.config.draft
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             } else if config?.profile_version != value.config.profile_version {
-                currentConfig = value.config
-                conflicted = true
+                conflicted = true; saved = false
             } else {
                 if let capabilities, value.ready { draft.revalidateModel(in: capabilities, saved: value.config.draft) }
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             }
             draft.fixed_tools = capabilities?.fixed_tools ?? []
             settingsRead = value.display; ready = value.ready
+            nodeOnline = value.node?.state == "online" || value.ready
             if value.pending_operation != nil { pending = true }
             capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待节点确认配置", "Waiting for configuration from the node")
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
-            ready = false; self.error = agentError(error)
+            ready = false; nodeOnline = false; self.error = agentError(error)
             if let api = error as? APIError, [401, 403, 404].contains(api.status) {
                 config = nil; capabilities = nil; currentConfig = nil; settingsRead = nil; draft = AgentDraft()
             }
@@ -1097,9 +1222,9 @@ struct AgentConfigView: View {
     }
 
     @discardableResult
-    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
+    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false, allow: Bool = false) async -> AgentConfigSaveOutcome {
         guard let config, canSave else { return .failed }
-        if !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
+        if !global && !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
             confirmRuntimeSwitch = true
             return .needsRuntimeSwitch
         }
@@ -1107,9 +1232,19 @@ struct AgentConfigView: View {
             if !fromSubpage { confirmScopeWiden = true }
             return .needsScopeWiden
         }
-        busy = true; saved = false; error = nil; defer { busy = false }
+        saved = false; error = nil; switchMessage = nil
+        let switching = changesEngine
+        var payload = draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities)
+        if switching {
+            guard let receipt = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return .failed }
+            payload["runtime_verification"] = receipt
+        }
+        busy = true; defer { busy = false; runtimeCheck.finish() }
         do {
-            let value: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities))
+            let value: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: payload)
+            if switching {
+                switchMessage = L("已切换至 ","Switched to ") + targetEngine + (allow ? L("（未验证）"," (unverified)") : "")
+            }
             self.config = value; draft = value.draft; draft.fixed_tools = capabilities?.fixed_tools ?? []; draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities); saved = true
             return .saved
         }
@@ -1123,11 +1258,17 @@ struct AgentConfigView: View {
                 capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
                 return .blocked
             } else {
-                self.error = agentError(error)
                 pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
-                conflicted = !pending && isAgentStateConflict(error)
                 if pending { return .pending }
-                if conflicted { return .conflicted }
+                if isAgentStateConflict(error) {
+                    conflicted = true
+                    return .conflicted
+                }
+                if switching, let api = error as? APIError, api.status < 500 {
+                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
+                } else {
+                    self.error = agentError(error)
+                }
                 return .failed
             }
         }
@@ -1151,8 +1292,7 @@ struct AgentConfigView: View {
             if !dirty || (value.profile_version != config?.profile_version && value.matchesSignature(of: draft) && current.payload(personal: personal, capabilities: capabilities) == expected) {
                 config = value; draft = current; saved = true; error = nil
             } else if value.profile_version != config?.profile_version {
-                currentConfig = value; conflicted = true; saved = false
-                error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
+                conflicted = true; saved = false; error = nil
             } else {
                 if let capabilities, snapshot.ready { draft.revalidateModel(in: capabilities, saved: current) }
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
@@ -1161,6 +1301,7 @@ struct AgentConfigView: View {
     }
 
     private func readConflict() async {
+        busy = true; error = nil; defer { busy = false }
         do { currentConfig = try await client.get(agentPath(agentID) + "/config") } catch { self.error = agentError(error) }
     }
 
@@ -1224,6 +1365,7 @@ struct AgentToolsAndFeaturesView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
@@ -1328,6 +1470,7 @@ struct AgentToolsAndFeaturesView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }
@@ -1376,6 +1519,7 @@ struct AgentSkillsPickerView: View {
     var error: String? = nil
     var saved = false
     var scopeWidenMessage = ""
+    var switchFeedback: RuntimeFeedback? = nil
     var onDiscard: (() -> Void)? = nil
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
@@ -1478,6 +1622,7 @@ struct AgentSkillsPickerView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
+                switchFeedback?.padding(.horizontal, 16).padding(.vertical, 8)
                 CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
                     Task { await triggerSave(onSave, confirmed: false) }
                 }
