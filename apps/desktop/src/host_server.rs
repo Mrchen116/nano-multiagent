@@ -4190,7 +4190,13 @@ fn verify_html_preview_origin_guard(
     headers: &HeaderMap,
 ) -> Result<(), Response> {
     let expected_origin = format!("http://127.0.0.1:{}", state.port);
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+    for raw_origin in headers.get_all("origin") {
+        let Ok(origin) = raw_origin.to_str() else {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Invalid Origin header on Crewden loopback host",
+            ));
+        };
         if origin != expected_origin && origin != "null" {
             return Err(json_error(
                 StatusCode::FORBIDDEN,

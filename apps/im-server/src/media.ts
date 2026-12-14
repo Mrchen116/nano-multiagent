@@ -207,6 +207,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       const source = createReadStream(join(directory, resource.storage_name));
       const transform = createHtmlPreviewBridgeTransform();
       source.on("error", err => transform.destroy(err));
+      transform.once("close", () => { if (!source.destroyed) source.destroy(); });
       return reply.send(source.pipe(transform));
     },
   });

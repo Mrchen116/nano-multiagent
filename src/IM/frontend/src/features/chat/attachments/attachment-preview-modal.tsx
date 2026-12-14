@@ -355,6 +355,7 @@ export function AttachmentPreviewModal({
           totalBytes: result.totalBytes,
         });
       } catch {
+        htmlSourceLoadedRef.current = false;
         if (!controller.signal.aborted) setHtmlSourceState({ status: "error" });
       }
     }
@@ -514,6 +515,8 @@ export function AttachmentPreviewModal({
                 className="chat-file-preview-btn chat-file-preview-btn--primary"
                 onClick={() => void handleDownload()}
                 disabled={downloading}
+                aria-label={downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
+                title={downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
               >
                 <Download size={15} strokeWidth={1.85} />
                 <span>{downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>

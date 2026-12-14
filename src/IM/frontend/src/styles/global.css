@@ -5191,7 +5191,16 @@ a.im-md-link--in-app:hover {
     padding: 10px 12px;
   }
 
-  .chat-file-preview-btn span {
+  .chat-file-preview-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .chat-file-preview-tabs {
+    margin-right: auto;
+  }
+
+  .chat-file-preview-header .chat-file-preview-btn span {
     display: none;
   }
 

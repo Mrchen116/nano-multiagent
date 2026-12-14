@@ -153,7 +153,7 @@ var a=anchors[i];
 var raw=a.getAttribute("href");
 if(!raw)continue;
 var href=raw.trim();
-if(!href||href.charAt(0)==="#")continue;
+if(!href||href.charAt(0)==="#"||href.length>4097||/[\\x00-\\x1f\\x7f]/.test(href))continue;
 if(!/^https?:\\/\\//i.test(href))continue;
 var style=window.getComputedStyle?window.getComputedStyle(a):null;
 if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
@@ -170,7 +170,7 @@ var h=y2-y1;
 if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
 }
 if(!rects.length)continue;
-out.push({href:href.slice(0,4097),text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
+out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
 }
 return out;
 }

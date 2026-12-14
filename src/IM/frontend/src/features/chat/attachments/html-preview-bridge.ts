@@ -51,11 +51,13 @@ function sanitizeLabel(value: unknown, maxLength: number): string {
     .trim();
 }
 
+const ASCII_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
 /** Validate an external link reported by an untrusted HTML preview document.
  *
  * Uses `new URL(href)` without a base URL so relative links can never resolve onto the
  * tokenized preview endpoint. Allows only `https:` / `http:` external origins without
- * embedded credentials, rejecting current IM origins.
+ * embedded credentials or control characters, rejecting current IM origins.
  */
 export function validateHtmlPreviewExternalLink(
   rawHref: unknown,
@@ -65,6 +67,7 @@ export function validateHtmlPreviewExternalLink(
   if (typeof rawHref !== "string") return { ok: false, reason: "invalid_url" };
   const href = rawHref.trim();
   if (!href) return { ok: false, reason: "invalid_url" };
+  if (ASCII_CONTROL_RE.test(href)) return { ok: false, reason: "control_chars" };
   if (href.length > HTML_PREVIEW_EXTERNAL_LINK_MAX_LENGTH) return { ok: false, reason: "url_too_long" };
 
   let url: URL;
@@ -107,8 +110,10 @@ export function parseHtmlPreviewExternalLinks(
   for (const raw of value.slice(0, HTML_PREVIEW_MAX_EXTERNAL_LINKS)) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    const href = sanitizeLabel(item.href, HTML_PREVIEW_EXTERNAL_LINK_MAX_LENGTH);
-    if (!href || !Array.isArray(item.rects)) continue;
+    if (typeof item.href !== "string") continue;
+    const href = item.href.trim();
+    if (!href || href.length > HTML_PREVIEW_EXTERNAL_LINK_MAX_LENGTH || ASCII_CONTROL_RE.test(href)) continue;
+    if (!Array.isArray(item.rects)) continue;
     const rects: HtmlPreviewRect[] = [];
     for (const rawRect of item.rects.slice(0, HTML_PREVIEW_MAX_EXTERNAL_LINK_RECTS)) {
       if (!rawRect || typeof rawRect !== "object") continue;
@@ -192,12 +197,12 @@ export function useHtmlPreviewBridge({
     }
   }, []);
 
-  const activateDocument = useCallback(() => {
+  const activateDocument = useCallback((keepReady = false) => {
     loadedOnceRef.current = true;
     clearReadyTimer();
     const epoch = createNonce();
     activeEpochRef.current = epoch;
-    setLinkState({ links: [], ready: false });
+    setLinkState(prev => ({ links: [], ready: keepReady ? prev.ready : false }));
     iframeRef.current?.contentWindow?.postMessage(
       {
         [htmlPreviewBridgeMarker]: 1,
@@ -207,10 +212,12 @@ export function useHtmlPreviewBridge({
       },
       "*",
     );
-    readyTimerRef.current = window.setTimeout(() => {
-      readyTimerRef.current = null;
-      setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
-    }, HTML_PREVIEW_READY_FALLBACK_MS);
+    if (!keepReady) {
+      readyTimerRef.current = window.setTimeout(() => {
+        readyTimerRef.current = null;
+        setLinkState(prev => (prev.ready ? prev : { ...prev, ready: true }));
+      }, HTML_PREVIEW_READY_FALLBACK_MS);
+    }
   }, [clearReadyTimer, nonce]);
 
   useEffect(() => {
@@ -248,8 +255,9 @@ export function useHtmlPreviewBridge({
     const becameActive = !prevActiveRef.current && active;
     prevActiveRef.current = active;
     if (becameActive && loadedOnceRef.current) {
-      // Returning from hidden Source view restores container dimensions; resync link rects.
-      const frame = window.requestAnimationFrame(() => activateDocument());
+      // Returning from hidden Source view restores container dimensions; resync link rects
+      // without flickering the preparing veil on already-loaded / non-bridge documents.
+      const frame = window.requestAnimationFrame(() => activateDocument(true));
       return () => window.cancelAnimationFrame(frame);
     }
   }, [active, activateDocument]);

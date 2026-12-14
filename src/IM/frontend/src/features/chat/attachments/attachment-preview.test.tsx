@@ -79,9 +79,17 @@ describe("HTML preview external link validation and geometry bounds", () => {
     expect(validateHtmlPreviewExternalLink("/relative/path", "https://im.example.com/chat/1", null).ok).toBe(false);
     expect(validateHtmlPreviewExternalLink("https://user:pass@example.com/", "https://im.example.com/chat/1", null).ok).toBe(false);
     expect(validateHtmlPreviewExternalLink("https://im.example.com/chat/2", "https://im.example.com/chat/1", null).ok).toBe(false);
+    expect(validateHtmlPreviewExternalLink(`https://example.com/${"a".repeat(4100)}`, "https://im.example.com/chat/1", null)).toEqual({
+      ok: false,
+      reason: "url_too_long",
+    });
+    expect(validateHtmlPreviewExternalLink("https://example.com/line1\nline2", "https://im.example.com/chat/1", null)).toEqual({
+      ok: false,
+      reason: "control_chars",
+    });
   });
 
-  test("caps links/rects and clamps coordinates to viewport bounds", () => {
+  test("caps links/rects, clamps coordinates, and rejects overlong or control-char hrefs without truncation", () => {
     const huge = Array.from({ length: 80 }, (_, idx) => ({
       href: `https://example.com/${idx}`,
       text: `Link ${idx}`,
@@ -91,7 +99,11 @@ describe("HTML preview external link validation and geometry bounds", () => {
     expect(parsed).toHaveLength(64);
     expect(parsed![0]!.rects).toHaveLength(8);
     expect(parsed![0]!.rects[0]).toEqual({ x: 0, y: 10, w: 800, h: 40 });
-    expect(parseHtmlPreviewExternalLinks([{ href: "https://example.com", text: "bad", rects: [{ x: Number.NaN, y: 0, w: 10, h: 10 }] }], 800, 600)).toEqual([]);
+    expect(parseHtmlPreviewExternalLinks([
+      { href: `https://example.com/${"a".repeat(4100)}`, text: "too long", rects: [{ x: 0, y: 0, w: 50, h: 20 }] },
+      { href: "https://example.com/a\rb", text: "ctrl", rects: [{ x: 0, y: 0, w: 50, h: 20 }] },
+      { href: "https://example.com", text: "bad", rects: [{ x: Number.NaN, y: 0, w: 10, h: 10 }] },
+    ], 800, 600)).toEqual([]);
   });
 });
 

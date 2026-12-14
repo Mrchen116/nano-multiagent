@@ -429,6 +429,7 @@ export async function createServer(options: ServerOptions = {}) {
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
     if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
+    if (htmlPreview) reply.header("Cache-Control", "private, no-store");
     if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
       const dynamicConnectHosts = new Set<string>(connectHosts);
       if (ctx.soloMode) {

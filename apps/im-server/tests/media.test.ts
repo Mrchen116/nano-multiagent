@@ -265,6 +265,10 @@ it('serves tokenized sandboxed HTML previews with live session/ACL enforcement, 
     } as any);
     expect((await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview-url`, headers: { authorization: 'Bearer gw-html-token' } })).statusCode).toBe(401);
 
+    const missingToken = await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview` });
+    expect(missingToken.statusCode).toBe(401);
+    expect(missingToken.headers['cache-control']).toBe('private, no-store');
+
     const tokenParam = new URL(minted.url, 'http://localhost').searchParams.get('preview_token')!;
     const tampered = await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview?preview_token=${encodeURIComponent(tokenParam + 'x')}` });
     expect(tampered.statusCode).toBe(401);
