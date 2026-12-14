@@ -1,3 +1,4 @@
+import { ExecutionModeField } from "./execution-mode-field";
 import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { useAuthStore } from "../../auth/auth-store";
 import { randomUuid } from "../../../random-uuid";
@@ -121,6 +122,7 @@ const EMPTY_DRAFT: CreateAgentFormState = {
   skills_selection_mode: "explicit_denylist",
   tool_allowlist: [],
   work_mode: "global",
+  execution_mode: "native",
   collaboration_scope: "team",
   default_model: null,
   model_fallbacks: [],
@@ -151,6 +153,7 @@ function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId
       const text = await nodePromptPreview(selectedNodeId, {
         features: effectiveFeatures,
         tool_ids: effectiveSelectedTools(draft, catalog),
+        ...(draft.work_mode === "global" ? {execution_mode: draft.execution_mode} : {}),
         ...(draft.work_mode ? { work_mode: draft.work_mode } : {}),
         ...(draft.main_runtime && draft.main_runtime !== "dsh" ? { main_runtime: draft.main_runtime } : {}),
         skill_ids: draft.skills ?? [],
@@ -175,6 +178,7 @@ function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId
     draft.features,
     draft.tool_allowlist,
     draft.work_mode,
+    draft.execution_mode,
     draft.main_runtime,
     draft.skills,
     draft.agent_id,
@@ -296,7 +300,7 @@ export function AgentCreatePage() {
   );
   const workerPolicyError = useMemo(
     () =>
-      validateWorkerPolicyDraft(
+      draft.execution_mode === "native" ? null : validateWorkerPolicyDraft(
         draft.worker_policy,
         capabilities?.worker_runtimes ?? [],
         draft.work_mode,
@@ -305,7 +309,7 @@ export function AgentCreatePage() {
         draft.default_model ?? platformDefaultModel,
         draft.main_runtime ?? "dsh",
       ),
-    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel, draft.main_runtime],
+    [draft.execution_mode, draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel, draft.main_runtime],
   );
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(selectedNodeId),
@@ -779,8 +783,9 @@ export function AgentCreatePage() {
                             ...current,
                             work_mode: mode,
                             signature_mode: current.signature_mode === "manual" ? "manual" : undefined,
-                            ...(mode === "single_thread" ? { worker_policy: null } : {}),
+                            ...(mode === "single_thread" ? { worker_policy: null } : {execution_mode: "native"}),
                           };
+                          if (mode === "single_thread") delete next.execution_mode;
                           if (mode === "single_thread" && next.features && "proactive_planning" in next.features) {
                             const { proactive_planning: _ignored, ...restFeatures } = next.features;
                             next = { ...next, features: restFeatures };
@@ -836,7 +841,11 @@ export function AgentCreatePage() {
                 reasoning={{idPrefix: "create-agent", applyPending}}
                 onChange={editDraft}
               >
-                <WorkerPolicyField compact
+                {draft.work_mode === "global" && <ExecutionModeField
+                  value={draft.execution_mode ?? "native"}
+                  onChange={execution_mode => editDraft({execution_mode})}
+                />}
+                {draft.work_mode === "global" && draft.execution_mode !== "native" && <WorkerPolicyField compact
                   workMode={draft.work_mode ?? "global"}
                   mainRuntime={draft.main_runtime ?? "dsh"}
                   value={draft.worker_policy ?? null}
@@ -854,7 +863,7 @@ export function AgentCreatePage() {
                   onRefreshWorkers={selectedNodeId ? () => refreshWorkersMutation.mutateAsync() : undefined}
                   refreshing={refreshWorkersMutation.isPending}
                   refreshError={refreshWorkersError}
-                />
+                />}
               </AgentModelField>
             </> : configurationNotice}
           </section>

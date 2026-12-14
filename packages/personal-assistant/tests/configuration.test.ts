@@ -170,3 +170,27 @@ it('keeps creation pending when the initial-role write succeeds but the runtime 
     expect(await readFile(role, 'utf8')).toBe(intent.initial_role);
   } finally { await operations.close(); await rm(directory, {recursive: true, force: true}); }
 });
+
+it('retains the old root identity during a persisted architecture change until recovery finishes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-architecture-'));
+  const path = join(dir,'configuration.db');
+  let current = canonicalAgentConfiguration({agent_id:'a',work_mode:'global'});
+  const candidate = canonicalAgentConfiguration({...current,execution_mode:'native'});
+  const intent = {operation_id:'mode',agent:candidate,expected_previous_fingerprint:agentConfigurationFingerprint(current),candidate_fingerprint:agentConfigurationFingerprint(candidate)};
+  const transition = {oldSessionId:'root',fromRuntime:'dsh' as const,fromMode:'super' as const};
+  const options = {
+    current:()=>current, resolve:async(value:typeof current)=>value,
+    prepare:async()=>({ready:true,transition:current.execution_mode==='super'?transition:undefined}),
+    persist:async(value:typeof current)=>{current=value;},
+    apply:async()=>{throw new Error('interrupted');},
+  };
+  let operations = new ConfigurationOperations(path,options);
+  try {
+    await expect(operations.handle('apply',intent)).rejects.toThrow('interrupted');
+    await operations.close();
+    operations = new ConfigurationOperations(path,{...options,apply:async(_c,_i,prior)=>{expect(prior).toEqual(transition);}});
+    expect(operations.pending()[0]?.transition).toEqual(transition);
+    await operations.recover();
+    expect(operations.status('mode').status).toBe('applied');
+  } finally { await operations.close(); await rm(dir,{recursive:true,force:true}); }
+});

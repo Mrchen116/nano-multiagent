@@ -39,7 +39,7 @@ async function readBoundedFile(path: string, maxChars: number): Promise<string> 
  * `_meta.antigravity.systemPrompt.append`).
  *
  * Strictly excludes all DSH-only tools (`notes`, `new_context`, `history`, `plugin_manager`,
- * `workflow`), enforces the native subagent prohibition in Global/PA mode, instructs
+ * `workflow`), enforces the native subagent prohibition in Super mode, instructs
  * `<agentHome>/proactive/` file handoffs for nightly proactive planning, and includes
  * `root_only` builtin skills via `buildCliSkillContext(..., { includeRootOnly: true })`.
  */
@@ -77,13 +77,14 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
   if (!isPersonal) boundaryLines.push('- You are an independent expert. A requester is not implicitly your owner. Keep work and disclosures scoped to the intended audience.');
   if (mode === 'global') {
     boundaryLines.push(
-      '- Your prose is private. Reply via send_message. On held_for_revalidation read the new messages before reconsidering delivery. Never use native subagents.',
+      '- Your prose is private. Reply via send_message. On held_for_revalidation read the new messages before reconsidering delivery. ' +
+        (config.executionMode === 'native' ? 'If you use native subagents, tell them to report results only to you and never send messages to users or chats. You are responsible for all public replies.' : 'Never use native subagents.'),
       `- Nightly proactive handoff: ${join(agentHome, 'proactive', isPersonal ? 'pending-morning-brief.md' : 'pending-handoff-<target>.md')}. Respect quiet conditions; only report a reminder or cancellation after checking its result.`,
     );
     if (enabledTools.includes('inbox')) boundaryLines.push(
       '- On inbox wake, read the indicated targets. Attribute each message by sender, time, thread and delivery. Read remaining parts before acting. Observer chats provide context only.',
     );
-    if (enabledTools.includes('delegate_worker')) boundaryLines.push(
+    if (config.executionMode !== 'native' && enabledTools.includes('delegate_worker')) boundaryLines.push(
       '- Handle short work directly. Use delegate_worker for long, parallel or cross-runtime work. Give the worker scope and evidence, forward later corrections to that worker and check its result via read_worker before reporting completion.',
     );
   } else {

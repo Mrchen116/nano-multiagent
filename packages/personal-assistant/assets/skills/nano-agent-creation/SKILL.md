@@ -17,12 +17,12 @@ description: "仅主 PA：主人明确要求创建长期独立 Agent，或正在
    - 想知道共享与协作范围（`team` / `project` / `owner_only`）时，问“只给你自己用，还是打算拉家人/同事一起进群用？”；
    - 只有多台在线电脑且场景与某台电脑的文件或环境明显相关时，才顺口确认跑在哪台电脑，单机时不问；如果主人要求“和某个已有 Agent 跑在同一台电脑 / 用同一个代码仓”，先调用 `agent_management(action="list")`（或 `get`）直接查出该已有 Agent 的真实 `node_id` 与 `workspace_root`，不必反问主人或去私聊问对方；
    - 文件夹怎么分、命名规则等内部工作方式留给新 Agent 自己处理，不必提前替主人写死。
-2. **技术配置默认沿用 `options.defaults`，不逐项盘问。** 调用 `action="options"` 取得本人在线电脑与 `defaults`（`node_id` 省略时推荐并使用你所在电脑；选定电脑不可用时说明原因，不能静默换机；换电脑后重新取得其选项，不沿用另一电脑的模型、路径或工具目录）。工作模式、主运行引擎（`main_runtime`）、主/备用模型与推理强度、Skills、工具、运行 Features、Worker 策略和工作目录默认直接采用 `defaults`：
+2. **技术配置默认沿用 `options.defaults`，不逐项盘问。** 调用 `action="options"` 取得本人在线电脑与 `defaults`（`node_id` 省略时推荐并使用你所在电脑；选定电脑不可用时说明原因，不能静默换机；换电脑后重新取得其选项，不沿用另一电脑的模型、路径或工具目录）。工作模式、执行架构（`execution_mode`，默认 `native`，需要后台 Worker 时选 `super`）、主运行引擎（`main_runtime`）、主/备用模型与推理强度、Skills、工具、运行 Features、Worker 策略和工作目录默认直接采用 `defaults`：
    - 目标电脑有 API 模型时优先用内置引擎，保存 `defaults.default_model` 中的具体模型，主人指定时改选目录中的对应模型。没有 API 模型时采用 `ready_for_main=true` 的本机引擎（含自定义 ACP）。`defaults.main_runtime=null` 时先停止，提示接入 API、登录或检查本机引擎，也可请主人选另一台电脑。明确指定的引擎不可用时不要代换。
    - `description` 仅作私人简述。默认省略 `signature_mode`，所有主引擎按名字和已保存的 ROLE 自动更新公开签名，手写或清空后停止自动更新。只有主人明确给出公开签名时才传 `signature_mode="manual"`，此时 `description` 只填获准公开的原文，清空传空串。不要将私人简述当签名。
    - 暂时只能创建全局助手。主人明确要求单线程（single_thread）时，说明暂不可用，不擅自创建全局助手。
    - 内置助手默认采用 Codex 审批规则。审批策略不可选择，不传 `approval_mode`。
-   - 选用外部 CLI 作为 `main_runtime` 时，不设置 `model_fallbacks`、`approval_mode`、`plugin_management` 或 `dsh` 后台 Worker，并了解外部 CLI 主 Agent 禁用原生 Subagent（长任务统一通过 `delegate_worker` 派工）且不支持原生 DSH 轨迹与工作区插件；
+   - 选用外部 CLI 作为 `main_runtime` 时，不设置 `model_fallbacks`、`approval_mode`、`plugin_management` 或 `dsh` 后台 Worker，并了解Super 架构的外部 CLI 主 Agent 禁用原生 Subagent（长任务统一通过 `delegate_worker` 派工）且不支持原生 DSH 轨迹与工作区插件；
    - 只在主人主动指定，或从使用场景明显看出默认项不合理时调整并简要说明（例如明确需要定时提醒但默认未开 Cron、私密个人用途不应默认团队公开、需长期沉淀跨会话资料时开启对应记忆能力）；
    - 不要为了“更稳妥”擅自裁剪默认工具组，不要把主人明确提出的需求降级成缩水验证版；主人已经拍板的方向（例如坚持共享、不拆多个助手）尊重决定，不反复劝退。
 3. **给人话版确认摘要，对齐后直接执行。** 结合原话保留已有选择，不反复询问。提交前用简短人话复述：名字、它平时帮你做什么与关键边界；技术配置合并成一句极简说明（只点出跑在哪台电脑、相对默认改动了什么，其余走默认且创建后随时可在设置页微调），不贴完整工具目录，也不反复堆砌免责声明。关键用途或共享范围尚未明确时先简短确认，不能仅因一句模糊的“帮我创建”就静默决定一切；对齐并收到确认后直接执行，不再要求批准同一动作。

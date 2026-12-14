@@ -163,7 +163,7 @@ export class ToolSelection {
     if (!allowsCordisInspect(state.config, agent)) disabled.push(...cordisInspectTools);
     if (state.config.toolAllowlist === undefined) disabled.push(...(hasWorkerComputerSeat ? [] : ['computer_use']), ...goalTools, 'exit_plan_mode', ...(!workRole ? ['subagent_fork'] : []));
     // Explicit root forks inherit the root declarations, including its delegation boundary.
-    if (state.config.mode === 'global' && (agent.session.header.origin !== 'subagent' ||
+    if (state.config.mode === 'global' && state.config.executionMode !== 'native' && (agent.session.header.origin !== 'subagent' ||
       agent.session.header.delegationDepth === 1 && !isOrdinaryChild(agent))) disabled.push('subagent', 'list_agents', 'interrupt_agent');
     if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph');
     if (isOrdinaryChild(agent) || workRole) {
@@ -178,7 +178,7 @@ export class ToolSelection {
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
     const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
     // Global root communication is part of the work mode, not an optional selection.
-    const fixed = fixedTools(state.config.mode, isOrdinaryChild(agent) || globalWorkRole(agent, state.config) ? 'subagent' : state.config.personal ? 'personal' : 'root');
+    const fixed = fixedTools(state.config.mode, isOrdinaryChild(agent) || globalWorkRole(agent, state.config) ? 'subagent' : state.config.personal ? 'personal' : 'root', true, 'dsh', state.config.executionMode);
     // Scope-local product & thread-worker tools must be excluded from DSH's global tools.restrict() mask;
     // their lifecycle is owned directly by their scope registrations.
     state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'send_user_message' && !(THREAD_WORKER_TOOL_NAMES as readonly string[]).includes(name) && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });

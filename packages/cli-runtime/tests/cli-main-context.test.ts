@@ -8,7 +8,7 @@ import { buildCliMainSystemPrompt } from '../src/runtime/prompt-builder.js';
 const homes: string[] = [];
 afterEach(() => homes.splice(0).forEach(home => rmSync(home, { recursive: true, force: true })));
 
-function promptFor(runtime: ExternalCliMainRuntime, personal: boolean, enabledTools: string[]) {
+function promptFor(runtime: ExternalCliMainRuntime, personal: boolean, enabledTools: string[], executionMode?: 'native') {
   const agentHome = mkdtempSync(join(tmpdir(), 'main-context-'));
   homes.push(agentHome);
   mkdirSync(join(agentHome, 'memory'));
@@ -16,7 +16,7 @@ function promptFor(runtime: ExternalCliMainRuntime, personal: boolean, enabledTo
   writeFileSync(join(agentHome, 'memory', 'private.md'), 'never preload this page');
   writeFileSync(join(agentHome, 'ROLE.md'), 'Coordinate shipping.');
   const config: AgentConfiguration = {
-    agentId: 'a', revision: '1', mode: 'global', provider: 'codex', model: '', modelFallbacks: [],
+    agentId: 'a', revision: '1', executionMode, mode: 'global', provider: 'codex', model: '', modelFallbacks: [],
     ...(personal ? { personal: { ownerId: 'u', conversationId: 'dm', bindingId: 'b', epoch: 1 } } : {}),
   };
   return buildCliMainSystemPrompt({ config, agentHome, runtime, enabledTools });
@@ -49,4 +49,15 @@ it('only advertises event sources to Global agents', async () => {
     expect(cliMainToolsForConfig({ ...cfg, mode: 'single_thread' })).not.toContain(name);
     expect(cliMainToolsForConfig({ ...cfg, mode: 'global' })).toContain(name);
   }
+});
+
+it.each(['codex', 'claude', 'antigravity', 'acp:local'] as const)('leaves %s native collaboration to the harness', async runtime => {
+  const { cliMainToolsForConfig } = await import('../src/runtime/catalog-inspector.js');
+  const tools = cliMainToolsForConfig({agentId:'a', revision:'1', mode:'global', executionMode:'native', mainRuntime:runtime, provider:runtime, model:''});
+  expect(tools).toContain('inbox');
+  expect(tools).not.toContain('delegate_worker');
+  expect(tools).not.toContain('read_worker');
+  const {prompt} = await promptFor(runtime, true, tools, 'native');
+  expect(prompt).not.toMatch(/delegate_worker|read_worker|Never use native subagents/);
+  expect(prompt).toContain('If you use native subagents, tell them to report results only to you');
 });

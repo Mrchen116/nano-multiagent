@@ -110,6 +110,7 @@ export function acpWorkerConfigFingerprint(launch: ResolvedAcpWorkerLaunchConfig
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
   main_runtime?: MainAgentRuntime;
+  execution_mode?: 'native'|'super';
   approval_mode?: 'cc' | 'codex' | null;
   worker_policy?: AgentWorkerPolicy | null;
   default_model?: string; features?: Record<string, boolean>;
@@ -322,7 +323,7 @@ export class NodeConfiguration {
         ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
         workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
         workerRuntimes: allowedExternalRuntimes,
-        workerPolicy: canonical.worker_policy,
+        executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy,
         displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id),
         workspace: agent.workspace_root!,
         mode: (agent.work_mode as AgentConfiguration['mode']) || 'single_thread',
@@ -372,7 +373,7 @@ export class NodeConfiguration {
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
-    return { agentId: agent.agent_id, agentHome, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
+    return { agentId: agent.agent_id, agentHome, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
@@ -407,7 +408,7 @@ export class NodeConfiguration {
     if (candidate.work_mode === 'single_thread' && candidate.worker_policy !== null) {
       throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
     }
-    if (candidate.worker_policy !== null) {
+    if (candidate.execution_mode !== 'native' && candidate.worker_policy !== null) {
       const mainRuntime: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
       if (mainRuntime !== 'dsh' && candidate.worker_policy.allowed_runtimes.includes('dsh')) {
         throw Object.assign(
@@ -490,7 +491,7 @@ export class NodeConfiguration {
       if (candidate.features?.plugin_management === true) {
         throw Object.assign(new Error('External CLI main runtimes do not support plugin_management'), { error_code: 'unsupported_for_main_runtime' });
       }
-      if (candidate.worker_policy?.allowed_runtimes.includes('dsh')) {
+      if (candidate.execution_mode !== 'native' && candidate.worker_policy?.allowed_runtimes.includes('dsh')) {
         throw Object.assign(new Error('External CLI main runtimes cannot allow dsh workers in worker_policy'), { error_code: 'unsupported_for_main_runtime' });
       }
       if (isCustomAcpWorkerRuntime(mainRuntime) && !this.configuredAcpWorkers().some(item => item.id === mainRuntime)) {
@@ -684,7 +685,7 @@ export class NodeConfiguration {
     const names = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
     const dependencies = this.value.agents.filter(agent => {
       const current = this.current(agent.agent_id)!;
-      const dshPolicy = current.worker_policy?.runtime_models?.dsh;
+      const dshPolicy = current.execution_mode === 'native' ? undefined : current.worker_policy?.runtime_models?.dsh;
       const dshPolicyModels = [
         ...(dshPolicy?.default_model ? [dshPolicy.default_model] : []),
         ...(dshPolicy?.allowed_models ?? []),

@@ -66,6 +66,7 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   if (p.approval_mode != null && p.approval_mode !== 'cc' && p.approval_mode !== 'codex') fail(422, 'invalid approval_mode');
   if (p.main_runtime != null && !isMainAgentRuntime(p.main_runtime)) fail(422, 'invalid main_runtime');
   if (p.work_mode != null && p.work_mode !== 'single_thread' && p.work_mode !== 'global') fail(422, 'invalid work_mode');
+  if ('execution_mode' in p && (p.work_mode === 'single_thread' || !['native','super'].includes(String(p.execution_mode)))) fail(422, 'invalid execution_mode');
   if ('worker_policy' in p) {
     let normalizedPolicy: ReturnType<typeof normalizeAgentWorkerPolicy>;
     try { normalizedPolicy = normalizeAgentWorkerPolicy(p.worker_policy); }

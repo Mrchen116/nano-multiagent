@@ -196,6 +196,8 @@ struct AgentActivityPage: Decodable, Sendable {
     let node_connection_state: String
     let record_sync_state: String
     let main_execution: String
+    let execution_mode: AgentExecutionMode?
+    var showsAvatarCollaboration: Bool { execution_mode != .native }
     let latest_tool: Tool?
     let running_count: Int?
     let waiting_permission_count: Int?

@@ -43,7 +43,7 @@ struct AgentOverviewActivity: View {
         if activity.main_execution == "idle" && !activity.confirmedChildren && activity.node_connection_state == "online" {
             return L("协作进度暂未确认", "Delegated work status is unavailable")
         }
-        return AgentActivityPresentation.headline(for: activity)
+        return AgentActivityPresentation.headline(for: activity, inOverview: true)
     }
 
     var body: some View {

@@ -45,7 +45,7 @@ const activitySession = z.looseObject({
   session_id:str,parent_session_id:text,scope:str.optional(),...worker,title:text,status:str,turn_id:text,last_active_at:text,latest_tool:latest.nullish(),
 });
 const connection = {revision:num,node_connection_state:str,record_sync_state:sync,main_session_id:str.nullable(),next_cursor:str.nullable()};
-const activity = z.looseObject({...connection,main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
+const activity = z.looseObject({...connection,execution_mode:z.enum(['native','super']).optional(),main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
   running_count:num.nullable(),waiting_permission_count:num.nullable(),sessions:z.array(activitySession),
   health:agentHealthSummarySchema.nullish()});
 const graphNode = activitySession.extend({ancestor_only:flag.optional(),usage:z.object({total_tokens:num.nullable(),reported_turns:num,missing_turns:num}).optional()});

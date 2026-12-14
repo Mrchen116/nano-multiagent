@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>执行架构 · 设置原型</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.55 system-ui;color:#30263e;margin:0;background:#f6f6f6}
+main,aside{max-width:600px;margin:28px auto;padding:20px}main,dialog{background:white;border-radius:20px;border:0;color:inherit}
+aside,small,p{color:#6d6676;font-size:14px}section,label,header{display:flex;align-items:center;gap:10px}section,header{justify-content:space-between}
+section{padding:14px 0;border-bottom:1px solid #e9e6ec}label{padding:12px;border:1px solid #dad6e0;border-radius:12px;margin:8px 0;cursor:pointer}
+label:has(:checked){border-color:#6b43d8;background:#f8f6ff}input{accent-color:#6b43d8}small{display:block}
+button{background:none;border:0;width:40px;height:40px;color:#6b43d8;cursor:pointer;font-size:22px;vertical-align:middle}button b{display:block;font: bold 14px/18px system-ui;border:1.7px solid;border-radius:50%;width:21px;height:21px}
+dialog{width:min(770px,96vw);max-width:96vw;padding:0;max-height:92dvh;box-shadow:0 16px 75px #21103e33}dialog::backdrop{background:#24193461}
+header{padding:14px 14px 12px 24px;position:sticky;top:0;background:white;z-index:1;border-bottom:1px solid #e9e6ec}
+h2,h3{font-size:19px;margin:0}h3{font-size:17px}article{display:grid;grid-template-columns:1fr 1fr}figure{margin:0;padding:22px;text-align:center}figure+figure{border-left:1px solid #e9e6ec}
+p{margin:8px auto 20px;max-width:310px;text-align:left}strong{color:#6b43d8}
+.root,.worker,.child{border-radius:12px;padding:8px;font-weight:600;font-size:14px}
+.root{background:#372b4e;color:white;width:120px;margin:auto}.worker{border:1px solid #c6b5fa;background:#f3eeff;color:#5732bf}.child{border:1px dashed #aca3bd;color:#625970;font-weight:500;font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stem{height:29px;margin:auto;width:0;border-left:1.6px dashed #968baa}
+.fork{height:18px;border:1.5px solid #968baa;border-bottom:0;width:calc(50% + 6px);margin:0 auto;border-radius:10px 10px 0 0}.neck{height:14px;width:0;margin:auto;border-left:1.5px solid #968baa}
+.task{font-weight:500;display:block}.direct{width:fit-content;padding:10px 22px}.direct .task{margin-top:7px;border-top:1px solid #ffffff45;padding-top:7px}.direct~.child{width:155px;margin:auto}
+footer{text-align:center;padding:12px 16px 18px;font-size:13px;color:#6d6676}
+@media(max-width:670px){article{display:block}figure{padding:16px}figure+figure{border:0;border-top:1px solid #e9e6ec}p{margin:6px auto 12px}h2{font-size:16px}header{padding:6px 8px 6px 16px}.stem{height:19px}main{margin:12px}aside{margin:5px auto}}
+</style>
+<aside>设置局部原型 · 主运行引擎为现有背景，执行架构与问号为新增交互，仅演示，不保存。</aside>
+<main><section>主运行引擎<span>Codex CLI ﹀</span></section>
+<h3>执行架构<button aria-label="了解执行架构" onclick="help.showModal()"><b>?</b></button></h3>
+<label><input type=radio name=arch checked onchange="workers.hidden=true"><div>Native<small>主 Agent 直接处理任务</small></div></label>
+<label><input type=radio name=arch onchange="workers.hidden=false"><div>Super<small>主 Agent 可以把不同的事交给 Worker</small></div></label>
+<div id=workers hidden><section>后台执行引擎<span>跟随节点默认 ﹀</span></section></div></main>
+<dialog id=help aria-labelledby=title><header><h2 id=title>Native 和 Super 有什么区别？</h2><button aria-label="关闭" onclick="help.close()">×</button></header>
+<article><figure><h3><strong>Native</strong> · 主 Agent 直接做</h3>
+<p>主 Agent 亲自完成任务。需要帮手时，由引擎决定是否调用子 Agent。</p>
+<div class="root direct">主 Agent<span class=task>整理周报　·　排查故障</span></div>
+<div class=stem></div><div class=child>子 Agent · 按需协助</div></figure>
+<figure><h3><strong>Super</strong> · 多件事分头做</h3>
+<p>主 Agent 可以把不同的事交给不同的 Worker 在后台推进。每个 Worker 也能找子 Agent 帮忙。</p>
+<div class=root>主 Agent</div><div class=neck></div><div class=fork></div>
+<div class=row><div><div class=worker>Worker<span class=task>整理周报</span></div><div class=stem></div><div class=child>子 Agent · 按需</div></div>
+<div><div class=worker>Worker<span class=task>排查故障</span></div><div class=stem></div><div class=child>子 Agent · 按需</div></div></div></figure></article>
+<footer>图中人数仅为示例。子 Agent 是否可用取决于引擎。</footer></dialog></html>

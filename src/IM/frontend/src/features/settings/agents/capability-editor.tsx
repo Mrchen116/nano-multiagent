@@ -30,17 +30,18 @@ export function capabilityCatalog(
   caps: CapabilitySnapshot | undefined,
   mode?: string,
   personal = false,
-  draft?: CapabilityDraft | null,
+  draft?: (CapabilityDraft & {execution_mode?: "native" | "super"}) | null,
   language = "zh",
 ): CapabilityCatalog & { fixed_tools: string[] } {
   const role = personal ? "personal" : "root";
   const effectiveMode = personal ? "global" : (mode === "single_thread" ? "single_thread" : "global");
   const mainRuntime = (draft as { main_runtime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime } | null | undefined)?.main_runtime ?? "dsh";
   const features = definitionsForRole(personal, caps?.features ?? [], effectiveMode, mainRuntime);
-  const fixed = [...new Set([...(caps?.fixed_tools ?? []), ...fixedTools(mode, role, false)])];
+  const visible = (name: string) => draft?.execution_mode !== "native" || !["delegate_worker", "read_worker"].includes(name);
+  const fixed = [...new Set([...(caps?.fixed_tools ?? []).filter(visible), ...fixedTools(mode, role, false, mainRuntime, draft?.execution_mode)])];
   const baseCatalog: CapabilityCatalog = {
     features,
-    tools: caps?.tools.map(x => x.name) ?? [],
+    tools: caps?.tools.map(x => x.name).filter(visible) ?? [],
     skills: caps?.skills.map(x => x.name) ?? [],
     fixed_tools: fixed,
   };
@@ -65,7 +66,7 @@ export function agentToolChoices(tools: AgentAllowlistOption[], effective: strin
     selected: [...new Set([...effective, ...fixed])].filter(name => name !== "memory"),
     fixed,
     options: [
-      ...tools.map(tool => tool.source_group === "workspace"
+      ...tools.filter(tool => !["delegate_worker", "read_worker"].includes(tool.name) || fixed.includes(tool.name)).map(tool => tool.source_group === "workspace"
         ? { ...tool, enabled: fixed.includes(tool.name) || (allowsPlugins && tool.enabled !== false) }
         : tool),
       ...unlisted.map(name => ({ name })),

@@ -9,13 +9,13 @@ enum AgentActivityPresentation {
 
     /// Produce a self-consistent headline that reflects confirmed background delegated work
     /// instead of contradicting "1 in progress" with "The assistant is idle".
-    static func headline(for page: AgentActivityPage) -> String {
+    static func headline(for page: AgentActivityPage, inOverview: Bool = false) -> String {
         guard page.node_connection_state == "online" else {
             return L("节点离线，暂时看不到近况", "Node offline. Activity is unavailable.")
         }
         switch page.main_execution {
         case "idle":
-            if page.confirmedChildren {
+            if page.confirmedChildren && (inOverview || page.showsAvatarCollaboration) {
                 if (page.waiting_permission_count ?? 0) > 0 {
                     return L("有协作等待授权", "Delegated work awaits permission")
                 }
@@ -115,7 +115,7 @@ struct AgentActivityView: View {
                         Label([tool.label ?? tool.name, tool.status.map(agentWorkStatus)].compactMap { $0 }.joined(separator: " · "),
                               systemImage: "wrench.and.screwdriver").font(.subheadline)
                     }
-                    if page.confirmedChildren, let running = page.running_count, let waiting = page.waiting_permission_count {
+                    if page.showsAvatarCollaboration, page.confirmedChildren, let running = page.running_count, let waiting = page.waiting_permission_count {
                         if running + waiting > 0 {
                             DisclosureGroup(isExpanded: $expanded) {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -151,7 +151,7 @@ struct AgentActivityView: View {
                                     .compactMap { $0 }.joined(separator: " · ")).font(.subheadline.weight(.medium))
                             }
                         }
-                    } else if page.node_connection_state == "online" {
+                    } else if page.showsAvatarCollaboration && page.node_connection_state == "online" {
                         Text(page.record_sync_state == "catching_up" ? L("正在同步协作进度…", "Syncing delegated work…") : L("协作进度暂未确认", "Delegated work status is unavailable"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }

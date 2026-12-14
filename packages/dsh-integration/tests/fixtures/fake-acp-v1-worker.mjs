@@ -203,6 +203,7 @@ rl.on('line', async (line) => {
 
     if (hostedMcpTool) {
       const toolCallId = 'tc-hosted-1';
+      const rawInput = hostedMcpTool === 'invoke_subagent' ? { file_path: 'README.md', prompt: 'Review the introduction' } : { message: 'progress ping' };
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -212,13 +213,13 @@ rl.on('line', async (line) => {
             sessionUpdate: 'tool_call',
             toolCallId,
             title: hostedMcpTool,
-            rawInput: { message: 'progress ping' },
+            rawInput,
           },
         },
       });
       const perm = await requestClient('session/request_permission', {
         sessionId,
-        toolCall: { toolCallId, title: hostedMcpTool, rawInput: { message: 'progress ping' } },
+        toolCall: { toolCallId, title: hostedMcpTool, rawInput },
         options: [
           { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
           { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' },

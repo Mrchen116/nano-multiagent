@@ -85,6 +85,12 @@ enum WorkerRuntimeOrder {
     }
 }
 
+enum AgentExecutionMode: String, Codable, Sendable {
+    case native, `super`
+
+    var title: String { self == .native ? "Native" : "Super" }
+}
+
 /// Wire contracts for owner configuration and Gateway-reported capabilities.
 struct AgentConfig: Codable, Sendable, Equatable {
     var avatar_variant: Int?
@@ -107,6 +113,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var reasoning_effort: String?
     var approval_mode: String?
     var work_mode: String
+    var execution_mode: AgentExecutionMode? = nil
     var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root: String?
     var workspace_is_default: Bool?
@@ -132,6 +139,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
         value.main_runtime = main_runtime ?? "dsh"
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
+        value.execution_mode = execution_mode ?? .super
         value.worker_policy = work_mode == "single_thread" ? nil : worker_policy
         value.workspace_root = workspace_root ?? ""; value.features = features
         if let data = heartbeat_json?.data(using: .utf8), let heartbeat = try? JSONDecoder().decode(AgentHeartbeat.self, from: data) {
@@ -172,6 +180,7 @@ struct AgentDraft: Equatable, Sendable {
     var model_fallbacks: [String] = []
     var reasoning_effort = ""
     var work_mode = "global"
+    var execution_mode: AgentExecutionMode = .native
     var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root = ""
     var skills: [String] = []
@@ -200,6 +209,7 @@ struct AgentDraft: Equatable, Sendable {
         description = latest.description
         if collaboration_scope == previous.collaboration_scope { collaboration_scope = latest.collaboration_scope }
         if heartbeat == previous.heartbeat { heartbeat = latest.heartbeat }
+        if execution_mode == previous.execution_mode { execution_mode = latest.execution_mode }
         if main_runtime == previous.main_runtime {
             main_runtime = latest.main_runtime
             if default_model == previous.default_model { default_model = latest.default_model }
@@ -228,7 +238,7 @@ struct AgentDraft: Equatable, Sendable {
         effectiveTools(capabilities: nil, personal: false)
     }
     func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
-        Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
+        Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).filter(supportsExecutionTool).sorted()
     }
     static let externalCliSupportedTools: Set<String> = [
         "inbox", "conversations", "read_messages", "search_messages", "threads",
@@ -248,7 +258,7 @@ struct AgentDraft: Equatable, Sendable {
             model_fallbacks = []
             features.removeValue(forKey: "plugin_management")
             tool_allowlist.removeAll { !Self.externalCliSupportedTools.contains($0) }
-            if let policy = worker_policy {
+            if execution_mode == .super, let policy = worker_policy {
                 let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
                 if allowed.isEmpty {
                     worker_policy = nil
@@ -286,9 +296,10 @@ struct AgentDraft: Equatable, Sendable {
             "collaboration_scope": .string(collaboration_scope)
         ]
         if work_mode != "single_thread" || personal {
+            body["execution_mode"] = .string(execution_mode.rawValue)
             let effectivePolicy: AgentWorkerPolicy? = {
                 guard let policy = worker_policy else { return nil }
-                guard isExternalCli else { return policy }
+                guard execution_mode == .super, isExternalCli else { return policy }
                 let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
                 guard !allowed.isEmpty else { return nil }
                 let nextDefault = policy.default_runtime == "dsh" ? (allowed.contains(main_runtime) ? main_runtime : allowed[0]) : policy.default_runtime
@@ -343,7 +354,7 @@ struct AgentDraft: Equatable, Sendable {
     }
 
     func workerPolicyValidationError(capabilities: AgentCapabilities?, personal: Bool = false, serverRevoked: [String] = []) -> String? {
-        if work_mode == "single_thread" && !personal { return nil }
+        guard execution_mode == .super, work_mode != "single_thread" || personal else { return nil }
         guard let policy = worker_policy else { return nil }
         if policy.allowed_runtimes.isEmpty {
             return L("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.")
@@ -392,6 +403,7 @@ struct AgentDraft: Equatable, Sendable {
         let resolvedFeatures = effectiveFeatures(capabilities: capabilities, personal: personal)
         var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string("explicit_denylist"), "work_mode": .string(work_mode)]
         if main_runtime != "dsh" { body["main_runtime"] = .string(main_runtime) }
+        if work_mode == "global" { body["execution_mode"] = .string(execution_mode.rawValue) }
         body["heartbeat_enabled"] = .bool(resolvedFeatures["heartbeat"] ?? false)
         body["cron_enabled"] = .bool(resolvedFeatures["cron_scheduling"] ?? false)
         if creating {

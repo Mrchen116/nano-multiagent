@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentConfigurationFingerprint } from '@nano/product-contracts/configuration';
 import { afterEach, expect, it } from 'vitest';
-import { candidateFingerprint } from '../src/control.js';
+import { candidateFingerprint, normalizeMainRuntimeTransition } from '../src/control.js';
 import { createServer } from '../src/server.js';
 
 const closers: (() => Promise<void>)[] = [];
@@ -408,4 +408,11 @@ it.each(['claude', 'acp:demo', null])('uses the only ready engine %s before bind
   expect(sent).toEqual(runtime?[runtime,runtime]:[]);
   expect(app.im.db.prepare('SELECT count(*) n FROM personal_agent_bindings').get()?.n).toBe(runtime?1:0);
   expect(app.im.db.prepare("SELECT 1 FROM agent_signatures s JOIN personal_agent_bindings b USING(agent_id)").get()).toBeUndefined();
+});
+
+it('does not widen a dormant DSH-only policy when returning to Super on a CLI', () => {
+  const policy = {allowed_runtimes:['dsh' as const], default_runtime:'dsh' as const};
+  const candidate = {agent_id:'a', work_mode:'global' as const,main_runtime:'codex' as const,execution_mode:'super' as const,worker_policy:policy};
+  expect(() => normalizeMainRuntimeTransition(candidate, {previousRuntime:'codex',previousExecutionMode:'native'})).toThrow(/DSH/);
+  expect(normalizeMainRuntimeTransition({...candidate,execution_mode:'native'}, {previousRuntime:'dsh'}).worker_policy).toEqual(policy);
 });
