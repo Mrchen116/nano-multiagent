@@ -29,6 +29,15 @@ export function searchMessages(query: string, kind: ChatQuery<'searchMessages'>[
   return readChat(chatRequest('searchMessages',{query:{q:query, kind, cursor:cursor || undefined}},{signal}), 'searchMessages');
 }
 
+export type MessagePreviewItem = ChatResult<'resolveMessagePreviews'>['items'][number];
+
+export function resolveMessagePreviews(
+  references: ChatBody<'resolveMessagePreviews'>['references'],
+  signal?: AbortSignal,
+): Promise<ChatResult<'resolveMessagePreviews'>> {
+  return readChat(chatRequest('resolveMessagePreviews', { body: { references } }), 'resolveMessagePreviews', signal);
+}
+
 export interface ListMessagesOptions {
   limit?: number;
   beforeMessageId?: string;

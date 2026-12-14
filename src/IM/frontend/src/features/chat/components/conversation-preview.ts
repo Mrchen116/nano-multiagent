@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { Conversation } from '../chat-types';
+import { formatMessagePreviewText } from '../message-references';
 import { formatSystemNotice } from '../system-notice';
 import { mentionNameMap, plainPreviewText } from './mention-parser';
 
@@ -9,7 +10,10 @@ export function conversationPreview(conversation: Conversation, t: TFunction, di
   if (notice) return notice;
   const content = conversation.last_message_card
     ? [t('chat.toast.card'), conversation.last_message_card.title].filter(Boolean).join(' · ')
-    : plainPreviewText(conversation.last_message_preview ?? '', mentionNameMap(conversation.participants), directory);
+    : formatMessagePreviewText(
+        plainPreviewText(conversation.last_message_preview ?? '', mentionNameMap(conversation.participants), directory),
+        t('chat.messageReference.linkPlaceholder'),
+      );
   return content && conversation.type === 'group' && conversation.last_message_sender_name
     ? `${conversation.last_message_sender_name}: ${content}` : content;
 }
