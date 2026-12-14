@@ -160,9 +160,10 @@ function parseCandidateUrl(
     return null;
   }
   if (!conversationId) return null;
-  const messageId = parsed.searchParams.get('message_id')?.trim() ?? '';
+  const params = new URLSearchParams(parsed.search);
+  const messageId = params.get('message_id')?.trim() ?? '';
   if (!messageId) return null;
-  const threadRaw = parsed.searchParams.get('thread')?.trim() ?? '';
+  const threadRaw = params.get('thread')?.trim() ?? '';
   const threadRoot = threadRaw || null;
   const query = threadRoot
     ? `thread=${encodeURIComponent(threadRoot)}&message_id=${encodeURIComponent(messageId)}`
