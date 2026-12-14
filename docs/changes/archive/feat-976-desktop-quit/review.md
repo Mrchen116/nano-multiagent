@@ -2,7 +2,9 @@
 
 ## 范围与版本
 
-首轮 executed_base 为 b1495be56，validated_at 为 5ce646d66。修订 c7eed8a7d 后同步 develop，effective_base 为 2a961f0ba，effective_through 为 bde3eb3a0。独立审查者 review 的代码结论 Approved，整体仍为 Blocked (Inconclusive)。用户要求草稿，保留 active。
+- effective_through: f3cc76b6f
+
+首轮 executed_base 为 b1495be56，validated_at 为 5ce646d66。修订 c7eed8a7d 后同步 develop，effective_base 为 2a961f0ba，effective_through 为 bde3eb3a0。独立代码审查 Approved。最终受审基线为 620d2f5fb，组合版本为 f3cc76b6f。416b25786 仅补充实测与复审记录。用户在确认 Windows 交互验收范围后明确要求“那先merge吧。”本次按用户决定归档，保留产品验收限制。
 
 ## 审查结果
 
@@ -10,7 +12,7 @@
 |---|---|---|---|
 | 归属、锁、强制回收和轮换 | change-code-review 独立 full + closure | pass | 见下方 C1–C3。正常 CLI、用户停止偏好不变 |
 | 契约校对 | change-code-review 独立 patch | aligned | 保留关窗常驻及 Global 中断恢复，无模型权限扩展 |
-| 关窗、退出、重开 | product-journey-review 独立实测证据复核 | inconclusive | 见 [实测记录](M1/verification.md)，原生菜单和系统退出覆盖不足，窗口采样超目标 |
+| 关窗、退出、重开 | product-journey-review 独立实测证据复核 | inconclusive | 见 [实测记录](M1/verification.md)，User-Waived: 用户知悉实机验证缺口后要求先合入，Windows 交互、系统关机重启、物理托盘入口及响应与重开波动留作后续验收 |
 
 ## Findings 与关闭
 
@@ -21,8 +23,8 @@
 ## 流程收口
 
 - 最新 develop 的 ACP 会话身份恢复、Inbox 与 Work 修复不改退出信号。macOS 更新安装成功后也通过 shutdown_tx 进入同一路径，替换助手等原进程退出。未实际执行安装更新。
-- 开放问题为实测记录中未完成的旅程和 100ms 可见响应目标。未归档，未修改 current spec。后续验收后再归并 delta。
-- 临时服务与测试进程已停止。仅交付草稿 PR，不合入或部署。
+- 开放问题：User-Waived: 用户要求先合入，延后上述产品旅程补验，不视为实机验收通过。
+- 临时服务与测试进程已停止。本次仅合入 develop，不部署。退出场景已归并到 docs/specs/im/desktop-client.md。
 
 ## CI 回归补验
 
