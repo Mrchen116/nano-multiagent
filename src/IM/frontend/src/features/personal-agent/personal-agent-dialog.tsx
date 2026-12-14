@@ -68,7 +68,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
       {api.model && <label>{text('模型','Model')}<span>{api.field}</span></label>}
-      <ExecutionModeField value={executionMode} onChange={setExecutionMode} disabled={create.isPending}/>
+      <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={create.isPending}/>
       {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>

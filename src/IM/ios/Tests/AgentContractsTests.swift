@@ -255,6 +255,17 @@ struct AgentContractsTests {
         #expect(create["work_mode"] == .string("global"))
         #expect(create["skills_selection_mode"] == .string("explicit_denylist"))
         #expect(create["tool_allowlist"] == .array([]))
+        var stale = caps
+        stale.fixed_tools = ["delegate_worker", "read_worker"]
+        stale.tools += ["delegate_worker", "read_worker"].map { AgentOption(name: $0) }
+        draft.fixed_tools = stale.fixed_tools ?? []
+        let direct = draft.previewPayload(capabilities: stale, creating: true, customWorkspace: true)
+        #expect(direct["execution_mode"] == .string("native"))
+        #expect(direct["tool_ids"] == .array(["conversations","download_attachment","inbox","read_messages","search_messages","send_message","threads"].map(JSONValue.string)))
+        #expect(!draft.toolOptions(capabilities: stale, personal: true).options.contains { $0.name == "delegate_worker" })
+        draft.execution_mode = .super
+        #expect(draft.previewPayload(capabilities: stale, creating: false, customWorkspace: false)["execution_mode"] == .string("super"))
+        #expect(draft.toolOptions(capabilities: stale, personal: true).enabled.contains("read_worker"))
         let preview = draft.previewPayload(capabilities: caps, creating: true, customWorkspace: true)
         #expect(preview["initial_role"] == nil)
         #expect(preview["custom_prompt"] == nil)

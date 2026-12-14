@@ -1699,9 +1699,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
           if (delegated()) return reclaim;
           if (changeArchitecture) {
             const oldSessionId = store.bindingFor(id,`global:${id}`)?.sessionId ?? null;
-            const summary = oldSessionId && previousRuntime !== 'dsh'
-              ? cliMainRuntime?.exportHandoffSummary(id,oldSessionId) : recoveringRoots.get(id);
-            return {...prepared, transition:{oldSessionId,fromMode:previous.executionMode ?? 'super',fromRuntime:previousRuntime,summary:summary ?? ''}};
+            return {...prepared, transition:{oldSessionId,fromMode:previous.executionMode ?? 'super',fromRuntime:previousRuntime}};
           }
         } catch (error) {
           reportError(error);
@@ -1808,7 +1806,9 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         // A crash after the binding transaction must not rotate the replacement a second time.
         if (store.bindingFor(id,conversationId)?.sessionId === old.sessionId) store.rotateAgentSessions(id,next.revision);
         const current = store.bindingFor(id,conversationId)!;
-        if (transition.summary.trim()) handoffStore.save({agentId:id,conversationId,fromRuntime:transition.fromRuntime,toRuntime:nextRuntime,content:transition.summary});
+        // Global user text lives in committed Inbox reads, not the model's wake notices.
+        const content = inbox.architectureHandoff(id,old.sessionId);
+        if (content.trim()) handoffStore.save({agentId:id,conversationId,fromRuntime:transition.fromRuntime,toRuntime:nextRuntime,content});
         globalProduct.recordRuntimeSwitch({...old,conversationId},current,nextRuntime,next.mainRuntimeDisplayName);
         hostScheduler.rebindAgentSessions(id,current.sessionId);
       }
@@ -1838,7 +1838,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
 // A committed local write may still point at the old session until its receipt is reconciled.
 for (const {transition,candidate} of operations.pending()) {
   if (!transition) continue;
-  recoveringRoots.set(candidate.agent_id, transition.summary);
+  recoveringRoots.set(candidate.agent_id, '');
   await globalProduct.holdRecovery(candidate.agent_id);
 }
 history = new ConversationHistory({ agents, store, runtime: runtime.product, externalConversation: (agentId, source, chatId) => external.historyConversation(agentId, source, chatId) });

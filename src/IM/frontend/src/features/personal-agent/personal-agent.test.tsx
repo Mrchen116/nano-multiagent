@@ -60,6 +60,7 @@ it('allows selecting Private (you & your assistants) directly when creating a pe
  await userEvent.click(screen.getByRole('button',{name:'About execution modes'}));
  await userEvent.click(screen.getByRole('button',{name:'Close'}));
  expect(screen.getByRole('radio',{name:/Super/})).toBeChecked();
+ expect(screen.getByText(/Background tasks follow this computer/)).toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Team public'})).toHaveAttribute('aria-pressed','true');
  await userEvent.click(screen.getByRole('button',{name:'Private (you & your assistants)'}));
  expect(screen.getByRole('button',{name:'Private (you & your assistants)'})).toHaveAttribute('aria-pressed','true');

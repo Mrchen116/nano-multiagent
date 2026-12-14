@@ -595,3 +595,25 @@ it('keeps a PA as the speaker and carries its principal separately', () => {
     expect(page).toMatchObject({messages:[{sender:{name:'Assistant',type:'agent',represents}}]});
   } finally {store.close();}
 });
+
+it('hands off consumed conversation text and confirmed replies only from the outgoing Global root', () => {
+  const store = new InboxStore(':memory:');
+  try {
+    const question = input('q','review this draft');
+    store.receive(question,true);
+    const page = store.read('alice','root','read',{target:'group-a'});
+    store.commitRead('root','read',[{type:'text',text:JSON.stringify(page)}],false,1);
+    store.receive(input('later','unread'),true);
+    store.preparePublication('root:answer','group-a','completed review','alice');
+    store.settlePublication('root:answer','confirmed');
+    store.preparePublication('root:draft','group-a','unsent','alice');
+    store.preparePublication('other:answer','group-a','wrong session','alice');
+    store.settlePublication('other:answer','confirmed');
+    const result = store.architectureHandoff('alice','root');
+    expect(result).toContain('review this draft');
+    expect(result).toContain('completed review');
+    expect(result).not.toMatch(/unread|unsent|wrong session/);
+    store.skip(question);
+    expect(store.architectureHandoff('alice','root')).toBe('');
+  } finally { store.close(); }
+});

@@ -901,7 +901,7 @@ export function OnboardingPage() {
                   : api.field || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
-            <ExecutionModeField value={executionMode} onChange={setExecutionMode} disabled={working}/>
+            <ExecutionModeField quickSetup value={executionMode} onChange={setExecutionMode} disabled={working}/>
             {isSoloPersonalOnly && <PersonalAgentPrivacyNote onboarding runtime={effectiveMainRuntime} privateScope />}
             {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>

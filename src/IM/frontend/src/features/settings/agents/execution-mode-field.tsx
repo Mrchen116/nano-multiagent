@@ -7,10 +7,11 @@ import "./execution-mode-field.css";
 export type ExecutionMode = "native" | "super";
 
 /** Keep the comparison independent of the draft so dismissing it never changes the selection. */
-export function ExecutionModeField({ value, saved, disabled, onChange }: {
+export function ExecutionModeField({ value, saved, disabled, quickSetup, onChange }: {
   value: ExecutionMode;
   saved?: ExecutionMode;
   disabled?: boolean;
+  quickSetup?: boolean;
   onChange(value: ExecutionMode): void;
 }) {
   const {i18n} = useTranslation();
@@ -65,6 +66,9 @@ export function ExecutionModeField({ value, saved, disabled, onChange }: {
         ? <span>Native<small>{zh ? "主 Agent 直接处理任务" : "The main agent handles tasks directly"}</small></span>
         : <span>Super<small>{zh ? "主 Agent 可以把不同的事交给 Worker" : "The main agent can assign tasks to Workers"}</small></span>}
     </label>)}
+    {quickSetup && value === "super" && <p className="im-agent-field-help">{zh
+      ? "后台执行引擎跟随节点默认，创建后可在运行设置中修改。"
+      : "Background tasks follow this computer’s defaults. You can change them in runtime settings after setup."}</p>}
     {saved && saved !== value && <p role="status" className="im-agent-field-help">{zh
       ? "保存后将开启新的执行上下文。聊天、记忆和工作历史会保留，并交接近期背景，但临时推理可能无法完整延续。"
       : "Saving starts a new execution context. Chats, memories and work history stay available. Recent context carries over, but some in-progress reasoning may be lost."}</p>}

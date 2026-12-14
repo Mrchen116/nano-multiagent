@@ -177,7 +177,7 @@ it('retains the old root identity during a persisted architecture change until r
   let current = canonicalAgentConfiguration({agent_id:'a',work_mode:'global'});
   const candidate = canonicalAgentConfiguration({...current,execution_mode:'native'});
   const intent = {operation_id:'mode',agent:candidate,expected_previous_fingerprint:agentConfigurationFingerprint(current),candidate_fingerprint:agentConfigurationFingerprint(candidate)};
-  const transition = {oldSessionId:'root',fromRuntime:'dsh' as const,fromMode:'super' as const,summary:'recent context'};
+  const transition = {oldSessionId:'root',fromRuntime:'dsh' as const,fromMode:'super' as const};
   const options = {
     current:()=>current, resolve:async(value:typeof current)=>value,
     prepare:async()=>({ready:true,transition:current.execution_mode==='super'?transition:undefined}),

@@ -3,6 +3,8 @@
 
 ## Changelog
 
+- M1 实测后校正。Global 消息是通过工具读写的，旧引擎私有文本无法表达聊天背景，交接改用旧会话已摄入的收件与已确认回复。简化 PA 创建使用节点默认，完整设置可改，详见 [iOS](specs/im/ios-client.md) 与 IM delta。
+
 ## 现状分析
 
 [当前架构](../../../SPEC.md) 将 Global（含 PA）一级委派统一收口到 Worker。DSH global-mode.ts 同时承担公共 Inbox、派工提示和工具，capabilities.ts 禁止根使用原生子 Agent，child-role.ts 用深度判断 Worker。外部 cli-main-runtime.ts 在 global 下创建 workers 并禁用原生子 Agent。现有后台引擎继承节点策略，空策略也会派工，不能用空策略表示 Native。
@@ -20,7 +22,7 @@
 
 ### 中断与拒绝的边界
 
-复用 ConfigurationOperations 的 pending receipt。在 prepare 持锁通过之后、persist 之前，把切换前主引擎、架构、原 global sessionId（无绑定为 null）随同一操作写进 receipt，保留至 applied。交接摘要在旧引擎仍可读取时采集，持久化在本机操作期间，拒绝清除。仅保存架构变化所需数据，不改 IM 候选指纹。重启从 pending 恢复该 Agent 派送暂停，先于自动唤醒、定时任务和旧绑定激活。若指纹仍为旧值重新检查忙碌，若已是目标则继续同一操作，不再用新配置当 previous。
+复用 ConfigurationOperations 的 pending receipt。在 prepare 持锁通过之后、persist 之前，把切换前主引擎、架构、原 global sessionId（无绑定为 null）随同一操作写进 receipt，保留至 applied。交接只依据旧会话 ID 在权限更新后从 Inbox 取最近三条已消费、非旁观且未撤权的用户文本与同目标已确认答复，各条最多 320 字，随来源标记一次性交接，不写入操作回执。仅保存架构变化所需数据，不改 IM 候选指纹。重启从 pending 恢复该 Agent 派送暂停，先于自动唤醒、定时任务和旧绑定激活。若指纹仍为旧值重新检查忙碌，若已是目标则继续同一操作，不再用新配置当 previous。
 
 runtime.apply 确认后，在保持暂停期间比较当前绑定与记录中的旧 ID。相同才用 store.rotateAgentSessions 的事务轮转，原本无绑定无需轮转；已轮转则直接用当前绑定补齐幂等的 scheduler 绑定和待消费交接。应用成功写回后才恢复消息，切架构兼换引擎只走一次该分支。明确拒绝在 persist 前释放并保留旧配置，persist 后断线或异常显示待确认，沿用原操作恢复，不谎报回滚、不接受并行切换。测试注入 persist 后、轮转后两处中断，覆盖同/跨引擎，检查新会话唯一、旧消息未重复、首次请求无旧系统工具。
 

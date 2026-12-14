@@ -9,7 +9,6 @@ interface ArchitectureTransition {
   oldSessionId: string | null;
   fromRuntime: CanonicalAgentConfiguration['main_runtime'];
   fromMode: 'native'|'super';
-  summary: string;
 }
 export interface ConfigurationPreparation { transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Receipt { transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }

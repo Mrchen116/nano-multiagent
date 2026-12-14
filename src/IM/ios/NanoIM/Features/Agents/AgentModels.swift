@@ -238,7 +238,7 @@ struct AgentDraft: Equatable, Sendable {
         effectiveTools(capabilities: nil, personal: false)
     }
     func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
-        Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
+        Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).filter(supportsExecutionTool).sorted()
     }
     static let externalCliSupportedTools: Set<String> = [
         "inbox", "conversations", "read_messages", "search_messages", "threads",
@@ -403,6 +403,7 @@ struct AgentDraft: Equatable, Sendable {
         let resolvedFeatures = effectiveFeatures(capabilities: capabilities, personal: personal)
         var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string("explicit_denylist"), "work_mode": .string(work_mode)]
         if main_runtime != "dsh" { body["main_runtime"] = .string(main_runtime) }
+        if work_mode == "global" { body["execution_mode"] = .string(execution_mode.rawValue) }
         body["heartbeat_enabled"] = .bool(resolvedFeatures["heartbeat"] ?? false)
         body["cron_enabled"] = .bool(resolvedFeatures["cron_scheduling"] ?? false)
         if creating {
