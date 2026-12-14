@@ -384,11 +384,11 @@ jobs:
           New-Item -ItemType Directory -Force dist/windows-build,dist/desktop-windows-build | Out-Null
           Copy-Item apps/node/lib/GatewayHost.exe dist/windows-build/
           Copy-Item apps/node/lib/DesktopGatewayHost.exe dist/desktop-windows-build/
-          if ('${{ needs.changes.outputs.package_node }}' != 'true') {
+          if ('${{ needs.changes.outputs.package_node }}' -ne 'true') {
             node --test apps/node/tests/windows-host.test.mjs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          if ('${{ needs.changes.outputs.package_win }}' != 'true') {
+          if ('${{ needs.changes.outputs.package_win }}' -ne 'true') {
             node --test apps/node/tests/desktop-windows-host.test.mjs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
