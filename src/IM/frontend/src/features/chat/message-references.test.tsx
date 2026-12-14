@@ -58,6 +58,7 @@ function makeMsg(overrides: Partial<Message> = {}): Message {
     sender: { type: "user", id: "u1", display_name: "Alice" },
     content: "Hello team",
     attachments: [],
+    permission_requests: [],
     delivery_status: "completed",
     created_at: "2026-12-14T08:30:00Z",
     ...overrides,

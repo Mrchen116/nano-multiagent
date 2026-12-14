@@ -73,6 +73,9 @@ struct ConversationView: View {
     @State private var focusRequest: ComposerFocusRequest?
     @State private var dismissedCompletion = false
     @State private var copied = false
+    @State private var copiedLink = false
+    @State private var forwardingMessage: ChatMessage?
+    @State private var forwardedTarget: Conversation?
     @State private var threadRoot: ChatMessage?
     @State private var showConversationTasks = false
     @State private var loadingHistory = false
@@ -355,7 +358,7 @@ struct ConversationView: View {
             } else { composer.disabled(conversation == nil) }
         }
         .background(NanoTheme.surface)
-        .overlay(alignment: .top) { if copied { Label(L("已复制正文", "Message copied"), systemImage: "checkmark.circle.fill").font(.callout).padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8) } }
+        .overlay(alignment: .top) { topFeedbackOverlay }
         .navigationDestination(isPresented: Binding(get: { threadRoot != nil }, set: { if !$0 { threadRoot = nil; targetReply = nil } })) {
             if let root = threadRoot, let conversation, !store.checkingAccess.contains(conversationID), !store.revokedChats.contains(conversationID) {
                 ThreadView(store: store, conversation: conversation, root: root, targetReply: targetReply, openChat: openChat)
@@ -399,6 +402,18 @@ struct ConversationView: View {
             if !Task.isCancelled, store.messageLocation == target { store.messageLocation = nil }
         }
         .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { copied = false } } }
+        .task(id: copiedLink) { if copiedLink { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { copiedLink = false } } }
+        .task(id: forwardedTarget?.id) { if forwardedTarget != nil { try? await Task.sleep(for: .seconds(4)); if !Task.isCancelled { forwardedTarget = nil } } }
+        .sheet(item: $forwardingMessage) { targetMessage in
+            if let conversation {
+                ForwardMessageSheet(
+                    store: store,
+                    sourceConversation: conversation,
+                    sourceMessage: targetMessage,
+                    onForwarded: { target in forwardedTarget = target }
+                )
+            }
+        }
         .chatContinuityTitle(conversation?.title ?? L("聊天", "Conversation"), store: store,
                              surface: .conversation(conversationID), signature: headerContact?.visibleSignature,
                              titleAction: headerAction, loadEarlier: loadEarlier)
@@ -1082,6 +1097,29 @@ struct ConversationView: View {
         }
     }
 
+    @ViewBuilder private var topFeedbackOverlay: some View {
+        if copied {
+            Label(L("已复制正文", "Message copied"), systemImage: "checkmark.circle.fill")
+                .font(.callout).padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8)
+        } else if copiedLink {
+            Label(L("已复制链接", "Link copied"), systemImage: "link.circle.fill")
+                .font(.callout).padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8)
+        } else if let target = forwardedTarget {
+            HStack(spacing: 10) {
+                Label(L("已转发至 \(target.title)", "Forwarded to \(target.title)"), systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                Button(L("前往查看", "Open")) {
+                    forwardedTarget = nil
+                    openChat(target.id)
+                }
+                .font(.callout.weight(.semibold))
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.top, 8)
+        }
+    }
+
     @ViewBuilder private func messageActions(_ message: ChatMessage) -> some View {
         if let conversation, conversation.can_write != false, conversation.external_source == nil, message.canStartThread {
             Button(L("在话题中回复", "Reply in thread"), systemImage: "bubble.left.and.bubble.right") { threadRoot = message }
@@ -1089,6 +1127,20 @@ struct ConversationView: View {
         Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
             UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
             copied = true
+        }
+        if message.canShare {
+            Button(L("复制链接", "Copy link"), systemImage: "link") {
+                UIPasteboard.general.string = MessageReferenceParser.canonicalURLString(
+                    origin: store.client.baseURL,
+                    conversationID: conversationID,
+                    messageID: message.id,
+                    threadRootMessageID: message.thread_root_message_id
+                )
+                copiedLink = true
+            }
+            Button(L("转发", "Forward"), systemImage: "arrowshape.turn.up.right") {
+                forwardingMessage = message
+            }
         }
         if conversation?.can_write != false, conversation != nil,
            let reply = message.availableReply {
