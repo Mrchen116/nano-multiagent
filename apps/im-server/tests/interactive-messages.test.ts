@@ -56,6 +56,12 @@ describe('interactive message persistence', () => {
       await expect(messaging.sendMessage(request())).rejects.toThrow();
       db.prepare("UPDATE message_interactive SET registry_json='private-marker' WHERE message_id=?").run(good.id);
       expect((await get('/messages/'+good.id)).message.interactive).toBeUndefined();
+      db.prepare('UPDATE message_interactive SET registry_json=? WHERE message_id=?')
+        .run(JSON.stringify({source:interactive.source,actions:{bogus:'private-marker'}}),good.id);
+      expect((await get('/messages/'+good.id)).message.interactive).toBeUndefined();
+      const forged = request();
+      forged.body.interaction_reply = {source_message_id:good.id,action_id:'bogus',state:{}};
+      await expect(messaging.sendMessage(forged)).rejects.toThrow('Interactive card unavailable');
       for (const invalid of ['{','{"private":"private-marker"}']) {
         db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(invalid,plain.id);
         const history = await get('/messages');

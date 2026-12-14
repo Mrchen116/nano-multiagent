@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { mergeStatements } from '@openuidev/lang-core';
@@ -18,9 +19,9 @@ function publicCard(row: Row): MessageInteractive | null {
   });
   if (!parsed.success || !parsed.data) return null;
   try {
-    validateInteractiveSource(parsed.data.source);
-    const actions = JSON.parse(row.registry_json).actions;
-    if (!actions || typeof actions !== 'object' || Array.isArray(actions)) return null;
+    const {actions} = validateInteractiveSource(parsed.data.source);
+    // A syntactically valid registry must not introduce actions absent from the card.
+    if (!isDeepStrictEqual(JSON.parse(row.registry_json).actions, actions)) return null;
   } catch { return null; }
   return parsed.data;
 }
