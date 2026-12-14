@@ -15,3 +15,16 @@ PR 和增量批次将普通 product-contracts/src TS 和 contract-inventory TS �
 | ID | 依赖 | 并行组 | 文件范围 | 退出标准 |
 |---|---|---|---|---|
 | M1-ci | 无 | 单组 | CI workflow、scope、iOS CI、测试及 testing | [reviewer] 连续合入覆盖与 PR 关键路径 [worker] 差异回放、契约测试、远端运行 |
+
+### 同负载验收
+用 fa46c369f 结束的 100 个 first-parent 变化作为固定混合样本，比较旧/新 PR (逐项)、develop (逐项及每四项一批) 的原生作业数及按同一历史中位数估的 Mac 分钟。包含十提交兜底，不将合批本身计作新增收益。目标逐项 develop Mac 用量降低至少 25%，PR 归档失败零原生，PR 共享 TS 降低 archive 开销。额外核对 #763 的实际变更。以同含 journey 的托管运行比较安装、编译、两阶段测试及 iOS 作业总时长，区分排队与执行；若缺证或总时长回退则不保留 boot 调整，单样本仅报告观察。同步 change-workflow.md 后端依赖说明。保留原生应用行为，只有 CI 运行方式变化。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 理由与验证投影 |
+|---|---|---|
+| Web | platform-exempt | 保留前端路由测试 |
+| Desktop (macOS) | platform-exempt | 契约与候选包选择 |
+| Desktop (Windows) | platform-exempt | 原生补位和候选包选择 |
+| iOS | platform-exempt | 原有测试与旅程，调整模拟器时序 |
+| Node (macOS / Windows / Linux) | platform-exempt | 不改节点，保留安装器验收 |
