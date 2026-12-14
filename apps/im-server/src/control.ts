@@ -70,6 +70,7 @@ export const gatewayKeys: (keyof AgentConfigurationFields)[] = [
   "reasoning_effort",
   "approval_mode",
   "work_mode",
+  "execution_mode",
   "worker_policy",
   "workspace_root",
   "features",
@@ -94,6 +95,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
     // Normalization shared with candidate fingerprints: a candidate without a
     // mode is a pre-existing record, so keep hashes comparable across upgrades.
     work_mode: c.work_mode || "single_thread",
+    ...(c.work_mode === 'global' ? { execution_mode: c.execution_mode ?? 'super' } : {}),
     worker_policy: normalizeAgentWorkerPolicy(c.worker_policy),
     workspace_root: optionalText(c.workspace_root),
     features: Object.fromEntries(
@@ -120,6 +122,7 @@ export function candidateFingerprint(c: AgentConfigurationFields): string {
     k =>
       (k !== "main_runtime" || (p.main_runtime ?? "dsh") !== "dsh") &&
       (k !== "approval_mode" || p.approval_mode !== null) &&
+      (k !== "execution_mode" || p.execution_mode === 'native') &&
       (k !== "worker_policy" || p.worker_policy !== null),
   );
   if(p.personal_agent) keys.push("personal_agent");
@@ -174,9 +177,9 @@ export function normalizeMainRuntimeTransition(
     fail(422, { code: 'unsupported_for_main_runtime', message: `plugin_management is not supported for main_runtime "${target}".` });
   }
 
-  // Normalize worker_policy unconditionally: strip 'dsh' and collapse empty allowed_runtimes to null.
+  // Preserve dormant settings in Native. For active CLI policies, strip 'dsh' and collapse empty allowed_runtimes to null.
   let nextWorkerPolicy = candidate.worker_policy ?? null;
-  if (nextWorkerPolicy) {
+  if (nextWorkerPolicy && candidate.execution_mode !== 'native') {
     const allowed = nextWorkerPolicy.allowed_runtimes.filter(rt => rt !== 'dsh');
     if (allowed.length === 0) {
       nextWorkerPolicy = null;
@@ -220,6 +223,7 @@ export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
+  execution_mode?: 'native' | 'super';
   worker_policy: AgentWorkerPolicy | null;
   updated_at: string;
   heartbeat_json: string | null;
@@ -249,6 +253,7 @@ export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentPr
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
     display_name:p.display_name, description:p.description, collaboration_scope:p.collaboration_scope,
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
+    ...(p.work_mode === 'global' ? {execution_mode:p.execution_mode ?? 'super'} : {}),
     work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
     skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:skillMode,
@@ -588,13 +593,14 @@ export class ConfigOperations {
         c.heartbeat_json ?? null,
         c.worker_policy ? JSON.stringify(normalizeAgentWorkerPolicy(c.worker_policy)) : null,
         c.main_runtime ?? "dsh",
+        c.execution_mode ?? "super",
       ];
       if (existing) {
         const scopeChanged = (existing.collaboration_scope ?? "team") !== (c.collaboration_scope ?? "team");
         const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [op.agent_id] }) : undefined;
         const changed = db
           .prepare(
-            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
+            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,execution_mode=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
           )
           .run(...vals, now(), op.agent_id, existing.profile_version);
         if (!changed.changes) fail(409, "profile_version conflict");
@@ -611,7 +617,7 @@ export class ConfigOperations {
         }
       } else
         db.prepare(
-          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,main_runtime,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,main_runtime,execution_mode,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         ).run(...vals, op.agent_id, op.owner_id, op.node_id, now(), now(), defaultSpace(ownerAccount(db, op.owner_id)!));
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",

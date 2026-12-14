@@ -95,7 +95,7 @@ export class CapabilityRequests {
       if (effectiveMainRuntime === 'dsh' && !config.llm.default_model && !agent) {
         return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
       }
-      const candidate = this.options.configuration.runtime({...agent,main_runtime:effectiveMainRuntime,agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
+      const candidate = this.options.configuration.runtime({...agent,main_runtime:effectiveMainRuntime,execution_mode:input.execution_mode ?? agent?.execution_mode ?? (!agent && input.work_mode === 'global' ? 'native' : undefined),agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
         features:input.features,tool_allowlist:input.tool_ids,skills:input.skill_ids,skills_selection_mode:input.skills_selection_mode,work_mode:input.work_mode});
       if (!agent) {
         delete candidate.agentHome;

@@ -78,6 +78,8 @@ function previewInput(b: Row): NodeInput<'node.prompt.preview.request'> {
   return {
     features: b.features ?? {},
     tool_ids: b.tool_ids ?? [],
+    main_runtime:b.main_runtime,
+    execution_mode:b.execution_mode,
     scenario: b.scenario ?? "direct",
     skill_ids: skillIds,
     skills_selection_mode: "explicit_denylist",
@@ -596,6 +598,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         features: b.features ?? previous.features,
       };
       if ("approval_mode" in b) c.approval_mode = b.approval_mode;
+      if (b.execution_mode) {
+        if (previous.work_mode !== 'global') fail(422, 'invalid execution_mode');
+        c.execution_mode = b.execution_mode;
+      }
       if ("worker_policy" in b) {
         if (c.work_mode === "single_thread" && b.worker_policy != null) fail(422, "invalid worker_policy");
         c.worker_policy = b.worker_policy;

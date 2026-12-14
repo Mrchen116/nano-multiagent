@@ -19,7 +19,7 @@ PA 不等同于终端 Coding CLI。本手册只覆盖个人助手产品的 IM �
 | Node | 用户拥有的一台运行节点，在 IM 中完成绑定并上报在线状态与可用能力目录。 |
 | Gateway | Node 上的常驻个人助手进程。主动连接 IM，托管本机 Agents、调度器、执行运行时与外部渠道。 |
 | Personal Assistant (PA) | 与固定主人绑定的主个人助手，始终运行在 `global` 模式，负责主人长期协助、受控旁观与代表发送（`send_user_message`），并可在主人明确要求时聊天创建（`agent_creation`）或查看/修改名下已有独立 Agent（`agent_management`）。 |
-| Agent（`global` / `single_thread`） | 长期助手主体。`global` 共享一个跨聊天主上下文并通过 Inbox 消费消息、通过 `delegate_worker` 派发后台执行者；`single_thread` 为每条会话维护独立上下文。 |
+| Agent（`global` / `single_thread`） | 长期助手主体。`global` 共享一个跨聊天主上下文并通过 Inbox 消费消息。Native 由主 Agent 直接处理，Super 可通过 `delegate_worker` 派发后台执行者；`single_thread` 为每条会话维护独立上下文。 |
 | `ROLE.md` | 位于 `~/.nanoassistant/agents/<agentId>/ROLE.md` 的用户确认长期角色约定（最多 2,000 UTF-16 码元），决定主 Agent 长期职责、边界与 Dreaming 整理视角，替代旧版 `custom_prompt`。 |
 | Workspace 与 Agent Home | Workspace 是 Agent 操作的用户代码仓或默认工作台（仅保持标准 `AGENTS.md` 与 `<workspace>/.agents/skills/`，不写入 `.nanoassistant/`）；Agent Home（`~/.nanoassistant/agents/<agentId>/`）保存该 Agent 独占的 `ROLE.md`、`HEARTBEAT.md`、正式文档记忆、私有插件与工作流。多个 Agent 可共用同一 Workspace 而互不干扰。 |
 | Conversation & Channel | 用户、Agent 或群组之间的连续聊天。外部渠道（飞书、个人微信）会在 IM 中镜像为独立 shadow conversation。 |

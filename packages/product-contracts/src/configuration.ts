@@ -51,6 +51,10 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     if (!isMainAgentRuntime(rawMainRuntime)) throw new Error('Invalid main_runtime');
     mainRuntime = rawMainRuntime;
   }
+  const execution = payload.execution_mode;
+  if (execution !== undefined && (workMode !== 'global' || (execution !== 'native' && execution !== 'super'))) {
+    throw new Error('Invalid execution_mode');
+  }
   const workerPolicy = normalizeAgentWorkerPolicy(payload.worker_policy);
   if (workMode === 'single_thread' && workerPolicy !== null) {
     throw new Error('Invalid worker_policy: single_thread agents do not support worker_policy');
@@ -61,6 +65,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     // single_thread so stored fingerprints and legacy receipts stay stable.
     // New Agent creation resolves its own default to global before this point.
     agent_id: agentId, main_runtime: mainRuntime, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
+    ...(workMode === 'global' ? {execution_mode: (execution ?? 'super') as 'native' | 'super'} : {}),
     worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
     tool_allowlist: strings(payload.tool_allowlist), collaboration_scope: scope,
@@ -79,6 +84,7 @@ export function agentConfigurationFingerprint(payload: Record<string, unknown>):
   const hashObject: Record<string, unknown> = { ...canonical };
   if (canonical.main_runtime === 'dsh') delete hashObject.main_runtime;
   if (canonical.approval_mode === null) delete hashObject.approval_mode;
+  if (canonical.execution_mode !== 'native') delete hashObject.execution_mode;
   if (canonical.worker_policy === null) delete hashObject.worker_policy;
   return createHash('sha256').update(sortedJsonAscii(hashObject)).digest('hex');
 }

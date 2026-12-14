@@ -5,16 +5,22 @@ import { agentConfigurationFingerprint, canonicalAgentConfiguration, type Canoni
 import type { NodeReply } from '@nano/product-contracts/node-rpc';
 type ConfigurationResult = NodeReply<'agent.config.apply'>;
 type Intent = ConfigurationIntent;
-export interface ConfigurationPreparation { ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
-interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface ArchitectureTransition {
+  oldSessionId: string | null;
+  fromRuntime: CanonicalAgentConfiguration['main_runtime'];
+  fromMode: 'native'|'super';
+  summary: string;
+}
+export interface ConfigurationPreparation { transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface Receipt { transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean): Promise<CanonicalAgentConfiguration>;
   verify?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
   persist(candidate: CanonicalAgentConfiguration): Promise<void>;
-  prepare?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<ConfigurationPreparation>;
+  prepare?(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<ConfigurationPreparation>;
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
-  apply(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
+  apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<void>;
 }
 /** Write-ahead operation receipts reconcile durable node configuration with runtime scopes. */
 export class ConfigurationOperations {
@@ -79,7 +85,7 @@ export class ConfigurationOperations {
     if (fingerprint !== desired && fingerprint !== receipt.intent.expected_previous_fingerprint) {
       receipt.status = 'rejected'; receipt.error_code = 'operation_conflict'; receipt.message = 'Node configuration no longer matches the expected previous state'; this.save(receipt); return this.result(receipt);
     }
-    const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent);
+    const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent, fingerprint === desired ? receipt.transition : undefined);
     if (preparation && !preparation.ready) {
       // A persisted candidate still needs runtime reconciliation; never claim it was rolled back.
       if (fingerprint === desired && receipt.intent.expected_previous_fingerprint !== desired) throw new Error(preparation.message ?? 'Configuration recovery is unavailable');
@@ -88,17 +94,24 @@ export class ConfigurationOperations {
       await this.options.release?.(receipt.candidate, receipt.intent);
       return this.result(receipt);
     }
+    // The local configuration can already be new when a pending receipt is replayed.
+    if (preparation?.transition) {
+      receipt.transition = preparation.transition;
+      this.save(receipt);
+    }
     try { if (fingerprint !== desired) await this.options.persist(receipt.candidate); }
     catch (error) { await this.options.release?.(receipt.candidate, receipt.intent); throw error; }
     // A crash or disconnected runtime keeps a pending receipt, recoverable by the same intent.
-    await this.options.apply(receipt.candidate, receipt.intent);
+    await this.options.apply(receipt.candidate, receipt.intent, receipt.transition);
+    delete receipt.transition;
+    receipt.status = 'applied'; this.save(receipt);
     await this.options.release?.(receipt.candidate, receipt.intent);
-    receipt.status = 'applied'; this.save(receipt); return this.result(receipt);
+    return this.result(receipt);
   }
   /** Restore admission holds from the existing receipt before automatic work resumes. */
-  pending(): {intent: Intent; candidate: CanonicalAgentConfiguration}[] {
+  pending(): Pick<Receipt, 'intent'|'candidate'|'transition'>[] {
     return (this.db.prepare("SELECT receipt FROM operations WHERE json_extract(receipt,'$.status')='pending'").all() as {receipt: string}[]).map(row => {
-      const receipt = JSON.parse(row.receipt) as Receipt; return {intent: receipt.intent, candidate: receipt.candidate};
+      const receipt = JSON.parse(row.receipt) as Receipt; return {intent: receipt.intent, candidate: receipt.candidate, ...(receipt.transition && {transition:receipt.transition})};
     });
   }
   async recover(): Promise<void> {

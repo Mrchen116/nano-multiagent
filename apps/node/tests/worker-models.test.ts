@@ -323,6 +323,10 @@ describe('zero-token worker model discovery, caching, and node configuration val
       },
       true,
     );
+    const dormant = {allowed_runtimes:['claude' as const],default_runtime:'claude' as const};
+    const direct = await config.resolve({...resolved,execution_mode:'native',worker_policy:dormant},true);
+    expect(config.runtime(direct)).toMatchObject({executionMode:'native',workerPolicy:dormant});
+    await expect(config.resolve({...direct,execution_mode:'super'},true)).rejects.toThrow(/not enabled on this node/i);
     expect(resolved.worker_policy?.default_runtime).toBe('codex');
     expect(resolved.worker_policy?.runtime_models?.dsh?.reasoning_effort).toBe('high');
 

@@ -53,8 +53,8 @@ export class PersonalAgents {
     const binding = this.binding(owner), node=binding?one(this.db,'SELECT status FROM nodes WHERE node_id=?',binding.node_id):undefined;
     const runtime=binding?one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',binding.binding_id,binding.node_epoch):undefined;
     const profile=binding?readAgentProfile(this.db,binding.agent_id):undefined;
-    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,main_runtime:profile?.main_runtime ?? 'dsh',collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
-      policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key,collaboration_scope:binding.collaboration_scope ?? 'team'}:null};
+    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,execution_mode:profile?.execution_mode,main_runtime:profile?.main_runtime ?? 'dsh',collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
+      policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key,execution_mode:profile?.execution_mode,collaboration_scope:binding.collaboration_scope ?? 'team'}:null};
   }
   private activeBinding(principal: Row): Row | undefined {
     const binding=one(this.db, `SELECT b.* FROM personal_agent_bindings b JOIN node_binding_state n ON n.node_id=b.node_id
@@ -632,6 +632,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
+    const execution: 'native'|'super' = input.execution_mode ?? 'native';
+    if (execution !== 'native' && execution !== 'super') fail(422,'invalid_execution_mode');
     const proof = runtimeVerification.optional().safeParse(input.runtime_verification);
     if (!proof.success) fail(422,'invalid runtime verification');
     const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
@@ -735,7 +737,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
         const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
         const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
-        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:defaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
+        let candidate={agent_id:b.agent_id,execution_mode:execution,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:defaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
         for(const feature of paFeatures) {
           if (feature.key === 'computer_use' && !supportsComputerUse) continue;
           candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{features:paFeatures}).draft;
