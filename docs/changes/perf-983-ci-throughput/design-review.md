@@ -30,3 +30,35 @@
 ### Author Resolutions
 - R1-W1 accepted，design 同负载验收补足双基线、同旅程分步比较和回退条件。
 - R1-W2 accepted，纳入 change-workflow.md 同步。
+
+## Round 2
+
+- reviewer: Codex /root/design
+- target: 62ee70ed4（base fa46c369f）
+- review_mode: delta
+- mode_reason: 两项验收与文档范围修订，另核新增五端矩阵
+- started_at: 2026-12-15T02:22:53+09:00
+- completed_at: 2026-12-15T02:23:28+09:00
+- duration: 0:00:35
+- Verdict: Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。核对 63f1b2a25 至 62ee70ed4，设计只追加同负载验收及五端矩阵，累计基线、兜底、产品范围、职责与单组 M1 不变。
+- 依 change-workflow.md:52-64 核对，docs_check.parse_platform_parity_matrix 实际解析五端、零问题。范围限 CI，各端验证投影与平台豁免一致。
+
+### 历史问题闭环
+
+- R1-W1 · Author Resolution accepted · closed。design.md 同负载验收固定百条历史、逐项 PR 与逐项及四项合批 develop，含周期兜底，按同一中位数比较原生开销。明确逐项 develop 降幅目标、同 journey 托管分步和总耗时、缺证或回退取消 boot 调整。收益留待实施验证。
+- R1-W2 · Author Resolution accepted · closed。同段明确同步 change-workflow.md 后端依赖，覆盖该文档第 107 行原并行描述。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+R2 无新问题，接受复审。
