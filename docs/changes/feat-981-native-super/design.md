@@ -18,16 +18,23 @@
 3. apps/node/src/main.ts 的 prepare 在架构实际变化时先用现有 holdRecovery 暂停该助手收件派送，检查 store.threadDelegations.listActive、运行中/启动中 Worker、主会话及子执行。DSH session.handoff.snapshot 增加仅空闲条件，在 cancel 前检查 live 和队列，CLI recoverAgent 在 interruptMain 前检查 activeTurn、队列和 workers。包括未加载的持久事项，查不到状态拒绝；不因已结束的记录阻塞。持有至 apply 或 release，回查话题，拒绝返回 agent_busy 并区分忙碌与收回提示，不中止、不排队，释放后恢复旧路由。合并改引擎也走严格检查。
 4. 同引擎切架构复用 handoffStore、rotateAgentSessions、历史绑定与定时重绑，区别于真实更换引擎的卸载和迁移。仅在配置确认生效后提交架构轮转，操作号幂等，失败沿用旧绑定和配置，未读按原 Inbox 恢复；不复用 CLI session id，不重复轮转或伪报切引擎。只交接近期业务背景，不复制旧系统指令或工具目录。普通改名不轮转。
 
+### 中断与拒绝的边界
+
+复用 ConfigurationOperations 的 pending receipt。在 prepare 持锁通过之后、persist 之前，把切换前主引擎、架构、原 global sessionId（无绑定为 null）随同一操作写进 receipt，保留至 applied。交接摘要在旧引擎仍可读取时采集，持久化在本机操作期间，拒绝清除。仅保存架构变化所需数据，不改 IM 候选指纹。重启从 pending 恢复该 Agent 派送暂停，先于自动唤醒、定时任务和旧绑定激活。若指纹仍为旧值重新检查忙碌，若已是目标则继续同一操作，不再用新配置当 previous。
+
+runtime.apply 确认后，在保持暂停期间比较当前绑定与记录中的旧 ID。相同才用 store.rotateAgentSessions 的事务轮转，原本无绑定无需轮转；已轮转则直接用当前绑定补齐幂等的 scheduler 绑定和待消费交接。应用成功写回后才恢复消息，切架构兼换引擎只走一次该分支。明确拒绝在 persist 前释放并保留旧配置，persist 后断线或异常显示待确认，沿用原操作恢复，不谎报回滚、不接受并行切换。测试注入 persist 后、轮转后两处中断，覆盖同/跨引擎，检查新会话唯一、旧消息未重复、首次请求无旧系统工具。
+
 ## 模型上下文与权限
 
 - Consumer 与生命周期：按根配置在创建、恢复和切换后的首轮装配。Super 维持现有固定前缀、动态 runtime 目录、read_worker、直交与内部通信。Native 移除派工段、目录、工具注册及执行入口，包括工具说明、PA 限制文案里的失效工具名和随包指引。保持现有主 Agent 对外回复要求。不要提示何时拆分、并发数或子任务格式。
 - DSH 只对 Native 根解除 Global 特有的 subagent/list_agents/interrupt_agent 禁用，保留引擎默认、用户工具禁用与原生通信字段。原生 child 不按深度判为 Worker，不注入 Worker 回报或直交能力，仍走内部身份、审批和工具裁剪。检查子执行恢复、轨迹与历史 Work 读取。
-- CLI 按配置控制 cli-main-runtime、驱动 prohibitNativeSubagents、MCP host-gateway 和 prompt；Native 不提供 workers，拒绝旧工具调用。沿用各引擎默认，不强开功能，验证探针、Dreaming 和 Super 限制不变。核对原生子调用继承的 MCP，主专属工具不可经 child 提权，沿用主身份授权和来源检查，不将不可辨识原生执行误标为独立 Nano 身份。无子能力直接执行。
+- CLI 按配置控制 cli-main-runtime、驱动 prohibitNativeSubagents、MCP host-gateway 和 prompt；Native 不提供 workers，拒绝旧工具调用。沿用各引擎默认，不强开功能，验证探针、Dreaming 和 Super 限制不变。Codex、Claude、Antigravity、自定义 ACP 原生执行共享该助手现有的审批、用户身份和来源上限。按用户决定，不因无法辨别子身份禁用原生协作，不新增硬隔离。无子能力直接执行。
+- 两类 Native 根在公开回复规则处追加同一条提醒：“If you use native subagents, tell them to report results only to you and never send messages to users or chats. You are responsible for all public replies.” 仅约束发言，不教拆分。外部 CLI 子调用可能继承同一 MCP，提醒不能保证拦截；现有 DSH 子身份工具限制、CLI 来源和审批不放宽。真实模型检查根请求和一次明确要求找帮手的受控对话，观察是否仅主 Agent 回复，不能以单次观察宣称强隔离。
 - 同步 nano-agent-creation、nano-ongoing-work、nanoassistant-docs 和个人助手代建参数/确认摘要。说明书可解释两种架构，任务指引按当前能力生效。检验实际请求、工具发现、首轮/恢复与真实模型交付，不只断言静态字符串。
 
 ## 前端原型
 
-[交互原型](prototype.html)。基线检查本机 output/feat578/current-web-agent-600.png 仅能说明旧版设置分组。当前布局依据 agent-create-page.tsx 的 AgentModelField、agent-detail-page.tsx 和 global.css，沿用白底、紫色选择和原 WorkerPolicyField，实际当前版本对照在实施期补拍。iOS 使用 AgentCreateView 和 AgentConfigView 原生单选、questionmark.circle 与可滚动 sheet，动态字号允许换行。中英文本与屏幕阅读顺序一致，焦点返回问号。
+[交互原型](prototype.html)。基线检查本机 output/feat578/current-web-agent-600.png 仅能说明旧版设置分组。当前布局依据 agent-create-page.tsx 的 AgentModelField、agent-detail-page.tsx 和 global.css，沿用白底、紫色选择和原 WorkerPolicyField，当前 620d2f5fb 真实创建页截图见本机 output/feat981/before2.png，后台摘要位于模型及推理强度之后、工作区之前，同位置插入架构选择。iOS 使用 AgentCreateView 和 AgentConfigView 原生单选、questionmark.circle 与可滚动 sheet，动态字号允许换行。中英文本与屏幕阅读顺序一致，焦点返回问号。
 
 参考 [LangGraph 分层团队](https://www.langchain.com/blog/langgraph-multi-agent-workflows) 的层级差异和 [Amazon Science 图 1](https://cdn.amazon.science/bc/1e/1202475d44a6842a065dd4adf9b9/towards-effective-genai-multi-agent-collaboration-design-and-evaluation-for-enterprise-applications.pdf#page=2) 的分支表达。两图统一用整理周报与排查故障，任务所在节点表示负责人，虚线与文字表示按需，避免误读为固定人数或性能档位。Chrome 320/390/671/1000 × 840 走查无横向溢出，切换 Super、打开、Esc 关闭保留选项。仅 Web 原型。
 
@@ -50,7 +57,7 @@
 
 ## 契约层增量 (delta-spec)
 
-[IM](specs/im/agents-nodes.md) 与 [Gateway](specs/gateway/agent-capabilities.md)。归并时同步 SPEC.md 外部主引擎禁令限定 Super，global-agent、个人助手、iOS 和 Work 的 Worker 条款限定相应模式，保留历史可见性。
+[IM](specs/im/agents-nodes.md) 与 [Gateway](specs/gateway/agent-capabilities.md) 与 [外部主引擎](specs/gateway/global-agent.md)。归并时同步 SPEC.md 外部主引擎禁令限定 Super，global-agent、个人助手、iOS 和 Work 的 Worker 条款限定相应模式，保留历史可见性。
 
 ## 风险与回退
 
