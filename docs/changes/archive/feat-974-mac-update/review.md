@@ -2,7 +2,8 @@
 
 ## 范围与版本
 - executed_base / effective_base 为 origin/develop b1495be56。交付同步时无上游增量。
-- validated_at / effective_through 为 b2625273a。R1 受审 1a1014abd，R2 检查其后修正及真实流程。
+- validated_at: b2625273a
+- R1 受审 1a1014abd，R2 检查其后修正及真实流程。
 - 代码与 Mac 旅程复审 Approved。用户在得知 Windows 实机未验后要求「merge吧」，按该决定将这一项留到合入后验证。合入检查确认基线仍为 b1495be56，受审代码无变化。
 
 ## 审查结果
