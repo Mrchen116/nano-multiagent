@@ -6,15 +6,18 @@ Store 启动只补 sessions 主键完整且 JSON 缺 sessionId 的行，bind 拒
 ## 风险与回退
 离线前停写、备份，见 [恢复步骤](deployment-prompt.md)。其他损坏拒绝自动处理。
 ## 契约层增量 (delta-spec)
-gateway/global-agent 记录恢复身份、拒绝坏写与停机修复边界。IM 契约不变。
+no spec delta。gateway/global-agent 外部 CLI 失联条款已有优先恢复和明确丢失或不支持时有说明重建，im/agent-work 已要求连续无遗漏与唯一主会话。拒绝坏写和运维脚本落实原保证。
 ## 本次审查安排
 |审查编组|必须回答的问题|能力|证据|
 |---|---|---|---|
-|恢复|身份、历史、重放、脚本与契约是否一致|change-code-review|驱动子进程、隔离 SQLite 和 IM WorkSync 回归|
-后台协议与数据库恢复，不新增用户旅程、画面、模型信息或发布载体，无录屏。
+|恢复|身份、历史、重放、脚本与契约是否一致|change-code-review、product-journey-review|驱动子进程、隔离 SQLite 和 IM WorkSync 回归|
+仅修协议与持久化，不修改界面和自然语言能力。有现场 CodeAgentCLI 和隔离登录条件时，录制 Desktop 1440×900 修前修后同一私聊休眠追问与 Work 对照。本机未安装该内网引擎，不能复刻现场画面。保留协议与 IM 结果原件。
 ## Runbook for Reviewer
 在本 worktree 运行 cli-runtime 恢复测试及 PA/IM Work 同步测试，检查冲突前后主会话、备份和连续 ACK，使用临时目录，不接入生产。
 ## Milestones
 |ID|依赖|并行组|范围|退出|
 |---|---|---|---|---|
 |M1-recovery|无|A|cli-runtime、PA、脚本及 IM 测试|[reviewer] 休眠续聊、跨 Agent 积压可恢复且历史保留 [worker] 缺省与冲突、写入、离线修复和重启回归|
+
+### 旅程证据
+有现场引擎时在隔离 IM 私聊发送随机口令，休眠后追问并核对原会话。缺少该私有引擎时限定为协议层验收，用有持久上下文的 ACP 子进程观察真实 CLI runtime 休眠、续聊、回复，不宣称现场模型通过。Work 用真实 IM 进程、节点凭据、HTTP 上传与用户 Work API，验证 3205→3228 和双 Agent 状态，检查 409 后原主和历史。交接测试命令、原始输出及可重建环境供独立运行。
