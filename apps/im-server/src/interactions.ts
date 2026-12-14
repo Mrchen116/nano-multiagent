@@ -9,12 +9,33 @@ import { conversationAccess } from './conversation-access.js';
 import { InteractiveSourceError, interactionState, validateInteractiveSource, type InteractiveSchema } from './interactive-source.js';
 import { syncMessageFts } from './lexical-search.js';
 
+// Keep the validation boundary around one stored card, outside SQLite and access checks.
+function publicCard(row: Row): MessageInteractive | null {
+  const parsed = chatHttp.getMessageDetail.response.shape.message.shape.interactive.safeParse({
+    format:row.format, catalog_version:row.catalog_version, source:row.source,
+    supersedes_message_id:row.supersedes_message_id ?? undefined,
+    superseded_by:row.superseded_by ?? undefined, read_only:row.read_only ? true : undefined,
+  });
+  if (!parsed.success || !parsed.data) return null;
+  try {
+    validateInteractiveSource(parsed.data.source);
+    const actions = JSON.parse(row.registry_json).actions;
+    if (!actions || typeof actions !== 'object' || Array.isArray(actions)) return null;
+  } catch { return null; }
+  return parsed.data;
+}
+
 /** Own immutable UI records, private drafts, and viewer-specific submission identity. */
 export class Interactions {
   constructor(private readonly ctx: ImContext) {}
   private get db() { return this.ctx.db; }
   /** Resolve the executor from controlled provenance independently of the public author. */
   source(id: string, cid: string): Row {
+    const source = this.lookup(id, cid);
+    if (!publicCard(source)) fail(409, 'Interactive card unavailable');
+    return source;
+  }
+  private lookup(id: string, cid: string): Row {
     const source = one(this.db, `SELECT i.*,m.content,m.sender_user_id,u.username,
       COALESCE(e.id,CASE WHEN u.username LIKE 'agent:%' THEN u.id END) executor_user_id,
       COALESCE(d.agent_id,CASE WHEN u.username LIKE 'agent:%' THEN substr(u.username,7) END) executor_agent_id
@@ -37,15 +58,13 @@ export class Interactions {
     catch (error) { fail(422, String((error as Error).message)); }
   }
   /** Project only public data; registry and drafts never enter message broadcasts. */
-  message(id: string): MessageInteractive | undefined {
+  message(id: string): MessageInteractive | null | undefined {
     const row = one(this.db, 'SELECT * FROM message_interactive WHERE message_id=?', id);
-    return row ? { format: row.format, catalog_version: row.catalog_version, source: row.source,
-      ...(row.supersedes_message_id ? { supersedes_message_id: row.supersedes_message_id } : {}),
-      ...(row.superseded_by ? { superseded_by: row.superseded_by } : {}), ...(row.read_only ? { read_only: true } : {}) } : undefined;
+    return row ? publicCard(row) : undefined;
   }
   publication(id: string): unknown {
     const row = one(this.db, 'SELECT publication_json FROM message_interactive WHERE message_id=?', id);
-    return row?.publication_json ? JSON.parse(row.publication_json) : interactiveResponse(this.message(id));
+    return row?.publication_json ? JSON.parse(row.publication_json) : interactiveResponse(this.message(id) ?? undefined);
   }
   /** Resolve a saved private draft into the one background a send may carry.
    *
@@ -61,8 +80,8 @@ export class Interactions {
    */
   background(user: Row, cid: string, sourceMessageId: string, stateJson: string): InteractionContext | null {
     if (user.kind === 'gateway' || user.username?.startsWith('agent:')) fail(403, 'Human viewer required');
-    const source = this.source(sourceMessageId, cid);
-    if (source.read_only || source.superseded_by) return null;
+    const source = this.lookup(sourceMessageId, cid);
+    if (source.read_only || source.superseded_by || !publicCard(source)) return null;
     let state, fields;
     try { ({state, fields} = interactionState({source:source.source, actions:JSON.parse(source.registry_json).actions}, JSON.parse(stateJson))); }
     catch { return null; }
