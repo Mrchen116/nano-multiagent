@@ -38,3 +38,33 @@ Issues Found — 2 CRITICAL / 1 WARNING
 - R1-C2 accepted。核对 configuration.ts 持久顺序、main.ts 启动装配及 store.ts 的事务绑定，design「中断与拒绝的边界」补入持久旧绑定、派送暂停、重放与两处故障注入。落盘后未定沿用待确认语义。
 - R1-W1 accepted。specs/im/agents-nodes.md、specs/gateway/agent-capabilities.md 与 global-agent.md 的 MODIFIED 保留原场景，把后台策略与原生子代理禁令限定在 Super。
 - R1-C1 accepted。host-gateway 只能看到活动轮次，不能推断引擎内部调用者。用户明确选择根 Prompt 提醒，见 spec Q6、design 模型上下文及 global-agent delta。保留已有授权，不新增硬隔离承诺。
+
+## Round 2
+
+- reviewer: Codex /root/design_review，独立复审
+- target: a6f6bc242，基线 620d2f5fb，修订范围 9dc89ca59..a6f6bc242
+- review_mode: full
+- mode_reason: Q6 明确外部引擎授权边界，切换恢复语义变化，重新核对全量设计及关联契约
+- started_at: 2026-12-14T19:37:48+09:00
+- completed_at: 2026-12-14T19:38:22+09:00
+- duration: 34s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 需求及组装。差异仅为本单元文档。Round 1 的配置指纹、Global 收件、DSH 根与子角色、Web 和 SwiftUI 入口证据继续适用。固定架构按 Agent 存储，新建 Native、存量 Super，保持 SingleThread 边界。复用主引擎、现有后台策略、收件及审批，未加入额外调度器。
+- 前端。核对 output/feat981/before2.png，创建页模型及推理强度后紧接后台摘要、工作区在下一组，设计插入位置成立。原型未变，沿用 Round 1 独立 Chrome 宽窄屏操作证据。两项 must-match、原生 sheet 和共享桌面入口均纳入单一 M1，实施后仍须实测。
+- 旅程。保留真实模型出站请求、子调用、主回复和多端旅程录屏，增补两处中断重放和主 Agent 提醒验证。设计审查通过不代表真实引擎、重启或客户端验收通过。无新增迁移、并行实施冲突。
+
+### 历史问题闭环
+
+- R1-C1 closed。Author Resolution 采纳用户 Q6 选择。spec 权限场景、design:29–32 和 global-agent delta 一致。根提示词明确要求子 Agent 仅向主 Agent 报告，保留主引擎决定是否拆分。host-gateway.ts:720–735 继续按活动轮次裁决，原生调用者共享 MCP 时提醒不能强制阻断消息，设计已如实限定承诺。DSH 子身份限制和外部工具审批不放宽。
+- R1-C2 closed。Author Resolution 增加持久切换信息与中断边界。对照 configuration.ts:75–97、main.ts:320/637–660 及 personal-assistant/src/store.ts:490–518，记录旧绑定先于 persist，启动暂停先于派送，配置指纹区分是否已落盘，旧 ID 与事务轮转结果区分是否已轮转。重放可补齐定时绑定和交接，明确拒绝与提交待确认分开，合并更换主引擎复用一次轮转。
+- R1-W1 closed。Author Resolution 补齐三份 MODIFIED。逐项比对同名 current Requirement，IM 原 3 个场景与 Gateway 策略原 2 个均保留，外部主引擎原 7 个中 6 个同名，禁令场景标题与前置条件同步限定 Super。失效后台策略在 Native 可保留，回 Super 重新校验，原审批场景仍有效。
+
+### Issues 与 Recommendations
+
+无新增问题，无额外建议。
