@@ -11,7 +11,7 @@ desktop-client 约定关窗常驻。tray.rs 只给历史和认证十秒，local_
 ## 接口与数据流
 - 关闭 supervise 入口，通知 Solo 取消。每次宿主运行有独立取消文件路径，通过 CREWDEN_DESKTOP_EXIT_FILE 传给 local-admin，退出创建，旧调用在锁等待、实际启动前和就绪等待中检查。阻止迟到启动，已经 spawn 的进程按已发布身份再收尾。限制宿主直接持有的 CLI 子进程存活期。
 - 历史 flush、认证轮换、各目录 stop 并行。退出专用 stop 保留 user_stopped，环境 CREWDEN_DESKTOP_EXIT_DEADLINE_MS 为 Unix 毫秒绝对期限（启动后第七秒），跳过 Desktop 锁，CLI 短等锁，竞争时只按已验证的受管配置、owner、PID 和创建时间停止，拒绝不明身份，不偷锁、不清新状态。正常 TERM 或 Windows supervisor 控制，约五秒后复核再强制回收，复用已有进程树管理。普通 CLI 不变。
-- Gateway 先关入口，取消执行，保留已有持久化与中断恢复语义，不能重放外部动作。历史与 token 最迟第七秒结束，再关受管 Solo 子进程（EOF、限时 kill）和映射，记录分段耗时及失败。超时可能缺最后未落盘数据。
+- Gateway 先关入口，取消执行，保留已有持久化与中断恢复语义，不能重放外部动作。历史最迟第七秒结束，已接受的 token 轮换可用至第 8.75 秒（覆盖八秒请求与落盘），再关受管 Solo 子进程（EOF、限时 kill）和映射，记录分段耗时及失败。超时可能缺最后未落盘数据。
 
 ## 五端对齐矩阵
 | 平台 | 处置方式 | 理由与验证投影 |
