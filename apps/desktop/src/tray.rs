@@ -169,11 +169,12 @@ fn format_update_menu_label(zh: bool, phase: &str, target_version: Option<&str>)
                 format!("Switch to v{} ✨", ver)
             }
         }
+        ("manual_install", _) => if zh { "查看手动安装说明" } else { "View installation instructions" }.into(),
         ("installer_ready", Some(ver)) => {
             if zh {
-                format!("安装新版客户端 v{}…", ver)
+                format!("立即更新并重启 (v{})", ver)
             } else {
-                format!("Install Crewden v{}…", ver)
+                format!("Update & restart (v{})", ver)
             }
         }
         ("available" | "downloading_installer", Some(ver)) => {
@@ -820,9 +821,14 @@ pub fn install_system_tray(
                             "ready_to_switch" => {
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
+                            "manual_install" => {
+                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                            }
                             "installer_ready" => {
-                                let _ = crate::updater::open_downloaded_installer(&st);
-                                coord_u.focus_window();
+                                let result = crate::updater::open_downloaded_installer(st).await;
+                                if result.is_err() || result.is_ok_and(|s| s.error_code.is_some()) {
+                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));
+                                }
                             }
                             "available" => {
                                 let _ = coord_u.ensure_main_window(&app_u, Some("/settings/nodes"));

@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
-// Changing the Windows downloader or adding multi-workspace concurrent keepalive & Solo->Team bridge/Docker export requires an installer update on older shells.
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 6 } else { 5 };
+// Older shells cannot perform the install-and-restart action advertised by this UI.
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 7 } else { 6 };
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -482,7 +482,10 @@ fn notify_ui_updater_changed(state: &HostSharedState, im_origin: &str) {
         let map = state.updater.by_origin.lock().unwrap();
         let entry = map.get(im_origin);
         (
-            entry.map(|e| e.phase.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "idle".to_string()),
+            entry.map(|e| {
+                if e.phase == "installer_ready" && e.error_code.is_some() { "manual_install".to_string() }
+                else { e.phase.clone() }
+            }).filter(|p| !p.is_empty()).unwrap_or_else(|| "idle".to_string()),
             entry.and_then(|e| e.target.as_ref().map(|t| t.version.clone())),
         )
     };
@@ -1706,6 +1709,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             }
             if installer_verified {
                 rt.phase = "installer_ready".to_string();
+                rt.error_code = manual_install_error(&installer_file);
                 rt.installer_path = Some(installer_file);
             } else {
                 rt.phase = "available".to_string();
@@ -2169,6 +2173,7 @@ async fn apply_desktop_update_internal(
                 match result {
                     Ok(()) if ready => {
                         rt.phase = "installer_ready".into();
+                        rt.error_code = manual_install_error(&dest);
                         rt.installer_path = Some(dest);
                     }
                     Ok(()) | Err((_, "cancelled")) => rt.phase = "available".into(),
@@ -2604,22 +2609,60 @@ pub async fn cancel_desktop_update(
     Ok(build_updater_snapshot(&state))
 }
 
-pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdaterSnapshot, String> {
-    let storage_key = state.host_config.read().unwrap().storage_key();
-    let (installer_path, expected_sha) = {
+fn manual_install_error(path: &Path) -> Option<String> {
+    (cfg!(target_os = "macos") && path.with_extension("manual-install").is_file())
+        .then(|| "installer_launch_failed".to_owned())
+}
+
+/// Install the verified package without blocking the UI or the host server.
+pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<DesktopUpdaterSnapshot, String> {
+    let guard = state.updater.task_lock.try_lock().map_err(|_| "Update already in progress")?;
+    let cfg = state.host_config.read().unwrap().clone();
+    let storage_key = cfg.storage_key();
+    let (path, target, manual) = {
         let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&storage_key).ok_or_else(|| "No installer ready".to_string())?;
-        let target = rt.target.as_ref().ok_or_else(|| "No target manifest".to_string())?;
-        let path = rt.installer_path.clone().unwrap_or_else(|| {
-            state
-                .paths
-                .desktop_home
-                .join("cache/installers")
-                .join(format!("{}-{}", target.installer.sha256, target.installer.filename))
-        });
-        (path, target.installer.sha256.clone())
+        let rt = map.get(&storage_key).ok_or("No installer ready")?;
+        let target = rt.target.clone().ok_or("No target manifest")?;
+        if rt.phase != "installer_ready" || rt.mode != Some(UpdaterMode::Installer) {
+            return Err("No installer ready".into());
+        }
+        (rt.installer_path.clone().ok_or("No installer path")?, target, rt.error_code.is_some())
     };
-    if let Err(detail) = launch_verified_installer(&state.paths, &installer_path, &expected_sha) {
+    let expected_sha = target.installer.sha256.clone();
+    let worker = state.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        if !manual && std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() != Ok("1") {
+            if file_sha256(&path).ok().as_deref() != Some(&target.installer.sha256) {
+                return Err("Installer integrity check failed".to_owned());
+            }
+            let staged = crate::mac_update::prepare(&path, &target.version)
+                .map_err(|err| format!("Installer verification failed: {err}"))?;
+            let active = worker.host_config.read().unwrap();
+            let key = cfg.storage_key();
+            let mut map = worker.updater.by_origin.lock().unwrap();
+            let rt = map.get_mut(&key).filter(|rt| active.context_epoch == cfg.context_epoch
+                && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
+                .ok_or("Update target changed")?;
+            let mut shutdown = worker.shutdown_tx.lock().unwrap();
+            if shutdown.is_none() { return Err("Already shutting down".into()); }
+            // Keep the marker until the helper has successfully relaunched.
+            let marker = path.with_extension("manual-install");
+            let install = fs::write(&marker, []).and_then(|_| crate::mac_update::launch(staged, &marker));
+            match install {
+                Ok(()) => { let _ = shutdown.take().unwrap().send(()); }
+                Err(e) => {
+                    append_host_log(Some(&worker.paths), "WARN", &format!("Manual installation required: {e}"));
+                    rt.error_code = Some("installer_launch_failed".into());
+                }
+            }
+            return Ok(());
+        }
+        let _ = manual;
+        launch_verified_installer(&worker.paths, &path, &target.installer.sha256)
+    }).await.map_err(|e| e.to_string())?;
+    drop(guard);
+    if let Err(detail) = result {
         append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
         let mut map = state.updater.by_origin.lock().unwrap();
         if let Some(rt) = map.get_mut(&storage_key) {
@@ -2632,10 +2675,11 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
             }
         }
         drop(map);
-        notify_ui_updater_changed(state, &storage_key);
+        notify_ui_updater_changed(&state, &storage_key);
         return Err(detail);
     }
-    Ok(build_updater_snapshot(state))
+    notify_ui_updater_changed(&state, &storage_key);
+    Ok(build_updater_snapshot(&state))
 }
 
 pub fn spawn_updater_daemon(state: Arc<HostSharedState>) {
@@ -2774,7 +2818,7 @@ mod tests {
     fn validates_manifests_and_classifies_hot_bundle_vs_installer_across_platforms() {
         assert_eq!(
             CURRENT_DESKTOP_SHELL_PROTOCOL,
-            if cfg!(target_os = "windows") { 6 } else { 5 }
+            if cfg!(target_os = "windows") { 7 } else { 6 }
         );
         let trusted = TrustedReleaseConfig::default();
         let mac_v1 = sample_manifest("desktop-darwin-arm64", "desktop-darwin-arm64.json", "Crewden-Desktop-arm64.dmg", CURRENT_DESKTOP_SHELL_PROTOCOL);
@@ -3133,6 +3177,18 @@ mod tests {
         let snap4 = build_updater_snapshot(&server.state);
         assert_eq!(snap4.phase, "installer_ready");
 
+        #[cfg(target_os = "macos")]
+        {
+            let dmg = paths.desktop_home.join("cache/installers").join(format!("{fake_installer_sha}-{inst_name}"));
+            let marker = dmg.with_extension("manual-install");
+            fs::write(&marker, []).unwrap();
+            let restored = check_for_updates(server.state.clone(), true).await;
+            assert_eq!(restored.phase, "installer_ready");
+            assert_eq!(restored.error_code.as_deref(), Some("installer_launch_failed"));
+            assert_eq!(manual_install_error(&dmg.with_file_name("different.dmg")), None);
+            fs::remove_file(marker).unwrap();
+            assert!(check_for_updates(server.state.clone(), true).await.error_code.is_none());
+        }
         std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
         let client = reqwest::Client::new();
         let open_installer = || client.post(format!("http://127.0.0.1:{}/desktop/v1/updater/open-installer", server.port))
@@ -3148,7 +3204,7 @@ mod tests {
 
         // The file may disappear between verification and the user's install click.
         fs::remove_file(paths.desktop_home.join("cache/installers").join(format!("{fake_installer_sha}-{inst_name}"))).unwrap();
-        assert!(open_downloaded_installer(&server.state).is_err());
+        assert!(open_downloaded_installer(server.state.clone()).await.is_err());
         let failure = build_updater_snapshot(&server.state);
         assert_eq!(failure.phase, "failed");
         assert_eq!(failure.error_code.as_deref(), Some("installer_launch_failed"));

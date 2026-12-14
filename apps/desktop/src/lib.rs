@@ -7,6 +7,8 @@ pub mod generated_contracts;
 pub mod host_server;
 pub mod local_im;
 pub mod local_node;
+#[cfg(target_os = "macos")]
+mod mac_update;
 pub mod notifications;
 mod read_history;
 mod quit;
@@ -582,6 +584,10 @@ fn acquire_instance_or_forward(
 
 /// Entrypoint for Crewden Desktop (`crewden-desktop`).
 pub fn run_from_env() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if mac_update::finish_if_requested().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
     let cli = DesktopCliOptions::parse_from(std::env::args())?;
     let paths = DesktopPaths::resolve(&cli)?;
 
