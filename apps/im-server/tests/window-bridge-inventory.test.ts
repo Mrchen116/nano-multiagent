@@ -12,9 +12,9 @@ it('reports a window handoff with a missing or unknown endpoint in the actual se
   const viewer='packages/dsh-trajectory-viewer/src/';
   const wk='src/IM/ios/NanoIM/Features/Chat/';
   const main=ui+'ios-interactive/main.tsx';
-  const ts = [viewer+'boot.jsx',viewer+'transport.ts',main,...[
+  const ts = ['apps/im-server/src/html-preview-bridge.ts',viewer+'boot.jsx',viewer+'transport.ts',main,...[
     'app/shell/app-shell.tsx','features/auth/auth-session.ts','desktop/use-desktop-updater.ts','desktop/desktop-local-computer-card.tsx',
-    'desktop/desktop-server-switch-modal.tsx','features/chat/components/message-pane.tsx','ios-interactive/attachment-image.tsx','ios-interactive/resources.ts',
+    'desktop/desktop-server-switch-modal.tsx','features/chat/attachments/html-preview-bridge.ts','features/chat/components/message-pane.tsx','ios-interactive/attachment-image.tsx','ios-interactive/resources.ts',
     'features/chat/interactive/open-intelligent-ui/components/html-view.tsx','features/settings/agents/agent-trajectory.tsx','features/settings/agents/trajectory-frame-port.ts',
   ].map(f=>ui+f)];
   const native = ['apps/desktop/src/tray.rs',wk+'InteractiveRuntime.swift',wk+'InteractiveWebView.swift'];
