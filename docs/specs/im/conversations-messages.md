@@ -552,6 +552,13 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 - **AND** 所有附件下载均返回 `X-Content-Type-Options: nosniff`；非光栅位图（含 `.svg`、`.html`）额外强制返回 `Content-Disposition: attachment`（含清理后的安全 ASCII 回退文件名与 RFC 5987 UTF-8 文件名）与 `Content-Security-Policy: default-src 'none'; sandbox`（不被全局响应头覆盖），且 Web 聊天消息、草稿预览、互动卡片与 Work 卡片均按光栅位图判定内联渲染；光栅位图返回 `Content-Disposition: inline` 以保留原始文件名与后缀。
 - **AND** Gateway 可经幂等会话附件接口（`POST/GET /im/v1/conversations/:id/attachments`，要求 `file=1`、`Idempotency-Key`、写权限与生命周期校验，独立 `file:` 键命名空间）为 Agent 上传和恢复通用文件附件。
 
+#### Scenario: HTML 附件专用沙箱预览鉴权与边界
+- **GIVEN** 会话中存在 `.html`、`.htm` 或 MIME 类型为 `text/html` 的已上传附件（排除 `.svg`、`.svgz`、`.xhtml`、`.mhtml` 与 `image/svg+xml`、`application/xhtml+xml`）
+- **WHEN** 具备当前会话读取资格的有效真人登录成员请求 `GET /im/v1/conversations/:id/attachments/:resource_id/html-preview-url`，再通过返回的短时单附件预览地址加载 `GET .../html-preview`
+- **THEN** `html-preview-url` 仅接受有效真人会话（拒绝 Gateway 机器凭据、未登录或无会话读取资格者），校验格式（非 HTML 返回 `415`）与 10 MiB 预览上限（超出返回 `413`），签发绑定 `(conversation_id, resource_id, sub, sid, epoch)` 且 120 秒有效的短时单附件预览令牌（不暴露用户登录 access token）
+- **AND** `html-preview` 验签失败、过期或路径不匹配时统一返回 `401` 并带 `Cache-Control: private, no-store`；验签通过后仍实时核验当前登录会话有效性与会话读取资格（登出、改密、撤销会话、停用账号或失去会话资格后立即失效），返回 `Content-Disposition: inline`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN` 与独立沙箱策略 `Content-Security-Policy`（含 `default-src 'none'`、`sandbox allow-scripts`、允许内联与 HTTPS 静态脚本/样式/字体/图片/媒体、禁止 `connect-src`/`object-src`/`base-uri`/`form-action`/`worker-src`、`frame-ancestors 'self'`，且不附带通配 CORS 头）
+- **AND** 原有附件下载端点继续返回未修改原字节、`Content-Disposition: attachment` 与 `Content-Security-Policy: default-src 'none'; sandbox`
+
 #### Scenario: 支持的图片编码与声明不一致
 - **GIVEN** 上传请求声明为现有支持的光栅图片类型（PNG/JPEG/GIF/WebP），内容具有受支持的图片签名
 - **WHEN** 实际图片编码与声明类型不一致

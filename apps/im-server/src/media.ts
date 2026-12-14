@@ -2,7 +2,15 @@ import sharp from 'sharp';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { jsonRouteOptions } from './json-response.js';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { requireCompanyAdmin } from "./identity.js";
+import { accountEnabled, bearer, requireCompanyAdmin } from "./identity.js";
+import {
+  buildHtmlPreviewCsp,
+  createHtmlPreviewBridgeTransform,
+  HTML_PREVIEW_MAX_BYTES,
+  HTML_PREVIEW_TOKEN_TTL_SECONDS,
+  signHtmlPreviewToken,
+  verifyHtmlPreviewToken,
+} from "./html-preview-bridge.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,
@@ -18,7 +26,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { isRasterImageMime, nativeAttachmentMimeType, RASTER_IMAGE_MIME_TYPES } from "@nano/product-contracts";
+import { isHtmlAttachment, isRasterImageMime, nativeAttachmentMimeType, RASTER_IMAGE_MIME_TYPES } from "@nano/product-contracts";
 import { all, one, fail, params, query, body, type Row, type ImContext } from "./context.js";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
@@ -118,6 +126,90 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
   };
   app.route({...mediaHttp.readImage, handler: read});
   app.route({...mediaHttp.readFile, handler: read});
+  app.route({ ...jsonRouteOptions(mediaHttp.htmlPreviewUrl), handler: (req) => {
+    const user = ctx.identity.authenticateRequest(req);
+    const session = ctx.identity.accessSession(bearer(req));
+    const r = params(req);
+    ctx.messaging.access(user, r.conversation_id);
+    const resource = one(
+      db,
+      "SELECT * FROM message_images WHERE conversation_id=? AND image_id=?",
+      r.conversation_id,
+      r.resource_id,
+    );
+    if (!resource || !existsSync(join(directory, resource.storage_name)))
+      fail(404, "attachment not found");
+    if (!isHtmlAttachment(resource.file_name, resource.content_type))
+      fail(415, "attachment is not previewable html");
+    const byteSize = Number(resource.byte_size ?? 0);
+    if (byteSize > HTML_PREVIEW_MAX_BYTES)
+      fail(413, "html preview too large");
+    const nowSec = Math.floor((ctx.now?.() ?? Date.now()) / 1000);
+    const exp = nowSec + HTML_PREVIEW_TOKEN_TTL_SECONDS;
+    const token = signHtmlPreviewToken(ctx.jwtSecret, {
+      c: r.conversation_id,
+      r: r.resource_id,
+      sub: user.id,
+      sid: String(session.sid),
+      epoch: Number(session.epoch),
+      exp,
+    });
+    return {
+      url: `/im/v1/conversations/${encodeURIComponent(r.conversation_id)}/attachments/${encodeURIComponent(r.resource_id)}/html-preview?preview_token=${encodeURIComponent(token)}`,
+      expires_at: new Date(exp * 1000).toISOString(),
+      byte_size: byteSize,
+    };
+  } });
+  app.route({
+    ...mediaHttp.htmlPreview,
+    config: { selfManagedAuth: true },
+    handler: (req, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      const r = params(req);
+      const q = query(req, mediaHttp.htmlPreview);
+      const nowSec = Math.floor((ctx.now?.() ?? Date.now()) / 1000);
+      const claims = verifyHtmlPreviewToken(
+        ctx.jwtSecret,
+        String(q.preview_token ?? ""),
+        r.conversation_id,
+        r.resource_id,
+        nowSec,
+      );
+      if (!claims) fail(401, "invalid html preview token");
+      const liveSession = ctx.identity.validSession(claims.sid);
+      if (!liveSession || liveSession.user_id !== claims.sub || liveSession.epoch !== claims.epoch)
+        fail(401, "session revoked or expired");
+      const user = ctx.identity.user(claims.sub);
+      if (!user) fail(401, "session revoked or expired");
+      if (!accountEnabled(user))
+        fail(403, { code: "company_membership_required", membership_status: user.membership_status });
+      ctx.messaging.access(user, r.conversation_id);
+      const resource = one(
+        db,
+        "SELECT * FROM message_images WHERE conversation_id=? AND image_id=?",
+        r.conversation_id,
+        r.resource_id,
+      );
+      if (!resource || !existsSync(join(directory, resource.storage_name)))
+        fail(404, "attachment not found");
+      if (!isHtmlAttachment(resource.file_name, resource.content_type))
+        fail(415, "attachment is not previewable html");
+      if (Number(resource.byte_size ?? 0) > HTML_PREVIEW_MAX_BYTES)
+        fail(413, "html preview too large");
+      reply
+        .header("Cache-Control", "private, no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("X-Frame-Options", "SAMEORIGIN")
+        .header("Content-Disposition", buildContentDisposition(resource.file_name, "inline"))
+        .header("Content-Security-Policy", buildHtmlPreviewCsp())
+        .type("text/html; charset=utf-8");
+      const source = createReadStream(join(directory, resource.storage_name));
+      const transform = createHtmlPreviewBridgeTransform();
+      source.on("error", err => transform.destroy(err));
+      return reply.send(source.pipe(transform));
+    },
+  });
   app.route({ ...jsonRouteOptions(mediaHttp.capacity), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
     requireCompanyAdmin(p);

@@ -137,3 +137,162 @@ it('uploads and downloads general files with safe headers, MIME normalization, 0
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it('serves tokenized sandboxed HTML previews with live session/ACL enforcement, bridge placement, and strict format/size boundaries', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'im-media-html-preview-'));
+  let nowMs = Date.now();
+  const app = await createServer({
+    dbPath: join(directory, 'im.db'),
+    publicUrl: 'http://localhost',
+    jwtSecret: 'isolated-html-preview-secret',
+  });
+  app.im.now = () => nowMs;
+  try {
+    const owner = await registerActiveUser(app.im.identity, 'htmlowner', 'password-123', 'HTML Owner');
+    const outsider = await registerActiveUser(app.im.identity, 'htmloutsider', 'password-123', 'HTML Outsider');
+    const createdAt = new Date().toISOString();
+    app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES('htmlchat','HTML Chat','direct',?,?)").run('company:default', createdAt);
+    app.im.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('htmlchat',?)").run(owner.user.id);
+    const auth = { authorization: `Bearer ${owner.access_token}` };
+    const outsiderAuth = { authorization: `Bearer ${outsider.access_token}` };
+
+    // 1. Upload normal HTML with a document-owned <meta CSP> tag
+    const htmlWithMeta = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"><title>Report</title></head><body><a href="https://example.com">Docs</a></body></html>';
+    const uploadHtml = await app.inject({
+      method: 'POST',
+      url: '/im/v1/uploads?conversation_id=htmlchat&file_name=report.html',
+      payload: Buffer.from(htmlWithMeta, 'utf8'),
+      headers: { ...auth, 'content-type': 'text/html' },
+    });
+    expect(uploadHtml.statusCode, uploadHtml.body).toBe(201);
+    const htmlResourceUrl = uploadHtml.json().url as string;
+
+    // 2. Original download keeps attachment disposition, strict sandbox CSP, and untouched bytes (no bridge script).
+    const rawDownload = await app.inject({ method: 'GET', url: htmlResourceUrl, headers: auth });
+    expect(rawDownload.statusCode).toBe(200);
+    expect(rawDownload.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+    expect(String(rawDownload.headers['content-disposition'])).toMatch(/^attachment;/);
+    expect(rawDownload.body).toBe(htmlWithMeta);
+    expect(rawDownload.body).not.toContain('nanoHtmlPreviewBridge');
+
+    // 3. Mint preview URL for authorized human member
+    const previewMeta = await app.inject({
+      method: 'GET',
+      url: `${htmlResourceUrl}/html-preview-url`,
+      headers: auth,
+    });
+    expect(previewMeta.statusCode, previewMeta.body).toBe(200);
+    const minted = previewMeta.json() as { url: string; expires_at: string; byte_size: number };
+    expect(minted.byte_size).toBe(Buffer.byteLength(htmlWithMeta, 'utf8'));
+    expect(minted.url).toMatch(/^\/im\/v1\/conversations\/htmlchat\/attachments\/[^/]+\/html-preview\?preview_token=/);
+
+    // 4. Fetch sandboxed HTML preview using signed token (no Bearer header required)
+    const previewRes = await app.inject({
+      method: 'GET',
+      url: `${minted.url}&bridge_nonce=test-nonce&bridge_parent_origin=${encodeURIComponent('http://localhost')}`,
+    });
+    expect(previewRes.statusCode, previewRes.body).toBe(200);
+    expect(previewRes.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(previewRes.headers['cache-control']).toBe('private, no-store');
+    expect(previewRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(previewRes.headers['referrer-policy']).toBe('no-referrer');
+    expect(previewRes.headers['x-frame-options']).toBe('SAMEORIGIN');
+    expect(previewRes.headers['access-control-allow-origin']).not.toBe('*');
+    expect(String(previewRes.headers['content-disposition'])).toMatch(/^inline; filename="report\.html"/);
+    const csp = String(previewRes.headers['content-security-policy']);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain('sandbox allow-scripts');
+    expect(csp).toContain("script-src 'unsafe-inline' https:");
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("frame-ancestors 'self'");
+    // Bridge script is injected immediately BEFORE the attachment's own <meta CSP> tag.
+    const bridgeIdx = previewRes.body.indexOf('nanoHtmlPreviewBridge');
+    const metaIdx = previewRes.body.indexOf('<meta http-equiv="Content-Security-Policy"');
+    expect(bridgeIdx).toBeGreaterThan(-1);
+    expect(metaIdx).toBeGreaterThan(bridgeIdx);
+
+    // 5. UTF-16 BOM HTML skips UTF-8 bridge injection to avoid mojibake
+    const utf16Bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<html><body>hi</body></html>', 'utf16le')]);
+    const uploadUtf16 = await app.inject({
+      method: 'POST',
+      url: '/im/v1/uploads?conversation_id=htmlchat&file_name=utf16.htm',
+      payload: utf16Bytes,
+      headers: { ...auth, 'content-type': 'text/html' },
+    });
+    expect(uploadUtf16.statusCode).toBe(201);
+    const utf16Url = (await app.inject({ method: 'GET', url: `${uploadUtf16.json().url}/html-preview-url`, headers: auth })).json().url as string;
+    const utf16Preview = await app.inject({ method: 'GET', url: utf16Url });
+    expect(utf16Preview.statusCode).toBe(200);
+    expect(utf16Preview.rawPayload).toEqual(utf16Bytes);
+
+    // 6. Denied formats (SVG, SVGZ disguised as text/html, XHTML, CSV) are rejected with 415
+    for (const bad of [
+      { name: 'icon.svg', mime: 'image/svg+xml', body: '<svg/>' },
+      { name: 'compressed.svgz', mime: 'text/html', body: '<svg/>' },
+      { name: 'doc.xhtml', mime: 'application/xhtml+xml', body: '<html/>' },
+      { name: 'fake.html', mime: 'image/svg+xml', body: '<svg/>' },
+      { name: 'notes.csv', mime: 'text/csv', body: 'a,b\n1,2\n' },
+    ]) {
+      const up = await app.inject({
+        method: 'POST',
+        url: `/im/v1/uploads?conversation_id=htmlchat&file_name=${encodeURIComponent(bad.name)}`,
+        payload: Buffer.from(bad.body),
+        headers: { ...auth, 'content-type': bad.mime },
+      });
+      expect(up.statusCode).toBe(201);
+      const res = await app.inject({ method: 'GET', url: `${up.json().url}/html-preview-url`, headers: auth });
+      expect(res.statusCode, `${bad.name} (${bad.mime})`).toBe(415);
+    }
+
+    // 7. Oversized HTML (> 10 MiB) returns 413
+    const hugeHtml = Buffer.alloc(10 * 1024 * 1024 + 64, 0x20);
+    const uploadHuge = await app.inject({
+      method: 'POST',
+      url: '/im/v1/uploads?conversation_id=htmlchat&file_name=huge.html',
+      payload: hugeHtml,
+      headers: { ...auth, 'content-type': 'text/html' },
+    });
+    expect(uploadHuge.statusCode).toBe(201);
+    const hugePreviewUrl = await app.inject({ method: 'GET', url: `${uploadHuge.json().url}/html-preview-url`, headers: auth });
+    expect(hugePreviewUrl.statusCode).toBe(413);
+
+    // 8. Outsider & gateway credentials are rejected; invalid/path-mismatched/expired tokens return uniform 401
+    expect((await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview-url`, headers: outsiderAuth })).statusCode).toBe(404);
+    const ownerId = owner.user.owner_id ?? owner.user.id;
+    app.im.gateway.nodes.set('node-html', {
+      node_id: 'node-html', owner_id: ownerId, node_epoch: 1, token: 'gw-html-token',
+      socket: { readyState: 1, send() {}, close() {} },
+    } as any);
+    expect((await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview-url`, headers: { authorization: 'Bearer gw-html-token' } })).statusCode).toBe(401);
+
+    const tokenParam = new URL(minted.url, 'http://localhost').searchParams.get('preview_token')!;
+    const tampered = await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview?preview_token=${encodeURIComponent(tokenParam + 'x')}` });
+    expect(tampered.statusCode).toBe(401);
+    expect(tampered.headers['cache-control']).toBe('private, no-store');
+
+    const crossResource = await app.inject({ method: 'GET', url: `${uploadUtf16.json().url}/html-preview?preview_token=${encodeURIComponent(tokenParam)}` });
+    expect(crossResource.statusCode).toBe(401);
+
+    // 9. Expiry invalidates preview token
+    nowMs += 121_000;
+    const expired = await app.inject({ method: 'GET', url: minted.url });
+    expect(expired.statusCode).toBe(401);
+
+    // 10. Logging out immediately invalidates an unexpired preview token
+    const freshMint = await app.inject({ method: 'GET', url: `${htmlResourceUrl}/html-preview-url`, headers: auth });
+    expect(freshMint.statusCode).toBe(200);
+    const freshUrl = freshMint.json().url as string;
+    const logout = await app.inject({
+      method: 'POST',
+      url: '/im/v1/auth/logout',
+      headers: { ...auth, 'content-type': 'application/json' },
+      payload: JSON.stringify({ refresh_token: owner.refresh_token }),
+    });
+    expect(logout.statusCode, logout.body).toBe(200);
+    const afterLogout = await app.inject({ method: 'GET', url: freshUrl });
+    expect(afterLogout.statusCode).toBe(401);
+  } finally {
+    await app.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

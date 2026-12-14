@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { htmlPreviewBridgeMarker } from "@nano/product-contracts/window-bridge";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -9,9 +10,14 @@ import {
   attachmentPreviewKind,
   formatByteSize,
   parseDelimitedTable,
+  parseProtectedAttachmentParams,
   readBoundedTextPreview,
   TEXT_PREVIEW_MAX_BYTES,
 } from "./attachment-preview";
+import {
+  parseHtmlPreviewExternalLinks,
+  validateHtmlPreviewExternalLink,
+} from "./html-preview-bridge";
 
 vi.mock("../../auth/auth-fetch", () => ({
   authFetch: vi.fn(),
@@ -22,7 +28,7 @@ import { authFetch } from "../../auth/auth-fetch";
 const mockedAuthFetch = vi.mocked(authFetch);
 
 describe("attachmentPreviewKind", () => {
-  test("classifies markdown, csv/tsv, text/code, and pdf for inline preview", () => {
+  test("classifies markdown, csv/tsv, text/code, pdf, and html/htm for inline preview", () => {
     expect(attachmentPreviewKind("notes.md", "text/markdown")).toBe("markdown");
     expect(attachmentPreviewKind("report.csv", "text/csv")).toBe("csv");
     expect(attachmentPreviewKind("metrics.tsv", "text/tab-separated-values")).toBe("csv");
@@ -30,18 +36,62 @@ describe("attachmentPreviewKind", () => {
     expect(attachmentPreviewKind("script.py", "application/octet-stream")).toBe("text");
     expect(attachmentPreviewKind("readme", "text/plain")).toBe("text");
     expect(attachmentPreviewKind("report.pdf", "application/pdf")).toBe("pdf");
+    expect(attachmentPreviewKind("page.html", "text/html")).toBe("html");
+    expect(attachmentPreviewKind("page.htm", "text/plain")).toBe("html");
+    expect(attachmentPreviewKind("report", "text/html; charset=utf-8")).toBe("html");
   });
 
-  test("keeps active content (SVG/HTML), raster images, and binaries out of inline doc preview", () => {
+  test("keeps SVG/XHTML/MHTML, raster images, and binaries out of inline doc preview", () => {
     expect(attachmentPreviewKind("diagram.svg", "image/svg+xml")).toBeNull();
     expect(attachmentPreviewKind("diagram.svg", "text/plain")).toBeNull();
-    expect(attachmentPreviewKind("page.html", "text/html")).toBeNull();
-    expect(attachmentPreviewKind("page.htm", "text/plain")).toBeNull();
+    expect(attachmentPreviewKind("diagram.svgz", "text/html")).toBeNull();
+    expect(attachmentPreviewKind("fake.html", "image/svg+xml")).toBeNull();
     expect(attachmentPreviewKind("doc.xhtml", "application/xhtml+xml")).toBeNull();
+    expect(attachmentPreviewKind("archive.mhtml", "text/html")).toBeNull();
     expect(attachmentPreviewKind("photo.png", "image/png")).toBeNull();
     expect(attachmentPreviewKind("bundle.zip", "application/zip")).toBeNull();
     expect(attachmentPreviewKind("deck.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")).toBeNull();
     expect(attachmentPreviewKind("blob.bin", "application/octet-stream")).toBeNull();
+  });
+
+  test("parses protected attachment params strictly for /attachments/ routes", () => {
+    expect(parseProtectedAttachmentParams("/im/v1/conversations/c1/attachments/r1")).toEqual({
+      conversation_id: "c1",
+      resource_id: "r1",
+    });
+    expect(parseProtectedAttachmentParams("/im/v1/conversations/c1/images/img1")).toBeNull();
+    expect(parseProtectedAttachmentParams("https://evil.example/im/v1/conversations/c1/attachments/r1")).toBeNull();
+  });
+});
+
+describe("HTML preview external link validation and geometry bounds", () => {
+  test("validates only external http(s) links without credentials or internal IM origins", () => {
+    expect(validateHtmlPreviewExternalLink("https://example.com/docs", "https://im.example.com/chat/1", null)).toEqual({
+      ok: true,
+      link: { href: "https://example.com/docs", hostname: "example.com" },
+    });
+    expect(validateHtmlPreviewExternalLink("http://docs.example.org/a", "https://im.example.com/chat/1", null)).toEqual({
+      ok: true,
+      link: { href: "http://docs.example.org/a", hostname: "docs.example.org" },
+    });
+    expect(validateHtmlPreviewExternalLink("javascript:alert(1)", "https://im.example.com/chat/1", null).ok).toBe(false);
+    expect(validateHtmlPreviewExternalLink("data:text/html,<h1>x</h1>", "https://im.example.com/chat/1", null).ok).toBe(false);
+    expect(validateHtmlPreviewExternalLink("/relative/path", "https://im.example.com/chat/1", null).ok).toBe(false);
+    expect(validateHtmlPreviewExternalLink("https://user:pass@example.com/", "https://im.example.com/chat/1", null).ok).toBe(false);
+    expect(validateHtmlPreviewExternalLink("https://im.example.com/chat/2", "https://im.example.com/chat/1", null).ok).toBe(false);
+  });
+
+  test("caps links/rects and clamps coordinates to viewport bounds", () => {
+    const huge = Array.from({ length: 80 }, (_, idx) => ({
+      href: `https://example.com/${idx}`,
+      text: `Link ${idx}`,
+      rects: Array.from({ length: 12 }, () => ({ x: -20, y: 10, w: 5000, h: 40 })),
+    }));
+    const parsed = parseHtmlPreviewExternalLinks(huge, 800, 600);
+    expect(parsed).toHaveLength(64);
+    expect(parsed![0]!.rects).toHaveLength(8);
+    expect(parsed![0]!.rects[0]).toEqual({ x: 0, y: 10, w: 800, h: 40 });
+    expect(parseHtmlPreviewExternalLinks([{ href: "https://example.com", text: "bad", rects: [{ x: Number.NaN, y: 0, w: 10, h: 10 }] }], 800, 600)).toEqual([]);
   });
 });
 
@@ -246,5 +296,160 @@ describe("AttachmentChip in-page preview modal", () => {
       expect.stringContaining("/im/v1/conversations/c1/attachments/svg1"),
       expect.objectContaining({ cache: "no-store", redirect: "error" }),
     );
+  });
+
+  test("opens sandboxed HTML preview modal, toggles source view cleanly, and handles external links & popup fallback", async () => {
+    const rawHtml = "<!doctype html><html><body><h1>Dashboard</h1><a href=\"https://example.com/report\">Open</a></body></html>";
+    mockedAuthFetch.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/html-preview-url")) {
+        return new Response(
+          JSON.stringify({
+            url: "/im/v1/conversations/c1/attachments/html1/html-preview?preview_token=tok123",
+            expires_at: "2026-12-14T20:00:00.000Z",
+            byte_size: rawHtml.length,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(rawHtml, { status: 200, headers: { "content-type": "text/html" } });
+    });
+
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    render(
+      <AttachmentChip
+        attachment={{
+          url: "/im/v1/conversations/c1/attachments/html1",
+          content_type: "text/html",
+          file_name: "dashboard.html",
+        }}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /dashboard\.html.*Preview/i }));
+    const dialog = await screen.findByRole("dialog");
+
+    let frame: HTMLIFrameElement | null = null;
+    await waitFor(() => {
+      frame = dialog.querySelector("iframe");
+      expect(frame).not.toBeNull();
+      expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+      expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(frame?.getAttribute("src")).toContain("/im/v1/conversations/c1/attachments/html1/html-preview?preview_token=tok123");
+      expect(frame?.getAttribute("src")).toContain("bridge_nonce=");
+    });
+
+    // Simulate iframe onLoad -> capture parent's activate message (nonce + documentEpoch)
+    const sentMessages: any[] = [];
+    const fakeFrameWindow = {
+      postMessage: vi.fn((msg: unknown) => sentMessages.push(msg)),
+    } as unknown as Window;
+    Object.defineProperty(frame!, "contentWindow", { value: fakeFrameWindow, configurable: true });
+    fireEvent.load(frame!);
+
+    expect(sentMessages).toHaveLength(1);
+    const { nonce, documentEpoch } = sentMessages[0];
+    expect(sentMessages[0][htmlPreviewBridgeMarker]).toBe(1);
+    expect(sentMessages[0].type).toBe("activate");
+
+    // Untrusted message with wrong epoch is ignored
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: fakeFrameWindow,
+        data: {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch: "stale-epoch",
+          type: "links",
+          links: [{ href: "https://stale.example/x", text: "Stale", rects: [{ x: 10, y: 10, w: 80, h: 20 }] }],
+        },
+      }));
+    });
+    expect(screen.queryByRole("button", { name: /Open external link Stale/i })).not.toBeInTheDocument();
+
+    // Valid links + unsafe javascript: link -> only safe https: hotspot is rendered
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: fakeFrameWindow,
+        data: {
+          [htmlPreviewBridgeMarker]: 1,
+          nonce,
+          documentEpoch,
+          type: "links",
+          links: [
+            { href: "https://example.com/report", text: "Open", rects: [{ x: 12, y: 24, w: 90, h: 22 }] },
+            { href: "javascript:alert(1)", text: "Evil", rects: [{ x: 12, y: 60, w: 90, h: 22 }] },
+          ],
+        },
+      }));
+    });
+
+    const hotspot = await screen.findByRole("button", { name: /Open external link Open/i });
+    expect(hotspot).toHaveAttribute("title", "https://example.com/report");
+    expect(screen.queryByRole("button", { name: /Evil/i })).not.toBeInTheDocument();
+
+    // Clicking hotspot when popup is blocked displays fallback bar with real host & URL
+    await userEvent.click(hotspot);
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/report", "_blank", "noopener,noreferrer");
+    const fallback = await screen.findByTestId("html-preview-external-link-fallback");
+    expect(fallback).toHaveTextContent("example.com");
+    expect(fallback).toHaveTextContent("https://example.com/report");
+
+    // Switching to Source loads raw HTML and hides hotspot overlay without unmounting iframe
+    await userEvent.click(screen.getByRole("tab", { name: "Source" }));
+    expect(await screen.findByText(/<h1>Dashboard<\/h1>/)).toBeInTheDocument();
+    expect(screen.queryByTestId("html-preview-external-link-hotspots")).not.toBeInTheDocument();
+
+    // Switching back to Preview restores the iframe and re-triggers activate resync
+    await userEvent.click(screen.getByRole("tab", { name: "Preview" }));
+    await waitFor(() => expect(sentMessages.length).toBeGreaterThanOrEqual(2));
+  });
+
+  test("degrades oversized HTML (413) cleanly and isolates non-UTF-8 source errors from rendered preview", async () => {
+    mockedAuthFetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "html preview too large" }), { status: 413 }));
+    const { unmount } = render(
+      <AttachmentChip
+        attachment={{
+          url: "/im/v1/conversations/c1/attachments/hugehtml",
+          content_type: "text/html",
+          file_name: "huge.html",
+        }}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /huge\.html.*Preview/i }));
+    expect(await screen.findByText("This file exceeds the inline preview size limit.")).toBeVisible();
+    unmount();
+
+    // Non-UTF-8 source degrades in Source tab without wiping the rendered Preview iframe
+    mockedAuthFetch.mockImplementation(async (input) => {
+      if (String(input).endsWith("/html-preview-url")) {
+        return new Response(
+          JSON.stringify({
+            url: "/im/v1/conversations/c1/attachments/utf16/html-preview?preview_token=tok2",
+            expires_at: "2026-12-14T20:00:00.000Z",
+            byte_size: 16,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(new Uint8Array([0xff, 0xfe, 0x3c, 0x00, 0x00, 0x00]), { status: 200 });
+    });
+    render(
+      <AttachmentChip
+        attachment={{
+          url: "/im/v1/conversations/c1/attachments/utf16",
+          content_type: "text/html",
+          file_name: "utf16.html",
+        }}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /utf16\.html.*Preview/i }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("iframe")).not.toBeNull());
+    await userEvent.click(screen.getByRole("tab", { name: "Source" }));
+    expect(await screen.findByText("This HTML file is not UTF-8 encoded and cannot be shown as source.")).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "Preview" }));
+    expect(dialog.querySelector("iframe")).not.toBeNull();
   });
 });
