@@ -12,7 +12,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function fixture(runtime: ExternalCliMainRuntime = 'acp:lab') {
+function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
   const executableOverride = join(root, 'cli.mjs');
   copyFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), executableOverride);
@@ -24,7 +24,7 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab') {
   };
   let now = 100;
   const rt = new CliMainRuntime({
-    agents: [cfg], acpWorkers: [acpLaunch], executableOverrides: { [runtime]: executableOverride }, now: () => now,
+    idleTimeoutMs, agents: [cfg], acpWorkers: [acpLaunch], executableOverrides: { [runtime]: executableOverride }, now: () => now,
   });
   cleanups.push(async () => {
     await rt.shutdown();
@@ -45,6 +45,42 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab') {
   }, signal);
   return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
+
+it.each(['resume', 'load'])('retains native ACP history across hibernations without a session/%s ID echo', async method => {
+  const f = fixture('acp:lab', 40);
+  f.mode('restore-' + method);
+  await f.start();
+  for (const turn of [1, 2, 3]) {
+    await f.submit('token-' + turn);
+    await f.rt.drainAgent('a');
+    expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');
+    await waitFor(() => expect(f.rt.getSessionState('s')).toBe('hibernated'));
+  }
+  const wire = f.wire();
+  expect(wire.filter(m => m.method === 'session/new')).toHaveLength(1);
+  expect(wire.filter(m => m.method === 'session/' + method).map(m => m.params.sessionId)).toEqual(['session', 'session']);
+  expect(wire.filter(m => m.method === 'session/prompt').map(m => m.params.sessionId)).toEqual(['session', 'session', 'session']);
+  expect(JSON.stringify(await f.observe())).toContain('previous tokens: token-1 token-2');
+});
+
+it.each(['restore-resume-conflict', 'restore-load-conflict', 'restore-resume-malformed', 'new-no-id'])(
+  'rejects ACP identity errors without starting another session (%s)', async mode => {
+    const f = fixture('acp:lab', 40);
+    f.mode(mode);
+    await f.start();
+    const restoring = mode.startsWith('restore');
+    if (restoring) {
+      await f.submit('token-1');
+      await f.rt.drainAgent('a');
+      await waitFor(() => expect(f.rt.getSessionState('s')).toBe('hibernated'));
+    }
+    await f.submit('token-2');
+    await f.rt.drainAgent('a');
+    expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('error');
+    expect(f.wire().filter(m => m.method === 'session/new')).toHaveLength(1);
+    expect(f.wire().filter(m => m.method === 'session/prompt')).toHaveLength(restoring ? 1 : 0);
+  },
+);
 
 it('leaves the root running when recovery would interrupt scheduled work', async () => {
   const f=fixture();

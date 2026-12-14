@@ -1463,7 +1463,9 @@ export class InboxStore {
     if (this.deletedAgent(event.root_agent_id)) return;
     if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id)) return;
     const seq = (this.db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM journal').get() as { seq: number }).seq;
-    this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, JSON.stringify({ ...event, seq }));
+    const body = JSON.stringify({ ...event, seq });
+    decodeWorkEvent(JSON.parse(body));
+    this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
   }
   /** Follow explicit main-session switches. A journal ACK alone does not prove the center made a session current. */
   runtimePredecessors(sessionId: string): string[] {
@@ -1477,7 +1479,16 @@ export class InboxStore {
     }
     return result;
   }
-  journal(after: number, limit = 100): WorkJournalEvent[] { return (this.db.prepare('SELECT event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after,limit) as { event: string }[]).map(row => decodeWorkEvent(JSON.parse(row.event)).event); }
+  journal(after: number, limit = 100): WorkJournalEvent[] {
+    const rows = this.db.prepare('SELECT seq,event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit);
+    return rows.map(row => {
+      try {
+        return decodeWorkEvent(JSON.parse(String(row.event))).event;
+      } catch (cause) {
+        throw new Error(`work_sync_invalid_journal_event seq=${row.seq}: ${String(cause)}`, { cause });
+      }
+    });
+  }
   get journalSeq(): number {return Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as {seq:number}).seq);}
   get throughSeq(): number { return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('through') as { value: string } | undefined)?.value ?? 0); }
   acknowledge(seq: number): void { this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', String(seq)); }
