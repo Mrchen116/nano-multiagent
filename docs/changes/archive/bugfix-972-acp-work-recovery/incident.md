@@ -18,3 +18,6 @@ develop b1495be56 的 acp-driver（357e60397）仅对 load 沿用请求 ID。sto
 #### Scenario: 坏注册
 - WHEN 写入缺 ID 或存量坏注册阻塞同节点其他 Agent
 - THEN 新写拒绝，存量可审计原位修复，连续上传，重启幂等
+
+## PR #757 交付补验
+用户反馈「CI没过」。81afbb844 的 Actions 作业 151456750104 在两个安装包开关均为 false 时，Windows 原生宿主测试的 PowerShell 脚本因 7af3d1777d 引入的 != 解析失败。仅修正脚本内的两个条件，保留 Actions 外层选路、两组测试及非零退出。验证四种开关组合，独立审查增量。
