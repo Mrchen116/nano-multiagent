@@ -121,14 +121,6 @@ export function AgentProfilePage() {
           name={agent.display_name}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} compact />}
           device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
-          {isOwner && (
-            <AgentLifecycleAction
-              lifecycle={lifecycle}
-              canManage={isOwner && !deletionState}
-              online={agent.status === "online"}
-              name={agent.display_name || agentId}
-            />
-          )}
           {isOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
             <button
               type="button"
@@ -145,7 +137,8 @@ export function AgentProfilePage() {
         {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <AgentNavigation owner={isOwner} work={canViewWork} plugins={!isExternalCli}
-          active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}/>
+          active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}
+          trailing={isOwner ? <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} name={agent.display_name || agentId} /> : undefined} />
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (

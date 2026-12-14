@@ -148,10 +148,50 @@
   .im-agent-directory > .im-settings-search { width: 100%; }
 }
 
-.im-agent-lifecycle-action { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 36px; padding: 5px 10px; border-radius: 10px; font-size: 13px; line-height: 20px; white-space: nowrap; }
-.im-agent-lifecycle-action.is-disable { color: #a43434; border-color: #ecc8c4; background: #fff9f8; }
-.im-agent-lifecycle-action.is-enable { color: var(--im-accent); border-color: var(--im-accent-border, #d8cdf8); background: var(--im-accent-soft); }
-.im-agent-lifecycle-action.danger { color: #a43434; border-color: #e9c1bd; background: #fff3f2; }
+.im-agent-lifecycle-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--im-text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
+}
+.im-agent-lifecycle-action:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.im-agent-lifecycle-action.is-disable:hover:not(:disabled),
+.im-agent-lifecycle-action.is-disable[aria-expanded=true] {
+  color: #b43636;
+  background: #fff2f0;
+}
+.im-agent-lifecycle-action.is-enable {
+  color: var(--im-accent);
+  font-weight: 620;
+}
+.im-agent-lifecycle-action.is-enable:hover:not(:disabled) {
+  background: var(--im-accent-soft);
+}
+.im-agent-lifecycle-action.danger {
+  color: #b43636;
+  background: #fff2f0;
+  font-weight: 600;
+}
+.im-agent-lifecycle-action.danger:hover:not(:disabled) {
+  background: #ffe5e2;
+}
 .im-agent-lifecycle-popover {
   position: fixed;
   z-index: 90;

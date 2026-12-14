@@ -126,12 +126,16 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name}: {life
   const visibleLabel = lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
     : action === 'disable' ? l('停用','Disable') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用','Enable')
-      : state ? disabling : l('读取状态…','Loading state…');
+      : state ? disabling : l('读取中…','Loading…');
   const icon = lifecycle.mutation.isPending ? null
-    : action === 'disable' ? <Power size={15} aria-hidden="true" />
-      : action === 'enable' ? <Play size={15} aria-hidden="true" />
-        : action === 'retry' ? <RotateCw size={14} aria-hidden="true" /> : null;
-  const toneClass = action === 'retry' ? 'danger' : action === 'disable' ? 'is-disable' : action === 'enable' ? 'is-enable' : '';
+    : action === 'disable' ? <Power size={14} aria-hidden="true" />
+      : action === 'enable' ? <Play size={14} aria-hidden="true" />
+        : action === 'retry' ? <RotateCw size={13} aria-hidden="true" /> : null;
+  const toneClass = lifecycle.mutation.isPending ? 'is-pending'
+    : action === 'retry' ? 'danger'
+      : action === 'disable' ? 'is-disable'
+        : action === 'enable' ? 'is-enable'
+          : state ? 'is-pending' : 'is-loading';
   const disabled = !action || lifecycle.mutation.isPending || lifecycle.query.isError;
   const closeAndReturnFocus = () => {
     setConfirmOpen(false);
@@ -142,7 +146,7 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name}: {life
     <button
       ref={triggerRef}
       type="button"
-      className={`im-settings-action im-agent-lifecycle-action ${toneClass}`.trim()}
+      className={`im-agent-lifecycle-action ${toneClass}`.trim()}
       disabled={disabled}
       aria-label={name ? `${accessibleBase} ${name}` : accessibleBase}
       aria-haspopup={action === 'disable' ? 'dialog' : undefined}

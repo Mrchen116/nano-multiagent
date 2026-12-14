@@ -1740,12 +1740,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           name={savedName}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
           device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
-          <AgentLifecycleAction
-            lifecycle={lifecycle}
-            canManage={!deleting && canManageOwner}
-            online={displayedNodeStatus === "online"}
-            name={savedName}
-          />
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
@@ -1762,7 +1756,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         {(currentDeletion || deleting) && !personal && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
-          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
+          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
+          trailing={<AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && canManageOwner} online={displayedNodeStatus === "online"} name={savedName} />} />
       </header>
 
       {!settings.streamReady ? <>

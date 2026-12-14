@@ -2,6 +2,7 @@
 
 ## Changelog
 
+- 2026-12-15（用户验收截图迭代）：按用户反馈去掉第一行三按钮并排，恢复第一行原版干净的「设置 + 发消息」，改为在页头第二行 `AgentNavigation` 导航 Tab 最右侧放置无边框极简文字「⏻ 停用 / ▷ 启用」（悬停微红，点击仍弹出锚定 Popover 轻量确认；375px 窄屏同排单行对齐）。
 - 2026-12-14（Round 2 修订）：回应 Gate 2 Round 1 全部 2 CRITICAL / 4 WARNING 与优化建议：
   - 明确 iOS `AgentWorkView` 顶栏刹车仅受 `sessionID == nil && canManage` 控制（跨全部 3 个 Tab、独立于 `root` 加载态）、`root == nil` 不误报离线，且 `.confirmationDialog` 挂载在外层视图；
   - 明确 iOS 共享 `@Observable AgentLifecycleStore` 提升至 `AgentProfileView`、`AgentWorkView` 与 `AgentConfigView`，头部「已停用」胶囊以共享状态为权威源、操作行下方不重复渲染胶囊，并引入进程内 `crewdenAgentLifecycleChanged` 通知 + `onAppear` 即时刷新实现三页零延迟同步；
