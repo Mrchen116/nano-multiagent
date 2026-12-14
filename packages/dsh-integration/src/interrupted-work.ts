@@ -15,7 +15,12 @@ function interrupted(events: readonly SessionEvent[]): Cut | undefined {
   const {reason, turn} = last.data;
   if (reason.kind !== 'interrupted' && !(reason.kind === 'aborted' && interruptedByHost(reason, turn, events))) return;
   const start = events.findLast(event => event.type === 'turn/start' && event.data.turn === turn);
-  return start ? {seq:last.seq,time:start.time} : undefined;
+  if (!start) return;
+  // DSH may dequeue a settlement notice and shut down before it becomes
+  // conversation history. A generic continuation would replay the previous task.
+  if (reason.kind === 'aborted' && !events.some(event => event.seq > start.seq && event.seq < last.seq &&
+      (event.type === 'user/message' || event.type === 'step/start'))) return;
+  return {seq:last.seq,time:start.time};
 }
 
 function hasRecoveryRequest(events: readonly SessionEvent[], requestId: string, legacyId: string): boolean {
