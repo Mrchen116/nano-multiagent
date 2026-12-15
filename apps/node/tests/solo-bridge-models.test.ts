@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump } from 'js-yaml';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { NodeConfiguration } from '../src/configuration.js';
 import { LocalNodeBridge } from '../src/local-bridge.js';
 import type { RuntimePartition } from '../src/runtime-partitions.js';
@@ -366,5 +366,28 @@ it('merges models and 0o600 credentials offline when Team daemon is stopped and 
     expect(diskCreds['openai-codex']).toMatchObject({ kind: 'grant' });
   } finally {
     await rm(ctx.root, { recursive: true, force: true });
+  }
+});
+
+it('uses the selected Desktop Solo root when taking over a team on another drive', async () => {
+  const ctx = await setupWorkspaceLayout();
+  const legacy = join(ctx.root, 'legacy', 'connections', 'team-alpha');
+  try {
+    await mkdir(legacy, { recursive: true });
+    const configPath = join(legacy, 'config.yaml');
+    await writeFile(configPath, dump({
+      node: { node_id: 'old', node_name: 'Old', user_id: 'owner-alice' },
+      im_service: { url: 'https://team.example.com', token: 'team-tok' },
+      gateway: { environment: { NANO_OWNER_CONFIG_ROOT: legacy } },
+      agents: [], llm: { default_model: '', providers: [] },
+    }));
+    vi.stubEnv('CREWDEN_DESKTOP_MANAGED', '1');
+    vi.stubEnv('NANO_INSTALL_ROOT', ctx.root);
+    const view = await inspectSoloAssets({origin: 'https://team.example.com', ownerId: 'owner-alice', configPath});
+    expect(view.solo_initialized).toBe(true);
+    expect(view.solo_default_model).toBe('nano-solo-proxy/qwen-max');
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(ctx.root, {recursive: true, force: true});
   }
 });

@@ -5,13 +5,13 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This smoke needs a dis
 Set-Location (Join-Path $PSScriptRoot '../../..')
 $root = Join-Path $env:RUNNER_TEMP 'installer-lifecycle'
 $env:CREWDEN_DESKTOP_HOME = Join-Path $root 'Desktop Home'
-$env:NANO_INSTALL_ROOT = Join-Path $root 'Nano Home'
+if ($env:NANO_INSTALL_ROOT) { throw 'Expected only the desktop home override' }
 $env:IM_PUBLIC_URL = 'http://127.0.0.1:18712'
 $env:IM_DB_PATH = Join-Path $root 'im.sqlite3'
 # Keep this local candidate installer smoke isolated from live GitHub Releases so the
 # official shell verifies the freshly built candidate instead of hot-updating to latest.
 $env:IM_OFFICIAL_RELEASE_FALLBACK = '0'
-$bin = Join-Path $env:LOCALAPPDATA 'CrewdenDesktop\bin'
+$bin = 'D:\Crewden Lifecycle'
 $exe = Join-Path $bin 'CrewdenDesktop.exe'
 $release = 'dist\desktop-windows-release'
 $policy = 'desktop-defaults.json'
@@ -49,7 +49,17 @@ New-Item -ItemType Directory -Force $root | Out-Null
 $officialPolicy = Join-Path $release $policy
 $im = Start-Process node -ArgumentList 'apps/im-server/lib/main.js','serve','--port','18712' -PassThru
 try {
+    # Leave a real pre-existing remote config and workspace in the original profile.
+    $config = & node --input-type=module -e "import {bootstrapNode} from './apps/node/lib/bootstrap.js'; console.log((await bootstrapNode(process.env.IM_PUBLIC_URL)).path)"
+    if ($LASTEXITCODE -or !(Test-Path $config)) { throw 'Could not bootstrap the previous standalone node' }
+    $conn = Split-Path $config
+    $originalId = (Select-String -Path $config -Pattern 'node_id:').Line
+    $workspace = New-Item -Force -ItemType Directory (Join-Path $conn 'workspaces/fixture')
+    $doc = Join-Path $workspace.FullName 'preserve.txt'
+    Set-Content $doc 'owner workspace'
+    $installArgs += '/DIR="' + $bin + '"'
     Install-Or-Uninstall "$env:RUNNER_TEMP/private-setup.exe"
+    $installArgs = $installArgs[0..2]
     $privateShell = Start-Process $exe -ArgumentList '--headless-host' -PassThru
     $state = Wait-Ready $privateShell
     $defaults = Get-Content -Raw (Join-Path $env:CREWDEN_DESKTOP_HOME $policy) | ConvertFrom-Json
@@ -62,14 +72,13 @@ try {
     $null = Invoke-WebRequest "$loopback/desktop/bootstrap?nonce=$($state.boot_nonce)" -SessionVariable web
     $account = @{username='installer-smoke'; display_name='Installer Smoke'; password=[guid]::NewGuid().ToString()} | ConvertTo-Json
     $session = Invoke-RestMethod "$loopback/im/v1/auth/setup" -WebSession $web -Method Post -ContentType 'application/json' -Body $account
+    $session.access_token | & node --input-type=module -e "import {readFileSync} from 'node:fs'; import {bootstrapNode} from './apps/node/lib/bootstrap.js'; import {bindDevice} from './apps/node/lib/device-binding.js'; await bindDevice(await bootstrapNode(process.env.IM_PUBLIC_URL),{inAppAccessToken:readFileSync(0,'utf8').trim(),signal:AbortSignal.timeout(45000),confirm:async()=>true,open:()=>{},report:()=>{}})"
+    if ($LASTEXITCODE) { throw 'Could not bind the existing node before Desktop takeover' }
     $bound = Invoke-RestMethod "$loopback/desktop/v1/local-node/connect" -WebSession $web -Method Post -ContentType 'application/json' -Body '{}' -Headers @{Authorization="Bearer $($session.access_token)"}
     if (!$bound.ok) { throw 'Desktop did not bind the disposable account' }
-    $conn = @(Get-ChildItem "$env:NANO_INSTALL_ROOT/connections" -Directory)[0].FullName
-    $config = Join-Path $conn 'config.yaml'
+    if (!$originalId -or (Select-String -Path $config -Pattern 'node_id:').Line -ne $originalId -or
+        (Test-Path "$bin\data\nano\connections\*\config.yaml")) { throw 'Created a second copy of the old node' }
     $configHash = (Get-FileHash $config).Hash
-    $workspace = New-Item -Force -ItemType Directory (Join-Path $conn 'workspaces/fixture')
-    $doc = Join-Path $workspace.FullName 'preserve.txt'
-    Set-Content $doc 'owner workspace'
     $privatePtr = Get-Content -Raw "$conn/.desktop-active.json" | ConvertFrom-Json
 
     $official = Join-Path $release 'Crewden-Desktop-Setup-x64.exe'
@@ -138,7 +147,12 @@ try {
     $standaloneTask = Get-ScheduledTask -TaskPath '\' -TaskName 'Crewden-Gateway-*' | Where-Object {$_.Actions.Arguments.Contains($standaloneConfig)}
     if (!$standaloneTask) { throw 'Missing standalone control task' }
 
+    # The desktop root override must not displace ownership in the registered data root.
+    $owned = New-Item -Type Directory -Force "$bin\data\nano\connections\owned"
+    Copy-Item "$conn\.desktop-active.json" "$owned\.desktop-active.json"
     Install-Or-Uninstall (Join-Path $bin 'unins000.exe')
+    if (Test-Path "$owned\.desktop-active.json") { throw 'Uninstall skipped the custom node root' }
+    Write-Host 'Existing remote node retained its identity and workspace through custom install and upgrade'
     if (!$shell.HasExited -or (Test-Path $exe) -or (Get-Process -Id $gateway.pid,$gateway.runtime_pid -ErrorAction SilentlyContinue)) { throw 'Desktop shell, gateway or DSH survived uninstall' }
     if ((Get-Item $runKey).GetValue('CrewdenDesktop') -or (Get-ScheduledTask -TaskPath '\' -TaskName "$taskName*" -ErrorAction SilentlyContinue)) { throw 'Desktop login or update registration survived uninstall' }
     if ((Test-Path "$conn/.desktop-active.json") -or (Get-FileHash $config).Hash -ne $configHash -or (Get-Content $doc) -ne 'owner workspace') { throw 'Uninstall changed node identity or workspace, or retained desktop ownership' }

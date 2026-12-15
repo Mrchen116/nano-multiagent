@@ -503,12 +503,7 @@ fn advance_managed_active_pointers_to_seed(
         }
     }
 
-    let connections_dir = paths.nano_install_root.join("connections");
-    let entries = match fs::read_dir(&connections_dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let entries = paths.connection_entries().map_err(|e| e.to_string())?;
     for entry in entries {
         let connection = entry.map_err(|e| e.to_string())?.path();
         if !connection.is_dir() {
@@ -773,8 +768,7 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
     }
 
     let mut workers = Vec::new();
-    let connections_root = paths.nano_install_root.join("connections");
-    if let Ok(entries) = fs::read_dir(&connections_root) {
+    if let Ok(entries) = paths.connection_entries() {
         for entry in entries.flatten() {
             let conn_dir = entry.path();
             if !conn_dir.is_dir() || !conn_dir.join(".desktop-active.json").is_file() {
@@ -1420,6 +1414,10 @@ pub fn run_local_admin_sync(
     if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
         cmd.arg("--config")
             .arg(paths.solo_connection_dir().join("config.yaml"));
+    } else if let Ok(config) = paths.connection_config_path(im_origin) {
+        if !config.starts_with(&paths.nano_install_root) {
+            cmd.arg("--config").arg(config);
+        }
     }
     if let Some(owner) = owner_id {
         if !owner.is_empty() {

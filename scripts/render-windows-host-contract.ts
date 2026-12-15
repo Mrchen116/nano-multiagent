@@ -94,9 +94,9 @@ internal sealed class WindowsPipeCall {
 `;
 }
 
-/** Inno Setup also compiles its two helper invocations from the public argument order. */
+/** Inno Setup also compiles its helper invocations from the public argument order. */
 export function renderWindowsInstallerArguments(): string {
-  const rows = (['uninstall','prepare-overwrite'] as const).map(name => {
+  const rows = (['uninstall','prepare-overwrite','prepare-install'] as const).map(name => {
     const fields = windowsHostCommands[name].fields;
     return `function ${identifier(name)}HostArgs(${fields.join(', ')}: String): String;
 begin
