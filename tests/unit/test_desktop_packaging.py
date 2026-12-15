@@ -238,3 +238,12 @@ def test_official_usage_metadata_cannot_include_a_private_policy(
         policy.write_text(json.dumps({**defaults, key: "private"}))
         with pytest.raises(ValueError):
             verify(tmp_path, url, "fixture")
+
+
+def test_windows_desktop_offers_location_only_for_first_install():
+    setup = (ROOT / "packaging/desktop/windows/CrewdenDesktop.iss").read_text(encoding="utf-8")
+    assert "DisableDirPage=auto" in setup
+    assert "UsePreviousAppDir=yes" in setup
+    assert "DefaultDirName={localappdata}\\CrewdenDesktop\\bin" in setup
+    assert "PrepareInstallHostArgs(" in setup
+    assert "uninsdeletevalue" in setup

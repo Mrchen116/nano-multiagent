@@ -15,7 +15,10 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
 DisableProgramGroupPage=yes
-DisableDirPage=yes
+DisableDirPage=auto
+UsePreviousAppDir=yes
+AppendDefaultDirName=no
+AllowUNCPath=no
 UsePreviousLanguage=no
 ShowLanguageDialog=no
 SetupIconFile=..\..\..\apps\desktop\icons\icon.ico
@@ -54,6 +57,7 @@ Name: "{userprograms}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; Wo
 Name: "{userdesktop}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; WorkingDir: "{app}"; AppUserModelID: "work.crewden.desktop"; Tasks: desktopicon; Comment: "{cm:DesktopDescription}"
 
 [Registry]
+Root: HKCU; Subkey: "Software\Crewden\Desktop"; ValueType: string; ValueName: "DataRoot"; ValueData: "{app}\data"; Check: CustomLayout; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\work.crewden.desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "Crewden"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\work.crewden.desktop"; ValueType: string; ValueName: "IconBackgroundColor"; ValueData: "0"
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\work.crewden.desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\crewden-toast-icon.png"
@@ -68,10 +72,33 @@ Root: HKCU; Subkey: "Software\Classes\crewden-desktop\shell\open\command"; Value
 [Code]
 #include "WindowsHostArgs.generated.iss"
 
+var
+  PreviousDir: String;
+
+procedure InitializeWizard;
+begin
+  RegQueryStringValue(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7D9E4A21-6C15-4D88-9E23-4B0F8819C790}_is1',
+    'InstallLocation', PreviousDir);
+  PreviousDir := RemoveBackslashUnlessRoot(PreviousDir);
+  WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('StorageHint');
+end;
+
+function CustomLayout: Boolean;
+begin
+  { Old /DIR installs also use the original profile-based storage. }
+  if IsUninstaller or (PreviousDir <> '') then
+    Result := RegValueExists(HKCU, 'Software\Crewden\Desktop', 'DataRoot')
+  else
+    Result := CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\CrewdenDesktop\bin')) <> 0;
+end;
+
 function DesktopHome(Param: String): String;
 begin
   Result := GetEnv('CREWDEN_DESKTOP_HOME');
-  if Result = '' then Result := ExpandConstant('{localappdata}\CrewdenDesktop');
+  if Result <> '' then Exit;
+  if CustomLayout then Result := ExpandConstant('{app}\data\desktop')
+  else Result := ExpandConstant('{localappdata}\CrewdenDesktop');
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
@@ -102,6 +129,20 @@ var
   ExitCode: Integer;
 begin
   Result := '';
+  { Changing /DIR on maintenance would orphan shortcuts and node registrations. }
+  if (PreviousDir <> '') and (CompareText(PreviousDir, ExpandConstant('{app}')) <> 0) then begin
+    Result := CustomMessage('KeepLocation');
+    Exit;
+  end;
+  if (PreviousDir = '') and CustomLayout then begin
+    ExtractTemporaryFile('DesktopGatewayHost.exe');
+    if not Exec(ExpandConstant('{tmp}\DesktopGatewayHost.exe'),
+        PrepareInstallHostArgs(ExpandConstant('{app}')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
+        or (ExitCode <> 0) then begin
+      Result := CustomMessage('InvalidLocation');
+      Exit;
+    end;
+  end;
   InstalledExe := ExpandConstant('{app}\CrewdenDesktop.exe');
   if FileExists(InstalledExe) then begin
     ExtractTemporaryFile('DesktopGatewayHost.exe');
@@ -169,3 +210,10 @@ en.RemoveAutostartFailed=Could not remove Crewden Desktop from startup apps.
 zh.RemoveAutostartFailed=未能移除 Crewden Desktop 登录启动项。
 en.PrepareFailed=Could not prepare the new runtime. Check desktop-host.log and try again.
 zh.PrepareFailed=未能准备新安装包的运行环境。请查看 desktop-host.log 后重试。
+
+en.StorageHint=Choose a new local NTFS folder for Crewden, its runtime and new data. Existing nodes stay in place.
+zh.StorageHint=请选择本机 NTFS 盘上的新文件夹。程序、运行环境和新数据将存放在这里，已有节点保留在原位置。
+en.InvalidLocation=Go back and choose a new, writable folder on a local NTFS drive.
+zh.InvalidLocation=无法使用这个位置。请返回上一步，在本机 NTFS 盘上选择一个可写的新文件夹。
+en.KeepLocation=Updates must use the current installation folder. Run Setup again without changing the path.
+zh.KeepLocation=升级需保留原安装目录。请重新运行安装包，不要更改路径。

@@ -51,13 +51,16 @@ internal static class DesktopGatewayHost {
                 case WindowsHostCall.ConfirmTransfer:
                     var answer = MessageBox.Show(call.ArgMessage, "Crewden Desktop", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
                     call.Write(answer == DialogResult.Yes ? "yes" : "no"); return 0;
+                case WindowsHostCall.PrepareInstall:
                 case WindowsHostCall.PrivateDirectory:
                     var acl = new DirectorySecurity();
                     acl.SetAccessRuleProtection(true, false);
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     var dir = new DirectoryInfo(call.ArgDirectory);
-                    if (!dir.Exists) dir.Create(acl);
+                    if (call.Name == WindowsHostCall.PrepareInstall) {
+                        PrepareInstall(dir, acl);
+                    } else if (!dir.Exists) dir.Create(acl);
                     else if (call.ArgRepair == "managed") {
                         // Repair existing product connection roots, never an explicit shared config parent.
                         if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -145,6 +148,34 @@ internal static class DesktopGatewayHost {
                 File.AppendAllText(Path.Combine(Path.GetDirectoryName(args[1]), "gateway.log"), ex.ToString() + Environment.NewLine);
             return 1;
         }
+    }
+
+    // The program and its data both need a private parent on shared local drives.
+    static void PrepareInstall(DirectoryInfo dir, DirectorySecurity acl) {
+        var drive = new DriveInfo(dir.Root.FullName);
+        if (dir.Parent == null || drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
+            throw new IOException("Expected a local NTFS folder");
+        if (!dir.Exists) {
+            dir.Create(acl);
+        } else {
+            // Never replace permissions on an unrelated folder. A private directory
+            // left by an uninstall may already contain the user's data.
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                !User.Equals(dir.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+                throw new IOException("Expected a dedicated user folder");
+            if (dir.GetFileSystemInfos().Length == 0) dir.SetAccessControl(acl);
+            else if (!Directory.Exists(Path.Combine(dir.FullName, "data")) ||
+                dir.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) !=
+                acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+                throw new IOException("Folder already in use");
+        }
+        using (File.Create(Path.Combine(dir.FullName, Path.GetRandomFileName()), 4096, FileOptions.DeleteOnClose)) {}
+    }
+
+    static string InstalledDataRoot(string desktopHome) {
+        var root = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Crewden\Desktop", "DataRoot", null) as string;
+        return root != null && String.Equals(Path.Combine(root, "desktop"), desktopHome, StringComparison.OrdinalIgnoreCase)
+            ? root : null;
     }
 
     // Never fall through to the standalone task or kill by PID on Desktop quit.
@@ -254,8 +285,14 @@ internal static class DesktopGatewayHost {
             folder.DeleteTask(name, 0);
         }
 
-        string install = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+        string legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+        string install = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT");
+        string data = InstalledDataRoot(desktopHome);
+        if (install == null && data != null) RemoveOwnedPointers(Path.Combine(data, "nano"), versions);
+        RemoveOwnedPointers(install ?? legacy, versions);
+    }
+
+    static void RemoveOwnedPointers(string install, string versions) {
         string connections = Path.Combine(install, "connections");
         if (!Directory.Exists(connections)) return;
         foreach (string connection in Directory.GetDirectories(connections)) {
@@ -344,6 +381,9 @@ internal static class DesktopGatewayHost {
             if (Directory.Exists(Path.Combine(candidate, "versions")))
                 Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_HOME", candidate);
         }
+        string data = InstalledDataRoot(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_HOME"));
+        if (data != null && Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") == null)
+            Environment.SetEnvironmentVariable("NANO_INSTALL_ROOT", Path.Combine(data, "nano"));
     }
     static int Worker(string config, string operation, string package) {
         ApplyDesktopHostEnv(package);

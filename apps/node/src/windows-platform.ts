@@ -16,6 +16,7 @@ export function windowsHostTimeoutMs(name: WindowsHostCommand): number {
     case 'boot':
     case 'boot-filetime':
     case 'open-browser':
+    case 'prepare-install':
     case 'private-directory':
       return 15_000;
     case 'autostart-status':

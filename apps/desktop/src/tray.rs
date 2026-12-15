@@ -391,7 +391,9 @@ impl TauriUiCoordinator {
             .inner_size(1280.0, 840.0)
             .prevent_overflow();
         #[cfg(target_os = "windows")]
-        let window = window.center();
+        let window = window.center().data_directory(
+            app.state::<Arc<HostSharedState>>().paths.webview_data_dir.clone(),
+        );
         let win = window
             .visible(true)
             .focused(true)

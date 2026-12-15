@@ -76,7 +76,8 @@ const DEFAULT_MEMORY_SEED_LINES = new Set([
 ]);
 
 function resolveSoloConfigPath(teamConfigPath: string, explicitTeamConfig?: string): string {
-  if (explicitTeamConfig) {
+  // A taken-over team's config can be on a different drive from the current Solo workspace.
+  if (explicitTeamConfig && !(process.env.CREWDEN_DESKTOP_MANAGED === '1' && process.env.NANO_INSTALL_ROOT)) {
     const resolvedTeam = resolve(explicitTeamConfig);
     const parentConnections = dirname(dirname(resolvedTeam));
     if (basename(parentConnections) === 'connections') {

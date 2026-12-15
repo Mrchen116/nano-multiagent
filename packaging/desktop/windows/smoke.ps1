@@ -165,3 +165,7 @@ try {
     Remove-Item -LiteralPath $isoRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $remoteIsoRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    & "$PSScriptRoot/install-location.ps1"
+}

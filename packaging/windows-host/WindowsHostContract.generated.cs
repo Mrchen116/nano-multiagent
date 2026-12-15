@@ -18,6 +18,7 @@ internal sealed class WindowsHostCall {
     public const string AutostartOn = "autostart-on";
     public const string AutostartOff = "autostart-off";
     public const string Start = "start";
+    public const string PrepareInstall = "prepare-install";
     public const string PrepareOverwrite = "prepare-overwrite";
     public const string Uninstall = "uninstall";
     public const string RetireStandalone = "retire-standalone";
@@ -88,6 +89,7 @@ internal sealed class WindowsHostCall {
             case AutostartOn: return new WindowsHostCall(args, new string[] {"config", "graceMs", "autostart"}, 3, @"^(enabled|disabled)$", false, desktop);
             case AutostartOff: return new WindowsHostCall(args, new string[] {"config", "graceMs", "autostart"}, 3, @"^(enabled|disabled)$", false, desktop);
             case Start: return new WindowsHostCall(args, new string[] {"config", "graceMs", "autostart", "originFlag", "origin"}, 3, @"^(enabled|disabled)$", false, desktop);
+            case PrepareInstall: return new WindowsHostCall(args, new string[] {"directory"}, 1, @"^$", true, desktop);
             case PrepareOverwrite: return new WindowsHostCall(args, new string[] {"app", "desktopHome"}, 2, @"^$", true, desktop);
             case Uninstall: return new WindowsHostCall(args, new string[] {"app", "desktopHome"}, 2, @"^$", true, desktop);
             case RetireStandalone: return new WindowsHostCall(args, new string[] {"config", "reservedPid", "reservedBirth"}, 1, @"^retired$", true, desktop);

@@ -986,7 +986,7 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
         keep_shas.insert(ptr.sha256.clone());
     }
 
-    if let Ok(entries) = fs::read_dir(paths.nano_install_root.join("connections")) {
+    if let Ok(entries) = paths.connection_entries() {
         for entry in entries.flatten() {
             let dir = entry.path();
             for fname in [".desktop-active.json", ".desktop-switch.json"] {
