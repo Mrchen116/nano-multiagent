@@ -3552,12 +3552,8 @@ async fn run_local_trajectory_ws_bridge(
     // Dropping the IPC stream also releases observers in the node's socket-close handler.
     tokio::select! {
         biased;
-        _ = epoch_rx.changed() => {
-            let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                code: 1008,
-                reason: "会话已切换".into(),
-            }))).await;
-        }
+        // Drop the old socket without flushing an already buffered frame.
+        _ = epoch_rx.changed() => {},
         _ = forward_local_trajectory(&state, &mut ws_socket, ticket) => {}
     }
 }
