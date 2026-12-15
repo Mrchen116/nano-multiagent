@@ -3303,6 +3303,9 @@ async fn handle_workspace_open(
         let target_str = resolved.body["resolved_path"]
             .as_str()
             .ok_or_else(|| "Missing resolved_path".to_string())?;
+        // Keep the authorized workspace current through the local side effect.
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != epoch { return Err("团队连接已变更".to_string()); }
         open_or_reveal_workspace_path(&paths, Path::new(target_str), reveal)?;
         Ok::<_, String>(resolved)
     })
@@ -3415,6 +3418,8 @@ async fn handle_local_trajectory_prepare(
 
     let ticket = random_hex_token(24);
     {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != epoch { return json_error(StatusCode::CONFLICT, "团队连接已变更"); }
         let mut tickets = state.trajectory_tickets.lock().unwrap();
         tickets.retain(|_, v| v.expires_at > Instant::now());
         tickets.insert(
@@ -3530,7 +3535,11 @@ async fn handle_local_trajectory_ws(
         return json_error(StatusCode::UNAUTHORIZED, "Trajectory ticket mismatch");
     }
 
-    let epoch_rx = state.session_epoch_tx.subscribe();
+    let epoch_rx = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != entry.epoch { return json_error(StatusCode::CONFLICT,"团队连接已变更"); }
+        state.session_epoch_tx.subscribe()
+    };
     ws.on_upgrade(move |socket| run_local_trajectory_ws_bridge(state, socket, entry, epoch_rx))
 }
 
@@ -3550,6 +3559,7 @@ async fn run_local_trajectory_ws_bridge(
         return;
     };
 
+    if epoch_rx.has_changed().unwrap_or(true) { return; }
     let observer_id = format!("desktop-obs-{}", random_hex_token(10));
     let prepare = json!({
         "id": "prep", "observerId": observer_id, "agentId": ticket.agent_id, "sessionId": ticket.session_id,
@@ -3597,10 +3607,15 @@ async fn run_local_trajectory_ws_bridge(
                                         .map(|arr| !arr.is_empty())
                                         .unwrap_or(false);
                                     let allowed = if LocalBridgeReply::Sources.valid(&parsed) && non_empty_sources {
-                                        authorize_chat_attachment(&state, &ticket, &sources).await
+                                        tokio::select! {
+                                            biased;
+                                            _ = epoch_rx.changed() => break,
+                                            allowed = authorize_chat_attachment(&state, &ticket, &sources) => allowed,
+                                        }
                                     } else {
                                         false
                                     };
+                                    if epoch_rx.has_changed().unwrap_or(true) { break; }
                                     if allowed {
                                         let rpc = json!({
                                             "observerId": observer_id,
@@ -3692,12 +3707,13 @@ async fn authorize_chat_attachment(
     if !res.status().is_success() {
         return false;
     }
-    res.json::<Value>()
+    let allowed = res.json::<Value>()
         .await
         .ok()
         .filter(desktop_http::valid_trajectory_attachment)
         .and_then(|v| v["allowed"].as_bool())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    allowed && state.host_config.read().unwrap().context_epoch == ticket.epoch
 }
 
 pub(crate) fn persist_auth_session_from_im(
@@ -4463,59 +4479,62 @@ async fn bridge_upstream_ws(
         return;
     };
 
-    loop {
-        tokio::select! {
-            _ = epoch_rx.changed() => {
-                let _ = upstream_ws.close(None).await;
-                let _ = client_ws.close().await;
-                break;
-            }
-            c_msg = client_ws.recv() => {
-                match c_msg {
-                    Some(Ok(AxumWsMessage::Text(t))) => {
-                        if upstream_ws.send(TungsteniteMsg::Text(t)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Binary(b))) => {
-                        if upstream_ws.send(TungsteniteMsg::Binary(b)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Ping(p))) => {
-                        if upstream_ws.send(TungsteniteMsg::Ping(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Pong(p))) => {
-                        if upstream_ws.send(TungsteniteMsg::Pong(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => {
-                        let _ = upstream_ws.close(None).await;
-                        break;
+    // Cancel a blocked send as well as the read when the workspace changes.
+    let forward = async {
+        loop {
+            tokio::select! {
+                c_msg = client_ws.recv() => {
+                    match c_msg {
+                        Some(Ok(AxumWsMessage::Text(t))) => {
+                            if upstream_ws.send(TungsteniteMsg::Text(t)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Binary(b))) => {
+                            if upstream_ws.send(TungsteniteMsg::Binary(b)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Ping(p))) => {
+                            if upstream_ws.send(TungsteniteMsg::Ping(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Pong(p))) => {
+                            if upstream_ws.send(TungsteniteMsg::Pong(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => {
+                            let _ = upstream_ws.close(None).await;
+                            break;
+                        }
                     }
                 }
-            }
-            u_msg = upstream_ws.next() => {
-                match u_msg {
-                    Some(Ok(TungsteniteMsg::Text(t))) => {
-                        if client_ws.send(AxumWsMessage::Text(t)).await.is_err() { break; }
+                u_msg = upstream_ws.next() => {
+                    match u_msg {
+                        Some(Ok(TungsteniteMsg::Text(t))) => {
+                            if client_ws.send(AxumWsMessage::Text(t)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Binary(b))) => {
+                            if client_ws.send(AxumWsMessage::Binary(b)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Ping(p))) => {
+                            if client_ws.send(AxumWsMessage::Ping(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Pong(p))) => {
+                            if client_ws.send(AxumWsMessage::Pong(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Close(frame))) => {
+                            let mapped = frame.map(|f| axum::extract::ws::CloseFrame {
+                                code: f.code.into(),
+                                reason: f.reason.to_string().into(),
+                            });
+                            let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
+                            break;
+                        }
+                        _ => break,
                     }
-                    Some(Ok(TungsteniteMsg::Binary(b))) => {
-                        if client_ws.send(AxumWsMessage::Binary(b)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Ping(p))) => {
-                        if client_ws.send(AxumWsMessage::Ping(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Pong(p))) => {
-                        if client_ws.send(AxumWsMessage::Pong(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Close(frame))) => {
-                        let mapped = frame.map(|f| axum::extract::ws::CloseFrame {
-                            code: f.code.into(),
-                            reason: f.reason.to_string().into(),
-                        });
-                        let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
-                        break;
-                    }
-                    _ => break,
                 }
             }
         }
+    };
+    tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => {},
+        _ = forward => {},
     }
 }
 
@@ -5282,6 +5301,45 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         port
+    }
+
+    #[tokio::test]
+    async fn late_attachment_authorization_cannot_cross_a_connection_change() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let responder = {
+            let started = started.clone();
+            let release = release.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                Json(json!({"allowed":true}))
+            }
+        };
+        let server = Router::new().route("/im/v1/agents/:id/trajectory/authorize-attachment", post(responder));
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root:Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths,Some(&origin),None,Arc::new(NoopUiBridge::default())).await.unwrap();
+        let ticket = LocalTrajectoryTicket {
+            storage_key:origin.clone(), im_origin:origin,
+            epoch:host.state.host_config.read().unwrap().context_epoch,
+            agent_id:"agent".into(), session_id:"test".into(), owner_id:"owner".into(),
+            node_epoch:1, access_token:"fixture".into(), bridge_endpoint:String::new(),
+            expires_at:Instant::now()+Duration::from_secs(10),
+        };
+        let sources=json!([]);
+        let (allowed,_) = tokio::join!(authorize_chat_attachment(&host.state,&ticket,&sources),async {
+            tokio::time::timeout(Duration::from_secs(4),started.notified()).await.unwrap();
+            apply_server_switch(&host.state,"http://127.0.0.1:1").unwrap();
+            release.notify_one();
+        });
+        assert!(!allowed);
+        task.abort();
     }
 
     #[tokio::test]
