@@ -211,3 +211,31 @@ enum ServerOrigin {
         return url
     }
 }
+
+/// Never inherit cookies, credentials, redirects or a proxy for a LAN probe.
+final class LANTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = LANTransport()
+    static func configuration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 5
+        return config
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let session = URLSession(configuration: Self.configuration(), delegate: self, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}

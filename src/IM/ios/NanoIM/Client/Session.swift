@@ -690,3 +690,18 @@ private struct CredentialErrorEnvelope: Decodable {
     var detail: Detail?
     var credential_request: ChatCredentialRequest?
 }
+
+extension LANBinding {
+    func verify(_ candidate: URL, transport: any HTTPTransport) async throws {
+        let operation = IMNativeOperation.identityLanIdentity
+        var request = URLRequest(url: candidate.appending(path: operation.template),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await transport.data(for: request)
+        guard response.statusCode == 200, response.url == request.url,
+              let body = try? JSONDecoder().decode([String: String].self, from: data),
+              body.count == 1, let actual = body["lan_im_id"] else { throw URLError(.badServerResponse) }
+        guard actual == id else { throw LANIdentityMismatch() }
+        try IMHTTPRoute.validateReply(data, path: operation.template, method: operation.method, operations: [operation])
+    }
+}

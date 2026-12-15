@@ -3549,6 +3549,24 @@ async fn run_local_trajectory_ws_bridge(
     ticket: LocalTrajectoryTicket,
     mut epoch_rx: watch::Receiver<u64>,
 ) {
+    // Dropping the IPC stream also releases observers in the node's socket-close handler.
+    tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => {
+            let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "会话已切换".into(),
+            }))).await;
+        }
+        _ = forward_local_trajectory(&state, &mut ws_socket, ticket) => {}
+    }
+}
+
+async fn forward_local_trajectory(
+    state: &HostSharedState,
+    ws_socket: &mut WebSocket,
+    ticket: LocalTrajectoryTicket,
+) {
     let Ok((ipc_read, mut ipc_write)) = connect_local_bridge_ipc(&ticket.bridge_endpoint).await else {
         let _ = ws_socket
             .send(AxumWsMessage::Text(
@@ -3559,7 +3577,6 @@ async fn run_local_trajectory_ws_bridge(
         return;
     };
 
-    if epoch_rx.has_changed().unwrap_or(true) { return; }
     let observer_id = format!("desktop-obs-{}", random_hex_token(10));
     let prepare = json!({
         "id": "prep", "observerId": observer_id, "agentId": ticket.agent_id, "sessionId": ticket.session_id,
@@ -3576,14 +3593,6 @@ async fn run_local_trajectory_ws_bridge(
 
     loop {
         tokio::select! {
-            _ = epoch_rx.changed() => {
-                let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
-                let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1008,
-                    reason: "会话已切换".into(),
-                }))).await;
-                break;
-            }
             ipc_line = ipc_lines.next_line() => {
                 match ipc_line {
                     Ok(Some(line)) => {
@@ -3607,15 +3616,10 @@ async fn run_local_trajectory_ws_bridge(
                                         .map(|arr| !arr.is_empty())
                                         .unwrap_or(false);
                                     let allowed = if LocalBridgeReply::Sources.valid(&parsed) && non_empty_sources {
-                                        tokio::select! {
-                                            biased;
-                                            _ = epoch_rx.changed() => break,
-                                            allowed = authorize_chat_attachment(&state, &ticket, &sources) => allowed,
-                                        }
+                                        authorize_chat_attachment(state, &ticket, &sources).await
                                     } else {
                                         false
                                     };
-                                    if epoch_rx.has_changed().unwrap_or(true) { break; }
                                     if allowed {
                                         let rpc = json!({
                                             "observerId": observer_id,
