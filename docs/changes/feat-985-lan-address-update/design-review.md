@@ -105,3 +105,32 @@ Issues Found · 0 CRITICAL / 1 WARNING
 ### Author Resolutions
 
 - R3-W1 accepted。复核窄窗固定宽度越出侧栏，已改为不超过侧栏内容宽度，长地址换行。两种尺寸实测浮层右边缘位于输入框左侧，点击草稿开头收起并聚焦。设计与 M1-A 同步。
+
+## Round 4
+
+- reviewer ＝ Codex /root/review985
+- target ＝ bf7e6b2466a16d9026f030f1e785d91684cf9cd8
+- review_mode ＝ closure，mode_reason ＝ 仅修复 R3-W1 的浮层宽度、地址排布和相应 M1-A 验收。
+- retained_from: Round 3。管理员列表保留及交互不变，其他领域沿用 R2 结论。
+- started_at ＝ 2026-12-15T22:41:04+09:00
+- completed_at ＝ 2026-12-15T22:41:30+09:00，duration ＝ 0:00:26
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+R3-W1 accepted → closed。设计及 M1-A 已约束宽度和首字点击。离线 Chromium 关闭标记、保留申请，1130×760 与 820×620 分别在侧栏滚动 0、24px 两种位置打开详情。面板右缘均为 x=378，草稿左缘分别为 x≈440、425。四次点击草稿左缘内 2px 均收起并聚焦，输入 x 后 abc 变为 xabc。会话列表坐标未变。两种画面都能读全新旧地址，标签独立成行，复制和已处理操作同屏可见，无横向溢出。另走通 Esc、无申请时打开、处理及设置重开。浏览器已关闭。结论限原型与设计。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R4-R1 · 820×620 未滚动时面板为避开底边上移，覆盖入口的下半部。保留了关闭按钮、入口上部和外部点击路径，不影响首字编辑。实施时可优先使用入口下方可用高度并允许面板内部滚动，保持入口完整可见。
+
+### Author Resolutions
+
+R4 复核通过。接受短窗口为避开底边可能覆盖入口下部的取舍，关闭、Esc 和外部点击可用，保留受审版本。
