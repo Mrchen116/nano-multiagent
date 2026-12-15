@@ -114,7 +114,7 @@ function detail(source){
  <div class="actions"><button id="cancel">取消</button><button class="primary" id="verify">验证并更新</button></div>`)+(admin?'<div id="result" role="status"></div>':'');
  p.setAttribute('aria-describedby','why');p.scrollTop=0;$('back').onclick=()=>back();positionDetails();$('back').focus({preventScroll:true});
  if(admin){
- $('copy').onclick=async()=>{let t='「设计组」所在电脑的内网地址变了。如果你用原地址连不上，请在「设计组」顶部或团队设置中点「更新连接地址」，粘贴整段通知，再点「验证并更新」。无需重新加入团队。\n'+next;try{await navigator.clipboard.writeText(t);if(current===generation)$('result').textContent='已复制，尚未发送。请转发给「设计组」成员。'}catch{if(current===generation)$('result').replaceChildren();if(current===generation){let a=document.createElement('textarea');a.readOnly=true;a.value=t;$('result').append('请选中并手动复制',a);a.select()}}};
+ $('copy').onclick=async()=>{let t=(changed?'「设计组」所在电脑的内网地址变了。如果你用原地址连不上，':'这是「设计组」当前的内网地址。已连接或地址相同时无需更新。如果你连接不上且地址不同，')+'请在「设计组」顶部或团队设置中点「更新连接地址」，粘贴整段通知，再点「验证并更新」。无需重新加入团队。\n'+next;try{await navigator.clipboard.writeText(t);if(current===generation)$('result').textContent='已复制，尚未发送。请转发给「设计组」成员。'}catch{if(current===generation)$('result').replaceChildren();if(current===generation){let a=document.createElement('textarea');a.readOnly=true;a.value=t;$('result').append('请选中并手动复制',a);a.select()}}};
  if(changed)$('ack').onclick=()=>{done=true;back('提醒已收起，仍可在「多设备与团队邀请」中复制通知。')};
  }else{
  const field=$('url'), verify=$('verify'), r=$('result');
