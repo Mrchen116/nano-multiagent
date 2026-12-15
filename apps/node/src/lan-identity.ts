@@ -1,3 +1,4 @@
+import {setGlobalProxyFromEnv} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {load} from 'js-yaml';
 import {identityHttp} from '@nano/product-contracts/im-identity-http';
@@ -5,6 +6,14 @@ import {fetchImHttp} from '@nano/product-contracts/im-http-wire';
 import type {NodeConfigurationFile} from './configuration.js';
 
 type Service = NodeConfigurationFile['im_service'];
+
+/** Keep the verified private IM on the same route for fetch and WebSocket traffic. */
+export function applyLanRoute(origin: string): void {
+  if (process.env.NODE_USE_ENV_PROXY !== '1') return;
+  const address = new URL(origin);
+  const excluded = [process.env.no_proxy ?? process.env.NO_PROXY, address.host].filter(Boolean).join(',');
+  setGlobalProxyFromEnv({...process.env, NO_PROXY:excluded, no_proxy:excluded});
+}
 
 /** Probe without credentials. The expected ID never leaves this process. */
 export async function verifyLanIdentity(service: Service, signal?: AbortSignal): Promise<void> {

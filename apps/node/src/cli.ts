@@ -88,6 +88,10 @@ if (values.help) {
       }
       return NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
     })();
+    if (config.value.im_service.lan_im_id) {
+      const {applyLanRoute} = await import('./lan-identity.js');
+      applyLanRoute(config.value.im_service.url);
+    }
     const configPath = config.path;
     const reconnect = process.platform === "win32" && command === "setup" && !!config.value.node.user_id && !!config.value.im_service.token;
     const returnToSetup = async () => {

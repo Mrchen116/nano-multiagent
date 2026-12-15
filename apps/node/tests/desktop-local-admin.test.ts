@@ -400,6 +400,13 @@ it('projects the committed Desktop LAN origin into the fixed node directory even
     ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
     expect(JSON.parse(stdout).ok).toBe(true);
     const {load} = await import('js-yaml');
-    expect(load(await readFile(path,'utf8'))).toEqual({...value, im_service:{...value.im_service,url:'http://192.168.1.6'}});
+    const committed = {...value, im_service:{...value.im_service,url:'http://192.168.1.6'}};
+    expect(load(await readFile(path,'utf8'))).toEqual(committed);
+    // A read queued before the move must never project the previous origin.
+    await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','--origin',value.im_service.url,
+      '--owner-id','other','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
+    expect(load(await readFile(path,'utf8'))).toEqual(committed);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });

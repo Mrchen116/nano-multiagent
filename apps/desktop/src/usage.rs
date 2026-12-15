@@ -432,7 +432,7 @@ pub(super) async fn event(
     if lan::check(&key, &origin).await.is_err() {return skip();}
     // Capture origin together with epoch so a concurrent switch cannot forward this token elsewhere.
     let Ok(res) = desktop_http::IM_ME
-        .request(&state.http_client, &origin)
+        .request(state.im_client(&key), &origin)
         .bearer_auth(token)
         .timeout(Duration::from_secs(4))
         .send()

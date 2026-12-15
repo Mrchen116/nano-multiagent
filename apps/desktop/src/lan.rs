@@ -311,22 +311,55 @@ pub(crate) async fn check(key: &str, origin: &str) -> Result<(), String> {
     if !private_origin(origin) {
         return Err("请输入有效的内网地址".into());
     }
-    probe(id, origin).await
+    // Coalesce concurrent checks only. Never use an old successful response for a later request.
+    type Probe = tokio::sync::OnceCell<Result<(), String>>;
+    static FLIGHTS: std::sync::LazyLock<Mutex<HashMap<(String, String), Weak<Probe>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let flight = {
+        let mut flights = FLIGHTS.lock().unwrap();
+        flights.retain(|_, weak| weak.strong_count() > 0);
+        let entry = flights
+            .entry((id.to_owned(), origin.to_owned()))
+            .or_default();
+        match entry.upgrade().filter(|v| !v.initialized()) {
+            Some(cell) => cell,
+            None => {
+                let cell = Arc::new(Probe::new());
+                *entry = Arc::downgrade(&cell);
+                cell
+            }
+        }
+    };
+    flight.get_or_init(|| probe(id, origin)).await.clone()
 }
 
-async fn probe(id: &str, origin: &str) -> Result<(), String> {
+impl HostSharedState {
+    pub(crate) fn im_client(&self, key: &str) -> &reqwest::Client {
+        if lan_id(key).is_some() {
+            direct_client()
+        } else {
+            &self.http_client
+        }
+    }
+}
+
+fn direct_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
+    CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(150))
             .build()
             .expect("LAN HTTP client")
-    });
+    })
+}
+
+async fn probe(id: &str, origin: &str) -> Result<(), String> {
     let unavailable = "连不上这个地址，请检查内网连接或联系管理员。";
     let response = desktop_http::LAN_IDENTITY
-        .request(client, origin)
+        .request(direct_client(), origin)
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|_| unavailable)?;
@@ -434,6 +467,26 @@ pub(super) async fn verify(
     Json(json!({"ticket":value})).into_response()
 }
 
+// A successful reply holds the same admission barrier as an update until the socket
+// closes, including the interval between the idle check and the lifecycle stop.
+async fn hold_idle(endpoint: &str, owner: &str) -> Option<(BoxedIpcRead, BoxedIpcWrite)> {
+    let (mut reader, mut writer) = connect_local_bridge_ipc(endpoint).await.ok()?;
+    write_local_bridge(
+        &mut writer,
+        LocalBridgeMethod::HoldLanMove,
+        json!({"id":"move","ownerId":owner}),
+    )
+    .await
+    .ok()?;
+    let line = BufReader::new(&mut reader)
+        .lines()
+        .next_line()
+        .await
+        .ok()??;
+    let reply: Value = serde_json::from_str(&line).ok()?;
+    (reply["id"] == "move" && LocalBridgeReply::Closed.valid(&reply)).then_some((reader, writer))
+}
+
 fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
     let lock = state.node_lifecycle_lock(&t.key);
     let _guard = lock.lock().unwrap();
@@ -485,10 +538,14 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
             Some("managed_online") => {
                 let endpoint =
                     local_node_bridge_endpoint(&state.paths.connection_config_path(&t.key)?);
-                let ping = tokio::runtime::Handle::current().block_on(ping_local_bridge(&endpoint));
-                if ping.as_ref().and_then(|v| v["active_tasks"].as_u64()) != Some(0) {
-                    return Err("设备有任务正在运行，完成后请重试".into());
-                }
+                let _hold = tokio::runtime::Handle::current()
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), hold_idle(&endpoint, &owner))
+                            .await
+                            .ok()
+                            .flatten()
+                    })
+                    .ok_or("设备有任务正在运行或暂时不可用，请稍后重试")?;
                 run(&old, Some("stop"))?;
                 restart = true;
             }
@@ -528,7 +585,9 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
     let _ = write_host_state_snapshot(state);
     state.ui_bridge.notify_host_context_updated();
     let epoch = t.epoch + 1;
-    if managed && run(&t.origin, restart.then_some("start")).is_err() {
+    if managed
+        && (run(&t.origin, None).is_err() || (restart && run(&t.origin, Some("start")).is_err()))
+    {
         return Ok(
             json!({"ok":true,"context_epoch":epoch,"node_error":"连接地址已更新，设备未连接，请在设备设置中重试。"}),
         );

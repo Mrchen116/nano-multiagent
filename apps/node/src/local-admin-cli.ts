@@ -142,11 +142,14 @@ export async function runLocalAdminCli(words: string[], opts: Options): Promise<
     if (process.env.CREWDEN_DESKTOP_MANAGED === '1' && lanImId) {
       if (!opts.configPath) throw new LocalAdminHttpError(400, 'invalid_params', 'Missing LAN configuration path');
       const {existsSync} = await import('node:fs');
-      if (existsSync(opts.configPath)) {
+      // Only supervision runs under the Desktop lifecycle lock with a freshly read binding.
+      if (key === 'supervise' && existsSync(opts.configPath)) {
         const {projectLanBinding} = await import('./bootstrap.js');
         try { await projectLanBinding(opts.configPath, opts.origin, lanImId); }
         catch { throw new LocalAdminHttpError(500, 'local_inspect_failed', 'Could not apply the LAN binding'); }
       }
+      const {applyLanRoute} = await import('./lan-identity.js');
+      applyLanRoute(opts.origin);
       opts.lanImId = lanImId;
     }
     const data = await handlers[key](input, opts);

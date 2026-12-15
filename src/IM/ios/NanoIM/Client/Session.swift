@@ -22,7 +22,7 @@ actor Session {
     private var identityFlight: (id: UUID, task: Task<Void, Error>)?
     private var updateID: UUID?
     nonisolated let sendAttempts: SendAttemptStore
-    private let transport: any HTTPTransport
+    private var transport: any HTTPTransport
     private var credentials: any CredentialStore
     private var stored: StoredSession?
     private var access: String?
@@ -39,7 +39,7 @@ actor Session {
         endpoint = OSAllocatedUnfairLock(initialState: (binding?.origin ?? baseURL, binding))
         self.bindingFile = bindingFile ?? (credentials == nil ? LANBinding.file : nil)
         self.probe = probe
-        self.transport = transport
+        self.transport = binding != nil && transport is LiveTransport ? LiveTransport(directLAN: true) : transport
         self.credentials = credentials ?? KeychainCredentials(origin: binding?.scope ?? baseURL)
         self.sendAttempts = sendAttempts
     }
@@ -609,6 +609,7 @@ actor Session {
             if let id = pair.lan_im_id, baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? "") {
                 guard id.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil else { throw LANIdentityMismatch() }
                 let next = LANBinding(id: id, userID: pair.user.id, origin: baseURL)
+                if transport is LiveTransport { transport = LiveTransport(directLAN: true) }
                 if credentials is KeychainCredentials { credentials = KeychainCredentials(origin: next.scope) }
                 if let bindingFile { try next.save(to: bindingFile) }
                 endpoint.withLock { $0.1 = next }

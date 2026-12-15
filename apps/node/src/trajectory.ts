@@ -9,7 +9,7 @@ import { TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, type TrajectoryRequest, ty
 /** Owns outbound readers independently of the device's business ACK queue. */
 export class NodeTrajectory {
   private readonly sockets = new Map<string, WebSocket>();
-  constructor(private readonly options: { imUrl: string; runtime: Pick<PartitionRuntime, 'request'>; valid: (scope: TrajectoryScope) => boolean }) {}
+  constructor(private readonly options: { direct?: boolean; imUrl: string; runtime: Pick<PartitionRuntime, 'request'>; valid: (scope: TrajectoryScope) => boolean }) {}
 
   /** Pair a short-lived observer with the configured IM, never a supplied destination. */
   prepare(scope: TrajectoryScope, ticket: string): void {
@@ -18,7 +18,7 @@ export class NodeTrajectory {
     const url = trajectoryHttp.node.socketUrl(this.options.imUrl, {ticket});
     // Match the control relay: ws supplies createConnection and otherwise
     // bypasses the global agent that owns this node's configured proxy.
-    const socket = new WebSocket(url, {agent:url.protocol === 'wss:' ? https.globalAgent : http.globalAgent, handshakeTimeout: 12_000});
+    const socket = new WebSocket(url, {agent:this.options.direct ? false : url.protocol === 'wss:' ? https.globalAgent : http.globalAgent, handshakeTimeout: 12_000});
     this.sockets.set(scope.observerId, socket);
     let initialized = false;
     const active = () => this.sockets.get(scope.observerId) === socket && this.options.valid(scope);

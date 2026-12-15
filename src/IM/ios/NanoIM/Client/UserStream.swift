@@ -87,7 +87,7 @@ struct UserStreamHandshakeTiming: Sendable {
 /// One foreground connection. The owning feature controls resync and reconnection.
 actor UserStream {
     private let client: IMClient
-    private let transport = URLSession(configuration: .ephemeral, delegate: OriginRedirectDelegate(), delegateQueue: nil)
+    private let transport: URLSession
     private var socket: (any UserStreamSocket)?
     private let makeSocket: (@Sendable (URLRequest) -> any UserStreamSocket)?
     private var generation = UUID()
@@ -97,6 +97,7 @@ actor UserStream {
     private let handshakeTiming: UserStreamHandshakeTiming
     init(client: IMClient, makeSocket: (@Sendable (URLRequest) -> any UserStreamSocket)? = nil,
          handshakeTiming: UserStreamHandshakeTiming = .init()) {
+        transport = URLSession(configuration: client.session.binding == nil ? .ephemeral : LANTransport.configuration(), delegate: OriginRedirectDelegate(), delegateQueue: nil)
         self.client = client; self.makeSocket = makeSocket; self.handshakeTiming = handshakeTiming
     }
 

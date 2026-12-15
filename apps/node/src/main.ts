@@ -743,6 +743,7 @@ const authorizeLan = lan && (async () => {
   return signal;
 });
 const relay = new WebRelayConnection({
+  direct: !!lan,
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
   credentials: async () => {
@@ -1283,7 +1284,7 @@ configuration.onModelsChanged = modelRevision => {
   publishCatalogChange(modelRevision);
   void fanOutWorkerCatalog().catch(reportError);
 };
-trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
+trajectory = new NodeTrajectory({ direct: !!lan, imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
   const agent = agents.find(item => item.agentId === scope.rootAgentId);
   const validConversation = binding?.conversationId === `global:${scope.rootAgentId}`
@@ -1916,10 +1917,8 @@ runtime.onNotification((method, value) => {
   if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
   if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
 });
-const updater = new NodeUpdater(configuration, {
-  authorize:authorizeLan,
-  onError: error => reportError(error),
-  prepare: async operationId => {
+// Desktop relocation and release updates share the runtime admission barrier.
+async function prepareChange(operationId: string) {
     if (updateHolding && updateHolding !== operationId) return false;
     updateHolding = operationId;
     const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || wechatLogin?.busy || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || operations.busy || knowledge.busy || workflows.busy;
@@ -1928,11 +1927,12 @@ const updater = new NodeUpdater(configuration, {
     const ready = result.ready && !busy();
     if (ready) await managedEventSources.pauseAll();
     return ready;
-  },
-  resume: async operationId => {
+}
+async function resumeChange(operationId: string) {
     if (updateHolding && updateHolding !== operationId) return;
-    if (runtime.available) await runtime.request('update.release', {operationId});
-    updateHolding = undefined;
+    try {
+      if (runtime.available) await runtime.request('update.release', {operationId});
+    } finally { updateHolding = undefined; }
     for(const recovery of readyRecovery.values())recovery.resume?.();
     if (runtime.available && !stopping) await admitted(async () => {
       if (relay.ready) await tasks.recoverStops(agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId));
@@ -1940,7 +1940,12 @@ const updater = new NodeUpdater(configuration, {
       await knowledge.recover(); await workflows.recover();
       await managedEventSources.resumeAll();
     });
-  },
+}
+const updater = new NodeUpdater(configuration, {
+  authorize:authorizeLan,
+  onError: error => reportError(error),
+  prepare: prepareChange,
+  resume: resumeChange,
 });
 const deletions = new NodeAgentDeletions(deletionLedger,{
   assertStopped: intent => {
@@ -2106,6 +2111,16 @@ const localBridge = new LocalNodeBridge({
   },
   upsertAcpWorker: applyNodeAcpWorkerUpsert,
   deleteAcpWorker: applyNodeAcpWorkerDelete,
+  holdLanMove: async () => {
+    if (!lan || updateHolding || stopping) return;
+    const operationId = randomUUID();
+    const release = () => { if (!stopping) void resumeChange(operationId).catch(reportError); };
+    let ready = false;
+    try {
+      ready = await prepareChange(operationId);
+      if (ready) return release;
+    } finally { if (!ready) release(); }
+  },
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;

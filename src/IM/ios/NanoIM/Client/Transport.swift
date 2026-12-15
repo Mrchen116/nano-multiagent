@@ -59,8 +59,9 @@ final class LiveTransport: HTTPTransport, @unchecked Sendable {
         }
     }
 
-    init() {
-        let config = URLSessionConfiguration.ephemeral
+    init(directLAN: Bool = false) {
+        let config = directLAN ? LANTransport.configuration() : URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = URLSessionConfiguration.ephemeral.timeoutIntervalForResource
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30

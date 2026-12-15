@@ -66,6 +66,8 @@ struct VerifiedAuthIdentity {
 
 #[derive(Clone)]
 struct LocalTrajectoryTicket {
+    storage_key: String,
+    epoch: u64,
     agent_id: String,
     session_id: String,
     owner_id: String,
@@ -869,7 +871,7 @@ async fn authenticate_caller(
     }
 
     lan::check(&key,&im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let res = desktop_http::IM_ME.request(&state.http_client, &im_origin)
+    let res = desktop_http::IM_ME.request(state.im_client(&key), &im_origin)
         .bearer_auth(&token)
         .send()
         .await
@@ -2691,13 +2693,15 @@ async fn change_local_node(
     operation: impl FnOnce(&HostSharedState, &ActiveBundlePaths, &str, &str) -> Result<LocalAdminResult, String>
         + Send + 'static,
 ) -> Result<LocalAdminResult, Response> {
-    let (storage_key, runtime_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    let storage_key = state.host_config.read().unwrap().storage_key();
     local_admin_task(move || {
         let lock = state.node_lifecycle_lock(&storage_key);
         let _guard = lock.lock().unwrap();
+        let runtime_origin = {
+            let cfg = state.host_config.read().unwrap();
+            if cfg.storage_key()!=storage_key { return Err("当前团队已切换".into()); }
+            cfg.runtime_im_origin()
+        };
         let bundle = resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
         operation(&state, &bundle, &storage_key, &runtime_origin)
     })
@@ -2803,9 +2807,9 @@ async fn handle_local_clone_solo_agent(
         Ok(pair) => pair,
         Err(err) => return err,
     };
-    let (is_solo, im_origin) = {
+    let (is_solo, im_origin, storage_key) = {
         let cfg = state.host_config.read().unwrap();
-        (cfg.is_solo(), cfg.runtime_im_origin())
+        (cfg.is_solo(), cfg.runtime_im_origin(),cfg.storage_key())
     };
     if is_solo {
         return json_error(
@@ -2922,8 +2926,11 @@ async fn handle_local_clone_solo_agent(
         .cloned()
         .unwrap_or(Value::Null);
 
+    if let Err(e)=lan::check(&storage_key,&im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     let create_resp = match desktop_http::CREATE_NODE_AGENT
-        .with_id(&state.http_client, &im_origin, &team_node_id, &create_payload)
+        .with_id(state.im_client(&storage_key), &im_origin, &team_node_id, &create_payload)
         .bearer_auth(&access_token)
         .send()
         .await
@@ -2996,9 +3003,12 @@ async fn handle_local_clone_solo_agent(
 
     let heartbeat_synced = if let Some(mut patch_obj) = update_base_payload.as_object().cloned() {
         patch_obj.insert("profile_version".to_string(), profile_version);
+        if let Err(e)=lan::check(&storage_key,&im_origin).await {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+        }
         match desktop_http::CONFIGURE_AGENT
             .with_id(
-                &state.http_client,
+                state.im_client(&storage_key),
                 &im_origin,
                 &target_agent_id,
                 &Value::Object(patch_obj),
@@ -3224,17 +3234,21 @@ async fn handle_workspace_open(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(),cfg.context_epoch)
+    };
     let (access_token, caller) = match authenticate_caller(&state, &headers).await {
         Ok(v) => v,
         Err(err) => return err,
     };
-    let (storage_key, im_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    if lan::check(&storage_key,&im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
+    }
 
     // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
-    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({}))
+    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3324,17 +3338,21 @@ async fn handle_local_trajectory_prepare(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(),cfg.context_epoch)
+    };
     let (access_token, caller) = match authenticate_caller(&state, &headers).await {
         Ok(v) => v,
         Err(err) => return err,
     };
-    let (storage_key, im_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    if lan::check(&storage_key,&im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
+    }
 
     // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
-    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3402,6 +3420,8 @@ async fn handle_local_trajectory_prepare(
         tickets.insert(
             ticket.clone(),
             LocalTrajectoryTicket {
+                storage_key,
+                epoch,
                 agent_id: body.agent_id,
                 session_id: body.session_id,
                 owner_id: caller.owner_id,
@@ -3660,7 +3680,9 @@ async fn authorize_chat_attachment(
     ticket: &LocalTrajectoryTicket,
     sources: &Value,
 ) -> bool {
-    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.http_client, &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
+    if lan::check(&ticket.storage_key,&ticket.im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != ticket.epoch {return false;}
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
         .send()
         .await
@@ -3826,7 +3848,7 @@ async fn forward_im_auth_establish(
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
-    let res = match endpoint.encoded(&state.http_client, &im_origin, body_bytes)
+    let res = match endpoint.encoded(state.im_client(&storage_key), &im_origin, body_bytes)
         .send()
         .await
     {
@@ -3982,7 +4004,7 @@ async fn exchange_refresh_token(
     token: &str,
 ) -> RefreshResult {
     lan::check(storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, runtime_origin, &json!({ "refresh_token": token }))
+    let res = match desktop_http::AUTH_REFRESH.request(state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
         .await
@@ -4071,7 +4093,7 @@ async fn handle_im_auth_logout(
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
         if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
-        let _ = desktop_http::AUTH_LOGOUT.request(&state.http_client, &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
+        let _ = desktop_http::AUTH_LOGOUT.request(state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
     }
@@ -4263,14 +4285,14 @@ async fn handle_im_http_proxy(
             "Direct access to internal Solo host auth endpoints through the WebView proxy is forbidden",
         );
     }
-    let (im_origin, storage_key, context_epoch, notification_session) = {
+    let (im_origin, storage_key, context_epoch, notification_session, mut epoch_rx) = {
         let config = state.host_config.read().unwrap();
-        (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe())
+        (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe(), state.session_epoch_tx.subscribe())
     };
     if let Err(e) = lan::check(&storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
-    let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
+    let mut builder = im_proxy_request(state.im_client(&storage_key), &im_origin, &method, &uri);
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
         &["accept", "accept-language", "if-none-match"]
@@ -4296,7 +4318,12 @@ async fn handle_im_http_proxy(
         builder = builder.body(body);
     }
 
-    let res = match builder.send().await {
+    let response = tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => return json_error(StatusCode::CONFLICT,"团队连接已变更"),
+        response = builder.send() => response,
+    };
+    let res = match response {
         Ok(r) => r,
         Err(err) => {
             return json_error(
@@ -4371,8 +4398,11 @@ async fn handle_im_http_proxy(
         }
         Body::from(bytes)
     } else {
-        Body::from_stream(res.bytes_stream())
+        Body::from_stream(res.bytes_stream().take_until(async move {let _ = epoch_rx.changed().await;}))
     };
+    if state.host_config.read().unwrap().context_epoch != context_epoch {
+        return json_error(StatusCode::CONFLICT,"团队连接已变更");
+    }
     response_builder.body(body).unwrap()
 }
 
@@ -4386,11 +4416,10 @@ async fn handle_im_ws_proxy(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    let (im_origin, key) = {
+    let (im_origin, key,epoch_rx) = {
         let cfg = state.host_config.read().unwrap();
-        (cfg.runtime_im_origin(), cfg.storage_key())
+        (cfg.runtime_im_origin(), cfg.storage_key(),state.session_epoch_tx.subscribe())
     };
-    let epoch_rx = state.session_epoch_tx.subscribe();
     if let Err(e) = lan::check(&key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
@@ -4424,7 +4453,12 @@ async fn bridge_upstream_ws(
     if let Ok(hv) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&im_origin) {
         req.headers_mut().insert("Origin", hv);
     }
-    let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(req).await else {
+    let connected = tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => return,
+        result = tokio_tungstenite::connect_async(req) => result,
+    };
+    let Ok((mut upstream_ws, _)) = connected else {
         let _ = client_ws.close().await;
         return;
     };

@@ -50,3 +50,42 @@ it('checks the protected binding on reconnect, shares only concurrent probes and
     expect(fetch).toHaveBeenCalledTimes(5);
   } finally { await rm(root,{recursive:true,force:true}); }
 });
+
+it('reserves an idle managed node until the host ends the local move, never while busy', async () => {
+  const {LocalNodeBridge} = await import('../src/local-bridge.js');
+  const {connect} = await import('node:net');
+  const {once} = await import('node:events');
+  const dir = await mkdtemp(join(tmpdir(),'lan-move-'));
+  let busy = true;
+  let held = false;
+  const released = Promise.withResolvers<void>();
+  const bridge = new LocalNodeBridge({
+    configPath: join(dir,'config.yaml'), nodeId:'node', ownerId:()=> 'owner',
+    nodeEpoch:()=>1, ready:()=>true, connected:()=>false, bindings:()=>[],
+    runtime:{request:async()=>({})}, activeTasks:()=>Number(busy),
+    holdLanMove:async()=>{
+      held=true;
+      return ()=>{held=false;released.resolve()};
+    },
+  });
+  try {
+    await bridge.start();
+    const client = connect(bridge.address);
+    const reserve = async () => {
+      const response = once(client,'data');
+      client.write(JSON.stringify({id:'move',method:'local.lan.hold',ownerId:'owner'})+'\n');
+      return JSON.parse((await response)[0].toString());
+    };
+    expect((await reserve()).ok).toBe(false);
+    expect(held).toBe(false);
+    busy=false;
+    expect((await reserve()).ok).toBe(true);
+    expect(held).toBe(true);
+    client.destroy();
+    await released.promise;
+    expect(held).toBe(false);
+  } finally {
+    await bridge.close();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
