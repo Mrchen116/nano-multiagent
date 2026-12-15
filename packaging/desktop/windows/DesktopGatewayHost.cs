@@ -163,8 +163,7 @@ internal static class DesktopGatewayHost {
             if ((dir.Attributes & FileAttributes.ReparsePoint) != 0 ||
                 !User.Equals(dir.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
                 throw new IOException("Expected a dedicated user folder");
-            if (dir.GetFileSystemInfos().Length == 0) dir.SetAccessControl(acl);
-            else if (!Directory.Exists(Path.Combine(dir.FullName, "data")) ||
+            if (!Directory.Exists(Path.Combine(dir.FullName, "data")) ||
                 dir.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) !=
                 acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
                 throw new IOException("Folder already in use");
@@ -172,10 +171,8 @@ internal static class DesktopGatewayHost {
         using (File.Create(Path.Combine(dir.FullName, Path.GetRandomFileName()), 4096, FileOptions.DeleteOnClose)) {}
     }
 
-    static string InstalledDataRoot(string desktopHome) {
-        var root = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Crewden\Desktop", "DataRoot", null) as string;
-        return root != null && String.Equals(Path.Combine(root, "desktop"), desktopHome, StringComparison.OrdinalIgnoreCase)
-            ? root : null;
+    static string InstalledDataRoot() {
+        return Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Crewden\Desktop", "DataRoot", null) as string;
     }
 
     // Never fall through to the standalone task or kill by PID on Desktop quit.
@@ -287,7 +284,7 @@ internal static class DesktopGatewayHost {
 
         string legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
         string install = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT");
-        string data = InstalledDataRoot(desktopHome);
+        string data = InstalledDataRoot();
         if (install == null && data != null) RemoveOwnedPointers(Path.Combine(data, "nano"), versions);
         RemoveOwnedPointers(install ?? legacy, versions);
     }
@@ -381,7 +378,7 @@ internal static class DesktopGatewayHost {
             if (Directory.Exists(Path.Combine(candidate, "versions")))
                 Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_HOME", candidate);
         }
-        string data = InstalledDataRoot(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_HOME"));
+        string data = InstalledDataRoot();
         if (data != null && Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") == null)
             Environment.SetEnvironmentVariable("NANO_INSTALL_ROOT", Path.Combine(data, "nano"));
     }

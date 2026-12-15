@@ -36,6 +36,9 @@ Run-Setup $installer
 if (!(Test-Path "$default\CrewdenDesktop.exe") -or (Test-Path $exe)) { throw 'Default installation moved' }
 Run-Setup "$default\unins000.exe"
 $occupied = New-Item -Type Directory -Path "$env:RUNNER_TEMP\occupied"
+$acl = (Get-Acl $occupied.FullName).Sddl
+Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
+if ((Get-Acl $occupied.FullName).Sddl -ne $acl) { throw 'Installer changed an existing folder ACL' }
 Set-Content "$occupied\keep.txt" 'unrelated'
 Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
 if ((Get-Content "$occupied\keep.txt") -ne 'unrelated') { throw 'Unrelated directory changed' }
@@ -49,13 +52,17 @@ try {
     $state = Wait-Desktop 0
     $conn = "$data\nano\connections\solo-local"
     $config = "$conn\config.yaml"
+    $owner = (Get-Content -Raw "$data\desktop\sessions.json" | ConvertFrom-Json).by_origin.'solo://local'.owner_id
+    if (!$owner) { throw 'Expected a signed-in Solo account' }
     $identity = (Select-String -Path $config -Pattern 'node_id:').Line
     if (!$identity -or !(Test-Path "$data\nano\solo-im\im_service.sqlite3") -or
         !(Test-Path "$data\nano\solo-im\uploads") -or !(Test-Path "$data\desktop\runtimes\*") -or
         !(Test-Path "$data\desktop\versions\*\runtime\node.exe") -or !(Test-Path "$data\desktop\sessions.json")) {
         throw 'Missing custom installation runtime or Solo data'
     }
-    $workspace = New-Item -ItemType Directory -Force "$conn\workspaces\fixture"
+    $ws = & node --input-type=module -e "import {NodeConfiguration} from './apps/node/lib/configuration.js'; console.log((await NodeConfiguration.read(process.argv[1])).defaultWorkspace('fixture'))" "$config"
+    if ($LASTEXITCODE -or $ws -ne "$conn\workspaces\fixture") { throw "Default workspace used $ws" }
+    $workspace = New-Item -ItemType Directory -Force $ws
     Set-Content "$workspace\keep.txt" 'workspace'
     # Advertise a shell update on the disposable local IM. Use the real verified
     # installer from cache, avoiding downloads and any contact with production.
@@ -74,7 +81,8 @@ try {
     $null = Invoke-RestMethod "$url/desktop/v1/updater/open-installer" @post -Body '{}'
     if (!$app.WaitForExit(60000)) { throw 'Update failed to stop original Desktop' }
     $new = Wait-Desktop $state.pid
-    if ((Select-String -Path $config -Pattern 'node_id:').Line -ne $identity -or
+    if ((Get-Content -Raw "$data\desktop\sessions.json" | ConvertFrom-Json).by_origin.'solo://local'.owner_id -ne $owner -or
+        (Select-String -Path $config -Pattern 'node_id:').Line -ne $identity -or
         (Get-Content "$workspace\keep.txt") -ne 'workspace' -or (Test-Path "$default\CrewdenDesktop.exe")) {
         throw 'Update lost the original node, workspace or program location'
     }
