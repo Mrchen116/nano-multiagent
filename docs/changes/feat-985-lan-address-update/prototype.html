@@ -4,13 +4,13 @@
 aside{width:310px;flex:none;border-right:1px solid var(--line);overflow:auto;padding:0 9px 12px}h2{display:flex;justify-content:space-between;font-size:21px;margin:24px 10px 16px}.search,.field{border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:#787184;margin:0 10px 15px;display:flex;justify-content:space-between}.entry,.row,.person{display:flex;align-items:center;gap:10px}.entry{border-radius:10px;border:1px solid #d3c1fc;background:var(--soft);width:100%;padding:8px;margin-bottom:8px;font-size:13px;font-weight:600;text-align:left}.entry i{display:grid;place-items:center;background:white;color:var(--purple);border-radius:8px;width:28px;height:28px}.entry strong{margin-left:auto;font-size:20px;font-weight:400}.entry em{margin-left:auto;background:var(--purple);color:white;border-radius:20px;font:600 12px/20px sans-serif;width:20px;text-align:center}.entry em+strong{margin-left:4px}
 .row{padding:13px 9px;border-radius:10px}.row>div{flex:1;min-width:0}.row p{margin:4px 0 0;color:#746e80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}time{float:right;color:#786f85;font-size:12px}.avatar{display:grid;place-items:center;border-radius:50%;width:33px;height:33px;background:#f7aa86;color:white;font-weight:bold;position:relative;flex:none}.avatar:after{content:"";width:7px;height:7px;position:absolute;right:-1px;bottom:0;background:#278662;border:2px solid white;border-radius:50%}.tabs{border-top:1px solid var(--line);padding:15px 7px;color:#736e7f;font-weight:600;font-size:13px;white-space:nowrap}.tabs b{padding:5px 9px;background:#f5f4f7;border-radius:16px;color:#46345c}
 article{min-width:0;flex:1}.person{padding:16px 22px;border-bottom:1px solid var(--line)}.history{flex:1;overflow:auto;padding:20px 5%;line-height:1.65}.history center{color:#948da1;font-size:12px}.bubble{padding:12px 16px;border-radius:4px 15px 15px;background:#f5f4f8;max-width:82%;width:fit-content;margin:10px 0 22px}.mine{margin-left:auto;background:var(--soft);border-radius:15px 4px 15px 15px}.compose{border:1px solid #ded9e8;margin:14px 5% 24px;padding:14px;border-radius:16px;color:#787185}.compose:focus-within{border-color:#9778ef}textarea{resize:none;width:100%;border:0;outline:none;height:64px;color:#302941}.send,.primary{background:var(--purple);color:white;border-radius:9px;padding:8px 14px}.send{float:right}.primary:hover{color:white}.back,.link{color:var(--purple);font-weight:600}.panel{margin:16px 6px;padding:8px;border-radius:10px;line-height:1.6}.panel h3{font-size:18px;margin:18px 0 6px}.panel p{color:#706a7c;font-size:13px}.panel small{display:block;color:#736b82;margin-top:16px}.panel code{font-size:13px;overflow-wrap:anywhere}.panel .field{width:100%;margin:5px 0;color:#302941;font-size:13px}.actions{display:flex;gap:14px;align-items:center;margin:18px 0}.msg{color:#236c59;font-size:13px;margin:8px}.error{color:#af412b}button:disabled{opacity:.55}#more{margin:15px auto;color:var(--purple);font-size:13px} [hidden]{display:none!important}@media(max-width:760px){.rail{display:none}aside{width:282px}header{max-height:32vh;overflow:auto;padding:10px}nav{gap:6px}}@media(max-width:560px){aside{width:100%}article{display:none}}
-</style>
+#offline{padding:9px 15px;background:var(--soft);color:#493d62}#offline button{color:var(--purple);font-weight:600;margin-left:15px}#preview{display:block;overflow-wrap:anywhere;color:var(--purple)}</style>
 <body class="marked"><header><b>985　/　内网换址</b>　管理员能否一眼区分两条入口，点开再分享？成员更新失败时，能否继续写消息、修改后重试？<br>
 <small>现有会话、导航和申请行仅作背景。虚线为改动。可编辑草稿，复制受限可手动选取。网络、验证仅演示，发送不可用，不连接服务器。成员可试填 192.168.2.156:8000。</small>
 <nav><button id="owner" class="on">管理员</button><button id="member">成员</button>　<b>仅演示</b>
 <select id="event"></select><label id="reqLabel"><input type="checkbox" id="req" checked>有入队申请</label>
-<button id="reset">重置</button><label><input type="checkbox" id="mark" checked>标出本次新增</label></nav></header>
-<main><div class="rail"><b class="logo">◉◉</b><button id="team">设计组 ▾</button><div><span>◫</span>聊天</div><div><span>♧</span>同事</div><div><span>⚿</span>任务</div><div><span>⬡</span>智能体</div></div>
+<select hidden id="node"><option>无绑定设备</option><option>设备运行中</option><option>设备忙碌</option><option>设备已停止</option></select><button id="reset">重置</button><label><input type="checkbox" id="mark" checked>标出本次新增</label></nav></header>
+<div id="offline" hidden>正在恢复实时更新。<button id="retry">立即重试</button><button id="update" class="new">更新连接地址</button></div><main><div class="rail"><b class="logo">◉◉</b><button id="team">设计组 ▾</button><div><span>◫</span>聊天</div><div><span>♧</span>同事</div><div><span>⚿</span>任务</div><div><span>⬡</span>智能体</div></div>
 <aside><div id="list"><h2>消息 <span>＋</span></h2><div class="search">搜索… <span>⌘ K</span></div>
 <div class="entry" id="join"><i><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="7" cy="5" r="3.4"/><path d="M1 16Q1 9 10 11M14 9v8M10 13h8"/></svg></i>申请加入团队<em>6</em><strong>›</strong></div>
 <button class="entry new" id="notice"><i><svg width="18" height="18" stroke="currentColor" stroke-width="1.6" fill="none"><path d="M1 5h15l-4-4M17 13H2l4 4"/></svg></i><span id="caption"></span><strong>›</strong></button>
@@ -27,7 +27,7 @@ $('rows').innerHTML=['Personal Agent · feishu','周言','家庭健康助手','h
 const state=()=>$('event').value;
 function paint(){
  $('join').hidden=!admin||!$('req').checked;
- $('notice').hidden=done||state()==='正常连接'||state()==='原地址恢复';
+ $('offline').hidden=admin||done||['原地址恢复','短暂重连'].includes(state());$('node').hidden=admin; $('notice').hidden=!admin||done||state()==='正常连接'||state()==='原地址恢复';
  $('caption').textContent=admin?'团队连接地址已变化':'团队连接中断 · 更新地址';
  $('more').textContent=admin?'多设备与团队邀请 ›':'团队设置 · 更新连接地址 ›';
 }
@@ -36,9 +36,9 @@ function back(msg=''){
  if($('panel').contains(document.activeElement)||document.activeElement===document.body)(from&&!from.hidden?from:$('more')).focus({preventScroll:true})
 }
 function setup(role){
- admin=role;done=false;address=old;input='';$('req').checked=true;
+ admin=role;$('node').selectedIndex=0;done=false;address=old;input='';$('req').checked=true;
  $('owner').classList.toggle('on',admin);$('member').classList.toggle('on',!admin);$('reqLabel').hidden=!admin;
- $('event').innerHTML=(admin?['地址已变化','正常连接','再次换址']:['断线 · 验证成功','断线 · 无法连接','断线 · 身份不符','原地址恢复']).map(x=>'<option>'+x+'</option>').join('');
+ $('event').innerHTML=(admin?['地址已变化','正常连接','再次换址']:['断线 · 验证成功','断线 · 无法连接','断线 · 身份不符','短暂重连','原地址恢复']).map(x=>'<option>'+x+'</option>').join('');
  back();$('draft').value=$('draft').defaultValue
 }
 function detail(source){
@@ -47,23 +47,26 @@ function detail(source){
  let changed=admin&&!$('notice').hidden;
  p.innerHTML='<button class="back" id="back">‹ 返回消息</button><h3>'+(admin?(changed?'团队连接地址已变化':'局域网访问'):'更新连接地址')+'</h3><b>设计组</b>'+
  (admin?'<p>请通过内网把当前地址发给已有成员，让他们在原团队中更新连接。</p>'+(changed?'<small>原地址</small><code>'+old+'</code>':'')+'<small>当前地址</small><code>'+next+'</code><div class="actions"><button class="primary" id="copy">复制分享文本</button>'+(changed?'<button id="ack">已处理</button>':'')+'</div>':
- '<small>当前地址</small><code>'+address+'</code><label><small>新地址</small><input class="field" id="url" placeholder="粘贴地址或分享文本"></label><p>只更新当前团队的连接，保留聊天和草稿。</p><div class="actions"><button class="primary" id="verify">验证并更新</button><button id="cancel">取消</button></div>')+'<div id="result" role="status"></div>';
+ '<small>当前地址</small><code>'+address+'</code><label><small>新地址</small><input class="field" id="url" placeholder="粘贴地址或分享文本"></label><p><code id="preview"></code>只更新当前团队的连接，保留聊天和草稿。</p><p id="impact"></p><div class="actions"><button class="primary" id="verify">验证并更新</button><button id="cancel">取消</button></div>')+'<div id="result" role="status"></div>';
  $('back').onclick=()=>back();$('back').focus();
  if(admin){
  $('copy').onclick=async()=>{let t='设计组的连接地址已更新。请在原团队选择「更新连接地址」，粘贴这段文字。\n'+next;try{await navigator.clipboard.writeText(t);if(current===generation)$('result').textContent='已复制，请自行转发给成员。'}catch{if(current===generation)$('result').replaceChildren();if(current===generation){let a=document.createElement('textarea');a.readOnly=true;a.value=t;$('result').append('请选中并手动复制',a);a.select()}}};
  if(changed)$('ack').onclick=()=>{done=true;back('已处理，可在多设备与团队邀请中再次复制。')};
  }else{
- $('url').value=input;$('url').oninput=e=>{input=e.target.value;$('result').textContent=''};$('cancel').onclick=()=>back();
- $('verify').onclick=()=>{let r=$('result'),a=input.replace(/^192\./,'http://192.').match(/http:\/\/192\.168\.\d{1,3}\.\d{1,3}:\d+/g);r.className='error';
+ const parse=()=>input.replace(/^192\./,'http://192.').match(/http:\/\/192\.168\.\d{1,3}\.\d{1,3}:\d+/g);
+ function preview(){const a=parse();$('preview').textContent=a?.length===1?'将连接至 '+a[0]:'';$('impact').textContent=['','更新时将重启本团队的执行节点。','设备有任务正在运行，完成后请重试。','更新后设备仍保持停止。'][$('node').selectedIndex];$('verify').disabled=$('node').selectedIndex===2||$('url').disabled}
+ $('node').onchange=()=>{if(!$('panel').hidden)preview()};$('url').value=input;preview();$('url').oninput=e=>{input=e.target.value;preview();$('result').textContent=''};$('cancel').onclick=()=>back();
+ $('verify').onclick=()=>{let r=$('result'),a=parse();r.className='error';
  if(a?.length!==1||a[0]===address){r.textContent='请粘贴一个不同的内网地址，例如 '+fresh;return}
  $('verify').disabled=$('url').disabled=true;r.className='';r.textContent='正在验证团队身份…';
- timer=setTimeout(()=>{if(current!==generation)return;
+ timer=setTimeout(()=>{if(current!==generation)return;if($('node').selectedIndex===2){$('url').disabled=false;r.textContent='';preview();return}
  if(state().includes('成功')){address=a[0];done=true;input='';back('已连接到设计组，地址已更新。');return}
  $('verify').disabled=$('url').disabled=false;r.className='error';r.textContent=state().includes('不符')?'与原团队身份不符，未更新。请向管理员核对。':'无法连接，原地址未变。请检查网络后重试。'},850)}
  }}
 $('owner').onclick=()=>setup(true);$('member').onclick=()=>setup(false);$('reset').onclick=()=>setup(admin);
 $('event').onchange=()=>{done=false;if(admin||state()==='原地址恢复')back();else paint()};
-$('notice').onclick=$('team').onclick=$('more').onclick=e=>detail(e.currentTarget);
+$('retry').onclick=()=>{$('retry').textContent='重试中…';setTimeout(()=>{$('retry').textContent='立即重试'},850)};
+$('update').onclick=$('notice').onclick=$('team').onclick=$('more').onclick=e=>detail(e.currentTarget);
 $('req').onchange=paint;$('mark').onchange=()=>document.body.classList.toggle('marked',$('mark').checked);
 document.onkeydown=e=>{if(e.key==='Escape'&&!$('panel').hidden)back()};setup(true)
 </script></body></html>
