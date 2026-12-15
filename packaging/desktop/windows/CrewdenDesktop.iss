@@ -192,6 +192,8 @@ begin
 end;
 
 [Messages]
+en.CannotContinue=Follow the instructions above or click Cancel to exit.
+zh.CannotContinue=请按上方提示操作，或点击“取消”退出。
 en.FinishedLabelNoIcons=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
 en.FinishedLabel=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
 zh.FinishedLabelNoIcons=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。你也可以从开始菜单打开 Crewden Desktop。
@@ -211,9 +213,9 @@ zh.RemoveAutostartFailed=未能移除 Crewden Desktop 登录启动项。
 en.PrepareFailed=Could not prepare the new runtime. Check desktop-host.log and try again.
 zh.PrepareFailed=未能准备新安装包的运行环境。请查看 desktop-host.log 后重试。
 
-en.StorageHint=Choose a new local NTFS folder for Crewden, its runtime and new data. Existing nodes stay in place.
-zh.StorageHint=请选择本机 NTFS 盘上的新文件夹。程序、运行环境和新数据将存放在这里，已有节点保留在原位置。
+en.StorageHint=Use a new NTFS folder for the runtime and new data. Existing nodes stay put.
+zh.StorageHint=选择本机 NTFS 新目录（如 D:\Crewden）。运行环境和新数据也存到这里，已有节点不动。
 en.InvalidLocation=Go back and choose a new, writable folder on a local NTFS drive.
-zh.InvalidLocation=无法使用这个位置。请返回上一步，在本机 NTFS 盘上选择一个可写的新文件夹。
+zh.InvalidLocation=无法使用这个位置。请点击“上一步”返回目录选择页，输入可写的本机 NTFS 新目录，例如 D:\Crewden。
 en.KeepLocation=Updates must use the current installation folder. Run Setup again without changing the path.
 zh.KeepLocation=升级需保留原安装目录。请重新运行安装包，不要更改路径。
