@@ -121,6 +121,8 @@ const routes = {
   '/im/v1/conversations/:conversation_id': route({ ...get, PATCH: 'json', DELETE: 'none' }),
   '/im/v1/conversations/:conversation_id/attachments': route({ ...get, POST: 'binary' }),
   '/im/v1/conversations/:conversation_id/attachments/:resource_id': read,
+  '/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url': read,
+  '/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview': read,
   '/im/v1/conversations/:conversation_id/commands': read,
   '/im/v1/conversations/:conversation_id/external-agent-messages/:shadow_message_id': route({ PUT: 'json' }),
   '/im/v1/conversations/:conversation_id/external-incoming': route({ POST: 'json' }),

@@ -46,6 +46,8 @@ export const imHttpQueries = {
   [`POST ${conversation}/attachments`]: media,
   [`GET ${conversation}/images/:image_id`]: download,
   [`GET ${conversation}/attachments/:resource_id`]: download,
+  [`GET ${conversation}/attachments/:resource_id/html-preview-url`]: noQuery,
+  [`GET ${conversation}/attachments/:resource_id/html-preview`]: { ...fields(['preview_token'], ['bridge_nonce', 'bridge_parent_origin']), missingStatus: 401 },
   'POST /im/v1/uploads': fields(['file_name', 'conversation_id'], media.optional),
   'GET /im/v1/users/:user_id/avatar': fields([], ['v']),
   'GET /im/v1/sync': fields([], ['view']),

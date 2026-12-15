@@ -54,6 +54,22 @@ export const desktopWindowEvents = {
 export const desktopNavigation = text;
 export const htmlFrameMeasure = 'iui-html-view-measure';
 export const htmlFrameHeight = z.object({type:z.literal('iui-html-view-height'),height:number});
+export const htmlPreviewBridgeMarker = 'nanoHtmlPreviewBridge';
+export const htmlPreviewHostMessage = z.object({
+  [htmlPreviewBridgeMarker]: z.literal(1),
+  nonce: text,
+  type: z.literal('activate'),
+  documentEpoch: text,
+});
+export const htmlPreviewRect = z.object({x:number, y:number, w:number, h:number});
+export const htmlPreviewExternalLink = z.object({href:text, text:text, rects:z.array(htmlPreviewRect)});
+export const htmlPreviewFrameMessage = z.object({
+  [htmlPreviewBridgeMarker]: z.literal(1),
+  nonce: text,
+  documentEpoch: text,
+  type: z.literal('links'),
+  links: z.array(htmlPreviewExternalLink),
+});
 
 export const wkHandler = 'intelligentUI';
 export const wkStatusFunction = 'nanoSetStatus';
