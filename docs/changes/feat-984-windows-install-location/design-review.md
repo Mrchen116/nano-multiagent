@@ -54,3 +54,39 @@ Issues Found — 1 CRITICAL / 2 WARNING
 - R1-C1 accepted。关键决策和数据流改为按远端连接复用，独立保留本机团队来源及新工作区的根。测试覆盖新旧共存。
 - R1-W1 accepted。Runbook 补充无覆写的窗口、旧版布局及实际升级助手与真实安装包重开证据，区分点击入口与助手执行。
 - R1-W2 accepted。原生向导与错误恢复纳入共享旅程的体验审查。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design_review（原独立审查者）
+- target: efc785e01885f3c2190201b11b031af6761f8d48，基线 origin/develop 027726a2f
+- review_mode: full
+- mode_reason: 按连接选根涉及 Desktop 与 Node 协作，M1 范围扩至 apps/node，重新核对完整方案及首轮闭环。
+- started_at: 2026-12-15T13:06:56+09:00
+- completed_at: 2026-12-15T13:07:29+09:00
+- duration: 33 s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- 从 6911d0843 到本轮仅设计和报告变化。重新对照用户澄清、spec 五场景及 delta 的新增条款。保留 Windows 首装选盘、默认用户级安装、无效目录恢复、升级原位及卸载保留，继续排除老用户迁移。当前同 AppId、默认目录、私有包停机和启动行为及其依据见 Round 1。无需一次性迁移。新增条款与当前 desktop-client 的已有节点接管、升级和卸载约束相容。
+- 安装器负责当前用户布局和维护，DesktopPaths 负责桌面根与具体连接的选择。Node 复用现有配置路径参数，仅处理桌面管理时查找本机团队的差异。无新服务、跨包私有依赖或全局环境改写。Windows 和 Node 对齐矩阵、M1-install 范围已覆盖受影响实现，仍是一个串行组。
+- product-journey-review 与 frontend-experience-review 已复核实施后证据计划。采用 Inno 原生页并在原生桌面核对操作与画面，无需另外制作原型。首装短录屏范围合理。此轮结论只针对设计，实际包、窗口、升级及恢复须由实施验收给出证据。
+
+### 历史问题闭环
+
+- **R1-C1 — closed**。Author Resolution 接受按远端连接复用。核对 `design.md:33,37–38,49,69,75`，自选安装保留新 NANO_INSTALL_ROOT，只为旧服务显式指定旧配置。`apps/desktop/src/config.rs:525–567` 的本机团队和连接入口可分开解析，`local_node.rs:1419–1436` 和 `apps/node/src/cli.ts:37–41` 已支持配置与根分传，`local-connection.ts:21–30` 显式配置优先。修订覆盖 `solo-bridge.ts:78–94` 旧相邻根假设及 `local_node.rs:506,776`、`updater.rs:989`、`DesktopGatewayHost.cs:257–268` 的遍历归属。新工作区继续由 bootstrap 按新连接目录创建。已要求验证新旧共存和重开。
+- **R1-W1 — closed**。Author Resolution 接受实包与重开验证。`design.md:69` 已分别要求无覆写真实窗口、同 AppId 无登记旧布局覆盖、自选安装从应用内入口对受控版本源升级到实包重开，并对照程序、数据和身份。模拟旧布局的证据仅证明无登记兼容，应用内入口仍按真实操作验证。
+- **R1-W2 — closed**。Author Resolution 接受同组体验审查。`design.md:55–57,69` 已选择 frontend-experience-review，明确用户确认前应能理解数据去向和旧节点保留，实际走查错误提示及返回改选。沿用同次原生旅程证据，控件记录只能支持其实际观察到的结果。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无额外建议。
