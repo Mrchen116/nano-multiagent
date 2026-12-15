@@ -75,3 +75,33 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 复核 R2 与受审 78edd76f5，五项关闭依据成立，无新增问题。保留受审设计与原型，实机验证属于 M1。
+
+## Round 3
+
+- reviewer ＝ Codex /root/review985
+- target ＝ 871b21284eeaa5783c3f0c1139f93cfe6851d63c
+- review_mode ＝ delta，mode_reason ＝ 用户追加管理员详情保留会话列表的要求，仅影响 S1、相邻输入区、原型及 M1-A。
+- retained_from: Round 2。身份、节点、离线恢复与原有录屏安排未变，R1 问题仍关闭。共用详情容器另复测成员打开及取消。
+- started_at ＝ 2026-12-15T22:39:26+09:00
+- completed_at ＝ 2026-12-15T22:40:04+09:00，duration ＝ 0:00:38
+
+### Verdict
+
+Issues Found · 0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- join-requests-entry.tsx:50 与 join-requests-entry.css:9 支持复用定位和白色浮层。离线 Chromium 在 1130×760、820×620 均关闭标注，滚动侧栏 24px 后打开详情。列表坐标保持原位，下方仍见会话，原地址与当前地址可比较，复制和处理分开。关闭按钮、原入口、Esc、点输入框中部四种方式均保留滚动和草稿，外部点击后可直接打字。去掉申请后换址仍可用，再次换址撤下旧面板，处理后可从设置重开。成员入口与取消正常，浏览器已关闭。
+- 新要求已投影到 S1、must-match 和 M1-A，现有 Desktop 契约目标可承接。其余历史判断沿用 R2，无迁移或接口改动。
+
+### Issues
+
+- R3-W1 · design.md「现有 UX grounding」、prototype.html 的 .panel.floating / positionDetails。820×620 有申请、关闭标注、输入 abc 再点换址，草稿开头完全被遮住。未滚动时面板 x=87–467、y=366–594，输入框 x=425–783、y=478–542，两者重叠约 42px 宽的整段输入区。滚动 24px 后仍如此，点草稿开头落在面板内，不能直接继续编辑。此处为用户主动打开的详情，自动失联提示未触发；仍影响用户要求的正常操作。窄窗建议让面板宽度受侧栏或输入框左边界约束，长地址换行，保留浮层与列表位置。M1-A 复测可见、可点击草稿首字。
+
+### Recommendations
+
+无其他建议。
+
+### Author Resolutions
+
+- R3-W1 accepted。复核窄窗固定宽度越出侧栏，已改为不超过侧栏内容宽度，长地址换行。两种尺寸实测浮层右边缘位于输入框左侧，点击草稿开头收起并聚焦。设计与 M1-A 同步。
