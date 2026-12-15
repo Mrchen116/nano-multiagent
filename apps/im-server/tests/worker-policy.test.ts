@@ -71,6 +71,9 @@ describe('IM server worker_policy persistence, dual fingerprint parity, and work
     const contractNull = agentConfigurationFingerprint(canonicalAgentConfiguration(base));
     const imNull = candidateFingerprint(base);
     expect(imNull).toBe(contractNull);
+    const native = {...base, execution_mode:'native' as const};
+    expect(candidateFingerprint(native)).toBe(agentConfigurationFingerprint(native));
+    expect(candidateFingerprint(native)).not.toBe(imNull);
 
     const withPolicy = {
       ...base,
@@ -157,6 +160,7 @@ describe('IM server worker_policy persistence, dual fingerprint parity, and work
         },
       });
       expect(created.statusCode, JSON.stringify(created.json())).toBe(201);
+      expect(created.json().execution_mode).toBe('native');
       expect(created.json().worker_policy).toEqual({
         allowed_runtimes: ['codex'],
         default_runtime: 'codex',
@@ -207,6 +211,7 @@ describe('IM server worker_policy persistence, dual fingerprint parity, and work
         },
       });
       expect(patch.statusCode, JSON.stringify(patch.json())).toBe(200);
+      expect(patch.json().execution_mode).toBe('super');
       expect(patch.json().worker_policy).toEqual({
         allowed_runtimes: ['dsh', 'codex'],
         default_runtime: 'codex',

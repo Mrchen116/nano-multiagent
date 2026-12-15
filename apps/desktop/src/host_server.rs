@@ -4124,6 +4124,81 @@ fn is_blocked_im_proxy_path(raw_path: &str) -> bool {
             || segments[3].eq_ignore_ascii_case("solo-access-policy"))
 }
 
+fn is_valid_im_id_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 100
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Strict raw-path allowlist for single-attachment tokenized HTML preview requests.
+/// Never percent-decodes or normalizes `.`/`..` segments to prevent parser differentials.
+fn is_html_preview_proxy_path(raw_path: &str) -> bool {
+    let mut parts = raw_path.split('/');
+    matches!(
+        (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ),
+        (
+            Some(""),
+            Some("im"),
+            Some("v1"),
+            Some("conversations"),
+            Some(cid),
+            Some("attachments"),
+            Some(rid),
+            Some("html-preview"),
+            None,
+        ) if is_valid_im_id_segment(cid) && is_valid_im_id_segment(rid)
+    )
+}
+
+fn has_single_nonempty_preview_token(raw_query: Option<&str>) -> bool {
+    let Some(q) = raw_query else {
+        return false;
+    };
+    let mut count = 0usize;
+    let mut non_empty = false;
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        if k == "preview_token" {
+            count += 1;
+            non_empty = !v.trim().is_empty();
+        }
+    }
+    count == 1 && non_empty
+}
+
+fn verify_html_preview_origin_guard(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let expected_origin = format!("http://127.0.0.1:{}", state.port);
+    for raw_origin in headers.get_all("origin") {
+        let Ok(origin) = raw_origin.to_str() else {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Invalid Origin header on Crewden loopback host",
+            ));
+        };
+        if origin != expected_origin && origin != "null" {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Cross-origin access to Crewden loopback host is forbidden",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn handle_im_http_proxy(
     State(state): State<Arc<HostSharedState>>,
     method: Method,
@@ -4131,7 +4206,14 @@ async fn handle_im_http_proxy(
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
+    let html_preview_cookie_exempt = method == Method::GET
+        && is_html_preview_proxy_path(uri.path())
+        && has_single_nonempty_preview_token(uri.query());
+    if html_preview_cookie_exempt {
+        if let Err(err) = verify_html_preview_origin_guard(&state, &headers) {
+            return err;
+        }
+    } else if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
     if is_blocked_im_proxy_path(uri.path()) {
@@ -4146,22 +4228,27 @@ async fn handle_im_http_proxy(
     };
     let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
 
-    for header_name in [
-        "authorization",
-        "content-type",
-        "accept",
-        "accept-language",
-        "idempotency-key",
-        "x-crewden-usage-installation",
-        "if-none-match",
-    ] {
-        if let Some(val) = headers.get(header_name) {
+    let forward_headers: &[&str] = if html_preview_cookie_exempt {
+        &["accept", "accept-language", "if-none-match"]
+    } else {
+        &[
+            "authorization",
+            "content-type",
+            "accept",
+            "accept-language",
+            "idempotency-key",
+            "x-crewden-usage-installation",
+            "if-none-match",
+        ]
+    };
+    for header_name in forward_headers {
+        if let Some(val) = headers.get(*header_name) {
             if let Ok(s) = val.to_str() {
-                builder = builder.header(header_name, s);
+                builder = builder.header(*header_name, s);
             }
         }
     }
-    if !body.is_empty() {
+    if !body.is_empty() && !html_preview_cookie_exempt {
         builder = builder.body(body);
     }
 
@@ -4185,6 +4272,10 @@ async fn handle_im_http_proxy(
         "content-disposition",
         "content-length",
         "content-encoding",
+        "content-security-policy",
+        "x-content-type-options",
+        "referrer-policy",
+        "x-frame-options",
     ] {
         if let Some(val) = res.headers().get(pass_hdr) {
             if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
@@ -8103,5 +8194,147 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(ok_reveal["ok"], json!(true));
+    }
+
+    #[test]
+    fn html_preview_proxy_path_and_token_allowlist_are_strict_raw_matchers() {
+        assert!(is_html_preview_proxy_path(
+            "/im/v1/conversations/conv_1-a/attachments/res_2-b/html-preview"
+        ));
+        assert!(!is_html_preview_proxy_path(
+            "/im/v1/conversations/../attachments/res_2/html-preview"
+        ));
+        assert!(!is_html_preview_proxy_path(
+            "/im/v1/conversations/./attachments/res_2/html-preview"
+        ));
+        assert!(!is_html_preview_proxy_path(
+            "/im/v1/conversations/conv%2F1/attachments/res_2/html-preview"
+        ));
+        assert!(!is_html_preview_proxy_path(
+            "/im/v1/conversations/conv_1/attachments/res_2/html-preview/"
+        ));
+        assert!(!is_html_preview_proxy_path(
+            "/im/v1/conversations/conv_1/images/res_2/html-preview"
+        ));
+        let long_id = "a".repeat(101);
+        assert!(!is_html_preview_proxy_path(&format!(
+            "/im/v1/conversations/{long_id}/attachments/res_2/html-preview"
+        )));
+
+        assert!(has_single_nonempty_preview_token(Some(
+            "preview_token=abc.def&bridge_nonce=1"
+        )));
+        assert!(!has_single_nonempty_preview_token(None));
+        assert!(!has_single_nonempty_preview_token(Some("preview_token=")));
+        assert!(!has_single_nonempty_preview_token(Some(
+            "preview_token=a&preview_token=b"
+        )));
+    }
+
+    #[tokio::test]
+    async fn html_preview_proxy_passes_security_headers_and_isolates_cookie_exempt_branch() {
+        let upstream_router = Router::new().route(
+            "/im/v1/conversations/:cid/attachments/:rid/html-preview",
+            get(|headers: HeaderMap| async move {
+                let auth_present = headers.contains_key("authorization");
+                let idem_present = headers.contains_key("idempotency-key");
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/html; charset=utf-8")
+                    .header("content-disposition", "inline; filename=\"demo.html\"")
+                    .header("cache-control", "private, no-store")
+                    .header(
+                        "content-security-policy",
+                        "default-src 'none'; sandbox allow-scripts; frame-ancestors 'self'",
+                    )
+                    .header("x-content-type-options", "nosniff")
+                    .header("referrer-policy", "no-referrer")
+                    .header("x-frame-options", "SAMEORIGIN")
+                    .body(Body::from(format!(
+                        "<html><body>auth={auth_present};idem={idem_present}</body></html>"
+                    )))
+                    .unwrap()
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let _upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_router).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let upstream_origin = format!("http://127.0.0.1:{upstream_port}");
+        let host = start_host_server(paths, Some(&upstream_origin), None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let client = reqwest::Client::new();
+
+        // 1. Sandboxed iframe navigation (no cap cookie, Origin: null) succeeds with security headers intact and auth stripped.
+        let ok = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/html-preview?preview_token=tok1"
+            ))
+            .header("Origin", "null")
+            .header("Authorization", "Bearer should-not-forward")
+            .header("Idempotency-Key", "idem-should-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ok.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox allow-scripts; frame-ancestors 'self'")
+        );
+        assert_eq!(
+            ok.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            ok.headers().get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            ok.headers().get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("SAMEORIGIN")
+        );
+        let body = ok.text().await.unwrap();
+        assert!(body.contains("auth=false;idem=false"), "unexpected body: {body}");
+
+        // 2. Cross-origin request is rejected even with preview_token.
+        let evil_origin = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/html-preview?preview_token=tok1"
+            ))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. Missing preview_token without cap cookie is rejected.
+        let missing_tok = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/html-preview"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_tok.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 4. Percent-encoded path without cap cookie is rejected.
+        let encoded_path = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c%2F1/attachments/r1/html-preview?preview_token=tok1"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(encoded_path.status(), reqwest::StatusCode::FORBIDDEN);
     }
 }

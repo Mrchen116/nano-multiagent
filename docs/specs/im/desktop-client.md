@@ -144,9 +144,10 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **AND** 未登录状态下断网或服务不可达时打开 Desktop 主窗口，呈现完整 Crewden 视觉框架的连接恢复页（含明显可点击的重试按钮、联网自动恢复、当前连接服务地址与直接「切换服务」入口），绝不出现无样式裸文本白屏
 
 #### Scenario: 聊天附件传输中断与大文本预览
-- **WHEN** 用户在桌面聊天中下载受保护附件，或预览超过 512 KiB 的文本附件
+- **WHEN** 用户在桌面聊天中下载受保护附件，或预览超过 512 KiB 的文本附件，或预览 `.html`/`.htm` 附件并点击其中的外部链接
 - **THEN** 下载完成后才保存文件；若读取途中连接中断，界面提示失败，可重新下载
 - **AND** 文本预览收到足够的前缀后即可显示截断提示并取消剩余传输，无需等待整份附件
+- **AND** 桌面本地 IM 代理透传附件与 HTML 预览的安全响应头（`Content-Security-Policy`、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`），对严格原始路径白名单且携带单一非空 `preview_token` 的只读 HTML 预览请求允许沙箱 iframe 正常加载且不向上游转发认证头与桌面 Cookie；HTML 预览内点击合法外部链接通过系统默认浏览器打开且不携带 IM 凭据
 
 ### Requirement: Desktop 对本机节点所属 Agent 提供原生轨迹与工作区文件本地直读，并兼容远端节点与多端同步
 

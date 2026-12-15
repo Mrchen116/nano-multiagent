@@ -1,9 +1,11 @@
+import { ExecutionModeField } from "./execution-mode-field";
 import { MessageCircle } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
+import { ownerIdForUser } from './agent-ownership';
 import { useAuthStore } from '../../auth/auth-store';
 import "./agent-settings.css";
 import {AgentOverviewPanel, AgentSessionsPanel} from "./agent-summary-panels";
@@ -78,6 +80,7 @@ function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: Capab
   return {
     ...config,
     ...normalizedAgentFields(config, capabilities, personal),
+    ...(config.work_mode === "global" || personal ? {execution_mode: config.execution_mode ?? "super"} : {}),
     description: config.description,
     reasoning_effort: config.reasoning_effort,
     worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
@@ -200,7 +203,7 @@ function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOn
       const text = await promptPreview(agentId, {
         features: effectiveFeatures,
         tool_ids: effectiveSelectedTools(draft, catalog),
-        ...(draft.work_mode === "global" ? { work_mode: "global" as const } : {}),
+        ...(draft.work_mode === "global" ? { work_mode: "global" as const, execution_mode: draft.execution_mode ?? "super" } : {}),
         ...(draft.main_runtime && draft.main_runtime !== "dsh" ? { main_runtime: draft.main_runtime } : {}),
         skill_ids: draft.skills,
         skills_selection_mode: "explicit_denylist"
@@ -216,7 +219,7 @@ function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOn
   useEffect(() => {
     if (previewOpen && !readOnly) return schedulePromptPreview(fetchPreview);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.main_runtime, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
+  }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.execution_mode, draft.main_runtime, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
 
   return (
     <PreviewDisclosure
@@ -1163,13 +1166,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
     lifecycleState?.desired === "disabled" && !closed
   );
-  const self = useAuthStore(s => s.user?.id);
+  const selfOwner = useAuthStore(s => ownerIdForUser(s.user));
   const settings = useAgentSettingsState(agentId);
-  const deletion = useAgentDeletion(agentId, closed && !personal && !!self && settings.query.data?.config.owner_id === self);
+  const canManageOwner = Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
+  const deletion = useAgentDeletion(agentId, closed && !personal && canManageOwner);
   const currentDeletion = closed && deletion.query.data?.revision === lifecycleState?.revision;
   const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
-  const canManageRole = !!self && detailQuery.data?.config.owner_id === self;
+  const canManageRole = canManageOwner;
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
   const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
@@ -1252,7 +1256,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const [confirmingRuntimeSwitch, setConfirmingRuntimeSwitch] = useState(false);
   const workerPolicyError = useMemo(
     () =>
-      validateWorkerPolicyDraft(
+      draft?.execution_mode === "native" ? null : validateWorkerPolicyDraft(
         draft?.worker_policy,
         capabilities?.worker_runtimes ?? [],
         draft?.work_mode,
@@ -1261,7 +1265,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         draft?.default_model ?? platformDefaultModel,
         draft?.main_runtime ?? "dsh",
       ),
-    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
+    [draft?.execution_mode, draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
   const [reconnecting, setReconnecting] = useState(false);
@@ -1372,6 +1376,12 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
       const code = error instanceof AgentConfigRequestError ? error.code : null;
+      if (code === "agent_busy" && next.execution_mode && next.execution_mode !== (detailQuery.data?.config.execution_mode ?? "super")) {
+        setErrorMessage(zh
+          ? "执行架构未切换。请等待助手完成当前任务，结束后台工作或收回已交给 Worker 的话题后重试。"
+          : "Execution mode unchanged. Wait for the assistant to finish, stop background work or reclaim delegated topics, then retry.");
+        return;
+      }
       if (code === "capability_usage_unavailable") {
         setErrorMessage(zh
           ? "暂时无法确认助手正在使用哪些功能。修改未保存，请稍后再试。"
@@ -1407,6 +1417,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           if (requested?.runtime_verification) {
             const confirmed = result.data.config;
             if (result.data.ready && confirmed.profile_version > requested.profile_version &&
+                (confirmed.execution_mode ?? "super") === (requested.execution_mode ?? "super") &&
                 (confirmed.main_runtime ?? "dsh") === (requested.main_runtime ?? "dsh") &&
                 (confirmed.default_model ?? null) === requested.default_model) {
               setSwitched((zh ? "已切换至 " : "Switched to ") + runtimeLabel(confirmed, mainRuntimes, platformDefaultModel));
@@ -1724,7 +1735,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     setDraft(next);
   };
 
-  const management = <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />;
+  const savedName = detailQuery.data!.config.display_name || agentId;
   const overviewSignature = activeSection === "overview" && !personal && detailQuery.data?.config.signature?.trim();
   const detailPanel = (
     <form
@@ -1735,7 +1746,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       <header className="im-agent-panel-header">
         <AgentIdentity
           avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />}
-          name={detailQuery.data!.config.display_name || agentId}
+          name={savedName}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
           device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
@@ -1751,10 +1762,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         </AgentIdentity>
         {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
-        {(currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
+        {(currentDeletion || deleting) && !personal && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
-          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}} />
+          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
+          trailing={<AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && canManageOwner} online={displayedNodeStatus === "online"} name={savedName} />} />
       </header>
 
       {!settings.streamReady ? <>
@@ -1857,7 +1869,12 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             catalogNotice={catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
             onChange={editDraft}
           >
-            <WorkerPolicyField compact
+            {globalEngine && <ExecutionModeField
+              value={draft.execution_mode ?? "super"}
+              saved={savedConfig.execution_mode ?? "super"} disabled={readOnly}
+              onChange={execution_mode => editDraft({execution_mode})}
+            />}
+            {globalEngine && draft.execution_mode !== "native" && <WorkerPolicyField compact
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
@@ -1876,7 +1893,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               onRefreshWorkers={activeNodeIdForRefresh ? () => refreshWorkersMutation.mutateAsync() : undefined}
               refreshing={refreshWorkersMutation.isPending}
               refreshError={refreshWorkersError}
-            />
+            />}
           </AgentModelField>
           {catalogCurrent && missingTools.length > 0 && (
             <div className="grid gap-2">
@@ -1932,10 +1949,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             </dl>
           </details>
         </section>
-            <div className="agent-management">
-              {management}
-              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} />}
-            </div>
+            {currentDeletion && !personal && canManageOwner && (
+              <div className="agent-management">
+                <AgentDeletionControls deletion={deletion} name={savedName} online={displayedNodeStatus === "online"} />
+              </div>
+            )}
             </> : activeSection==="abilities" ? <>
         <section className="im-agent-card" tabIndex={-1} data-group="features">
           <h3 className="im-agent-card-title">{zh?"助手能做什么":"Features"}</h3>

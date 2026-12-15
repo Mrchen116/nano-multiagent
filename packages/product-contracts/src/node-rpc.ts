@@ -54,6 +54,7 @@ const catalogRead = capabilities.extend({capabilities:capabilities.optional(),..
 const catalog = z.union([z.object({capabilities}),z.object({error_code:id,message:text})]);
 const previewInput = z.object({features:z.record(text,z.boolean()),tool_ids:strings,skill_ids:strings,
   skills_selection_mode:z.literal('explicit_denylist'),scenario:text,work_mode:z.enum(['single_thread','global']).optional(),
+  execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   workspace_root:text.nullish(),workspace_mode:text.optional(),agent_id_hint:text.nullish(),heartbeat_enabled:z.boolean().optional(),cron_enabled:z.boolean().optional()});
 const preview = z.object({preview:z.object({prompt:text,section_count:z.number()}).optional(),

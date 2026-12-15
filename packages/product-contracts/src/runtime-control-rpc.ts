@@ -28,7 +28,7 @@ const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dange
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
 const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:workerRuntimeSchema.optional(),workerRuntimes:z.array(workerRuntimeSchema).optional(),
-  workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
+  executionMode:z.enum(['native','super']).optional(),workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),
   modelFallbacks:z.array(modelRoute).optional(),toolAllowlist:ids.optional(),skillSelection:z.object({mode:z.literal('explicit_denylist'),names:ids}).optional(),
   personal:z.object({bindingId:id,ownerId:id,conversationId:id,epoch:count}).optional(),systemPrompt:text.optional(),
@@ -113,7 +113,7 @@ export const hostControl = {
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
   'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
-  'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
+  'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
   'configuration.features':rpc(dataObject,z.never()),
   'schedule.enabled':rpc(dataObject,z.never()),
   'trajectory.prepare':rpc(input({...observer,rootAgentId:id,rootSessionId:id,...session,ownerId:id,nodeId:id,nodeEpoch:count}),z.object({version:id,initialCatalog:dataObject.optional()})),

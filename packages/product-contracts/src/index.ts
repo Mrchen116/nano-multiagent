@@ -19,6 +19,7 @@ export interface AgentConfiguration {
   mainRuntimeDisplayName?: string;
   workerRuntime?: WorkerRuntime;
   workerRuntimes?: WorkerRuntime[];
+  executionMode?: 'native' | 'super';
   workerPolicy?: AgentWorkerPolicy | null;
   agentId: string;
   displayName?: string;

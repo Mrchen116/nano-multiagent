@@ -240,6 +240,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       `);
     });
     migrate("agent-worker-policy-v1", () => {
+      addColumn("agent_profiles", "execution_mode", "TEXT NOT NULL DEFAULT 'super'");
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
     migrate("agent-main-runtime-v1", () => {
@@ -329,7 +330,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
           "skills_json", "skills_selection_mode", "tool_allowlist_json", "collaboration_scope", "default_model",
           "model_fallbacks_json", "reasoning_effort", "approval_mode", "work_mode", "workspace_root",
           "workspace_is_default", "registration_seed", "pending_create_operation_id", "profile_version",
-          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "main_runtime",
+          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "execution_mode", "main_runtime",
         ];
         const existingCols = new Set((db.prepare("PRAGMA table_info(agent_profiles)").all() as { name: string }[]).map((c) => c.name));
         const copyCols = targetCols.filter((c) => existingCols.has(c)).join(",");
@@ -366,6 +367,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
             features_json TEXT NOT NULL DEFAULT '{}',
             heartbeat_json TEXT,
             worker_policy_json TEXT,
+            execution_mode TEXT NOT NULL DEFAULT 'super',
             main_runtime TEXT NOT NULL DEFAULT 'dsh'
           );
           INSERT INTO agent_profiles_v2(${copyCols}) SELECT ${copyCols} FROM agent_profiles;

@@ -64,17 +64,19 @@ it('creates one personal assistant and preserves the name and operation key for 
  mount();
  await screen.findByRole('heading', { name: 'Name your personal assistant' });
  expect(screen.queryByTestId('onboarding-pa-cli-risk-notice')).toBeNull();
+ expect(screen.getByRole('radio', {name:/Native/})).toBeChecked();
+ await userEvent.click(screen.getByRole('radio', {name:/Super/}));
  const button = screen.getByRole('button', { name: 'Create personal assistant' });
  await waitFor(() => expect(button).toBeEnabled());
  await userEvent.click(button);
  await screen.findByRole('alert');
  const first = vi.mocked(createPersonalAgent).mock.calls[0][0];
- expect(first).toMatchObject({node_id:'device',main_runtime:'dsh',default_model:'model-one'});
+ expect(first).toMatchObject({node_id:'device',main_runtime:'dsh',default_model:'model-one',execution_mode:'super'});
  expect(first).not.toHaveProperty('observation_enabled');
  expect(first).not.toHaveProperty('history_days');
  await userEvent.click(screen.getByRole('button', { name: 'Check and retry' }));
  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
- expect(vi.mocked(createPersonalAgent).mock.calls[1][0].request_key).toBe(first.request_key);
+ expect(vi.mocked(createPersonalAgent).mock.calls[1][0]).toMatchObject({request_key:first.request_key,execution_mode:'super'});
 });
 it('submits the concrete API model selected at first creation', async () => {
  const providers = ['first','second'];

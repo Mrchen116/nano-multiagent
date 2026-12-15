@@ -49,6 +49,7 @@ struct AgentWorkView: View {
     @State private var catalogOpen = false
     @State private var catalogLoading = false
     @State private var catalogError: String?
+    @State private var lifecycle = AgentLifecycleStore()
     private var separate: Bool { root?.catalog == "separate" }
     private var executionID: String? { sessionID ?? root?.main_session_id }
     private var executionHistory: AgentWorkHistory? { executionID.flatMap { history[$0] } }
@@ -57,6 +58,7 @@ struct AgentWorkView: View {
     private var base: String { agentPath(agentID) + "/work" }
     private var path: String { sessionID.map { base + "/sessions/" + agentSegment($0) + "/turns" } ?? base }
     private var online: Bool { root?.node_connection_state == "online" }
+    private var lifecycleOnline: Bool { root.map { $0.node_connection_state == "online" } ?? true }
     var body: some View {
         VStack(spacing: 0) {
             if sessionID == nil {
@@ -70,6 +72,16 @@ struct AgentWorkView: View {
                     }.padding(.horizontal, 20)
                 }.scrollIndicators(.hidden)
                 Divider()
+                if canManage {
+                    AgentLifecycleFeedbackBanner(
+                        store: lifecycle,
+                        client: client,
+                        agentID: agentID,
+                        online: lifecycleOnline,
+                        showDisabledPill: true,
+                        compactBanner: true
+                    )
+                }
             }
             ZStack {
                 ScrollViewReader { proxy in
@@ -97,7 +109,22 @@ struct AgentWorkView: View {
         .background(NanoTheme.surface)
         .navigationTitle(sessionID == nil ? displayName ?? L("工作", "Work") : selectedSession?.label ?? L("工作记录", "Work records"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
+        .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: sessionID == nil && canManage)
+        .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? agentID)
         .toolbar {
+            if sessionID == nil && canManage {
+                ToolbarItem(placement: .topBarTrailing) {
+                    AgentLifecycleBrakeButton(
+                        store: lifecycle,
+                        client: client,
+                        agentID: agentID,
+                        canManage: true,
+                        online: lifecycleOnline,
+                        displayName: displayName ?? agentID,
+                        style: .toolbar
+                    )
+                }
+            }
             if let root, tab == .records {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -197,11 +224,6 @@ struct AgentWorkView: View {
             DisclosureGroup(L("浏览关联执行", "Browse related executions"), isExpanded: $catalogOpen) {
                 sessionDirectory
             }.onChange(of: catalogOpen) { _, open in if open && !catalogLoaded { Task { await loadCatalog() } } }
-        }
-        if sessionID == nil {
-            VStack(alignment: .leading, spacing: 4) {
-                AgentLifecycleControls(client: client, agentID: agentID, canManage: canManage, online: online, groupDisableAction: true)
-            }
         }
         if separate, let executionID {
             AgentWorkControls(client: client, base: base, sessionID: executionID, onOpenChat: onOpenChat).id(executionID)

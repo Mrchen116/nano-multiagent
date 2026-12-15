@@ -7,6 +7,7 @@ import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
 import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { checkErrorResponse, jsonRouteOptions } from './json-response.js';
 import { agentPage as agentPageBootstrap, publicInstall, publicMedia, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
@@ -410,10 +411,11 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("onSend", async (req, reply, payload) => {
     checkErrorResponse(req,reply,payload);
     const viewerAsset = req.url.split('?')[0]!.startsWith('/trajectory/');
+    const htmlPreview = req.routeOptions.url === mediaHttp.htmlPreview.url;
     reply
-      .header("X-Frame-Options", viewerAsset ? "SAMEORIGIN" : "DENY")
+      .header("X-Frame-Options", viewerAsset || htmlPreview ? "SAMEORIGIN" : "DENY")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Referrer-Policy", "strict-origin-when-cross-origin");
+      .header("Referrer-Policy", htmlPreview ? "no-referrer" : "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
     if (isTrustedBrowserOrigin(ctx, req.headers.origin))
       reply
@@ -427,6 +429,7 @@ export async function createServer(options: ServerOptions = {}) {
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
     if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
+    if (htmlPreview) reply.header("Cache-Control", "private, no-store");
     if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
       const dynamicConnectHosts = new Set<string>(connectHosts);
       if (ctx.soloMode) {

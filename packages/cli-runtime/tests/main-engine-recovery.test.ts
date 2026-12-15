@@ -110,6 +110,38 @@ it('protects a turn containing both an Inbox wake and a scheduled followup', asy
 
 const engines = ['codex', 'claude', 'antigravity', 'acp:lab'] as const;
 describe.each(engines)('%s main engine', runtime => {
+  it('uses the selected collaboration mode on the driver wire', async () => {
+    const f = fixture(runtime);
+    f.mode('ok');
+    await f.start();
+    await f.submit('before');
+    await f.rt.drainAgent('a');
+    await f.rt.recoverAgent('a', true, true);
+    const next = { ...f.cfg, revision: 'two', executionMode: 'native' };
+    await f.rt.request('configuration.apply', next);
+    f.rt.releaseRecovery('a');
+    await f.rt.request('session.ensure', { ...next, sessionId: 'new', ownerId: 'owner', cwd: next.workspace });
+    await f.rt.request('session.submit', {
+      sessionId: 'new', inputId: 'after', source: { channel: 'inbox' }, content: [{ type: 'text', text: 'after' }],
+    });
+    await f.rt.drainAgent('a');
+    const wire = f.wire();
+    const launches = wire.filter(m => m.pid);
+    expect(launches).toHaveLength(2);
+    const native = JSON.stringify(wire.slice(wire.indexOf(launches[1])));
+    expect(native).toContain('If you use native subagents');
+    expect(native).not.toMatch(/delegate_worker|read_worker|Never use native subagents/);
+    if (runtime === 'codex') {
+      const starts = wire.filter(m => m.method === 'thread/start');
+      expect(starts[0].params.config['features.multi_agent']).toBe(false);
+      expect(starts[1].params.config['features.multi_agent']).toBeUndefined();
+    }
+    if (runtime === 'claude') {
+      expect(launches[0].args).toContain('--disallowedTools');
+      expect(launches[1].args).not.toContain('--disallowedTools');
+    }
+  });
+
   it('does not replay a crashed turn or reuse its process, even on immediate followup', async () => {
     const f = fixture(runtime);
     f.mode('crash');
@@ -225,6 +257,8 @@ describe('Global ACP recovery', () => {
     await f.submit('first');
     await waitFor(() => expect(approvals).toHaveLength(1));
     f.advance();
+    expect(f.rt.getSessionState('s')).toBe('running');
+    await expect(f.rt.recoverAgent('a', true, true)).rejects.toMatchObject({ code: 'agent_busy' });
     expect(f.rt.getSessionState('s')).toBe('running');
     await f.rt.recoverAgent('a', false);
     f.rt.releaseRecovery('a');

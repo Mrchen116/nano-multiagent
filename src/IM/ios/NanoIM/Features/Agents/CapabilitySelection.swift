@@ -53,6 +53,11 @@ struct CapabilityUsage: Decodable, Sendable {
 }
 
 extension AgentDraft {
+    // A catalog or saved snapshot can still describe the other execution mode.
+    func supportsExecutionTool(_ name: String) -> Bool {
+        execution_mode == .super || (name != "delegate_worker" && name != "read_worker")
+    }
+
     func skillOptions(capabilities: AgentCapabilities?, personal: Bool) -> [AgentOption] {
         let computer = effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
         return (capabilities?.skills ?? []).filter {
@@ -66,9 +71,9 @@ extension AgentDraft {
         let fixed = capabilities?.fixedTools(mode: work_mode, personal: personal) ?? AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal)
         let selected = effectiveSelectedTools(capabilities: capabilities)
         let base = (capabilities?.tools ?? []).filter {
-            $0.name != "memory" && (main_runtime == "dsh" || Self.externalCliSupportedTools.contains($0.name))
+            supportsExecutionTool($0.name) && $0.name != "memory" && (main_runtime == "dsh" || Self.externalCliSupportedTools.contains($0.name))
         }
-        let options = base + fixed.filter { name in name != "memory" && !base.contains { $0.name == name } }.map { AgentOption(name: $0) }
+        let options = base + fixed.filter { name in supportsExecutionTool(name) && name != "memory" && !base.contains { $0.name == name } }.map { AgentOption(name: $0) }
         let enabled = options.filter { option in
             if fixed.contains(option.name) { return true }
             if option.source_group == "workspace" { return selected.contains("plugin_manager") && option.enabled != false }

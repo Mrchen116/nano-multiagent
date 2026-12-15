@@ -55,6 +55,7 @@ const ALLOWED_CHANGE_KEYS = new Set([
   'skills_selection_mode',
   'tool_allowlist',
   'features',
+  'execution_mode',
   'worker_policy',
   'heartbeat',
 ]);
@@ -83,6 +84,7 @@ interface ParsedAgentChanges {
   skills?: string[];
   tool_allowlist?: string[];
   features?: Record<string, boolean>;
+  execution_mode?: 'native'|'super';
   worker_policy?: AgentWorkerPolicy | null;
   heartbeat?: Record<string, unknown> | null;
 }
@@ -102,6 +104,7 @@ function projectManagedAgent(view: AgentProfileView) {
     model_fallbacks: view.model_fallbacks,
     reasoning_effort: view.reasoning_effort,
     approval_mode: view.approval_mode,
+    execution_mode: view.execution_mode,
     worker_policy: view.worker_policy,
     skills: view.skills,
     skills_selection_mode: view.skills_selection_mode,
@@ -217,6 +220,7 @@ function compactLastKnownSummary(data: Row): Row {
   }
   if (data.approval_mode !== undefined) summary.approval_mode = data.approval_mode;
   if (data.inherited_approval_rules !== undefined) summary.inherited_approval_rules = data.inherited_approval_rules;
+  if (data.execution_mode) summary.execution_mode = data.execution_mode;
   if (data.worker_policy !== undefined) summary.worker_policy = data.worker_policy;
   return summary;
 }
@@ -335,6 +339,10 @@ export function parsePartialAgentChanges(value: unknown): ParsedAgentChanges {
       nextFeatures[featureKey] = enabled;
     }
     parsed.features = nextFeatures;
+  }
+  if (Object.hasOwn(value, 'execution_mode')) {
+    if (value.execution_mode !== 'native' && value.execution_mode !== 'super') fail(422,{code:'invalid_configuration_field',message:'Invalid execution_mode'});
+    parsed.execution_mode = value.execution_mode;
   }
   if (Object.hasOwn(value, 'worker_policy')) {
     try {
@@ -624,6 +632,7 @@ export class PersonalAgentManagement {
             workspace_root: profile.workspace_root,
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
             work_mode: profile.work_mode,
+            ...(profile.work_mode === 'global' ? {execution_mode:profile.execution_mode ?? 'super'} : {}),
             main_runtime: profile.main_runtime ?? 'dsh',
             collaboration_scope: profile.collaboration_scope,
             default_model: profile.default_model,
@@ -723,6 +732,7 @@ export class PersonalAgentManagement {
         // Re-verify PA binding, lifecycle, and direct owner message inside the write queue.
         this.admitWrite();
         const profile = this.requireManagedProfile(targetAgentId, ownerId);
+        if (profile.work_mode === 'single_thread' && changes.execution_mode) fail(422,'invalid execution_mode');
         if (profile.work_mode === 'single_thread' && changes.worker_policy != null) {
           fail(422, { code: 'invalid_worker_policy', message: 'worker_policy is only supported for global Agents' });
         }
@@ -775,13 +785,14 @@ export class PersonalAgentManagement {
             ...(changes.features !== undefined
               ? { features: { ...(previous.features ?? {}), ...changes.features } }
               : {}),
+            ...(changes.execution_mode ? {execution_mode:changes.execution_mode} : {}),
             ...(Object.hasOwn(changes, 'worker_policy') ? { worker_policy: changes.worker_policy } : {}),
             ...(Object.hasOwn(changes, 'heartbeat')
               ? { heartbeat_json: changes.heartbeat === null ? null : JSON.stringify(changes.heartbeat) }
               : {}),
           };
           return normalizeMainRuntimeTransition(candidate, {
-            previousRuntime: prevRuntime,
+            previousRuntime: prevRuntime, previousExecutionMode: previous.execution_mode,
             explicitFallbacks: changes.model_fallbacks !== undefined && changes.model_fallbacks.length > 0,
             explicitApprovalMode: Object.hasOwn(changes, 'approval_mode') && changes.approval_mode != null,
             explicitPluginManagement: changes.features?.plugin_management === true,

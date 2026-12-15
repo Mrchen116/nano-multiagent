@@ -110,7 +110,13 @@ struct AgentWorkParityTests {
             else { UserDefaults.standard.removeObject(forKey: "nano.locale") }
         }
 
+        let native: AgentActivityPage = try decode(#"{"revision":1,"execution_mode":"native","node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
+        #expect(!native.showsAvatarCollaboration)
+        #expect(AgentActivityPresentation.headline(for: native) == "The assistant is idle")
+        #expect(AgentActivityPresentation.headline(for: native, inOverview: true) == "Delegated work awaits permission")
+
         let runningChild: AgentActivityPage = try decode(#"{"revision":1,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
+        #expect(runningChild.showsAvatarCollaboration)
         #expect(AgentActivityPresentation.headline(for: runningChild) == "Working in the background")
 
         let waitingChild: AgentActivityPage = try decode(#"{"revision":2,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)

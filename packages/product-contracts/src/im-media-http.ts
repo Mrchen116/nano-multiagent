@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { accountProfile } from './im-settings-http.js';
 import {matchImHttpRoute, type imHttpRoutes, type ImHttpRouteTemplate} from './im-http-routes.js';
 import { imJsonOperation, imRequestPath, type PathArgs } from './im-json-operation.js';
+export { DENIED_HTML_PREVIEW_EXTENSIONS, DENIED_HTML_PREVIEW_MIMES, isHtmlAttachment } from './attachment-media.js';
 
 type Routes = typeof imHttpRoutes;
 type BinaryPath = { [P in ImHttpRouteTemplate]: 'binary' extends Routes[P]['requestBodies'][keyof Routes[P]['requestBodies']] ? P : never }[ImHttpRouteTemplate];
@@ -43,6 +44,12 @@ export const mediaHttp = {
   uploadFile: imUpload(files,'POST',uploaded),
   readImage: { method:'GET', url:`${images}/:image_id` },
   readFile: { method:'GET', url:`${files}/:resource_id` },
+  htmlPreviewUrl: imJsonOperation(`${files}/:resource_id/html-preview-url`,'GET',z.object({
+    url: text,
+    expires_at: text,
+    byte_size: z.number().int().nonnegative(),
+  })),
+  htmlPreview: { method:'GET', url:`${files}/:resource_id/html-preview` },
   setAvatar: imUpload('/im/v1/me/avatar','PUT',accountProfile),
   deleteAvatar: imJsonOperation('/im/v1/me/avatar','DELETE',accountProfile),
   readAvatar: { method:'GET', url:avatar },

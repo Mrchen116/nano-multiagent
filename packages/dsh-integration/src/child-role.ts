@@ -27,7 +27,7 @@ export function attachChildRole(agent: Agent, config?: AgentConfiguration): void
   if (!agent.session.header.isSeeded && !(descriptor?.type === 'subagent/descriptor' && descriptor.data.provider === 'fork')
     && creatingFork.getStore() !== agent.session.header.parentSession) return;
   forks.add(agent);
-  if (config?.mode === 'global' && (!config.modelRouteFrozen || config.pinnedWorkerModel) && agent.session.header.delegationDepth === 2) workerForks.add(agent);
+  if (config?.mode === 'global' && config.executionMode !== 'native' && (!config.modelRouteFrozen || config.pinnedWorkerModel) && agent.session.header.delegationDepth === 2) workerForks.add(agent);
   let first = !agent.session.snapshotEvents().some(event => agent.session.isOwnSeq(event.seq) && event.type === 'request/header');
   agent.ctx.on('agent/pre-step', async (_payload, next) => {
     const decision = await next();
@@ -57,7 +57,7 @@ export function isOrdinaryChild(agent?: Agent): boolean {
  *   The complete-task worker, ordinary nested child, or inherited worker fork role.
  */
 export function globalWorkRole(agent: Agent | undefined, config: AgentConfiguration): 'worker' | 'subagent' | 'worker-fork' | undefined {
-  if (!agent || config.mode !== 'global' || (config.modelRouteFrozen && !config.pinnedWorkerModel) || scopedChildren.has(agent) || agent.session.header.origin !== 'subagent') return;
+  if (!agent || config.mode !== 'global' || config.executionMode === 'native' || (config.modelRouteFrozen && !config.pinnedWorkerModel) || scopedChildren.has(agent) || agent.session.header.origin !== 'subagent') return;
   const depth = agent.session.header.delegationDepth;
   if (depth === 1 && isOrdinaryChild(agent)) return 'worker';
   if (depth === 2) return isOrdinaryChild(agent) ? 'subagent' : 'worker-fork';

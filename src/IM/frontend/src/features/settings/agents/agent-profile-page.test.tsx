@@ -100,6 +100,39 @@ it("opens the owner's Work while configuration inspection is unavailable", async
   expect(calls.some(url=>url.includes("/settings") || url.includes("/capabilities"))).toBe(false);
 });
 
+it("shows the top-bar brake on the owner's Work view and hides it for non-owners or active deletion", async () => {
+  let lifecycle = {agent_id: contact.agent_id, desired: "enabled", observed: "enabled", revision: 1, applied_revision: 1, disabled_through_revision: 0, actor_user_id: null, request_id: null, requested_at: "now", process_instance_id: null, confirmed_at: null, error_code: null, error_detail: null};
+  let deletionInProgress = false;
+  vi.stubGlobal("fetch", httpFixture(async (url, init) => {
+    if (url.includes("/contacts?")) return response({items:[{...contact, owner_id: visitor.owner_id}], next_cursor:null});
+    if (url.includes("/work?view=summary")) return response({root_agent_id:contact.agent_id,main_session_id:null,revision:1,node_connection_state:"online",main_execution:"idle",latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
+    if (url.endsWith("/lifecycle")) {
+      if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "disabled", observed: "disabled", revision: 2, applied_revision: 2};
+      return response(lifecycle);
+    }
+    if (url.endsWith("/deletion")) {
+      return response(deletionInProgress
+        ? {agent_id: contact.agent_id, eligible: false, revision: 2, profile_version: 1, operation: {operation_id: "del-1", state: "deleting", delete_workspace: false}}
+        : {agent_id: contact.agent_id, eligible: true, revision: 2, profile_version: 1});
+    }
+    if (url.endsWith("/conversations")) return response({items:[]});
+    return new Response(null, {status: 404});
+  }));
+  const ownWork = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
+  const stopBtn = await screen.findByRole("button", {name: "Disable Agent Muse"});
+  await userEvent.click(stopBtn);
+  expect(screen.getByRole("dialog")).toHaveTextContent("Disable Muse?");
+  await userEvent.click(screen.getByRole("button", {name: "Confirm disable"}));
+  expect(await screen.findByRole("button", {name: "Enable Agent Muse"})).toBeVisible();
+  ownWork.unmount();
+
+  deletionInProgress = true;
+  const deletingWork = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
+  expect(await screen.findByText("Deleting permanently…")).toBeVisible();
+  expect(screen.queryByRole("button", {name: /Enable Agent|Disable Agent/})).toBeNull();
+  deletingWork.unmount();
+});
+
 it("explains an exact deleted Work link even when the Agent is no longer in contacts", async () => {
   const fetch = httpFixture(async url => {
     if (url.includes("/contacts?")) return response({ items: [], next_cursor: null });

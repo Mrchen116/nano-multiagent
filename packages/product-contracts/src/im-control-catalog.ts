@@ -17,6 +17,7 @@ const features = z.record(text,flag);
 const heartbeat = z.object({every:text.optional(),active_hours:z.object({start:text.optional(),end:text.optional(),timezone:text.optional()}).optional()});
 const summary = z.looseObject({
   agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
+  execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
@@ -38,6 +39,7 @@ export const nodeInfo = z.looseObject({
 const write = z.object({
   runtime_verification:runtimeVerification.optional(),
   signature_mode:z.enum(['manual','auto']).optional(),
+  execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),
@@ -67,6 +69,7 @@ export const catalog = z.looseObject({
 export const approvalView = z.object({inherited_approval_rules:inherited.nullable()});
 const savedModel = model.pick({name:true,display_name:true,provider_display_name:true}).extend({provider:text.optional(),source:z.enum(['explicit','inherited'])});
 const display = z.looseObject({
+  execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
   worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(workerRuntimeSchema).optional(),
   profile_version:z.int(),derived_current:flag,models:z.array(savedModel),

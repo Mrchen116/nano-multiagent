@@ -513,6 +513,7 @@ function IdentityCardWorkSection({
               </p>
             )}
           </div>
+          {data && data.execution_mode !== "native" && (
           <div className="chat-identity-card-children">
             {active ? (
               <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
@@ -576,6 +577,7 @@ function IdentityCardWorkSection({
               </button>
             )}
           </div>
+          )}
         </>
       )}
     </>

@@ -259,7 +259,7 @@ export class NanoApproval extends Service {
   }
   private async review(exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> {
     const agent = exec.agent; const config = agent && this.config(agent); const policy = config?.approval;
-    const allowInternalSend = !(config?.mode === 'global' && !isOrdinaryChild(agent) && !globalWorkRole(agent, config));
+    const allowInternalSend = !(config?.mode === 'global' && config.executionMode !== 'native' && !isOrdinaryChild(agent) && !globalWorkRole(agent, config));
     if (exec.name === 'send_user_message' || exec.name === 'send_message' && !(allowInternalSend && isInternalSendArgs(exec.arguments))) exec = {...exec, arguments:normalizeMessageArguments(exec.arguments, exec.name === 'send_message')};
     if (exec.name === 'thread_reply') exec = { ...exec, arguments: normalizeThreadReplyArguments(exec.arguments) };
     const downstream = await next();

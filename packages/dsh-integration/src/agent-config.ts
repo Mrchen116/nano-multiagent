@@ -81,7 +81,7 @@ export class ConfigurationScopes extends Service {
   /** Exclude the root being recovered without weakening the idle barrier for other scopes. */
   busyOutsideRoot(agentId:string, root:string):boolean {
     return [...this.agents.values()].some(scope => scope.config.agentId === agentId &&
-      scope.agent.id !== root && scope.agent.status === 'running');
+      scope.agent.id !== root && (scope.agent.status === 'running' || scope.agent.inbox.nextTurn.length > 0 || scope.agent.inbox.nextStep.length > 0));
   }
   async whenIdle(agentId: string) { await Promise.all([...this.agents.values()].filter(scope => scope.config.agentId === agentId).map(scope => scope.agent.whenIdle())); }
   catalog(agent: Agent) { return this.tools.catalog(agent); }
@@ -298,8 +298,8 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
       );
     }
     else if (!internal && config.mode === 'global') {
-      await this.mountDelegation(scope);
-      await agent.ctx.plugin(GlobalMode,{mode:config.mode,personal:!!config.personal,proactiveCare:Skills.allowsProactiveCareSkill(config, false)}).await();
+      if (config.executionMode !== 'native') await this.mountDelegation(scope);
+      await agent.ctx.plugin(GlobalMode,{mode:config.mode,executionMode:config.executionMode,personal:!!config.personal,proactiveCare:Skills.allowsProactiveCareSkill(config, false)}).await();
     }
     if (config.personal && !internal) await agent.ctx.inject(['tools', 'nanoProduct'], child => GlobalMode.registerUserMessage(child)).await();
     this.tools.attach(agent, config, isWorkWorker);
