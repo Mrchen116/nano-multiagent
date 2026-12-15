@@ -204,3 +204,32 @@ R1、R3 维持关闭，R4、R5 无遗留阻断项。
 ### Author Resolutions
 
 R6-W1 accepted。按待处理状态选择分享文案。实测正常、变化、处理后复制，只有变化待办使用换址通知，已同步 M1-A。
+
+## Round 7
+
+- reviewer ＝ Codex /root/review985
+- target ＝ 4c5b7039390b306fdafe391e2aa298840c06f232
+- review_mode ＝ closure，mode_reason ＝ 仅修正复制文案的分支和 M1-A 验收。
+- retained_from: Round 6。双方入口、浮层、手动恢复及其他验收判断未受影响。
+- started_at ＝ 2026-12-15T23:11:09+09:00
+- completed_at ＝ 2026-12-15T23:11:40+09:00，duration ＝ 0:00:31
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+R6-W1 accepted → closed。820×620 离线 Chromium 关标注，逐次点击复制并读取浏览器剪贴板。正常设置显示当前 192.168.1.100:8000，待处理换址通知说明地址变成 192.168.2.156:8000，确认通知后重开设置仍复制新地址。只有待处理时称地址已变，另外两种均明确“已连接或地址相同时无需更新”。三次都提示尚未发送。处理后复制的整段通知通过 macOS Command+V 粘贴至成员表单，正确提取完整地址，模拟验证成功后撤下断线条。M1-A 已覆盖正常和处理后的误报检查。浏览器已关闭，未外发。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+R7 复核通过，三种复制状态与作者实测一致，保留 4c5b70393。
