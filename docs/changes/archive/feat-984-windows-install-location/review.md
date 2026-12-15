@@ -4,7 +4,9 @@
 
 - 审查 spec.md 五个场景、design.md M1-install、数据归属、安装维护和最终 delta。
 - executed_base 与 effective_base 为 027726a2fa8930e8e0891ec2e1c4181e8b336b5f。交付前再次 fetch origin develop，未发现上游增量。安装与更新继续共用同一 AppId 和宿主升级调用，独立 Node CLI 仍按原配置定位。
-- 首次代码审查 21283c072。validated_at 与 effective_through 为 58972cae01111d98894aaaa70308810a294c33a2。归档与契约归并不改变可执行内容。
+- 首次代码审查 21283c072。归档与契约归并不改变可执行内容。
+- validated_at: 58972cae01111d98894aaaa70308810a294c33a2
+- effective_through: 58972cae01111d98894aaaa70308810a294c33a2
 - 整体结论 Approved。独立执行者 implementation_review。
 
 ## 审查结果
