@@ -185,10 +185,12 @@ struct ThreadView: View {
         }
         .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: liveConversation, openChat: openChat))
         .modifier(ConversationContacts(store: store, conversation: liveConversation, openChat: openChat, card: $card, peer: $peer))
-        .task(id: liveConversation.type == "group" ? conversation.id : "") {
-            guard liveConversation.type == "group" else { return }
-            await mentionDirectory.reload(store.client, kind: nil, search: "")
-        }
+        .modifier(GroupMentionDirectoryModifier(
+            client: store.client,
+            active: liveConversation.type == "group",
+            scopeID: conversation.id,
+            directory: mentionDirectory
+        ))
         .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
                           participants: liveConversation.participants, messages: visibleMessages, contacts: $workContacts)
         .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }

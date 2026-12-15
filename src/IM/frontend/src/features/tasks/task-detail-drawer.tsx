@@ -50,7 +50,10 @@ export interface TaskDetailDrawerProps {
 }
 
 function isIdentityCardEvent(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest('[data-identity-card="true"]'));
+  return (
+    target instanceof Element &&
+    Boolean(target.closest('[data-identity-card="true"], [data-identity-card-scrim="true"]'))
+  );
 }
 
 function formatCompactTime(iso: string, lang: string): string {

@@ -459,10 +459,12 @@ struct ConversationView: View {
                              titleAction: headerAction, loadEarlier: loadEarlier)
         .modifier(ConversationContacts(store: store, conversation: conversation, openChat: openChat,
                                        card: $card, peer: $peer))
-        .task(id: conversation?.type == "group" ? conversationID : "") {
-            guard conversation?.type == "group" else { return }
-            await mentionDirectory.reload(store.client, kind: nil, search: "")
-        }
+        .modifier(GroupMentionDirectoryModifier(
+            client: store.client,
+            active: conversation?.type == "group",
+            scopeID: conversationID,
+            directory: mentionDirectory
+        ))
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -1269,12 +1271,15 @@ struct ComposerTextView: UIViewRepresentable {
     func updateUIView(_ view: PasteTextView, context: Context) {
         context.coordinator.parent = self; view.isEditable = enabled; view.imagePasted = pastedImage
         context.coordinator.updating = true
-        defer { context.coordinator.updating = false }
         if view.markedTextRange == nil && view.text != text { view.text = text }
+        context.coordinator.updating = false
         if let request = focusRequest, context.coordinator.lastFocusRequest != request.id {
             context.coordinator.lastFocusRequest = request.id
             view.selectedRange = request.selection
             view.becomeFirstResponder()
+            if view.isFirstResponder && !editing {
+                Task { @MainActor in editing = true }
+            }
         }
     }
     static func dismantleUIView(_ uiView: PasteTextView, coordinator: Coordinator) {

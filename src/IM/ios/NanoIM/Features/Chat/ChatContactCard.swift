@@ -115,6 +115,7 @@ struct ChatContactCard: View {
     let onOpenChat: @MainActor (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
+    @Environment(\.personAccountUpdated) private var accountUpdated
     @State private var contact: Contact?
     @State private var unavailable = false
     @State private var failed = false
@@ -156,7 +157,11 @@ struct ChatContactCard: View {
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .task(id: revision) {
-            guard !isSelf else { return }
+            if isSelf {
+                let value = try? await store.client.contact(userID: store.user.id)
+                if !Task.isCancelled { contact = value }
+                return
+            }
             failed = false
             unavailable = false
             do {
@@ -184,7 +189,16 @@ struct ChatContactCard: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
-            guard note.object as? IMClient === store.client, !isSelf else { return }
+            guard note.object as? IMClient === store.client else { return }
+            if isSelf {
+                if let delta = note.contactDelta,
+                   let update = delta.upserts.first(where: { $0.id == store.user.id }) {
+                    contact = update
+                } else {
+                    revision += 1
+                }
+                return
+            }
             if let delta = note.contactDelta {
                 let targetID = target.id
                 let actorID = target.actor.id
@@ -215,8 +229,11 @@ struct ChatContactCard: View {
             if !store.user.username.isEmpty {
                 Text("@" + store.user.username).font(.subheadline).foregroundStyle(NanoTheme.muted)
             }
+            if let signature = contact?.visibleSignature {
+                Text(signature).font(.body).foregroundStyle(NanoTheme.ink).multilineTextAlignment(.center)
+            }
             NavigationLink {
-                SettingsAccountView(client: store.client, onAccountUpdated: {})
+                SettingsAccountView(client: store.client, onAccountUpdated: accountUpdated)
                     .onAppear { detent = .large }
             } label: {
                 Label(L("编辑资料", "Edit profile"), systemImage: "person.crop.circle")
@@ -230,13 +247,12 @@ struct ChatContactCard: View {
     private func resolvedContent(_ contact: Contact) -> some View {
         VStack(spacing: 10) {
             if contact.kind == "agent" {
-                if contact.lifecycle_disabled == true {
-                    AvatarView(id: .contact(contact), size: 76)
-                        .padding(.bottom, 2)
-                } else {
-                    AvatarView(id: .contact(contact), size: 76, online: contact.status == "online")
-                        .padding(.bottom, 2)
-                }
+                AvatarView(
+                    id: .contact(contact),
+                    size: 76,
+                    presence: contact.lifecycle_disabled == true ? nil : contact.presenceStatus
+                )
+                .padding(.bottom, 2)
                 HStack(spacing: 6) {
                     Text(contact.display_name).font(.title2.bold()).foregroundStyle(NanoTheme.ink)
                     if contact.lifecycle_disabled == true {
@@ -383,6 +399,26 @@ struct ConversationContacts: ViewModifier {
                         if id != conversation?.id { openChat(id) }
                     }
                 )
+            }
+    }
+}
+
+/// Keeps group @-mention contact metadata hydrated and refreshed on contact invalidation.
+struct GroupMentionDirectoryModifier: ViewModifier {
+    let client: IMClient
+    let active: Bool
+    let scopeID: String
+    let directory: ContactDirectoryPages
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: active ? scopeID : "") {
+                guard active else { return }
+                await directory.reload(client, kind: nil, search: "")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+                guard note.object as? IMClient === client, active else { return }
+                Task { await directory.reload(client, kind: nil, search: "") }
             }
     }
 }

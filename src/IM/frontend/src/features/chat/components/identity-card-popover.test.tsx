@@ -309,24 +309,29 @@ describe("Unified IdentityCardPopover & quick @mention in MessagePane", () => {
     fireEvent.pointerDown(trigger, { button: 0, clientX: 20, clientY: 20 });
     fireEvent.pointerMove(trigger, { clientX: 20, clientY: 32 });
     act(() => { vi.advanceTimersByTime(500); });
-    fireEvent.pointerUp(trigger);
-    fireEvent.click(trigger);
+    fireEvent.pointerCancel(trigger);
     expect(composer).toHaveValue("");
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Hold still for 450ms -> inserts @Lin Xia and suppresses trailing click.
+    // Keyboard activation (detail === 0) after scroll-cancelled drag must still open the card.
+    fireEvent.click(trigger, { detail: 0 });
+    expect(screen.getByRole("dialog", { name: "Lin Xia" })).toBeVisible();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Lin Xia" })).toBeNull();
+
+    // Hold still for 450ms -> inserts @Lin Xia and suppresses trailing pointer click.
     fireEvent.pointerDown(trigger, { button: 0, clientX: 20, clientY: 20 });
     act(() => { vi.advanceTimersByTime(450); });
     fireEvent.pointerUp(trigger);
-    fireEvent.click(trigger);
+    fireEvent.click(trigger, { detail: 1 });
     expect(composer).toHaveValue("@Lin Xia ");
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Short tap / keyboard click still opens the unified identity card.
+    // Short tap still opens the unified identity card.
     fireEvent.pointerDown(trigger, { button: 0, clientX: 20, clientY: 20 });
     act(() => { vi.advanceTimersByTime(100); });
     fireEvent.pointerUp(trigger);
-    fireEvent.click(trigger);
+    fireEvent.click(trigger, { detail: 1 });
     expect(screen.getByRole("dialog", { name: "Lin Xia" })).toBeVisible();
   });
 

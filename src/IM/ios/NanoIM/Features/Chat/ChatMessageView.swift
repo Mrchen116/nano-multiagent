@@ -136,6 +136,7 @@ struct ChatMessageView: View {
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
     @State private var pressingAvatar = false
+    @State private var suppressNextAvatarTap = false
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
     private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
@@ -188,17 +189,27 @@ struct ChatMessageView: View {
         if let onLongPressMention {
             avatar
                 .contentShape(Circle())
-                .onTapGesture { tapAction?() }
                 .onLongPressGesture(
                     minimumDuration: 0.45,
                     maximumDistance: 12,
-                    pressing: { pressing in pressingAvatar = pressing },
                     perform: {
+                        suppressNextAvatarTap = true
                         pressingAvatar = false
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onLongPressMention()
+                    },
+                    onPressingChanged: { pressing in
+                        if pressing { suppressNextAvatarTap = false }
+                        pressingAvatar = pressing
                     }
                 )
+                .onTapGesture {
+                    if suppressNextAvatarTap {
+                        suppressNextAvatarTap = false
+                        return
+                    }
+                    tapAction?()
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(a11yLabel)

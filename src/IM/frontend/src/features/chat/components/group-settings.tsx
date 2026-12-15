@@ -294,6 +294,11 @@ export function GroupSettings(props: GroupSettingsProps) {
     // 留出删除控件列的语境：桌面(hover 显 ✕)或移动 manage 态。该列内每行都占等宽前导槽位
     // ——可删的放 ✕，不可删的(本人)放等宽空 spacer——让所有成员头像左缘对齐。
     const showRemoveColumn = !isMobile || manageMode;
+    const selectable =
+      m.type !== "system" &&
+      !m.actor?.avatar_id?.startsWith("external:") &&
+      !manageMode &&
+      Boolean(onSelectMember);
     return (
       <li key={m.id} className="group-settings-member">
         <div className="group-settings-member-main">
@@ -310,19 +315,19 @@ export function GroupSettings(props: GroupSettingsProps) {
             ) : (
               <span className="group-settings-member-remove-slot" aria-hidden="true" />
             ))}
-          {m.type !== "system" && !manageMode && onSelectMember ? (
+          {selectable ? (
             <button
               type="button"
               className="group-settings-member-body group-settings-member-body--link"
               aria-haspopup="dialog"
-              onClick={(event) => onSelectMember(m, event.currentTarget)}
+              onClick={(event) => onSelectMember?.(m, event.currentTarget)}
             >
               {memberFace(m)}
             </button>
           ) : (
             <div className="group-settings-member-body">{memberFace(m)}</div>
           )}
-          {m.type !== "system" && !manageMode && onSelectMember && (
+          {selectable && (
             <span className="group-settings-chev" aria-hidden="true">›</span>
           )}
         </div>

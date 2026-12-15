@@ -153,4 +153,15 @@ struct ChatIdentityCardTests {
         #expect(ChatIdentityPresentation.isUnavailableError(APIError(status: 404, detail: "Not found")))
         #expect(!ChatIdentityPresentation.isUnavailableError(APIError(status: 503, detail: "Unavailable")))
     }
+
+    @Test @MainActor func disabledGlobalAgentAvatarFallsBackToIdentityCardInsteadOfActivity() {
+        let nav = ChatWorkNavigation()
+        let sender = ActorRef(type: "agent", id: "zen", display_name: "Zen", user_id: "ag-zen")
+        let msg = makeMessage(sender: sender, senderUserID: "ag-zen")
+        let enabled = Contact(user_id: "ag-zen", kind: "agent", display_name: "Zen", agent_id: "zen", work_mode: "global", lifecycle_disabled: false)
+        let disabled = Contact(user_id: "ag-zen", kind: "agent", display_name: "Zen", agent_id: "zen", work_mode: "global", lifecycle_disabled: true)
+
+        #expect(nav.activityAction(for: msg, contact: enabled) != nil)
+        #expect(nav.activityAction(for: msg, contact: disabled) == nil)
+    }
 }

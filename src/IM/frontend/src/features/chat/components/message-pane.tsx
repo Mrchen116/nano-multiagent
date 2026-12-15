@@ -1099,7 +1099,11 @@ export function MessagePane({
     (
       actor: Actor,
       element: HTMLElement,
-      options?: { inDirectWithPeer?: boolean; workRecordDeleted?: boolean },
+      options?: {
+        inDirectWithPeer?: boolean;
+        workRecordDeleted?: boolean;
+        placement?: "side" | "below" | "below-start";
+      },
     ) => {
       setIdentityAnchor(current =>
         current?.element === element
@@ -1107,6 +1111,7 @@ export function MessagePane({
           : {
               actor,
               element,
+              placement: options?.placement,
               inDirectWithPeer: options?.inDirectWithPeer,
               workRecordDeleted: options?.workRecordDeleted,
             },
@@ -1165,7 +1170,13 @@ export function MessagePane({
 
   const quickMentionTargetFor = useCallback(
     (message: Message, surface: "timeline" | "thread"): { userId: string; displayName: string } | null => {
-      if (!isGroup || conversation.external_source || conversation.can_write === false || conversation.dissolved_at) {
+      if (
+        !isGroup ||
+        conversation.is_observer ||
+        conversation.external_source ||
+        conversation.can_write === false ||
+        conversation.dissolved_at
+      ) {
         return null;
       }
       if (surface === "thread" ? !openThreadId : composerBusy) return null;
@@ -1193,7 +1204,7 @@ export function MessagePane({
         displayName: participant.display_name || sender.display_name || participant.id,
       };
     },
-    [isGroup, conversation.external_source, conversation.can_write, conversation.dissolved_at, conversation.participants, openThreadId, composerBusy, selfUserId],
+    [isGroup, conversation.is_observer, conversation.external_source, conversation.can_write, conversation.dissolved_at, conversation.participants, openThreadId, composerBusy, selfUserId],
   );
 
   const signatures = useMemo(() => new Map((contacts ?? []).flatMap(contact =>
@@ -1354,7 +1365,7 @@ export function MessagePane({
               aria-haspopup="dialog"
               aria-expanded={identityAnchor?.element.dataset.identityAnchor === "header-avatar"}
               data-identity-anchor="header-avatar"
-              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}
+              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true, placement: "below-start" })}
             >
               {headerAvatar}
             </button>
@@ -1377,7 +1388,7 @@ export function MessagePane({
                 aria-haspopup="dialog"
                 aria-expanded={identityAnchor?.element.dataset.identityAnchor === "header-title"}
                 data-identity-anchor="header-title"
-                onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}
+                onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true, placement: "below-start" })}
               >
                 {conversation.title}
               </button>
@@ -1390,7 +1401,7 @@ export function MessagePane({
           )}
           {directAgent && directSignature && (
             <button type="button" className="chat-pane-signature" title={directSignature} aria-haspopup="dialog"
-              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true })}>{directSignature}</button>
+              onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true, placement: "below-start" })}>{directSignature}</button>
           )}
           {isGroup && <div className="chat-pane-header-meta">
             {!conversation.is_observer && onOpenConfig
@@ -1786,7 +1797,7 @@ export function MessagePane({
           renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
             bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
             availableMessageIds={context?.availableMessageIds}
-            participants={conversation.participants} onActorClick={handleActorClick} readOnly={conversation.can_write===false} isGroup={isGroup}
+            participants={conversation.participants} readOnly={conversation.can_write===false} isGroup={isGroup}
             interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || context?.replacedIds.has(message.id))}
             submittedMessageId={submittedMessageId} onSend={sendCard} historyProcess={historyProcess}
             onComposeMessage={onComposeMessage} onCredentialConverged={onCredentialConverged} onNavigateMessage={locate}
@@ -2306,7 +2317,7 @@ function MessageBubble({
             <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复',directory)}</span>
           </Link>}
           <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
-            participants={participants} onActorClick={onActorClick} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
+            participants={participants} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
             submittedMessageId={interactiveSubmissionId} onSend={onInteractionSend} onComposeMessage={onComposeMessage}
             onCredentialConverged={onCredentialConverged}
             historyProcess={historyProcess} availableMessageIds={availableMessageIds}
@@ -2530,9 +2541,10 @@ function resolveMentionActor(
   );
 }
 
-function MentionChip({ targetId, displayName, onMentionClick }: {
+function MentionChip({ targetId, displayName, participants, onMentionClick }: {
   targetId: string;
   displayName: string;
+  participants?: Actor[];
   onMentionClick?(targetId: string, resolvedDisplayName: string, element: HTMLElement): void;
 }) {
   const directory = useMentionDirectory();
@@ -2541,7 +2553,8 @@ function MentionChip({ targetId, displayName, onMentionClick }: {
     if (name) return <span className="chat-mention-chip">@{name}</span>;
     return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
   }
-  if (!onMentionClick) {
+  const matched = participants?.find(p => (p.user_id || p.id) === targetId || p.id === targetId);
+  if (!onMentionClick || (matched && isExternalUnmappedActor(matched))) {
     return <span className="chat-mention-chip" data-target-id={targetId}>@{displayName}</span>;
   }
   return (
@@ -2630,7 +2643,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
       }
 
       return <MentionChip targetId={targetId} displayName={mentionDisplayName(targetId, participantMap)}
-        onMentionClick={onMentionClick} />;
+        participants={participants} onMentionClick={onMentionClick} />;
     },
     a: (props: any) => {
       const { node: _node, children, href, ...rest } = props;
@@ -2674,7 +2687,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
     pre: ({ node: _node, ...props }) => (
       <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
     ),
-  }), [participantMap, onCopyCode, onMentionClick, t]);
+  }), [participantMap, participants, onCopyCode, onMentionClick, t]);
 
   return (
     <div className="im-md">
@@ -2711,7 +2724,7 @@ function renderInlineContent(
   return segments.map((seg, idx) => {
     if (seg.kind === "mention") {
       return <MentionChip key={idx} targetId={seg.target_id} displayName={mentionDisplayName(seg.target_id, participantMap)}
-        onMentionClick={onMentionClick} />;
+        participants={participants} onMentionClick={onMentionClick} />;
     }
     // Text segment: apply inline markdown within it
     return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
@@ -2777,7 +2790,6 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
   onMentionClick}: {
   message: Message;
   participants?: Actor[];
-  onActorClick?(actor: Actor, element: HTMLElement): void;
   bodyRef?: React.Ref<HTMLDivElement>;
   onCopyCode?(element:HTMLElement):void;
   readOnly?:boolean;

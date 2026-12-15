@@ -22,6 +22,7 @@ import "./identity-card-popover.css";
 export interface IdentityCardAnchor {
   actor: Actor;
   element: HTMLElement;
+  placement?: "side" | "below" | "below-start";
   inDirectWithPeer?: boolean;
   workRecordDeleted?: boolean;
   nodeName?: string | null;
@@ -240,7 +241,9 @@ function swallowBackdropClick(target: EventTarget | null) {
   // so GroupSettings drawer stays open underneath.
   if (
     target instanceof HTMLElement &&
-    (target.classList.contains("group-settings-scrim") || target.classList.contains("chat-modal-backdrop"))
+    (target.classList.contains("group-settings-scrim") ||
+      target.classList.contains("chat-modal-backdrop") ||
+      target.classList.contains("chat-identity-card-scrim"))
   ) {
     const swallowClick = (clickEvent: MouseEvent) => {
       clickEvent.stopPropagation();
@@ -278,15 +281,19 @@ export function AvatarTriggerButton({
   const movedRef = useRef(false);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
 
-  const clearTimer = () => {
+  const clearTimer = (resetGestureFlags = false) => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     setPressing(false);
+    if (resetGestureFlags) {
+      movedRef.current = false;
+      firedRef.current = false;
+    }
   };
 
-  useEffect(() => clearTimer, []);
+  useEffect(() => () => clearTimer(true), []);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
     if (!onLongPress) return;
@@ -311,7 +318,24 @@ export function AvatarTriggerButton({
     }
   }
 
+  function handlePointerUp() {
+    clearTimer();
+    // Touch long-press or cancelled drag may not always emit a trailing click;
+    // clear gesture flags on the next macrotask so later keyboard activations are never swallowed.
+    window.setTimeout(() => {
+      movedRef.current = false;
+      firedRef.current = false;
+    }, 0);
+  }
+
   function handleClick(event: ReactMouseEvent<HTMLButtonElement>) {
+    // Keyboard activation (Enter/Space) fires click with detail === 0 without pointer events.
+    if (event.detail === 0) {
+      movedRef.current = false;
+      firedRef.current = false;
+      onClick(event.currentTarget);
+      return;
+    }
     if (firedRef.current) {
       event.preventDefault();
       firedRef.current = false;
@@ -334,8 +358,8 @@ export function AvatarTriggerButton({
       data-identity-anchor={dataAnchor}
       onPointerDown={onLongPress ? handlePointerDown : undefined}
       onPointerMove={onLongPress ? handlePointerMove : undefined}
-      onPointerUp={onLongPress ? clearTimer : undefined}
-      onPointerCancel={onLongPress ? clearTimer : undefined}
+      onPointerUp={onLongPress ? handlePointerUp : undefined}
+      onPointerCancel={onLongPress ? () => clearTimer(true) : undefined}
       onContextMenu={onLongPress ? (event) => event.preventDefault() : undefined}
       onClick={handleClick}
     >
@@ -586,10 +610,27 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
             anchor.element.focus({ preventScroll: true });
           }
         },
-        () => (anchor.element.isConnected ? anchor.element.getBoundingClientRect() : undefined),
-        subject.showWork ? (reposition) => new ResizeObserver(reposition) : undefined,
+        () => {
+          if (!anchor.element.isConnected) return undefined;
+          const rect = anchor.element.getBoundingClientRect();
+          // Inside GroupSettings drawer, anchor horizontally against the drawer's left edge so the card never overlaps drawer rows.
+          const drawer = anchor.element.closest(".group-settings-drawer");
+          if (drawer && (!anchor.placement || anchor.placement === "side")) {
+            const drawerRect = drawer.getBoundingClientRect();
+            return new DOMRect(drawerRect.left, rect.top, drawerRect.width, rect.height);
+          }
+          // Inside the chat header bar, clear the full header height (including subtitle/signature) vertically.
+          const header = anchor.element.closest(".chat-pane-header");
+          if (header && anchor.placement === "below-start") {
+            const headerRect = header.getBoundingClientRect();
+            return new DOMRect(rect.left, headerRect.top, rect.width, headerRect.height);
+          }
+          return rect;
+        },
+        undefined,
+        anchor.placement ?? "side",
       ),
-    [anchor, onClose, subject.showWork],
+    [anchor, onClose],
   );
 
   async function handleMessage() {
@@ -656,7 +697,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
 
   return createPortal(
     <AvatarIdentities actors={[subject.avatarActor]} source="names">
-      <div className="chat-identity-card-scrim" aria-hidden="true" />
+      <div className="chat-identity-card-scrim" data-identity-card-scrim="true" aria-hidden="true" />
       <div
         ref={cardRef}
         className="chat-identity-card"
