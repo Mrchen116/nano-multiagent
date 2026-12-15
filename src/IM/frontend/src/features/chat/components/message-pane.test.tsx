@@ -1752,9 +1752,8 @@ describe("MessagePane", () => {
     const user = userEvent.setup();
     render(pane(DIRECT_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "@");
-    // mention picker container is the listbox/role-button list; ensure no candidate
-    // buttons render
-    expect(screen.queryByRole("button", { name: /Planner/i })).not.toBeInTheDocument();
+    // mention picker container is the listbox/role-button list; ensure no picker renders
+    expect(document.querySelector(".chat-mention-picker")).toBeNull();
   });
 
   // bugfix-358 (composer): textarea 装可见形式 `@DisplayName`,wire XML 在 send 前重建。

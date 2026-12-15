@@ -1,17 +1,22 @@
 import { useState, type FormEvent } from "react";
 
 import { useTranslation } from "../../../i18n";
+import type { Actor } from "../chat-types";
 import { Avatar, agentAvatarId } from "./avatar";
 
 /** One row in the group member list, pre-resolved by the workspace. */
 export interface GroupSettingsMember {
-  /** participant.id — agent_id for agents (drives config navigation), user_id for the human. */
+  /** participant.id — agent_id for agents, user_id for humans. */
   id: string;
   /** participant.user_id (UUID) — the value the remove endpoint keys on (决策 5). */
   userId: string | null;
   type: "user" | "agent" | "system";
   displayName: string;
   username?: string | null;
+  /** Optional pre-resolved secondary label (e.g. online status + Agent ownership). */
+  subtitle?: string | null;
+  /** Underlying Actor used to open the unified identity card in-place. */
+  actor?: Actor;
   isSelf: boolean;
   isCreator: boolean;
   status?: "online" | "offline" | null;
@@ -54,8 +59,7 @@ export interface GroupSettingsProps {
   onRemoveParticipant(userId: string): void | Promise<unknown>;
   onLeave?(): void | Promise<unknown>;
   onDissolve(): void | Promise<unknown>;
-  onOpenAgentConfig(agentId: string): void;
-  onSelectHumanMember?(userId: string, element: HTMLButtonElement): void;
+  onSelectMember?(member: GroupSettingsMember, element: HTMLButtonElement): void;
 }
 
 /**
@@ -80,7 +84,7 @@ export function GroupSettings(props: GroupSettingsProps) {
     onRemoveParticipant,
     onDissolve,
     onLeave,
-    onOpenAgentConfig
+    onSelectMember
   } = props;
 
   const [renaming, setRenaming] = useState(false);
@@ -290,6 +294,11 @@ export function GroupSettings(props: GroupSettingsProps) {
     // 留出删除控件列的语境：桌面(hover 显 ✕)或移动 manage 态。该列内每行都占等宽前导槽位
     // ——可删的放 ✕，不可删的(本人)放等宽空 spacer——让所有成员头像左缘对齐。
     const showRemoveColumn = !isMobile || manageMode;
+    const selectable =
+      m.type !== "system" &&
+      !m.actor?.avatar_id?.startsWith("external:") &&
+      !manageMode &&
+      Boolean(onSelectMember);
     return (
       <li key={m.id} className="group-settings-member">
         <div className="group-settings-member-main">
@@ -306,26 +315,19 @@ export function GroupSettings(props: GroupSettingsProps) {
             ) : (
               <span className="group-settings-member-remove-slot" aria-hidden="true" />
             ))}
-          {m.type === "agent" && !manageMode ? (
+          {selectable ? (
             <button
               type="button"
               className="group-settings-member-body group-settings-member-body--link"
-              onClick={() => onOpenAgentConfig(m.id)}
-            >
-              {memberFace(m)}
-            </button>
-          ) : m.type === "user" && !m.isSelf && m.userId && !manageMode && props.onSelectHumanMember ? (
-            <button
-              type="button"
-              className="group-settings-member-body group-settings-member-body--link"
-              onClick={(event) => props.onSelectHumanMember?.(m.userId!, event.currentTarget)}
+              aria-haspopup="dialog"
+              onClick={(event) => onSelectMember?.(m, event.currentTarget)}
             >
               {memberFace(m)}
             </button>
           ) : (
             <div className="group-settings-member-body">{memberFace(m)}</div>
           )}
-          {((m.type === "agent" && !manageMode) || (m.type === "user" && !m.isSelf && m.userId && !manageMode && props.onSelectHumanMember)) && (
+          {selectable && (
             <span className="group-settings-chev" aria-hidden="true">›</span>
           )}
         </div>
@@ -357,11 +359,12 @@ export function GroupSettings(props: GroupSettingsProps) {
 
   function memberFace(m: GroupSettingsMember) {
     const statusText =
-      m.type === "agent"
+      m.subtitle ??
+      (m.type === "agent"
         ? `${m.status === "online" ? t("chat.groupSettings.online") : t("chat.groupSettings.offline")} · ${t("chat.groupSettings.agentRole")}`
         : m.isSelf
         ? (m.username ? `@${m.username} · ${t("chat.groupSettings.self")}` : t("chat.groupSettings.self"))
-        : (m.username ? `@${m.username}` : t("chat.contacts.person"));
+        : (m.username ? `@${m.username}` : t("chat.contacts.person")));
     return (
       <>
         <span

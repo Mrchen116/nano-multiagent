@@ -107,6 +107,7 @@ interface ThreadColumnProps {
   onCopyLink?(message: Message): void;
   onForward?(message: Message): void;
   onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message) => void }): void;
+  quickMentionFor?(message: Message): (() => void) | undefined;
   renderAvatar(message: Message): ReactNode;
   renderBody(
     message: Message,
@@ -137,6 +138,7 @@ function ThreadMessageRow({
   onCopyLink,
   onForward,
   onMenuRequest,
+  onQuickMention,
   renderBody,
 }: {
   conversationId: string;
@@ -155,6 +157,7 @@ function ThreadMessageRow({
   onCopyLink?: (message: Message) => void;
   onForward?: (message: Message) => void;
   onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
+  onQuickMention?: () => void;
   renderBody: (context: ThreadBodyRenderContext) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -198,7 +201,19 @@ function ThreadMessageRow({
       {avatar}
       <div className="chat-thread-message-body">
         <div className="chat-thread-byline">
-          <strong>{name}</strong>
+          {onQuickMention ? (
+            <button
+              type="button"
+              className="chat-sender-mention-btn"
+              aria-label={t("chat.identityCard.mentionSender", { name })}
+              title={t("chat.identityCard.mentionSender", { name })}
+              onClick={onQuickMention}
+            >
+              {name}
+            </button>
+          ) : (
+            <strong>{name}</strong>
+          )}
           {message.pa_agent_id && <span>{t("pa.sentOnBehalf")}</span>}
           {message.delegation && <span>{message.delegation.label}</span>}
           <time dateTime={message.created_at}>{formatHM(message.created_at)}</time>
@@ -276,6 +291,7 @@ export function ThreadColumn({
   onCopyLink,
   onForward,
   onMenuRequest,
+  quickMentionFor,
   renderAvatar,
   renderBody,
   renderSystemNotice,
@@ -798,6 +814,7 @@ export function ThreadColumn({
         onCopyRequest={onCopyRequest}
         onCopyLink={onCopyLink}
         onForward={onForward}
+        onQuickMention={quickMentionFor?.(message)}
         onMenuRequest={
           onMenuRequest
             ? (payload) =>

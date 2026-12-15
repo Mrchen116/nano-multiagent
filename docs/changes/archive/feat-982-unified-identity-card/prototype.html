@@ -1,0 +1,2656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>feat-982 统一身份名片、快捷 @ 与周边身份体验原型（Web）</title>
+<style>
+/* ===== Crewden real tokens (copied from src/IM/frontend/src/styles/global.css :root) ===== */
+:root {
+  --im-bg: #fff;
+  --im-surface: #ffffff;
+  --im-surface-2: #f6f6f6;
+  --im-topbar: var(--im-surface);
+  --im-accent: #6b43d8;
+  --im-accent-fg: #ffffff;
+  --im-accent-2: #5732bf;
+  --im-text: #30263e;
+  --im-text-muted: #6d6676;
+  --im-border: #e9e6ec;
+  --im-border-strong: #dad6e0;
+  --im-danger: #c44747;
+  --im-warning: #aa6b1d;
+  --im-success: #20835d;
+  --im-sidebar: #ffffff;
+  --im-hover: #f5f5f5;
+  --im-accent-soft: #eee7fc;
+  --im-accent-border: #d1bff3;
+  --im-overlay: rgb(26 43 54 / 0.24);
+  --im-success-soft: #e7f5ec;
+  --im-success-text: #286744;
+  --im-user-bubble: #fff0b5;
+  --im-user-bubble-text: #443424;
+  --im-butter: #fff0b5;
+  --im-mint: #ddefe5;
+  --im-user-avatar: #ffe8c9;
+  --im-user-avatar-text: #795839;
+  --im-font-sans: "Helvetica Neue", "PingFang SC", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --im-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: var(--im-font-sans);
+  color: var(--im-text);
+  background: #e9e6ef;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--im-accent);
+  outline-offset: 2px;
+}
+
+/* ===== Prototype chrome (NOT product UI) ===== */
+.proto-doc {
+  background: #1f1a2b;
+  color: #e9e3f5;
+  padding: 14px 20px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.proto-doc h1 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+  color: #fff;
+}
+.proto-doc .cols {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 8px 28px;
+}
+.proto-doc ol, .proto-doc ul {
+  margin: 3px 0 6px;
+  padding-left: 20px;
+}
+.proto-doc b { color: #fff; font-weight: 600; }
+.proto-doc .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 6px;
+}
+.proto-doc .legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.proto-doc .sw {
+  width: 22px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.sw-bg { background: #fff; opacity: 0.88; }
+.sw-new { border: 2px dashed #f0a43a; }
+.sw-demo { background: #3a3150; border: 1px dashed #f0a43a; }
+
+.proto-nav {
+  position: sticky;
+  top: 0;
+  z-index: 200;
+  background: #2a2338;
+  border-top: 1px solid #3a3150;
+  padding: 8px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.proto-nav-label {
+  color: #b9aed0;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  margin-right: 4px;
+}
+.proto-tab {
+  border: 1px solid #4a405f;
+  background: transparent;
+  color: #ddd4ee;
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.proto-tab[aria-selected="true"] {
+  background: #f0a43a;
+  border-color: #f0a43a;
+  color: #241b06;
+  font-weight: 600;
+}
+
+.proto-demo {
+  position: sticky;
+  top: 43px;
+  z-index: 199;
+  background: #332a45;
+  padding: 8px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+  border-bottom: 2px solid #f0a43a;
+}
+.proto-demo-label {
+  color: #f0c27a;
+  font-size: 11px;
+  font-weight: 600;
+  margin-right: 2px;
+}
+.proto-demo button {
+  border: 1px dashed #f0a43a;
+  background: #3e3454;
+  color: #fbe6c4;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.proto-demo button[aria-pressed="true"] {
+  background: #f0a43a;
+  color: #241b06;
+  border-style: solid;
+  font-weight: 600;
+}
+.proto-demo .sep {
+  width: 1px;
+  height: 18px;
+  background: #5a4f70;
+  margin: 0 3px;
+}
+.proto-demo .note {
+  color: #cbbfe2;
+  font-size: 11.5px;
+  margin-left: auto;
+}
+
+.proto-stage-wrap {
+  padding: 18px;
+  display: flex;
+  justify-content: center;
+}
+.proto-stage {
+  container-type: inline-size;
+  container-name: stage;
+  width: 100%;
+  max-width: 1280px;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 8px 34px -14px #2a234055;
+  overflow: hidden;
+  position: relative;
+}
+.proto-stage.is-phone {
+  width: 390px;
+  border-radius: 28px;
+  border: 8px solid #2a2338;
+}
+.proto-caption {
+  text-align: center;
+  color: #5d5470;
+  font-size: 11.5px;
+  padding: 0 18px 20px;
+}
+
+/* Non-layout-shifting annotation outlines */
+body.mark-new .is-new {
+  outline: 2px dashed #f0a43a;
+  outline-offset: 2px;
+}
+.static-bg { position: relative; }
+body.mark-new .static-bg::after {
+  content: '现有界面背景（静态）';
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  font-size: 10.5px;
+  color: #8a7fa0;
+  background: #ffffffeb;
+  border: 1px solid #e2d9ed;
+  border-radius: 4px;
+  padding: 1px 6px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Simulated route navigation feedback bar (belongs to prototype chrome, outside product stage) */
+.proto-route-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 300;
+  background: #1f1a2b;
+  color: #fbe6c4;
+  border: 1px dashed #f0a43a;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.proto-route-toast.is-show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+@media (max-width: 760px) {
+  .proto-doc .cols { grid-template-columns: 1fr; }
+  .proto-stage-wrap { padding: 0; }
+  .proto-stage { border-radius: 0; }
+  .proto-stage.is-phone { width: 100%; border: 0; border-radius: 0; }
+  .proto-demo { position: static; }
+}
+
+/* ===== Product AppShell (app-shell.css) ===== */
+.im-shell {
+  display: flex;
+  height: 760px;
+  background: var(--im-bg);
+  position: relative;
+}
+.im-shell-rail {
+  width: 84px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  padding: 20px 10px 16px;
+  background: #f7f5fc;
+  border-right: 1px solid var(--im-border);
+}
+.im-shell-brand-link {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 16px 16px 16px 5px;
+  background: var(--im-butter);
+  color: var(--im-accent);
+  text-decoration: none;
+}
+.im-shell-brand-link svg { width: 28px; height: 28px; }
+.im-shell-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  flex: 1;
+}
+.im-shell-tabs a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 60px;
+  padding: 8px 2px;
+  border-radius: 13px;
+  color: var(--im-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: default;
+}
+.im-shell-tabs svg { width: 22px; height: 22px; }
+.im-shell-tabs a.active {
+  background: #fff;
+  color: var(--im-accent);
+  box-shadow: 0 2px 4px #29352f0a;
+}
+.im-user-avatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--im-user-avatar);
+  color: var(--im-user-avatar-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.im-shell-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ===== Product Chat Workspace & Sidebar (global.css) ===== */
+.chat-workspace {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--im-bg);
+}
+.chat-sidebar {
+  width: 286px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--im-border);
+  background: var(--im-sidebar);
+  min-height: 0;
+  overflow: hidden;
+}
+.chat-sidebar-header {
+  padding: 18px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.chat-sidebar-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.chat-sidebar-title {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--im-text);
+}
+.chat-sidebar-create-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--im-text);
+  cursor: default;
+}
+.chat-search-input-row {
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+.chat-sidebar-search {
+  width: 100%;
+  border: 1px solid var(--im-border);
+  border-radius: 10px;
+  background: var(--im-surface);
+  padding: 7px 46px 7px 11px;
+  font-size: 12.5px;
+  color: var(--im-text-muted);
+}
+.chat-search-shortcut {
+  position: absolute;
+  right: 8px;
+  padding: 2px 6px;
+  border: 1px solid var(--im-border);
+  border-radius: 6px;
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.pa-entry {
+  flex-shrink: 0;
+  padding: 0 8px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--im-border);
+}
+.chat-sidebar-filters {
+  display: flex;
+  gap: 5px;
+  margin: 2px 12px 6px;
+  flex-shrink: 0;
+}
+.chat-sidebar-filter {
+  background: transparent;
+  border: 0;
+  border-radius: 99px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+  cursor: default;
+}
+.chat-sidebar-filter--active {
+  background: var(--im-surface-2);
+  color: #59436f;
+}
+.chat-sidebar-list {
+  list-style: none;
+  padding: 4px 8px 12px;
+  margin: 0;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-sidebar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  color: var(--im-text);
+  min-height: 52px;
+  cursor: pointer;
+}
+.chat-sidebar-row:hover { background: var(--im-hover); }
+.chat-sidebar-row--active { background: #f1f1f1; }
+.chat-sidebar-row--static { cursor: default; }
+.chat-sidebar-row--static:hover { background: transparent; }
+.chat-sidebar-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-sidebar-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-sidebar-row-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-sidebar-row-time {
+  font-size: 11px;
+  color: var(--im-text-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.chat-sidebar-row-preview {
+  font-size: 12px;
+  color: var(--im-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+/* ===== Avatars (Human circle / Agent soft square / PA tinted contour) ===== */
+.av-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.av {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  user-select: none;
+  flex: none;
+  letter-spacing: -0.02em;
+}
+.av--human { border-radius: 50%; }
+.av--agent { border-radius: 30%; }
+.av--pa {
+  border-radius: 38%;
+  box-shadow: inset 0 0 0 1.5px rgba(107, 67, 216, 0.28);
+}
+.av--group {
+  border-radius: 10px;
+  background: #eee7fc;
+  color: var(--im-accent);
+}
+.av-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+}
+.av-dot--online { background: #22a06b; }
+.av-dot--running { background: #22a06b; }
+.av-dot--degraded { background: #e2871e; }
+.av-dot--offline { background: #a8a2b2; }
+.av-dot--disabled { background: #c7c2cf; }
+
+.pair-av {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-block;
+}
+.pair-av .av {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+}
+.pair-av .av:first-child { top: 0; left: 0; }
+.pair-av .av:last-child { bottom: 0; right: 0; box-shadow: 0 0 0 2px #fff; }
+
+/* ===== Chat Pane ===== */
+.chat-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--im-bg);
+}
+.chat-pane-header {
+  min-height: 60px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--im-border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  background: var(--im-surface);
+}
+.chat-pane-back {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--im-text);
+  flex: none;
+  cursor: default;
+}
+.chat-header-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.chat-header-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 10px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+}
+.chat-header-trigger:hover { background: var(--im-hover); }
+.chat-header-trigger:hover .chat-pane-title { color: var(--im-accent); }
+.chat-pane-header-body { min-width: 0; flex: 1; }
+.chat-pane-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--im-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-pane-signature {
+  display: block;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.chat-pane-member-count {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.chat-pane-member-count:hover { color: var(--im-accent); }
+.chat-pane-config-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  flex: none;
+}
+.chat-pane-config-icon:hover { background: var(--im-surface-2); color: var(--im-text); }
+.chat-pane-config-icon[aria-pressed="true"] {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+
+.chat-observer-notice {
+  background: #f8f6fc;
+  border-bottom: 1px solid var(--im-border);
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-observer-notice strong { color: var(--im-text); font-weight: 600; }
+
+/* ===== Message Timeline ===== */
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.chat-time-divider {
+  align-self: center;
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  padding: 2px 0;
+}
+.chat-bubble {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  align-items: flex-start;
+}
+.chat-bubble--user {
+  flex-direction: row-reverse;
+  align-self: flex-end;
+}
+.chat-bubble-avatar-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  flex: none;
+  cursor: pointer;
+  position: relative;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  user-select: none;
+  transition: transform 0.12s ease;
+}
+.chat-bubble-avatar-btn[aria-expanded="true"] {
+  outline: 2px solid var(--im-accent);
+  outline-offset: 2px;
+}
+.chat-bubble-avatar-btn.is-pressing { transform: scale(0.9); }
+.chat-bubble-avatar-btn.is-pressing::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--im-accent);
+  animation: pressRing 0.45s linear forwards;
+}
+@keyframes pressRing {
+  from { transform: scale(0.84); opacity: 0.25; }
+  to { transform: scale(1.12); opacity: 1; }
+}
+.chat-bubble-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 78%;
+}
+.chat-bubble--user .chat-bubble-column { align-items: flex-end; }
+.chat-bubble-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+  min-height: 18px;
+}
+.chat-bubble-sender {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+}
+/* Desktop hover-to-@ sender name trigger */
+.chat-sender-mention-btn {
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.chat-sender-mention-btn .at-prefix {
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 0.12s ease, opacity 0.12s ease;
+}
+.chat-sender-mention-btn:hover,
+.chat-sender-mention-btn:focus-visible {
+  color: var(--im-accent);
+  background: var(--im-accent-soft);
+}
+.chat-sender-mention-btn:hover .at-prefix,
+.chat-sender-mention-btn:focus-visible .at-prefix {
+  width: 12px;
+  opacity: 1;
+}
+
+.chat-bubble-card {
+  width: fit-content;
+  max-width: 100%;
+  background: var(--im-surface-2);
+  color: var(--im-text);
+  border-radius: 16px;
+  padding: 9px 13px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.chat-bubble--user .chat-bubble-card {
+  background: var(--im-user-bubble);
+  color: var(--im-user-bubble-text);
+}
+.chat-mention-chip {
+  display: inline;
+  border: 0;
+  padding: 0 2px;
+  margin: 0 -2px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--im-accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-mention-chip:hover {
+  background: var(--im-accent-soft);
+  text-decoration: underline;
+}
+.chat-bubble-time {
+  font-size: 11px;
+  color: #938c9e;
+  margin-top: 3px;
+  padding: 0 2px;
+}
+
+/* ===== Composer & Mention Picker ===== */
+.chat-composer {
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--im-border);
+  background: var(--im-surface);
+  position: relative;
+}
+.chat-composer-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  border: 1px solid var(--im-border-strong);
+  border-radius: 14px;
+  padding: 8px 8px 8px 13px;
+  background: #fff;
+}
+.chat-composer-input:focus-within {
+  border-color: var(--im-accent);
+  box-shadow: 0 0 0 3px #6b43d81a;
+}
+.chat-pane-composer-input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  resize: none;
+  min-height: 24px;
+  max-height: 96px;
+  font-size: 14px;
+  line-height: 1.45;
+  background: transparent;
+  color: var(--im-text);
+}
+.chat-pane-composer-input:focus-visible { outline: none; }
+.chat-pane-composer-send {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--im-accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.chat-pane-composer-send:disabled {
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  cursor: default;
+}
+
+.chat-mention-picker {
+  position: absolute;
+  left: 16px;
+  bottom: calc(100% + 6px);
+  width: min(332px, calc(100% - 32px));
+  background: var(--im-surface);
+  border: 1px solid var(--im-border-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px #102e3824, 0 2px 6px #102e3810;
+  z-index: 40;
+  overflow: hidden;
+}
+.chat-mention-picker-header {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+  background: #faf9fc;
+  border-bottom: 1px solid var(--im-border);
+}
+.chat-mention-picker-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+}
+.chat-mention-picker-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-mention-picker-row:hover { background: var(--im-surface-2); }
+.chat-mention-picker-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--im-text);
+  white-space: nowrap;
+}
+.chat-mention-picker-sub {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== Right Panels: Group Settings & Conversation Tasks ===== */
+.right-drawer {
+  width: 304px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--im-border);
+  background: var(--im-surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.right-drawer-head {
+  min-height: 60px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--im-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+}
+.right-drawer-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.right-drawer-close {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--im-text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.right-drawer-close:hover { background: var(--im-surface-2); color: var(--im-text); }
+.right-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+}
+.gs-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+  margin: 4px 6px 8px;
+}
+.gs-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gs-member-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 8px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.gs-member-btn:hover { background: var(--im-surface-2); }
+.gs-member-text { min-width: 0; flex: 1; }
+.gs-member-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.gs-role-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--im-accent);
+  background: var(--im-accent-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.gs-member-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gs-chev { color: #a79fb2; font-size: 16px; }
+.gs-controls {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--im-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gs-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  font-size: 13px;
+  color: var(--im-text-muted);
+}
+
+.task-item {
+  border: 1px solid var(--im-border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+  background: #fff;
+}
+.task-item-title {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.task-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.task-status-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+}
+.task-status-tag--doing {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+.tasks-assignee-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--im-border);
+  background: #fff;
+  padding: 3px 9px 3px 4px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tasks-assignee-pill:hover {
+  border-color: var(--im-accent-border);
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+
+/* ===== Unified Identity Card (Popover on Desktop / Bottom Sheet on Phone) ===== */
+.card-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: none;
+}
+.card-layer.is-open { display: block; }
+.card-scrim {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}
+.identity-card {
+  position: absolute;
+  width: min(326px, calc(100% - 20px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  background: var(--im-surface);
+  border: 1px solid var(--im-border);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px #102e3826, 0 2px 6px #102e3810;
+  color: var(--im-text);
+  font-size: 13px;
+}
+.ic-grab {
+  display: none;
+  width: 38px;
+  height: 4px;
+  border-radius: 4px;
+  background: #d8d1e2;
+  margin: 8px auto 0;
+}
+.ic-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 15px 12px 12px 16px;
+}
+.ic-identity { flex: 1; min-width: 0; }
+.ic-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ic-name-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--im-text);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ic-name-link:hover { color: var(--im-accent); text-decoration: underline; }
+.ic-name-static {
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.ic-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.ic-pill--self { background: var(--im-accent-soft); color: var(--im-accent); }
+.ic-pill--disabled { background: var(--im-surface-2); color: var(--im-text-muted); }
+
+.ic-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--im-text-muted);
+  line-height: 1.45;
+}
+.ic-owner-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--im-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ic-owner-link:hover { text-decoration: underline; }
+
+.ic-head-icons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.ic-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--im-text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.ic-icon-btn:hover { background: var(--im-surface-2); color: var(--im-text); }
+
+.ic-signature {
+  margin: 0 16px 12px;
+  color: var(--im-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ic-notice {
+  margin: 0 16px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  font-size: 12px;
+}
+.ic-error {
+  margin: 0 16px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff1f1;
+  color: var(--im-danger);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ic-retry-btn {
+  border: 1px solid #e7baba;
+  background: #fff;
+  color: var(--im-danger);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ic-work {
+  margin: 0 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--im-border);
+}
+.ic-work-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 22px;
+  font-size: 12.5px;
+}
+.ic-work-label { color: var(--im-text-muted); }
+.ic-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.ic-status-dot { width: 7px; height: 7px; border-radius: 50%; }
+.ic-tool {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--im-surface-2);
+  font-size: 12px;
+  color: var(--im-text-muted);
+  overflow-wrap: anywhere;
+}
+.ic-tool code {
+  font-family: var(--im-font-mono);
+  font-size: 11.5px;
+  color: var(--im-accent);
+  margin-right: 4px;
+}
+.ic-children-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 8px 0 2px;
+  margin-top: 8px;
+  border-top: 1px solid var(--im-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ic-children-btn strong { color: var(--im-accent); }
+.ic-children-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ic-child-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: #faf9fc;
+  font-size: 12px;
+}
+.ic-child-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: var(--im-accent);
+  font-weight: 500;
+  cursor: pointer;
+}
+.ic-child-link:hover { text-decoration: underline; }
+.ic-child-meta { font-size: 11px; color: var(--im-text-muted); flex-shrink: 0; }
+.ic-node-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--im-border);
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--im-text-muted);
+}
+.ic-node-row strong { color: var(--im-text); font-weight: 500; }
+
+.ic-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px 13px;
+  border-top: 1px solid var(--im-border);
+}
+.ic-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--im-border);
+  border-radius: 8px;
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.ic-btn:hover:not(:disabled) { background: var(--im-surface-2); }
+.ic-btn--primary {
+  background: var(--im-accent);
+  border-color: var(--im-accent);
+  color: #fff;
+}
+.ic-btn--primary:hover:not(:disabled) { background: var(--im-accent-2); }
+.ic-btn:disabled { opacity: 0.6; cursor: wait; }
+
+/* ===== Mobile responsive inside stage container (<= 767px) ===== */
+@container stage (max-width: 767px) {
+  .im-shell { height: 740px; }
+  .im-shell-rail { display: none; }
+  .chat-sidebar { display: none; }
+  .chat-pane-back { display: inline-flex; }
+  .chat-pane-header { padding: 8px 10px; }
+  .chat-messages { padding: 14px 12px 16px; }
+  .chat-bubble-column { max-width: 82%; }
+  .right-drawer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    z-index: 60;
+    border-left: 0;
+  }
+  .card-scrim { background: var(--im-overlay); }
+  .identity-card {
+    left: 0 !important;
+    right: 0;
+    top: auto !important;
+    bottom: 0;
+    width: 100%;
+    max-height: 82%;
+    border-radius: 18px 18px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .ic-grab { display: block; }
+  .ic-btn { min-height: 42px; font-size: 13.5px; }
+}
+
+.hidden { display: none !important; }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ===== Prototype header (outside product UI) ===== -->
+<header class="proto-doc">
+  <h1>feat-982 统一身份名片、快捷 @ 与周边身份体验原型（Web · 仅设计意图，不接后端）</h1>
+  <div class="cols">
+    <div>
+      <b>本原型用于判断 5 个决定：</b>
+      <ol>
+        <li><b>全身份统一轻量名片</b>：无论点击真人、他人公开 PA、无签名普通 Agent 还是全局 Agent 头像，都打开同一张名片；Agent 清楚标明管理人归属（可点进管理人主页），可联系的 Agent 与真人一样提供「发消息」，全局 Agent 同卡内联工作状态与「工作记录」，不再露裸 ID、不再有不可点的死头像。</li>
+        <li><b>名片去掉「@ 提及」，改为端态自然手势</b>：名片内不再出现「@ 提及」按钮；桌面端悬停群消息发送者名字显示强调色 <code>@名字</code>、点击直接插入输入框，手机 390px 端长按头像（450ms）直接插入 <code>@名字</code>（真人和 Agent 统一支持，单聊/观察/本人不触发）。</li>
+        <li><b>单聊顶栏对称且无冗余动作</b>：真人单聊顶栏头像与标题/签名均可直达个人主页；Agent 单聊（含无签名普通 Agent 与他人公开 PA）顶栏头像/标题统一打开名片并自动隐藏多余的「发消息」按钮；双头像观察顶栏保持不误绑单个 Agent。</li>
+        <li><b>群设置成员与任务负责人复用同一名片</b>：群设置里 Agent 副标题补齐归属人，点击人或 Agent 均原地弹名片（不再点 Agent 就跳离聊天）；任务负责人芯片复用同一名片，非全局 Agent 不再误调 Work 接口报错。</li>
+        <li><b>群聊 @ 候选列表去裸 ID</b>：输入框按 <code>@</code> 唤起的候选行副信息改为真人 <code>@username</code> 与 Agent 归属人，不再显示内部 <code>user_id</code>。</li>
+      </ol>
+    </div>
+    <div>
+      <b>区域说明：</b>
+      <ul>
+        <li>白色产品区域沿用现有 Crewden <code>AppShell</code>、会话侧栏、聊天面板、群设置抽屉与本会话任务栏作为<b>现有界面背景</b>；左侧导航与标注外的会话行仅作静态背景。</li>
+        <li><b>橙色虚线框</b> = 本次新增或修改的可交互区域（关闭「标出本次新增」后产品区不留任何评审标记）。</li>
+        <li>橙色顶栏按钮 = <b>仅演示控制</b>（切换全局 Agent 运行态/故障、模拟发消息失败与重试、切换视口与重置），不属于产品。</li>
+        <li><b>不覆盖</b>：iOS 原生客户端（按规范默认跳过 HTML 原型，在 <code>design.md</code> 中写清 SwiftUI 入口、长按头像手势与原生验收场景）、后端权限矩阵与设置页内部配置逻辑。</li>
+      </ul>
+      <div class="legend">
+        <span><i class="sw sw-bg"></i>现有界面背景</span>
+        <span><i class="sw sw-new"></i>本次新增/修改</span>
+        <span><i class="sw sw-demo"></i>仅演示控制</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav class="proto-nav" role="tablist" aria-label="原型导航">
+  <span class="proto-nav-label">原型导航</span>
+  <button class="proto-tab" role="tab" data-screen="s1" aria-selected="true">1 群聊名片与快捷 @</button>
+  <button class="proto-tab" role="tab" data-screen="s2" aria-selected="false">2 单聊顶栏与观察会话</button>
+  <button class="proto-tab" role="tab" data-screen="s3" aria-selected="false">3 群设置成员列表</button>
+  <button class="proto-tab" role="tab" data-screen="s4" aria-selected="false">4 本会话任务负责人</button>
+</nav>
+<div class="proto-demo" id="demoBar" aria-label="仅演示控制"></div>
+
+<div class="proto-stage-wrap">
+  <div class="proto-stage" id="stage">
+    <div class="im-shell">
+      <!-- Existing Left Navigation Rail (static background) -->
+      <aside class="im-shell-rail static-bg" aria-label="主导航">
+        <a class="im-shell-brand-link" href="#" onclick="return false" aria-label="Crewden">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5c0-4.2 3.1-7.5 7-7.5s7 3.3 7 7.5-3.1 7.5-7 7.5c-1.7 0-3.2-.6-4.4-1.6L8 25l1.3-3.6C9.1 20.2 9 18.9 9 17.5Z"/></svg>
+        </a>
+        <div class="im-shell-tabs">
+          <a class="active" href="#" onclick="return false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>
+            <span>聊天</span>
+          </a>
+          <a href="#" onclick="return false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>同事</span>
+          </a>
+          <a href="#" onclick="return false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+            <span>任务</span>
+          </a>
+          <a href="#" onclick="return false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 10h.01M15 10h.01M9.5 15a3.5 3.5 0 0 0 5 0"/></svg>
+            <span>智能体</span>
+          </a>
+        </div>
+        <span class="im-user-avatar" title="陈子健">子健</span>
+      </aside>
+
+      <!-- Main Chat Workspace -->
+      <div class="im-shell-main">
+        <div class="chat-workspace">
+          <!-- Existing Conversation Sidebar -->
+          <aside class="chat-sidebar static-bg" aria-label="会话列表">
+            <div class="chat-sidebar-header">
+              <div class="chat-sidebar-header-row">
+                <span class="chat-sidebar-title">聊天</span>
+                <button type="button" class="chat-sidebar-create-trigger" aria-label="新建聊天">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+              </div>
+              <div class="chat-search-input-row">
+                <input type="text" class="chat-sidebar-search" value="" placeholder="搜索会话、联系人或消息" readonly>
+                <span class="chat-search-shortcut">⌘K</span>
+              </div>
+            </div>
+            <div class="pa-entry">
+              <button type="button" class="chat-sidebar-row chat-sidebar-row--static" tabindex="-1">
+                <span class="av-wrap" style="width:36px;height:36px"><span class="av av--pa" style="width:36px;height:36px;background:#fff0b5;color:#6b4c14;font-size:13px">PA</span><span class="av-dot av-dot--online"></span></span>
+                <span class="chat-sidebar-row-body">
+                  <span class="chat-sidebar-row-title-line">
+                    <span class="chat-sidebar-row-title">我的 PA</span>
+                    <span class="chat-sidebar-row-time">18:30</span>
+                  </span>
+                  <span class="chat-sidebar-row-preview">晚间日程已同步好，无冲突</span>
+                </span>
+              </button>
+            </div>
+            <div class="chat-sidebar-filters">
+              <button type="button" class="chat-sidebar-filter chat-sidebar-filter--active" tabindex="-1">全部</button>
+              <button type="button" class="chat-sidebar-filter" tabindex="-1">私聊</button>
+              <button type="button" class="chat-sidebar-filter" tabindex="-1">群聊</button>
+              <button type="button" class="chat-sidebar-filter" tabindex="-1">AI 协作</button>
+            </div>
+            <ul class="chat-sidebar-list" id="sidebarList"></ul>
+          </aside>
+
+          <!-- Active Chat Pane -->
+          <section class="chat-pane" aria-label="当前会话">
+            <header class="chat-pane-header" id="chatHeader"></header>
+            <div class="chat-observer-notice hidden" id="observerNotice" role="status">
+              <strong>只读观察</strong>
+              <span>正在查看你的个人助手与同事个人助手之间的协作对话。</span>
+            </div>
+            <div class="chat-messages" id="chatMessages"></div>
+            <div class="chat-composer" id="chatComposer">
+              <div class="chat-mention-picker is-new hidden" id="mentionPicker" role="listbox" aria-label="提及成员"></div>
+              <div class="chat-composer-input">
+                <textarea id="composerInput" class="chat-pane-composer-input" rows="1" placeholder="发送消息给 产品日常，输入 @ 提及成员"></textarea>
+                <button type="button" class="chat-pane-composer-send" id="composerSend" aria-label="发送">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right Drawer: Group Settings or Conversation Tasks -->
+          <aside class="right-drawer hidden" id="rightDrawer"></aside>
+
+          <!-- Unified Identity Card Portal Layer (anchored inside stage so 1280px & 390px both work faithfully) -->
+          <div class="card-layer" id="cardLayer">
+            <div class="card-scrim" id="cardScrim"></div>
+            <div class="identity-card is-new" id="identityCard" role="dialog" aria-modal="false"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<p class="proto-caption" id="protoCaption">
+  关闭「标出本次新增」可查看无评审标注的真实产品画面；切换标注不会重置当前打开的名片、抽屉或输入草稿。
+</p>
+
+<div class="proto-route-toast" id="protoToast" role="status" aria-live="polite"></div>
+
+<script>
+const SELF_ID = 'human-self';
+
+const ACTORS = {
+  'human-self': {
+    id: 'human-self',
+    kind: 'human',
+    name: '陈子健',
+    initials: '子健',
+    username: 'czj',
+    signature: '把日常协作打磨顺手',
+    bg: '#ffe8c9',
+    fg: '#795839',
+    isSelf: true,
+    canViewProfile: true
+  },
+  'human-lin': {
+    id: 'human-lin',
+    kind: 'human',
+    name: 'Lin Xia',
+    initials: 'LX',
+    username: 'linxia',
+    signature: '在散步，急事发消息或找我 PA',
+    bg: '#d9ecff',
+    fg: '#24527a',
+    canViewProfile: true
+  },
+  'agent-global': {
+    id: 'agent-global',
+    kind: 'agent',
+    role: 'standard',
+    workMode: 'global',
+    name: '产品与体验',
+    initials: '产',
+    bg: '#e8dffb',
+    fg: '#5732bf',
+    ownerId: 'human-lin',
+    ownerName: 'Lin Xia',
+    isOwnerSelf: false,
+    signature: '梳理用户旅程、体验走查与方案对照',
+    canViewWork: true,
+    canConfigure: false,
+    canViewProfile: true,
+    nodeName: 'Lin-MacBook-Pro',
+    children: [
+      { id: 's1', title: '核对 Web 与 iOS 名片权限边界', runtime: 'Claude Code', status: '运行中' },
+      { id: 's2', title: '检查群成员抽屉窄屏排布', runtime: 'DSH', status: '运行中' }
+    ]
+  },
+  'agent-pa': {
+    id: 'agent-pa',
+    kind: 'agent',
+    role: 'personal',
+    workMode: 'global',
+    name: 'Lin 的 PA',
+    initials: 'PA',
+    bg: '#fff0b5',
+    fg: '#6b4c14',
+    ownerId: 'human-lin',
+    ownerName: 'Lin Xia',
+    isOwnerSelf: false,
+    signature: '',
+    canViewWork: false,
+    canConfigure: false,
+    canViewProfile: false,
+    status: 'online'
+  },
+  'agent-single': {
+    id: 'agent-single',
+    kind: 'agent',
+    role: 'standard',
+    workMode: 'single_thread',
+    name: '需求速记',
+    initials: '速',
+    bg: '#ddefe5',
+    fg: '#1f6349',
+    ownerId: 'human-lin',
+    ownerName: 'Lin Xia',
+    isOwnerSelf: false,
+    signature: '',
+    canViewWork: false,
+    canConfigure: false,
+    canViewProfile: true,
+    status: 'online'
+  },
+  'agent-my-global': {
+    id: 'agent-my-global',
+    kind: 'agent',
+    role: 'standard',
+    workMode: 'global',
+    name: '工程交付',
+    initials: '工',
+    bg: '#e0f2fe',
+    fg: '#0c5b82',
+    ownerId: 'human-self',
+    ownerName: '陈子健',
+    isOwnerSelf: true,
+    signature: '端到端实现、回归验证与 CI 收口',
+    canViewWork: true,
+    canConfigure: true,
+    canViewProfile: true,
+    nodeName: 'Air-M4',
+    children: [
+      { id: 's3', title: '核对群成员名片键盘焦点回归', runtime: 'Codex', status: '运行中' }
+    ]
+  },
+  'agent-my-pa': {
+    id: 'agent-my-pa',
+    kind: 'agent',
+    role: 'personal',
+    workMode: 'global',
+    name: '我的 PA',
+    initials: 'PA',
+    bg: '#fff0b5',
+    fg: '#6b4c14',
+    ownerId: 'human-self',
+    ownerName: '陈子健',
+    isOwnerSelf: true,
+    signature: '',
+    canViewWork: true,
+    canConfigure: true,
+    canViewProfile: true,
+    nodeName: 'Air-M4',
+    children: []
+  }
+};
+
+const CONVERSATIONS = {
+  'group': {
+    id: 'group',
+    kind: 'group',
+    title: '产品日常',
+    participants: ['human-self', 'human-lin', 'agent-global', 'agent-pa', 'agent-single', 'agent-my-global', 'agent-my-pa'],
+    canWrite: true,
+    preview: '工程交付：本周改版范围已同步完毕',
+    time: '18:51',
+    messages: [
+      { id: 'm1', sender: 'human-lin', time: '18:42', parts: [{ t: 'text', v: '刚把体验走查清单发给 ' }, { t: 'mention', id: 'agent-global' }, { t: 'text', v: ' 和 ' }, { t: 'mention', id: 'agent-single' }, { t: 'text', v: ' 了，先看下交互细节。' }] },
+      { id: 'm2', sender: 'agent-global', time: '18:44', parts: [{ t: 'text', v: '收到，正在整理群聊名片、顶栏入口与任务负责人的一致性方案。' }] },
+      { id: 'm3', sender: 'agent-pa', time: '18:46', parts: [{ t: 'text', v: 'Lin 晚间 20:00 后有空评审，临时变更可以先私聊留给我汇总。' }] },
+      { id: 'm4', sender: 'agent-single', time: '18:47', parts: [{ t: 'text', v: '已记录 4 条待确认边界，包含离群成员与已停用助手的只读展示。' }] },
+      { id: 'm5', sender: 'agent-my-global', time: '18:49', parts: [{ t: 'text', v: '和 ' }, { t: 'mention', id: 'human-lin' }, { t: 'text', v: ' 确认下，这次同步收掉名片里的 @ 按钮对吧？' }] },
+      { id: 'm6', sender: 'human-self', time: '18:51', parts: [{ t: 'text', v: '对，桌面端点名字 @，手机端长按头像 @。' }] }
+    ]
+  },
+  'dm-human': {
+    id: 'dm-human',
+    kind: 'direct-user',
+    peerId: 'human-lin',
+    title: 'Lin Xia',
+    participants: ['human-self', 'human-lin'],
+    canWrite: true,
+    preview: '明天上午一起过下设计稿',
+    time: '18:12',
+    messages: [
+      { id: 'dh1', sender: 'human-lin', time: '18:10', parts: [{ t: 'text', v: '我刚把个人签名更新了，顺便整理了团队里几个公开助手。' }] },
+      { id: 'dh2', sender: 'human-self', time: '18:12', parts: [{ t: 'text', v: '好的，我点进去看下你名下的助手列表。' }] }
+    ]
+  },
+  'dm-global': {
+    id: 'dm-global',
+    kind: 'direct-agent',
+    peerId: 'agent-global',
+    title: '产品与体验',
+    participants: ['human-self', 'agent-global'],
+    canWrite: true,
+    preview: '两项子任务正在后台核对中',
+    time: '18:30',
+    messages: [
+      { id: 'dg1', sender: 'agent-global', time: '18:30', parts: [{ t: 'text', v: '已开始整理名片与群成员抽屉的交互稿，后台还有两项子任务同步推进中。' }] },
+      { id: 'dg2', sender: 'human-self', time: '18:32', parts: [{ t: 'text', v: '完成后把主要改动清单发在群里。' }] }
+    ]
+  },
+  'dm-pa': {
+    id: 'dm-pa',
+    kind: 'direct-agent',
+    peerId: 'agent-pa',
+    title: 'Lin 的 PA',
+    participants: ['human-self', 'agent-pa'],
+    canWrite: true,
+    preview: '好的，已帮 Lin 记下今晚 8 点评审',
+    time: '18:35',
+    messages: [
+      { id: 'dp1', sender: 'human-self', time: '18:34', parts: [{ t: 'text', v: '帮我约一下 Lin 今晚 8 点看下新原型。' }] },
+      { id: 'dp2', sender: 'agent-pa', time: '18:35', parts: [{ t: 'text', v: '好的，已帮 Lin 记下今晚 8 点评审。' }] }
+    ]
+  },
+  'observer': {
+    id: 'observer',
+    kind: 'observer',
+    title: '我的 PA ↔ Lin 的 PA',
+    participants: ['agent-my-pa', 'agent-pa'],
+    canWrite: false,
+    preview: 'Lin 的 PA：已核对日历，今晚 8 点空闲',
+    time: '17:51',
+    messages: [
+      { id: 'ob1', sender: 'agent-my-pa', time: '17:50', parts: [{ t: 'text', v: '请问 Lin 今晚 8 点是否方便一起看身份名片原型？' }] },
+      { id: 'ob2', sender: 'agent-pa', time: '17:51', parts: [{ t: 'text', v: '已核对日历，今晚 8 点空闲，可以安排。' }] }
+    ]
+  }
+};
+
+const TASKS = [
+  { id: 't1', title: '确认身份名片信息层级与交互', status: 'doing', statusLabel: '进行中', assignee: 'human-lin' },
+  { id: 't2', title: '统一 Web 头像名片与快捷 @ 交互', status: 'doing', statusLabel: '进行中', assignee: 'agent-global' },
+  { id: 't3', title: '补充无签名普通助手回归检查项', status: 'todo', statusLabel: '待办', assignee: 'agent-single' }
+];
+
+const state = {
+  screen: 's1', // s1 | s2 | s3 | s4
+  markNew: true,
+  phone: false,
+  convId: 'group',
+  directChoice: 'dm-global', // for s2
+  globalStatus: 'running', // running | idle | offline | work_error | disabled
+  simulateDmFail: false,
+  drawer: null, // null | 'members' | 'tasks'
+  pickerOpen: false,
+  openCard: null, // { actorId, anchorKey, fromDirectPeer, dmBusy, dmError, workRetrying }
+  childrenExpanded: true,
+  drafts: { group: '', 'dm-human': '', 'dm-global': '', 'dm-pa': '' }
+};
+
+let toastTimer;
+function showProtoFeedback(text) {
+  const el = document.getElementById('protoToast');
+  el.textContent = `仅演示 · ${text}`;
+  el.classList.add('is-show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('is-show'), 2400);
+}
+
+function getAgentRuntime(actor) {
+  if (actor.kind !== 'agent') return { status: 'online', disabled: false, label: '', workError: false };
+  if (actor.id === 'agent-global' || actor.id === 'agent-my-global') {
+    if (state.globalStatus === 'disabled') return { status: 'disabled', disabled: true, label: '已停用', workError: false };
+    if (state.globalStatus === 'offline') return { status: 'offline', disabled: false, label: '节点离线', workError: false };
+    if (state.globalStatus === 'work_error') return { status: 'online', disabled: false, label: '运行中', workError: true };
+    if (state.globalStatus === 'idle') return { status: 'online', disabled: false, label: '空闲', workError: false };
+    return { status: 'running', disabled: false, label: '运行中', workError: false };
+  }
+  return { status: actor.status || 'online', disabled: false, label: '在线', workError: false };
+}
+
+function renderAvatar(actor, size = 34, showDot = true) {
+  const cls = actor.kind === 'human' ? 'av--human' : actor.role === 'personal' ? 'av--pa' : 'av--agent';
+  const rt = getAgentRuntime(actor);
+  const dot = showDot && actor.kind === 'agent'
+    ? `<span class="av-dot av-dot--${rt.status}" aria-hidden="true"></span>`
+    : '';
+  const fs = Math.max(10, Math.round(size * 0.36));
+  return `<span class="av-wrap" style="width:${size}px;height:${size}px">
+    <span class="av ${cls}" style="width:${size}px;height:${size}px;background:${actor.bg};color:${actor.fg};font-size:${fs}px">${actor.initials}</span>
+    ${dot}
+  </span>`;
+}
+
+function actorSubtitle(actor, withStatus) {
+  if (actor.kind === 'human') {
+    const u = `@${actor.username}`;
+    return actor.isSelf ? `${u} · 我` : u;
+  }
+  const rt = getAgentRuntime(actor);
+  const st = withStatus ? (rt.disabled ? '已停用 · ' : rt.status === 'offline' ? '离线 · ' : '在线 · ') : '';
+  if (actor.role === 'personal') {
+    return `${st}${actor.isOwnerSelf ? '我的个人助手' : `${actor.ownerName}的个人助手`}`;
+  }
+  return `${st}${actor.isOwnerSelf ? '我管理' : `由 ${actor.ownerName} 管理`}`;
+}
+
+function canQuickMention(conv, actorId) {
+  return conv.kind === 'group' && conv.canWrite && actorId !== SELF_ID && conv.participants.includes(actorId);
+}
+
+function insertMentionIntoDraft(actorId) {
+  const actor = ACTORS[actorId];
+  const conv = CONVERSATIONS[state.convId];
+  if (!actor || !conv.canWrite) return;
+  const input = document.getElementById('composerInput');
+  let cur = state.drafts[conv.id] ?? '';
+  // If user typed trailing '@' to open mention picker, replace that '@'
+  if (state.pickerOpen && cur.endsWith('@')) {
+    cur = cur.slice(0, -1);
+  }
+  const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+  const next = `${cur}${sep}@${actor.name} `;
+  state.drafts[conv.id] = next;
+  state.pickerOpen = false;
+  if (input) {
+    input.value = next;
+    input.focus();
+    input.setSelectionRange(next.length, next.length);
+  }
+  renderMentionPicker();
+  updateSendButton();
+}
+
+function renderDemoBar() {
+  const bar = document.getElementById('demoBar');
+  const parts = [];
+  parts.push(`<span class="proto-demo-label">仅演示</span>`);
+  parts.push(`<button type="button" id="demoMarkNew" aria-pressed="${state.markNew}">标出本次新增</button>`);
+  parts.push(`<button type="button" id="demoDesktop" aria-pressed="${!state.phone}">桌面 1280px</button>`);
+  parts.push(`<button type="button" id="demoPhone" aria-pressed="${state.phone}">手机 390px</button>`);
+  parts.push(`<span class="sep"></span>`);
+
+  if (state.screen === 's2') {
+    const choices = [
+      ['dm-human', '真人单聊 · Lin Xia'],
+      ['dm-global', '全局助手 · 产品与体验'],
+      ['dm-pa', '他人公开 PA · Lin 的 PA'],
+      ['observer', '只读观察 · 双 PA']
+    ];
+    for (const [id, label] of choices) {
+      parts.push(`<button type="button" data-direct="${id}" aria-pressed="${state.directChoice === id}">${label}</button>`);
+    }
+    if (state.directChoice === 'dm-global') {
+      parts.push(`<span class="sep"></span>`);
+      for (const [st, label] of [['running', '运行中'], ['idle', '空闲'], ['offline', '节点离线'], ['work_error', 'Work 失败'], ['disabled', '已停用']]) {
+        parts.push(`<button type="button" data-gstatus="${st}" aria-pressed="${state.globalStatus === st}">${label}</button>`);
+      }
+    }
+  } else {
+    for (const [st, label] of [['running', '全局助手：运行中'], ['idle', '空闲'], ['offline', '节点离线'], ['work_error', 'Work 失败'], ['disabled', '已停用']]) {
+      parts.push(`<button type="button" data-gstatus="${st}" aria-pressed="${state.globalStatus === st}">${label}</button>`);
+    }
+    parts.push(`<span class="sep"></span>`);
+    parts.push(`<button type="button" id="demoDmFail" aria-pressed="${state.simulateDmFail}">模拟发消息失败</button>`);
+    if (state.screen === 's1') {
+      parts.push(`<button type="button" id="demoTogglePicker" aria-pressed="${state.pickerOpen}">展开 @ 候选</button>`);
+    }
+  }
+
+  parts.push(`<span class="sep"></span>`);
+  parts.push(`<button type="button" id="demoReset">重置本场景</button>`);
+  const hint = state.screen === 's1'
+    ? (state.phone ? '手机端：轻点头像看名片 · 长按头像 450ms 直接 @' : '桌面端：点头像看名片 · 悬停并点发送者名字直接 @')
+    : state.screen === 's2'
+      ? '点顶栏头像或标题核对单聊入口与隐藏冗余「发消息」'
+      : state.screen === 's3'
+        ? '点群成员行核对原地弹名片（不跳离当前群）'
+        : '点不同类型任务负责人核对统一名片与无报错降级';
+  parts.push(`<span class="note">${hint}</span>`);
+
+  bar.innerHTML = parts.join('');
+
+  document.getElementById('demoMarkNew').onclick = () => {
+    state.markNew = !state.markNew;
+    document.body.classList.toggle('mark-new', state.markNew);
+    renderDemoBar();
+    // Intentionally does NOT re-render card/chat so open state & draft stay untouched!
+  };
+  document.getElementById('demoDesktop').onclick = () => {
+    if (!state.phone) return;
+    state.phone = false;
+    document.getElementById('stage').classList.remove('is-phone');
+    renderDemoBar();
+    renderChatMessages();
+    if (state.openCard) positionCard();
+  };
+  document.getElementById('demoPhone').onclick = () => {
+    if (state.phone) return;
+    state.phone = true;
+    document.getElementById('stage').classList.add('is-phone');
+    renderDemoBar();
+    renderChatMessages();
+    if (state.openCard) positionCard();
+  };
+  bar.querySelectorAll('[data-direct]').forEach(btn => {
+    btn.onclick = () => {
+      state.directChoice = btn.dataset.direct;
+      state.convId = state.directChoice;
+      state.openCard = null;
+      renderAll();
+    };
+  });
+  bar.querySelectorAll('[data-gstatus]').forEach(btn => {
+    btn.onclick = () => {
+      state.globalStatus = btn.dataset.gstatus;
+      renderAll();
+    };
+  });
+  const dmFailBtn = document.getElementById('demoDmFail');
+  if (dmFailBtn) {
+    dmFailBtn.onclick = () => {
+      state.simulateDmFail = !state.simulateDmFail;
+      renderDemoBar();
+    };
+  }
+  const pickerBtn = document.getElementById('demoTogglePicker');
+  if (pickerBtn) {
+    pickerBtn.onclick = () => {
+      state.pickerOpen = !state.pickerOpen;
+      renderDemoBar();
+      renderMentionPicker();
+    };
+  }
+  document.getElementById('demoReset').onclick = () => {
+    state.globalStatus = 'running';
+    state.simulateDmFail = false;
+    state.openCard = null;
+    state.pickerOpen = false;
+    state.childrenExpanded = true;
+    state.drafts[state.convId] = '';
+    applyScreenDefaults(state.screen);
+    renderAll();
+  };
+}
+
+function applyScreenDefaults(screenId) {
+  state.screen = screenId;
+  state.openCard = null;
+  state.pickerOpen = false;
+  if (screenId === 's1') {
+    state.convId = 'group';
+    state.drawer = null;
+  } else if (screenId === 's2') {
+    state.convId = state.directChoice;
+    state.drawer = null;
+  } else if (screenId === 's3') {
+    state.convId = 'group';
+    state.drawer = 'members';
+  } else if (screenId === 's4') {
+    state.convId = 'group';
+    state.drawer = 'tasks';
+  }
+}
+
+function renderSidebar() {
+  const list = document.getElementById('sidebarList');
+  const items = ['group', 'dm-human', 'dm-global', 'dm-pa', 'observer'];
+  list.innerHTML = items.map(id => {
+    const c = CONVERSATIONS[id];
+    let av = '';
+    if (c.kind === 'group') {
+      av = `<span class="av av--group" style="width:36px;height:36px;font-size:13px">群</span>`;
+    } else if (c.kind === 'observer') {
+      const a = ACTORS[c.participants[0]], b = ACTORS[c.participants[1]];
+      av = `<span class="pair-av">
+        <span class="av av--pa" style="background:${a.bg};color:${a.fg}">${a.initials}</span>
+        <span class="av av--pa" style="background:${b.bg};color:${b.fg}">${b.initials}</span>
+      </span>`;
+    } else {
+      av = renderAvatar(ACTORS[c.peerId], 36, true);
+    }
+    return `<li>
+      <button type="button" class="chat-sidebar-row ${state.convId === id ? 'chat-sidebar-row--active' : ''}" data-sidebar-conv="${id}">
+        ${av}
+        <span class="chat-sidebar-row-body">
+          <span class="chat-sidebar-row-title-line">
+            <span class="chat-sidebar-row-title">${c.title}</span>
+            <span class="chat-sidebar-row-time">${c.time}</span>
+          </span>
+          <span class="chat-sidebar-row-preview">${c.preview}</span>
+        </span>
+      </button>
+    </li>`;
+  }).join('');
+
+  list.querySelectorAll('[data-sidebar-conv]').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.sidebarConv;
+      state.convId = id;
+      state.openCard = null;
+      state.pickerOpen = false;
+      if (id === 'group') {
+        state.screen = state.drawer === 'members' ? 's3' : state.drawer === 'tasks' ? 's4' : 's1';
+      } else {
+        state.directChoice = id;
+        state.screen = 's2';
+        state.drawer = null;
+      }
+      syncNavTabs();
+      renderAll();
+    };
+  });
+}
+
+function renderHeader() {
+  const conv = CONVERSATIONS[state.convId];
+  const header = document.getElementById('chatHeader');
+  let identityHtml = '';
+
+  if (conv.kind === 'group') {
+    identityHtml = `
+      <span class="av av--group" style="width:34px;height:34px;font-size:13px">群</span>
+      <div class="chat-pane-header-body">
+        <h2 class="chat-pane-title">${conv.title}</h2>
+        <button type="button" class="chat-pane-member-count" id="headerMembersBtn">${conv.participants.length} 位成员 <span aria-hidden="true">›</span></button>
+      </div>`;
+  } else if (conv.kind === 'observer') {
+    const a = ACTORS[conv.participants[0]], b = ACTORS[conv.participants[1]];
+    identityHtml = `
+      <span class="pair-av">
+        <span class="av av--pa" style="background:${a.bg};color:${a.fg}">${a.initials}</span>
+        <span class="av av--pa" style="background:${b.bg};color:${b.fg}">${b.initials}</span>
+      </span>
+      <div class="chat-pane-header-body">
+        <h2 class="chat-pane-title">${conv.title}</h2>
+      </div>`;
+  } else if (conv.kind === 'direct-user') {
+    const peer = ACTORS[conv.peerId];
+    identityHtml = `
+      <button type="button" class="chat-header-trigger is-new" id="headerHumanLink" aria-label="查看 ${peer.name} 个人主页">
+        ${renderAvatar(peer, 34, false)}
+        <div class="chat-pane-header-body">
+          <h2 class="chat-pane-title">${peer.name}</h2>
+          ${peer.signature ? `<span class="chat-pane-signature">${peer.signature}</span>` : ''}
+        </div>
+      </button>`;
+  } else if (conv.kind === 'direct-agent') {
+    const peer = ACTORS[conv.peerId];
+    const sub = peer.role === 'personal' ? '' : (peer.signature || '');
+    identityHtml = `
+      <button type="button" class="chat-header-trigger is-new" id="headerAgentBtn" data-anchor-key="header:${peer.id}" aria-haspopup="dialog">
+        ${renderAvatar(peer, 34, true)}
+        <div class="chat-pane-header-body">
+          <h2 class="chat-pane-title">${peer.name}</h2>
+          ${sub ? `<span class="chat-pane-signature">${sub}</span>` : ''}
+        </div>
+      </button>`;
+  }
+
+  header.innerHTML = `
+    <button type="button" class="chat-pane-back" aria-label="返回聊天列表">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="20" height="20"><path d="m12 5-7 7 7 7M5 12h14"/></svg>
+    </button>
+    <div class="chat-header-group">${identityHtml}</div>
+    ${conv.kind === 'group' ? `<button type="button" class="chat-pane-config-icon" id="headerSettingsBtn" aria-pressed="${state.drawer === 'members'}" aria-label="群设置" title="群设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="18" height="18"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </button>` : ''}
+    ${conv.kind !== 'observer' ? `<button type="button" class="chat-pane-config-icon" id="headerTasksBtn" aria-pressed="${state.drawer === 'tasks'}" aria-label="本会话任务" title="本会话任务">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="18" height="18"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+    </button>` : ''}
+  `;
+
+  document.getElementById('headerMembersBtn')?.addEventListener('click', () => toggleDrawer('members'));
+  document.getElementById('headerSettingsBtn')?.addEventListener('click', () => toggleDrawer('members'));
+  document.getElementById('headerTasksBtn')?.addEventListener('click', () => toggleDrawer('tasks'));
+  document.getElementById('headerHumanLink')?.addEventListener('click', () => {
+    const peer = ACTORS[conv.peerId];
+    showProtoFeedback(`已直达个人主页 /people/${peer.id}（顶栏头像与名字/签名均触发）`);
+  });
+  document.getElementById('headerAgentBtn')?.addEventListener('click', (e) => {
+    openCard(conv.peerId, `header:${conv.peerId}`, true, e.currentTarget);
+  });
+}
+
+function bindLongPressAvatar(btn, onTap, onLongPress) {
+  let timer = null;
+  let fired = false;
+  let moved = false;
+  let suppressClick = false;
+  let sx = 0, sy = 0;
+  const start = (e) => {
+    if (e.button && e.button !== 0) return;
+    fired = false;
+    moved = false;
+    suppressClick = false;
+    sx = e.clientX;
+    sy = e.clientY;
+    btn.classList.add('is-pressing');
+    timer = setTimeout(() => {
+      fired = true;
+      suppressClick = true;
+      btn.classList.remove('is-pressing');
+      onLongPress();
+    }, 450);
+  };
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+    btn.classList.remove('is-pressing');
+  };
+  const move = (e) => {
+    if (!timer) return;
+    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 6) {
+      moved = true;
+      cancel();
+    }
+  };
+  const end = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      btn.classList.remove('is-pressing');
+    }
+  };
+  btn.addEventListener('pointerdown', start);
+  btn.addEventListener('pointermove', move);
+  btn.addEventListener('pointerup', end);
+  btn.addEventListener('pointercancel', cancel);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  btn.addEventListener('click', (e) => {
+    if (suppressClick || fired) {
+      e.preventDefault();
+      suppressClick = false;
+      fired = false;
+      return;
+    }
+    if (!moved) onTap();
+  });
+}
+
+function renderChatMessages() {
+  const conv = CONVERSATIONS[state.convId];
+  const box = document.getElementById('chatMessages');
+  const showSender = conv.kind === 'group' || conv.kind === 'observer';
+  document.getElementById('observerNotice').classList.toggle('hidden', conv.kind !== 'observer');
+  document.getElementById('chatComposer').classList.toggle('hidden', !conv.canWrite);
+
+  const input = document.getElementById('composerInput');
+  if (input && conv.canWrite) {
+    input.placeholder = conv.kind === 'group'
+      ? `发送消息给 ${conv.title}，输入 @ 提及成员`
+      : `发送消息给 ${conv.title}`;
+    input.value = state.drafts[conv.id] ?? '';
+    updateSendButton();
+  }
+
+  box.innerHTML = `<div class="chat-time-divider">18:42</div>` + conv.messages.map(m => {
+    const actor = ACTORS[m.sender];
+    const isSelf = actor.id === SELF_ID;
+    const mentionable = canQuickMention(conv, actor.id);
+    const anchorKey = `msg:${m.id}`;
+    const isExpanded = state.openCard?.anchorKey === anchorKey;
+    const bodyHtml = m.parts.map(p => {
+      if (p.t === 'text') return p.v;
+      const t = ACTORS[p.id];
+      const chipKey = `chip:${m.id}:${t.id}`;
+      return `<button type="button" class="chat-mention-chip is-new" data-chip-actor="${t.id}" data-anchor-key="${chipKey}">@${t.name}</button>`;
+    }).join('');
+
+    let metaHtml = '';
+    if (showSender && !isSelf) {
+      if (!state.phone && mentionable) {
+        metaHtml = `<div class="chat-bubble-meta">
+          <button type="button" class="chat-sender-mention-btn is-new" data-quick-at="${actor.id}" aria-label="提及 ${actor.name}">
+            <span class="at-prefix" aria-hidden="true">@</span><span>${actor.name}</span>
+          </button>
+        </div>`;
+      } else {
+        metaHtml = `<div class="chat-bubble-meta"><span class="chat-bubble-sender">${actor.name}</span></div>`;
+      }
+    }
+
+    const markAvatarNew = actor.kind === 'agent' || (conv.kind === 'group' && state.phone && mentionable);
+    return `<div class="chat-bubble ${isSelf ? 'chat-bubble--user' : 'chat-bubble--agent'}">
+      <button type="button" class="chat-bubble-avatar-btn ${markAvatarNew ? 'is-new' : ''}" data-avatar-actor="${actor.id}" data-anchor-key="${anchorKey}" data-mentionable="${mentionable}" aria-label="查看 ${actor.name} 的名片" aria-haspopup="dialog" aria-expanded="${isExpanded}">
+        ${renderAvatar(actor, 32, true)}
+      </button>
+      <div class="chat-bubble-column">
+        ${metaHtml}
+        <div class="chat-bubble-card">${bodyHtml}</div>
+        <span class="chat-bubble-time">${m.time}</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  box.querySelectorAll('[data-avatar-actor]').forEach(btn => {
+    const actorId = btn.dataset.avatarActor;
+    const anchorKey = btn.dataset.anchorKey;
+    const mentionable = btn.dataset.mentionable === 'true';
+    const inDirectWithPeer = (conv.kind === 'direct-user' || conv.kind === 'direct-agent') && conv.peerId === actorId;
+    if (state.phone && mentionable) {
+      bindLongPressAvatar(
+        btn,
+        () => openCard(actorId, anchorKey, inDirectWithPeer, btn),
+        () => {
+          insertMentionIntoDraft(actorId);
+          showProtoFeedback(`手机长按头像：已插入 @${ACTORS[actorId].name}`);
+        }
+      );
+    } else {
+      btn.onclick = () => openCard(actorId, anchorKey, inDirectWithPeer, btn);
+    }
+  });
+
+  box.querySelectorAll('[data-quick-at]').forEach(btn => {
+    btn.onclick = () => insertMentionIntoDraft(btn.dataset.quickAt);
+  });
+
+  box.querySelectorAll('[data-chip-actor]').forEach(btn => {
+    btn.onclick = () => openCard(btn.dataset.chipActor, btn.dataset.anchorKey, false, btn);
+  });
+}
+
+function renderMentionPicker() {
+  const conv = CONVERSATIONS[state.convId];
+  const picker = document.getElementById('mentionPicker');
+  if (!state.pickerOpen || conv.kind !== 'group') {
+    picker.classList.add('hidden');
+    return;
+  }
+  picker.classList.remove('hidden');
+  const candidates = conv.participants.filter(id => id !== SELF_ID).map(id => ACTORS[id]);
+  picker.innerHTML = `
+    <div class="chat-mention-picker-header">选择要提及的成员</div>
+    <div class="chat-mention-picker-list">
+      ${candidates.map(a => `
+        <button type="button" class="chat-mention-picker-row" data-pick="${a.id}">
+          ${renderAvatar(a, 26, true)}
+          <span class="chat-mention-picker-name">${a.name}</span>
+          <span class="chat-mention-picker-sub">${actorSubtitle(a, false)}</span>
+        </button>
+      `).join('')}
+    </div>`;
+  picker.querySelectorAll('[data-pick]').forEach(btn => {
+    btn.onmousedown = (e) => {
+      e.preventDefault();
+      insertMentionIntoDraft(btn.dataset.pick);
+    };
+  });
+}
+
+function toggleDrawer(kind) {
+  state.drawer = state.drawer === kind ? null : kind;
+  if (state.drawer === 'members') state.screen = 's3';
+  else if (state.drawer === 'tasks') state.screen = 's4';
+  else if (state.convId === 'group') state.screen = 's1';
+  syncNavTabs();
+  renderDemoBar();
+  renderHeader();
+  renderRightDrawer();
+}
+
+function renderRightDrawer() {
+  const drawer = document.getElementById('rightDrawer');
+  const conv = CONVERSATIONS[state.convId];
+  if (!state.drawer || (state.drawer === 'members' && conv.kind !== 'group')) {
+    drawer.classList.add('hidden');
+    return;
+  }
+  drawer.classList.remove('hidden');
+
+  if (state.drawer === 'members') {
+    const members = conv.participants.map(id => ACTORS[id]);
+    drawer.innerHTML = `
+      <div class="right-drawer-head">
+        <h3>群聊设置</h3>
+        <button type="button" class="right-drawer-close" id="closeDrawerBtn" aria-label="关闭">×</button>
+      </div>
+      <div class="right-drawer-body">
+        <div class="gs-section-label">成员 (${members.length})</div>
+        <ul class="gs-members">
+          ${members.map(m => {
+            const key = `member:${m.id}`;
+            return `<li>
+              <button type="button" class="gs-member-btn ${m.kind === 'agent' ? 'is-new' : ''}" data-member-card="${m.id}" data-anchor-key="${key}">
+                ${renderAvatar(m, 34, true)}
+                <span class="gs-member-text">
+                  <span class="gs-member-name">
+                    ${m.name}
+                    ${m.id === SELF_ID ? '<span class="gs-role-tag">群主</span>' : ''}
+                  </span>
+                  <span class="gs-member-sub">${actorSubtitle(m, true)}</span>
+                </span>
+                <span class="gs-chev" aria-hidden="true">›</span>
+              </button>
+            </li>`;
+          }).join('')}
+        </ul>
+        <div class="gs-controls static-bg">
+          <div class="gs-control-row"><span>可见范围</span><span>私密群</span></div>
+          <div class="gs-control-row"><span>置顶聊天</span><span>关</span></div>
+          <div class="gs-control-row"><span>消息免打扰</span><span>关</span></div>
+        </div>
+      </div>`;
+    drawer.querySelectorAll('[data-member-card]').forEach(btn => {
+      btn.onclick = () => openCard(btn.dataset.memberCard, btn.dataset.anchorKey, false, btn);
+    });
+  } else {
+    drawer.innerHTML = `
+      <div class="right-drawer-head">
+        <h3>本会话任务</h3>
+        <button type="button" class="right-drawer-close" id="closeDrawerBtn" aria-label="关闭">×</button>
+      </div>
+      <div class="right-drawer-body">
+        ${TASKS.map(tk => {
+          const a = ACTORS[tk.assignee];
+          const key = `task:${tk.id}`;
+          return `<div class="task-item">
+            <p class="task-item-title">${tk.title}</p>
+            <div class="task-item-meta">
+              <span class="task-status-tag ${tk.status === 'doing' ? 'task-status-tag--doing' : ''}">${tk.statusLabel}</span>
+              <button type="button" class="tasks-assignee-pill is-new" data-task-actor="${a.id}" data-anchor-key="${key}">
+                ${renderAvatar(a, 20, true)}
+                <span>${a.name}</span>
+              </button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+    drawer.querySelectorAll('[data-task-actor]').forEach(btn => {
+      btn.onclick = () => openCard(btn.dataset.taskActor, btn.dataset.anchorKey, false, btn);
+    });
+  }
+
+  document.getElementById('closeDrawerBtn').onclick = () => {
+    state.drawer = null;
+    if (state.convId === 'group') state.screen = 's1';
+    syncNavTabs();
+    renderDemoBar();
+    renderHeader();
+    renderRightDrawer();
+  };
+}
+
+function openCard(actorId, anchorKey, fromDirectPeer, anchorEl) {
+  if (state.openCard && state.openCard.anchorKey === anchorKey && state.openCard.actorId === actorId) {
+    closeCard();
+    return;
+  }
+  state.openCard = {
+    actorId,
+    anchorKey,
+    anchorEl,
+    fromDirectPeer: Boolean(fromDirectPeer),
+    dmBusy: false,
+    dmError: false
+  };
+  renderCard();
+}
+
+function closeCard() {
+  state.openCard = null;
+  document.getElementById('cardLayer').classList.remove('is-open');
+  document.querySelectorAll('[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+}
+
+function positionCard() {
+  const card = document.getElementById('identityCard');
+  const layer = document.getElementById('cardLayer');
+  if (!state.openCard || state.phone) {
+    card.style.left = '';
+    card.style.top = '';
+    return;
+  }
+  const anchorEl = document.querySelector(`[data-anchor-key="${state.openCard.anchorKey}"]`) || state.openCard.anchorEl;
+  if (!anchorEl) return;
+  const layerRect = layer.getBoundingClientRect();
+  const rect = anchorEl.getBoundingClientRect();
+  const cardW = card.offsetWidth || 326;
+  const cardH = card.offsetHeight || 240;
+  let left, top;
+  if (state.openCard.anchorKey.startsWith('header:')) {
+    left = Math.max(12, Math.min(rect.left - layerRect.left, layerRect.width - cardW - 12));
+    top = rect.bottom - layerRect.top + 8;
+  } else {
+    left = rect.right - layerRect.left + 10;
+    if (left + cardW > layerRect.width - 12) {
+      left = Math.max(12, rect.left - layerRect.left - cardW - 10);
+    }
+    top = rect.top - layerRect.top - 6;
+  }
+  if (top + cardH > layerRect.height - 12) {
+    top = Math.max(12, layerRect.height - cardH - 12);
+  }
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+}
+
+function renderCard() {
+  const layer = document.getElementById('cardLayer');
+  const card = document.getElementById('identityCard');
+  if (!state.openCard) {
+    layer.classList.remove('is-open');
+    return;
+  }
+  const actor = ACTORS[state.openCard.actorId];
+  const rt = getAgentRuntime(actor);
+  const isAgent = actor.kind === 'agent';
+  const showWork = isAgent && actor.workMode === 'global' && actor.canViewWork && !rt.disabled;
+  const showDm = !actor.isSelf && !state.openCard.fromDirectPeer && !rt.disabled;
+
+  let subHtml = '';
+  if (!isAgent) {
+    subHtml = `@${actor.username}`;
+  } else if (actor.role === 'personal') {
+    subHtml = actor.isOwnerSelf
+      ? '我的个人助手'
+      : `<button type="button" class="ic-owner-link" data-owner-id="${actor.ownerId}">${actor.ownerName}</button> 的个人助手`;
+  } else {
+    subHtml = actor.isOwnerSelf
+      ? '数字员工 · 我管理'
+      : `数字员工 · 由 <button type="button" class="ic-owner-link" data-owner-id="${actor.ownerId}">${actor.ownerName}</button> 管理`;
+  }
+
+  const profileRoute = !isAgent
+    ? (actor.isSelf ? '/settings/account' : `/people/${actor.id}`)
+    : `/settings/agents/${actor.id}`;
+  const nameHtml = actor.canViewProfile
+    ? `<button type="button" class="ic-name-link" data-route="${profileRoute}">${actor.name}<span style="font-size:13px;opacity:.7" aria-hidden="true">↗</span></button>`
+    : `<span class="ic-name-static">${actor.name}</span>`;
+
+  let workHtml = '';
+  if (showWork) {
+    if (rt.workError) {
+      workHtml = `<div class="ic-work">
+        <div class="ic-error" style="margin:0" role="alert">
+          <span>暂时无法查看工作状态</span>
+          <button type="button" class="ic-retry-btn" id="icWorkRetry">重试</button>
+        </div>
+      </div>`;
+    } else {
+      const dotColor = rt.status === 'offline' ? '#a8a2b2' : '#22a06b';
+      const activeChildren = rt.status === 'running' ? (actor.children || []) : [];
+      const toolBlock = rt.status === 'running'
+        ? `<div class="ic-tool">最近调用 <code>read_file</code> 核对名片权限矩阵 · 进行中</div>`
+        : '';
+      const childrenBlock = rt.status === 'offline'
+        ? `<div class="ic-work-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--im-border)"><span class="ic-work-label">子 Agent</span><span class="ic-work-label">状态未知</span></div>`
+        : activeChildren.length > 0
+          ? `<button type="button" class="ic-children-btn" id="icChildrenBtn" aria-expanded="${state.childrenExpanded}">
+              <span class="ic-work-label">子 Agent</span>
+              <span><strong>${activeChildren.length} 个执行中</strong> ${state.childrenExpanded ? '▴' : '▾'}</span>
+            </button>
+            ${state.childrenExpanded ? `<ul class="ic-children-list">
+              ${activeChildren.map(ch => `<li class="ic-child-row">
+                <button type="button" class="ic-child-link" data-route="/settings/agents/${actor.id}?view=work&work_session=${ch.id}">${ch.title}</button>
+                <span class="ic-child-meta">${ch.runtime} · ${ch.status}</span>
+              </li>`).join('')}
+            </ul>` : ''}`
+          : `<div class="ic-work-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--im-border)"><span class="ic-work-label">子 Agent</span><strong>0 个执行中</strong></div>`;
+
+      workHtml = `<div class="ic-work">
+        <div class="ic-work-row">
+          <span class="ic-work-label">工作状态</span>
+          <span class="ic-status-badge"><span class="ic-status-dot" style="background:${dotColor}"></span>${rt.label}</span>
+        </div>
+        ${toolBlock}
+        ${childrenBlock}
+        ${actor.nodeName ? `<div class="ic-node-row"><span>所在节点</span><strong>${actor.nodeName}</strong></div>` : ''}
+      </div>`;
+    }
+  }
+
+  const actions = [];
+  if (showDm) {
+    actions.push(`<button type="button" class="ic-btn ic-btn--primary" id="icDmBtn" ${state.openCard.dmBusy ? 'disabled' : ''}>${state.openCard.dmBusy ? '正在打开…' : '发消息'}</button>`);
+  }
+  if (showWork && !rt.workError) {
+    actions.push(`<button type="button" class="ic-btn" data-route="/settings/agents/${actor.id}?view=work">工作记录 ↗</button>`);
+  }
+  if (actor.isSelf) {
+    actions.push(`<button type="button" class="ic-btn" data-route="/settings/account">账号资料 ↗</button>`);
+  }
+
+  card.setAttribute('aria-label', actor.name);
+  card.innerHTML = `
+    <div class="ic-grab" aria-hidden="true"></div>
+    <header class="ic-header">
+      ${renderAvatar(actor, 40, true)}
+      <div class="ic-identity">
+        <div class="ic-title-row">
+          ${nameHtml}
+          ${actor.isSelf ? '<span class="ic-pill ic-pill--self">我</span>' : ''}
+          ${rt.disabled ? '<span class="ic-pill ic-pill--disabled">已停用</span>' : ''}
+        </div>
+        <div class="ic-sub">${subHtml}</div>
+      </div>
+      <div class="ic-head-icons">
+        ${isAgent && actor.canConfigure ? `<button type="button" class="ic-icon-btn" data-route="/settings/agents/${actor.id}?view=config" title="Agent 配置" aria-label="Agent 配置">⚙</button>` : ''}
+        <button type="button" class="ic-icon-btn" id="icClose" title="关闭" aria-label="关闭">×</button>
+      </div>
+    </header>
+    ${actor.signature ? `<p class="ic-signature">${actor.signature}</p>` : ''}
+    ${rt.disabled ? `<div class="ic-notice">该助手已停用，暂不接收新消息。</div>` : ''}
+    ${workHtml}
+    ${state.openCard.dmError ? `<p class="ic-error" id="icDmError" role="alert">无法打开私聊，请重试</p>` : ''}
+    ${actions.length ? `<footer class="ic-actions">${actions.join('')}</footer>` : ''}
+  `;
+
+  layer.classList.add('is-open');
+  positionCard();
+
+  document.getElementById('icClose').onclick = closeCard;
+  document.getElementById('icChildrenBtn')?.addEventListener('click', () => {
+    state.childrenExpanded = !state.childrenExpanded;
+    renderCard();
+  });
+  document.getElementById('icWorkRetry')?.addEventListener('click', () => {
+    state.globalStatus = 'running';
+    renderDemoBar();
+    renderCard();
+  });
+
+  const triggerDm = () => {
+    if (!state.openCard || state.openCard.dmBusy) return;
+    state.openCard.dmBusy = true;
+    state.openCard.dmError = false;
+    renderCard();
+    setTimeout(() => {
+      if (!state.openCard) return;
+      state.openCard.dmBusy = false;
+      if (state.simulateDmFail) {
+        state.openCard.dmError = true;
+        renderCard();
+        return;
+      }
+      const targetId = state.openCard.actorId;
+      closeCard();
+      const targetConv = targetId === 'human-lin' ? 'dm-human'
+        : targetId === 'agent-global' ? 'dm-global'
+        : targetId === 'agent-pa' ? 'dm-pa' : null;
+      if (targetConv) {
+        state.directChoice = targetConv;
+        state.convId = targetConv;
+        state.screen = 's2';
+        state.drawer = null;
+        syncNavTabs();
+        renderAll();
+      } else {
+        showProtoFeedback(`已发起与「${ACTORS[targetId].name}」的 1:1 私聊`);
+      }
+    }, 320);
+  };
+  document.getElementById('icDmBtn')?.addEventListener('click', triggerDm);
+
+  card.querySelectorAll('[data-owner-id]').forEach(btn => {
+    btn.onclick = () => {
+      const ownerId = btn.dataset.ownerId;
+      showProtoFeedback(`进入管理人主页 /people/${ownerId}`);
+      closeCard();
+    };
+  });
+  card.querySelectorAll('[data-route]').forEach(btn => {
+    btn.onclick = () => {
+      showProtoFeedback(`跳转至 ${btn.dataset.route}`);
+      closeCard();
+    };
+  });
+}
+
+function updateSendButton() {
+  const input = document.getElementById('composerInput');
+  const send = document.getElementById('composerSend');
+  if (input && send) send.disabled = !input.value.trim();
+}
+
+function syncNavTabs() {
+  document.querySelectorAll('.proto-tab').forEach(tab => {
+    tab.setAttribute('aria-selected', String(tab.dataset.screen === state.screen));
+  });
+}
+
+function renderAll() {
+  renderDemoBar();
+  renderSidebar();
+  renderHeader();
+  renderChatMessages();
+  renderMentionPicker();
+  renderRightDrawer();
+  renderCard();
+}
+
+// Navigation tab events
+document.querySelectorAll('.proto-tab').forEach(tab => {
+  tab.onclick = () => {
+    applyScreenDefaults(tab.dataset.screen);
+    syncNavTabs();
+    renderAll();
+  };
+});
+
+document.getElementById('cardScrim').onclick = closeCard;
+
+// Composer events
+const composerInput = document.getElementById('composerInput');
+composerInput.addEventListener('input', () => {
+  const conv = CONVERSATIONS[state.convId];
+  state.drafts[conv.id] = composerInput.value;
+  updateSendButton();
+  if (conv.kind === 'group' && composerInput.value.endsWith('@')) {
+    state.pickerOpen = true;
+    renderDemoBar();
+    renderMentionPicker();
+  } else if (state.pickerOpen && !composerInput.value.includes('@')) {
+    state.pickerOpen = false;
+    renderDemoBar();
+    renderMentionPicker();
+  }
+});
+document.getElementById('composerSend').addEventListener('click', () => {
+  const conv = CONVERSATIONS[state.convId];
+  const text = (state.drafts[conv.id] || '').trim();
+  if (!text) return;
+  conv.messages.push({ id: `local-${Date.now()}`, sender: SELF_ID, time: '刚刚', parts: [{ t: 'text', v: text }] });
+  state.drafts[conv.id] = '';
+  composerInput.value = '';
+  state.pickerOpen = false;
+  renderAll();
+  const box = document.getElementById('chatMessages');
+  box.scrollTop = box.scrollHeight;
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (state.openCard) closeCard();
+    else if (state.pickerOpen) {
+      state.pickerOpen = false;
+      renderDemoBar();
+      renderMentionPicker();
+    }
+  }
+});
+window.addEventListener('resize', () => { if (state.openCard) positionCard(); });
+
+renderAll();
+</script>
+</body>
+</html>

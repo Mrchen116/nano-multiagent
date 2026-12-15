@@ -261,6 +261,8 @@ export interface MentionCandidate {
   user_id: string;
   agent_id?: string;
   display_name: string;
+  username?: string | null;
+  subtitle?: string | null;
   initials: string;
   status: "online" | "offline";
 }

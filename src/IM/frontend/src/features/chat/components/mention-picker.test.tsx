@@ -100,5 +100,17 @@ describe("MentionPicker", () => {
       expect(handles).toContain("@agent_legacy");
       expect(handles).toContain("@agent-modern");
     });
+
+    it("prefers readable subtitle and username over raw user_id when provided", () => {
+      const READABLE: MentionCandidate[] = [
+        { user_id: "u-lin", display_name: "Lin Xia", username: "linxia", subtitle: "@linxia", initials: "LX", status: "online" },
+        { user_id: "u-ag-1", agent_id: "planner", display_name: "Planner", subtitle: "Managed by Lin Xia", initials: "PL", status: "online" },
+      ];
+      render(<MentionPicker candidates={READABLE} query="" onSelect={() => {}} onClose={() => {}} />);
+      const handles = Array.from(document.querySelectorAll(".chat-mention-picker-handle")).map(
+        (el) => el.textContent
+      );
+      expect(handles).toEqual(["@linxia", "Managed by Lin Xia"]);
+    });
   });
 });

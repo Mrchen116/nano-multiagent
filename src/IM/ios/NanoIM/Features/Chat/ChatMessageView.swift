@@ -125,6 +125,8 @@ struct ChatMessageView: View {
     var locateQuote: ((String) -> Void)?
     var openActivity: (() -> Void)?
     var openCard: (() -> Void)?
+    var onLongPressMention: (() -> Void)?
+    var contextMenuActions: (() -> AnyView)?
     var optimisticLeadingStatus: AnyView?
     var optimisticPhotos: OptimisticPhotoPresentation?
     var suppressDeliveryMetadata = false
@@ -133,6 +135,8 @@ struct ChatMessageView: View {
     let refreshed: () -> Void
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
+    @State private var pressingAvatar = false
+    @State private var suppressNextAvatarTap = false
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
     private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
@@ -157,22 +161,69 @@ struct ChatMessageView: View {
                     senderAvatar
                     senderIdentity
                 }
-                messageContent
+                if let contextMenuActions {
+                    messageContent.contextMenu { contextMenuActions() }
+                } else {
+                    messageContent
+                }
                 if hasMetadata { metadata }
             }.frame(maxWidth: .infinity, alignment: .leading)
         } else { bubble }
     }
     @ViewBuilder private var senderAvatar: some View {
         let avatar = AvatarView(id: .sender(message), size: 32)
-        if let openActivity {
-            Button(action: openActivity) { avatar }.buttonStyle(.plain)
-                .accessibilityLabel(L("查看\(senderName)的活动", "View activity for \(senderName)"))
-                .accessibilityIdentifier("chat.message.activity." + message.id)
-        } else if let openCard {
-            Button(action: openCard) { avatar }.buttonStyle(.plain)
-                .accessibilityLabel(L("查看\(senderName)的名片", "View contact for \(senderName)"))
-                .accessibilityIdentifier("chat.message.contact." + message.id)
-        } else { avatar }
+            .scaleEffect(pressingAvatar ? 0.91 : 1.0)
+            .overlay {
+                if pressingAvatar {
+                    Circle().strokeBorder(NanoTheme.accent, lineWidth: 2).padding(-3)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: pressingAvatar)
+        let tapAction = openActivity ?? openCard
+        let a11yLabel = openActivity != nil
+            ? L("查看\(senderName)的活动", "View activity for \(senderName)")
+            : L("查看\(senderName)的名片", "View contact for \(senderName)")
+        let a11yID = openActivity != nil
+            ? "chat.message.activity." + message.id
+            : "chat.message.contact." + message.id
+        if let onLongPressMention {
+            avatar
+                .contentShape(Circle())
+                .onLongPressGesture(
+                    minimumDuration: 0.45,
+                    maximumDistance: 12,
+                    perform: {
+                        suppressNextAvatarTap = true
+                        pressingAvatar = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onLongPressMention()
+                    },
+                    onPressingChanged: { pressing in
+                        if pressing { suppressNextAvatarTap = false }
+                        pressingAvatar = pressing
+                    }
+                )
+                .onTapGesture {
+                    if suppressNextAvatarTap {
+                        suppressNextAvatarTap = false
+                        return
+                    }
+                    tapAction?()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(a11yLabel)
+                .accessibilityHint(L("轻点查看名片，长按 @ 提及", "Tap to view card, long-press to @mention"))
+                .accessibilityIdentifier(a11yID)
+                .accessibilityAction { tapAction?() }
+                .accessibilityAction(named: L("提及 \(senderName)", "Mention \(senderName)")) { onLongPressMention() }
+        } else if let tapAction {
+            Button(action: tapAction) { avatar }.buttonStyle(.plain)
+                .accessibilityLabel(a11yLabel)
+                .accessibilityIdentifier(a11yID)
+        } else {
+            avatar
+        }
     }
 
     private var taskNoticeText: AttributedString {
@@ -205,10 +256,10 @@ struct ChatMessageView: View {
                 if mine, let optimisticLeadingStatus {
                     HStack(alignment: .center, spacing: 6) {
                         optimisticLeadingStatus
-                        messageContent
+                        bubbleMessageContent
                     }
                 } else {
-                    messageContent
+                    bubbleMessageContent
                 }
                 if hasMetadata { metadata }
             }
@@ -223,6 +274,13 @@ struct ChatMessageView: View {
         }.font(.caption).foregroundStyle(NanoTheme.muted).padding(.horizontal, 4)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(message.pa_agent_id != nil ? senderName + L("，由 PA 代发", ", sent by PA") : senderName + (message.delegation?["label"].stringValue.map { ", " + $0 } ?? ""))
+    }
+    @ViewBuilder private var bubbleMessageContent: some View {
+        if let contextMenuActions {
+            messageContent.contextMenu { contextMenuActions() }
+        } else {
+            messageContent
+        }
     }
     private var messageContent: some View {
         VStack(alignment: .leading, spacing: 10) {

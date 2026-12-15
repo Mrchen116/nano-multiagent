@@ -10,7 +10,7 @@ import { TEST_AUTH_USER } from "../test/render-router";
 import { useAuthStore } from "./auth/auth-store";
 import { PeopleDirectoryPage } from "./people/people-directory-page";
 import { AgentsListPage } from "./settings/agents/agents-list-page";
-import { AgentActivityPopover } from "./chat/components/agent-activity-popover";
+import { IdentityCardPopover, resolveIdentitySubject } from "./chat/components/identity-card-popover";
 import { MessageTaskCards } from "./chat/components/message-task-cards";
 import { GroupTaskPanel } from "./tasks/group-task-panel";
 import { TaskFocusDesk } from "./tasks/task-focus-desk";
@@ -229,7 +229,7 @@ describe("stale-while-error preservation across polled and settings views", () =
     expect(screen.getAllByText("Review checklist").length).toBe(3);
   });
 
-  it("keeps AgentActivityPopover content and links visible when background activity poll fails", async () => {
+  it("keeps IdentityCardPopover work content and links visible when background activity poll fails", async () => {
     let fail = false;
     vi.stubGlobal(
       "fetch",
@@ -254,11 +254,17 @@ describe("stale-while-error preservation across polled and settings views", () =
     );
 
     const client = createTestQueryClient();
-    const anchor = { agentId: "agent-1", name: "Atlas", element: document.createElement("button") };
+    const actor = { type: "agent" as const, id: "agent-1", display_name: "Atlas" };
+    const anchor = { actor, element: document.createElement("button") };
+    const subject = resolveIdentitySubject({
+      actor,
+      globalAgentIds: ["agent-1"],
+      manageableWorkAgentIds: ["agent-1"],
+    });
     render(
       withMemoryRouter(
         client,
-        <AgentActivityPopover anchor={anchor} canConfigure={true} onClose={() => {}} />,
+        <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} />,
         { initialEntries: ["/"] },
       ),
     );

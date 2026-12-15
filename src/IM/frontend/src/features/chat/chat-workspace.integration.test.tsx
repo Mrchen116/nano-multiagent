@@ -635,7 +635,7 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c2");
     await user.click(await screen.findByTestId("thread-entry-topic-a"));
     const thread = screen.getByRole("complementary", { name: "Thread" });
-    const activity = { name: "View Planner’s activity" };
+    const activity = { name: "View Planner’s card" };
     const [rootAvatar, replyAvatar] = await within(thread).findAllByRole("button", activity);
     const timelineAvatar = within(document.getElementById("chat-message-topic-a")!).getByRole("button", activity);
 
@@ -643,7 +643,7 @@ describe("ChatWorkspacePage — integration", () => {
       await user.click(avatar);
       const card = await screen.findByRole("dialog", { name: "Planner" });
       expect(await within(card).findByText("Running")).toBeVisible();
-      expect(within(card).getByRole("link", { name: "Open Work" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
+      expect(within(card).getByRole("link", { name: "Work records" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
       expect(avatar).toHaveAttribute("aria-expanded", "true");
       expect(timelineAvatar).toHaveAttribute("aria-expanded", "false");
 
@@ -868,7 +868,8 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("renders the conversation list and the active conversation messages", async () => {
     renderAtRoute("/chat/c1");
-    expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
+    const sidebar = document.querySelector(".chat-sidebar") as HTMLElement;
+    expect(await within(sidebar).findByRole("button", { name: /Planner/ })).toBeInTheDocument();
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
     // Header title rendered too:
     expect(screen.getByRole("heading", { name: "Planner" })).toBeInTheDocument();
@@ -2746,7 +2747,8 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c2");
     expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
 
-    await user.click(screen.getByRole("button", { name: /Planner/i }));
+    const sidebar = document.querySelector(".chat-sidebar") as HTMLElement;
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
     await screen.findByText("Hi Planner");
     expect(screen.queryByTestId("thread-unread-jump-pill")).not.toBeInTheDocument();
 

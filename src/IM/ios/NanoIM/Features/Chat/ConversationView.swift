@@ -26,6 +26,7 @@ struct ConversationView: View {
     @State private var peer: Contact?
     @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
+    @State private var mentionDirectory = ContactDirectoryPages(allPages: true)
     @State private var history: MessageContextPage?
     @State private var historyVisit: UUID?
     @State private var targetReply: String?
@@ -39,24 +40,63 @@ struct ConversationView: View {
     }
     private var headerContact: Contact? {
         if let peer { return peer }
-        guard let id = conversation?.directActivityAgentID,
-              conversation?.write_blocked_reason == nil else { return nil }
+        guard let id = conversation?.directActivityAgentID else { return nil }
         return directContact ?? store.agentContacts[id]
     }
 
     private var headerAction: (() -> Void)? {
-        if let directContact { return { work.activity = directContact } }
-        guard let headerContact else { return nil }
-        return { card = ChatCardTarget(actor: headerContact.actor) }
+        if let directContact, directContact.lifecycle_disabled != true {
+            return { work.activity = directContact }
+        }
+        if let headerContact {
+            return { card = ChatCardTarget(actor: headerContact.actor) }
+        }
+        if let conversation,
+           conversation.type == "direct",
+           conversation.is_observer != true,
+           conversation.direct_kind != "agent-agent",
+           let agent = conversation.peerAgent {
+            return { card = ChatCardTarget(actor: agent) }
+        }
+        return nil
     }
 
     private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
-        guard let conversation, conversation.external_source == nil,
-              message.sender.is_deleted != true, message.sender.is_stale != true,
-              message.sender.type == "agent" || (message.sender.type == "user" && teamDiscoveryEnabled),
-              let actor = conversation.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
+        guard message.sender.type != "system",
+              message.sender.avatar_id?.hasPrefix("external:") != true
         else { return nil }
+        let actor = conversation?.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
+            ?? ActorRef(
+                avatar_id: message.sender.avatar_id,
+                type: message.sender.type,
+                id: message.sender.id,
+                display_name: message.sender.display_name,
+                user_id: message.sender.user_id ?? message.sender_user_id,
+                is_stale: message.sender.is_stale,
+                is_deleted: message.sender.is_deleted,
+                role: message.sender.role,
+                avatar_variant: message.sender.avatar_variant,
+                avatar_version: message.sender.avatar_version
+            )
         return { card = ChatCardTarget(actor: actor) }
+    }
+
+    private func quickMentionAction(_ message: ChatMessage) -> (() -> Void)? {
+        guard let actor = ChatIdentityPresentation.canQuickMention(
+            message: message,
+            in: conversation,
+            selfID: store.user.id
+        ) else { return nil }
+        return { appendMention(actor) }
+    }
+
+    private func contactForMention(_ actor: ActorRef) -> Contact? {
+        if actor.type == "agent" {
+            return store.agentContacts[actor.id]
+                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
+        }
+        let uid = actor.user_id ?? actor.id
+        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
     }
 
     private func appendMention(_ actor: ActorRef) {
@@ -365,7 +405,7 @@ struct ConversationView: View {
                     .id(root.id)
             }
         }
-        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
+        .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: conversation, openChat: openChat))
         .task(id: location) {
             guard let target = location else { return }
             operationError = nil
@@ -418,7 +458,13 @@ struct ConversationView: View {
                              surface: .conversation(conversationID), signature: headerContact?.visibleSignature,
                              titleAction: headerAction, loadEarlier: loadEarlier)
         .modifier(ConversationContacts(store: store, conversation: conversation, openChat: openChat,
-                                       mention: appendMention, card: $card, peer: $peer))
+                                       card: $card, peer: $peer))
+        .modifier(GroupMentionDirectoryModifier(
+            client: store.client,
+            active: conversation?.type == "group",
+            scopeID: conversationID,
+            directory: mentionDirectory
+        ))
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -841,7 +887,11 @@ struct ConversationView: View {
                                     AvatarView(id: .actor(actor), size: 32)
                                     Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
                                     Spacer()
-                                    Text(actor.type == "agent" ? "Agent" : L("真人", "Person")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
+                                        actor: actor,
+                                        contact: contactForMention(actor),
+                                        user: store.user
+                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
                                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
@@ -930,13 +980,30 @@ struct ConversationView: View {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
                     .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]), openCard: cardAction(message), composerEditing: editing, onCardFocus: { editing = false }, refreshed: { Task { await refreshMessage(message.id) } })
+            ChatMessageView(
+                client: store.client,
+                chat: store,
+                message: message,
+                selfID: store.user.id,
+                participants: conversation?.participants ?? [],
+                showSenderName: conversation?.type == "group" || conversation?.is_observer == true,
+                readOnly: conversation?.can_write == false,
+                presentations: cardPresentations,
+                scroll: scrollState,
+                openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                openCard: cardAction(message),
+                onLongPressMention: quickMentionAction(message),
+                contextMenuActions: { AnyView(messageActions(message)) },
+                composerEditing: editing,
+                onCardFocus: { editing = false },
+                refreshed: { Task { await refreshMessage(message.id) } }
+            )
             if let thread = message.thread {
                 TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id, participants: conversation?.participants ?? []) { threadRoot = message }
             }
         }
             .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(message.id)))
-            .id(message.id).contextMenu { messageActions(message) }
+            .id(message.id)
             .accessibilityElement(children: .contain)
             .accessibilityActions { messageActions(message) }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
@@ -1204,12 +1271,15 @@ struct ComposerTextView: UIViewRepresentable {
     func updateUIView(_ view: PasteTextView, context: Context) {
         context.coordinator.parent = self; view.isEditable = enabled; view.imagePasted = pastedImage
         context.coordinator.updating = true
-        defer { context.coordinator.updating = false }
         if view.markedTextRange == nil && view.text != text { view.text = text }
+        context.coordinator.updating = false
         if let request = focusRequest, context.coordinator.lastFocusRequest != request.id {
             context.coordinator.lastFocusRequest = request.id
             view.selectedRange = request.selection
             view.becomeFirstResponder()
+            if view.isFirstResponder && !editing {
+                Task { @MainActor in editing = true }
+            }
         }
     }
     static func dismantleUIView(_ uiView: PasteTextView, coordinator: Coordinator) {

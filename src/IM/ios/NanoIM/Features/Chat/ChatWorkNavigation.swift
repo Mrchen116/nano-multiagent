@@ -19,7 +19,11 @@ final class ChatWorkNavigation {
     var destination: Destination?
 
     func activityAction(for message: ChatMessage, contact: Contact?) -> (() -> Void)? {
-        guard message.sender.type == "agent", message.work_record_deleted != true, let contact else { return nil }
+        guard message.sender.type == "agent",
+              message.work_record_deleted != true,
+              let contact,
+              contact.lifecycle_disabled != true
+        else { return nil }
         return { self.activity = contact }
     }
 
@@ -45,6 +49,7 @@ struct MessageWorkButton: View {
 struct ChatWorkDestinations: ViewModifier {
     @Bindable var navigation: ChatWorkNavigation
     let store: ChatStore
+    var conversation: Conversation? = nil
     let openChat: (String) -> Void
     @State private var activityDetent: PresentationDetent = AgentActivityView.compactDetent
     @State private var fittedSheetHeight: CGFloat = AgentActivityPresentation.compactHeight
@@ -88,6 +93,12 @@ struct ChatWorkDestinations: ViewModifier {
                         user: store.user,
                         contact: contact,
                         canManage: contact.isManaged(by: store.user),
+                        showMessageAction: !ChatIdentityPresentation.shouldHideMessageAction(
+                            actor: contact.actor,
+                            in: conversation,
+                            selfID: store.user.id,
+                            contact: contact
+                        ),
                         onOpenChat: { id in navigation.activity = nil; openChat(id) },
                         detent: $activityDetent,
                         fittedSheetHeight: $fittedSheetHeight,
