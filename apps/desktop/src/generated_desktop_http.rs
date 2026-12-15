@@ -31,6 +31,12 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/solo/retry", post(handle_solo_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/lan/status", get(lan::status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_status_reply))))
+        .route("/desktop/v1/lan/notice", post(lan::notice).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_notice_reply))))
+        .route("/desktop/v1/lan/acknowledge", post(lan::acknowledge).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/lan/retry", post(lan::retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/lan/verify", post(lan::verify).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_verify_reply))))
+        .route("/desktop/v1/lan/commit", post(lan::commit).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_commit_reply))))
         .route("/desktop/v1/solo/network", get(handle_get_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
         .route("/desktop/v1/solo/network", put(handle_put_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
         .route("/desktop/v1/solo/docker-export", post(handle_solo_docker_export).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_docker_export_reply))))
@@ -62,7 +68,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -147,6 +153,12 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/server/pending/dismiss"),
     ("POST", "/desktop/v1/seed/retry"),
     ("POST", "/desktop/v1/solo/retry"),
+    ("GET", "/desktop/v1/lan/status"),
+    ("POST", "/desktop/v1/lan/notice"),
+    ("POST", "/desktop/v1/lan/acknowledge"),
+    ("POST", "/desktop/v1/lan/retry"),
+    ("POST", "/desktop/v1/lan/verify"),
+    ("POST", "/desktop/v1/lan/commit"),
     ("GET", "/desktop/v1/solo/network"),
     ("PUT", "/desktop/v1/solo/network"),
     ("POST", "/desktop/v1/solo/docker-export"),
@@ -303,6 +315,7 @@ pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Met
 pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
+pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity" };
 pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
 pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
@@ -478,6 +491,34 @@ pub(super) fn valid_workspaces_reply(v: &Value) -> bool {
 pub(super) fn valid_dismiss_pending_server_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
+}
+
+pub(super) fn valid_lan_status_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("role").is_some_and(|v| matches!(v.as_str(), Some("owner" | "member" | "none")))
+        && obj.get("version").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("previous_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("current_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("pending").is_some_and(|v| v.is_boolean())
+        && obj.get("error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("node_running").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_lan_notice_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("text").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_lan_verify_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ticket").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_lan_commit_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("node_error").is_none_or(|v| v.is_string()))
 }
 
 pub(super) fn valid_solo_network_reply(v: &Value) -> bool {
@@ -1106,6 +1147,8 @@ pub(super) struct ProgramSessionUser {
 #[allow(dead_code)]
 #[derive(Deserialize)]
 pub(super) struct ProgramSession {
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) lan_im_id: Option<String>,
     #[serde(deserialize_with = "nonempty")]
     pub(super) access_token: String,
     pub(super) user: ProgramSessionUser,

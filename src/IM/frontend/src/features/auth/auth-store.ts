@@ -1,3 +1,4 @@
+import { getDesktopBootContext, updateDesktopBootContext } from "../../desktop/desktop-context";
 import { create } from "zustand";
 import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
@@ -39,6 +40,7 @@ interface AuthState {
   hydrated: boolean;
   hydrationError: boolean;
   sessionMode: AuthSessionMode;
+  preservingWorkspace?: boolean;
   offlineRecovering: boolean;
   offlineRetryAt: number | null;
   revision: number;
@@ -63,6 +65,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   verifiedAt: null,
   isAuthenticated() { return Boolean(get().accessToken && get().user); },
   setSession(session, serverVerified = false) {
+    // The host only returns this identifier after binding the active workspace.
+    if (session.lan_im_id && getDesktopBootContext()?.workspaceMode === "remote") {
+      updateDesktopBootContext({storageKey: `lan://${session.lan_im_id}`});
+    }
     if (accountEnabled(session.user)) {
       saveCachedProfile(session.user);
     } else {
@@ -75,6 +81,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hydrated: true,
       hydrationError: false,
       sessionMode: "online",
+      preservingWorkspace: false,
       offlineRecovering: false,
       offlineRetryAt: null,
       revision: get().revision + 1,
@@ -119,6 +126,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hydrated: true,
       hydrationError: false,
       sessionMode: "signed_out",
+      preservingWorkspace: options?.preservePersistence,
       offlineRecovering: false,
       offlineRetryAt: null,
       revision: get().revision + 1,

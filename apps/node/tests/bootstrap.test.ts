@@ -24,3 +24,19 @@ it('keeps a fresh installation dormant and preserves its identity and files on r
     expect(await readFile(first.path, 'utf8')).toBe(before);
   } finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
 });
+
+it('pins a managed LAN configuration to its original directory and identity', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-lan-'));
+  const path = join(root, 'config.yaml');
+  const id = '5434e9ad-3414-4e20-9dbd-d6dcc5a97166';
+  try {
+    const first = await bootstrapNode('http://192.168.1.10', path, id);
+    expect(first.value.im_service.lan_im_id).toBe(id);
+    const {projectLanBinding} = await import('../src/bootstrap.js');
+    await projectLanBinding(path, 'http://192.168.1.11', id);
+    const moved = await bootstrapNode('http://192.168.1.11', path, id);
+    expect(moved.value).toEqual({...first.value, im_service:{...first.value.im_service, url:'http://192.168.1.11'}});
+    await expect(projectLanBinding(path, 'http://192.168.1.12', crypto.randomUUID())).rejects.toThrow();
+    expect((await bootstrapNode('http://192.168.1.11', path, id)).value).toEqual(moved.value);
+  } finally { await rm(root, {recursive:true, force:true}); }
+});

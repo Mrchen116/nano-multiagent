@@ -24,17 +24,23 @@ export function connectionConfigPathForOrigin(origin: string, explicitConfigPath
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Nano IM service');
   }
+  return connectionPath(url.origin);
+}
+
+function connectionPath(key: string) {
   const root = resolve(process.env.NANO_INSTALL_ROOT ?? join(homedir(), '.nanoassistant'));
-  const connection = createHash('sha256').update(url.origin).digest('hex').slice(0, 16);
+  const connection = createHash('sha256').update(key).digest('hex').slice(0, 16);
   return resolve(join(root, 'connections', connection, 'config.yaml'));
 }
 
 /** Protect the product-managed Windows connection root on setup and on ordinary startup. */
-export async function protectConnectionDirectory(configPath: string, origin: string, create = false): Promise<void> {
+export async function protectConnectionDirectory(configPath: string, origin: string, create = false, lanImId?: string): Promise<void> {
   if (process.platform !== 'win32') return;
   // Existing gateway configurations can use the WebSocket form of the IM URL.
   const httpOrigin = origin.replace(/^ws(s?):/i, 'http$1:');
-  const managed = /^https?:\/\//i.test(httpOrigin) && relative(connectionConfigPathForOrigin(httpOrigin), configPath) === '';
+  const managed = lanImId
+    ? relative(connectionPath(`lan://${lanImId}`), configPath) === ''
+    : /^https?:\/\//i.test(httpOrigin) && relative(connectionConfigPathForOrigin(httpOrigin), configPath) === '';
   if (managed || create) await ensurePrivateDirectory(dirname(configPath), {repairManagedDirectory: managed});
 }
 

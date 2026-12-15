@@ -87,7 +87,15 @@ private struct ChatContinuityTitle: ViewModifier {
                                 ForEach(relevantFailures, id: \.key) { failure in
                                     Text(failure.value.message).font(.callout).foregroundStyle(NanoTheme.dangerText).textSelection(.enabled)
                                 }
-                                if !relevantFailures.isEmpty {
+                                if store.client.session.binding != nil, store.connectionPresentation(surface) == .transport {
+                                    Button(L("立即重试", "Retry now")) { store.restartConnection() }
+                                        .buttonStyle(.crewdenSecondaryFull)
+                                    Text(L("收到管理员发来的新地址？", "Received a new address from your administrator?"))
+                                        .font(.callout)
+                                    NavigationLink(L("更新连接地址", "Update address")) {
+                                        LANAddressView(store: store) { showingDetails = false }
+                                    }
+                                } else if !relevantFailures.isEmpty {
                                     Button(L("重试更新", "Retry update")) {
                                         Task { await store.retryConnectionReads(surface, loadEarlier: loadEarlier) }
                                     }

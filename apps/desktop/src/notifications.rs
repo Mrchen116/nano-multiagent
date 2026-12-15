@@ -1209,6 +1209,7 @@ async fn stream_credentials(
     active: &ActiveDaemonSession,
     retry_token: Option<String>,
 ) -> Option<(String, Value)> {
+    crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.ok()?;
     if let Some(token) = retry_token {
         if let Ok(response) = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
             .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
@@ -1233,12 +1234,13 @@ async fn stream_read(
     active: &ActiveDaemonSession,
     token: &mut String,
     request: impl Fn() -> reqwest::RequestBuilder,
-) -> Result<reqwest::Response, reqwest::Error> {
-    let response = request().bearer_auth(&*token).send().await?;
+) -> Result<reqwest::Response, String> {
+    crate::host_server::lan::check(&active.storage_key,&active.im_origin).await?;
+    let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         if let Some((fresh, _)) = stream_credentials(host, active, None).await {
             *token = fresh;
-            return request().bearer_auth(&*token).send().await;
+            return request().bearer_auth(&*token).send().await.map_err(|e|e.to_string());
         }
     }
     Ok(response)
@@ -1447,6 +1449,7 @@ async fn run_single_session_stream(
         return;
     }
     retry.ticket_after = None;
+    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() { return; }
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()

@@ -4,7 +4,7 @@ import { contactAvatarActor, listContacts } from "../features/chat/contacts-api"
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
-import { desktopScopedKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
+import { desktopScopedKey, getDesktopStorageKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
 import { DesktopServerSwitchModal } from "../desktop/desktop-server-switch-modal";
 import { useMobileViewport } from "../hooks/use-mobile-viewport";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
@@ -74,7 +74,10 @@ export function AppProviders({ children }: PropsWithChildren) {
       if (previousUserId !== null && (previousUserId !== nextUserId || disabledAccount || membershipChanged)) {
         clearAvatarBlobStore();
         queryClient.clear();
-        forgetComposerUser(previousUserId);
+        // Switching away from a bound LAN team must not revoke its queued sends.
+        if (!(state.preservingWorkspace && getDesktopStorageKey()?.startsWith("lan://"))) {
+          forgetComposerUser(previousUserId);
+        }
         void forgetInteractionBackground(previousUserId).catch(() => {});
         window.sessionStorage.removeItem(desktopScopedKey(`im:user_stream_cursor:${previousUserId}`));
         if (switchedAccount) {

@@ -53,6 +53,8 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 pub(crate) mod desktop_http;
 #[path = "usage.rs"]
 mod usage;
+#[path = "lan.rs"]
+pub(crate) mod lan;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
@@ -133,6 +135,7 @@ pub struct HostSharedState {
     pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
     pub deep_link_error: Mutex<Option<String>>,
     pub http_client: reqwest::Client,
+    lan: lan::LanState,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
@@ -400,7 +403,7 @@ fn load_or_init_host_config(
             }
             cfg.last_remote_im_origin = Some(norm.clone());
             if cfg.workspaces_initialized {
-                cfg.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, now_secs());
+                cfg.upsert_workspace(&cfg.storage_key(), WorkspaceMode::Remote, &norm, None, now_secs());
             }
         }
     }
@@ -682,6 +685,7 @@ pub async fn start_host_server_full(
         pending_server_switch: Mutex::new(None),
         deep_link_error: Mutex::new(None),
         http_client: http_client.clone(),
+        lan: lan::LanState::load(&paths),
         auth_cache: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
         session_tx,
@@ -735,6 +739,7 @@ pub async fn start_host_server_full(
         spawn_solo_workspace_startup(state.clone());
     }
 
+    lan::observe(&state);
     state.usage.resume(&state);
     spawn_notification_daemon(state.clone(), session_rx);
     crate::updater::spawn_updater_daemon(state.clone());
@@ -849,7 +854,10 @@ async fn authenticate_caller(
 ) -> Result<(String, VerifiedAuthIdentity), Response> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Missing Bearer access token"))?;
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let (im_origin, key) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.runtime_im_origin(), cfg.storage_key())
+    };
     let cache_key = format!("{}::{}", im_origin, sha256_hex(token.as_bytes()));
     {
         let cache = state.auth_cache.lock().unwrap();
@@ -860,6 +868,7 @@ async fn authenticate_caller(
         }
     }
 
+    lan::check(&key,&im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
     let res = desktop_http::IM_ME.request(&state.http_client, &im_origin)
         .bearer_auth(&token)
         .send()
@@ -1363,7 +1372,7 @@ pub fn apply_server_switch(
         next_cfg.context_epoch += 1;
     }
     next_cfg.last_remote_im_origin = Some(normalized.clone());
-    next_cfg.upsert_workspace(&normalized, WorkspaceMode::Remote, &normalized, None, now_secs());
+    next_cfg.upsert_workspace(&next_cfg.storage_key(), WorkspaceMode::Remote, &normalized, None, now_secs());
     *state.pending_server_switch.lock().unwrap() = None;
     *state.deep_link_error.lock().unwrap() = None;
     write_private_json(&state.paths.host_config_path(), &next_cfg)?;
@@ -1405,7 +1414,7 @@ pub(crate) async fn stop_managed_node_for_storage_key_async(
     let runtime_origin_hint = if storage_key == SOLO_STORAGE_KEY {
         state.active_solo_runtime_origin()
     } else {
-        storage_key.to_string()
+        state.host_config.read().unwrap().origin_for_key(storage_key)
     };
     let paths = state.paths.clone();
     let dev = state.dev_repo_root.clone();
@@ -1471,10 +1480,11 @@ fn start_background_remote_node_if_managed(state: Arc<HostSharedState>, storage_
         else {
             return;
         };
+        let origin = state.host_config.read().unwrap().origin_for_key(&storage_key);
         let _ = run_local_admin_sync(
             &state.paths,
             &bundle,
-            &storage_key,
+            &origin,
             LocalAdminCommand::Lifecycle,
             Some(&owner_id),
             None,
@@ -2001,7 +2011,7 @@ async fn handle_put_server(
         disable_tailscale_serve_for_solo(&state).await;
         Some(guard)
     } else {
-        if !was_solo && prev_key != normalized_target && !keep_prev_remote_alive {
+        if !was_solo && state.host_config.read().unwrap().origin_for_key(&prev_key) != normalized_target && !keep_prev_remote_alive {
             stop_managed_node_for_storage_key_async(&state, &prev_key).await;
         }
         None
@@ -2084,6 +2094,7 @@ async fn handle_put_solo_network(
         }
     }
 
+    if !next_lan && prev_lan {lan::disable(&state);}
     let mut old_port_opt = Some(prev_port);
     let solo_active = is_solo || state.is_solo_process_running();
     if solo_active && state.is_seed_ready() {
@@ -2153,7 +2164,11 @@ async fn handle_put_solo_network(
             }
         }
         let net_status = reconcile_or_inspect_solo_network(&state, true, old_port_opt).await;
-        sync_solo_access_policy(&state, &net_status).await;
+        if sync_solo_access_policy(&state, &net_status).await && next_lan && !prev_lan {
+            if let Err(err) = lan::record(&state, net_status.primary_lan_origin.clone()) {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+            }
+        }
         return Json(net_status).into_response();
     }
 
@@ -3695,6 +3710,23 @@ pub(crate) fn persist_auth_session_from_im(
 
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
+    let bound;
+    let storage_key = if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
+        if let Some(id) = session.lan_im_id.as_deref() {
+            if config.storage_key() != storage_key {
+                return Err("当前团队已切换".into());
+            }
+            bound = format!("lan://{id}");
+            if crate::config::lan_id(&bound).is_none() || !lan::private_origin(&config.im_origin) {
+                return Err("无效的局域网团队标识".into());
+            }
+            let mut next = config.clone();
+            lan::bind(&mut next, &bound, entry.updated_at)?;
+            write_private_json(&state.paths.host_config_path(), &next)?;
+            *config = next;
+            &bound
+        } else { storage_key }
+    } else { storage_key };
     let previous = sessions.by_origin.get(storage_key);
     if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
         return Err("Desktop session changed during refresh".into());
@@ -3739,6 +3771,7 @@ pub(crate) fn persist_auth_session_from_im(
         "access_token": access_token,
         "user": user,
     });
+    if let Some(id) = crate::config::lan_id(storage_key) { out["lan_im_id"] = json!(id); }
     if let Some(kind) = upstream_json
         .get("kind")
         .and_then(Value::as_str)
@@ -3789,6 +3822,9 @@ async fn forward_im_auth_establish(
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
     };
+    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
     let res = match endpoint.encoded(&state.http_client, &im_origin, body_bytes)
         .send()
@@ -3821,6 +3857,9 @@ async fn forward_im_auth_establish(
     let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
         return json_error(StatusCode::BAD_GATEWAY, "Invalid auth JSON from IM server");
     };
+    if state.host_config.read().unwrap().runtime_im_origin() != im_origin {
+        return json_error(StatusCode::CONFLICT, "当前团队已切换");
+    }
     match persist_auth_session_from_im(&state, &storage_key, &parsed, None) {
         Ok(sanitized) => (status, Json(sanitized)).into_response(),
         Err(msg) => json_error(StatusCode::BAD_GATEWAY, msg),
@@ -3942,6 +3981,7 @@ async fn exchange_refresh_token(
     runtime_origin: &str,
     token: &str,
 ) -> RefreshResult {
+    lan::check(storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
     let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, runtime_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
@@ -4030,6 +4070,7 @@ async fn handle_im_auth_logout(
         .cloned();
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
+        if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
         let _ = desktop_http::AUTH_LOGOUT.request(&state.http_client, &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
@@ -4226,6 +4267,9 @@ async fn handle_im_http_proxy(
         let config = state.host_config.read().unwrap();
         (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe())
     };
+    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
@@ -4263,6 +4307,9 @@ async fn handle_im_http_proxy(
     };
 
     let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if state.host_config.read().unwrap().context_epoch != context_epoch {
+        return json_error(StatusCode::CONFLICT,"团队连接已变更");
+    }
     let mut response_builder = Response::builder().status(status);
     for pass_hdr in [
         "content-type",
@@ -4339,7 +4386,14 @@ async fn handle_im_ws_proxy(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let (im_origin, key) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.runtime_im_origin(), cfg.storage_key())
+    };
+    let epoch_rx = state.session_epoch_tx.subscribe();
+    if let Err(e) = lan::check(&key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     let Ok(mut upstream_url) = url::Url::parse(&im_origin) else {
         return json_error(StatusCode::BAD_GATEWAY, "Invalid IM origin");
     };
@@ -4352,7 +4406,6 @@ async fn handle_im_ws_proxy(
     upstream_url.set_path(&format!("/im/ws/{}", subpath.trim_start_matches('/')));
     upstream_url.set_query(uri.query());
 
-    let epoch_rx = state.session_epoch_tx.subscribe();
     ws.on_upgrade(move |client_ws| {
         bridge_upstream_ws(client_ws, upstream_url.to_string(), im_origin, epoch_rx)
     })
@@ -7152,7 +7205,7 @@ const srv = http.createServer((req, res) => {{
     res.end(JSON.stringify({{ detail: 'not found' }}));
   }});
 }});
-srv.listen(port, host);
+srv.listen(port, '127.0.0.1');
 process.stdin.resume();
 process.stdin.on('end', () => {{ srv.close(() => process.exit(0)); }});
 process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
@@ -7284,6 +7337,29 @@ process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
                 "primary_host_node_id": "computer-primary-host",
             })
         );
+
+        // The stub advertises LAN IPs but listens only on loopback. No test traffic leaves this host.
+        let status = || client.get(format!("{host_origin}/desktop/v1/lan/status")).header("Cookie", &cap_cookie);
+        let before: Value = status().send().await.unwrap().json().await.unwrap();
+        assert_eq!(before["role"],"owner");
+        assert_eq!(before["pending"],false);
+        std::env::set_var("CREWDEN_TEST_LAN_IPS", "192.168.50.22");
+        let changed = tokio::time::timeout(Duration::from_secs(20),async {
+            loop {
+                let now: Value = status().send().await.unwrap().json().await.unwrap();
+                if now["pending"] == true { break now; }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(changed["previous_origin"],expected_lan_origin);
+        let post_lan = |op: &str, version: &Value| client.post(format!("{host_origin}/desktop/v1/lan/{op}"))
+            .header("Cookie", &cap_cookie).json(&json!({"version":version}));
+        assert_eq!(post_lan("notice",&before["version"]).send().await.unwrap().status(),StatusCode::CONFLICT);
+        let notice:Value=post_lan("notice",&changed["version"]).send().await.unwrap().json().await.unwrap();
+        assert!(notice["text"].as_str().unwrap().ends_with(&format!("http://192.168.50.22:{active_solo_port}")));
+        assert!(post_lan("acknowledge",&changed["version"]).send().await.unwrap().status().is_success());
+        assert_eq!(status().send().await.unwrap().json::<Value>().await.unwrap()["pending"],false);
+        std::env::set_var("CREWDEN_TEST_LAN_IPS", "192.168.50.10");
 
         // 3. Simulate existing foreign `tailscale serve` on port 443 (`http://127.0.0.1:3000`): enabling Tailscale leaves it untouched and reports `tailscale_error`.
         fs::write(

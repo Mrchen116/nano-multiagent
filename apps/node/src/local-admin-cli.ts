@@ -6,6 +6,7 @@ import { inspectLocalNode, LocalAdminHttpError } from './local-connection.js';
 
 interface Options {
   origin: string;
+  lanImId?: string;
   ownerId?: string;
   configPath?: string;
   logQuery?: string;
@@ -136,6 +137,17 @@ export async function runLocalAdminCli(words: string[], opts: Options): Promise<
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       try { if (raw) input = JSON.parse(raw); }
       catch { throw new LocalAdminHttpError(400, 'invalid_params', 'Malformed local-admin JSON input'); }
+    }
+    const lanImId = process.env.CREWDEN_LAN_IM_ID;
+    if (process.env.CREWDEN_DESKTOP_MANAGED === '1' && lanImId) {
+      if (!opts.configPath) throw new LocalAdminHttpError(400, 'invalid_params', 'Missing LAN configuration path');
+      const {existsSync} = await import('node:fs');
+      if (existsSync(opts.configPath)) {
+        const {projectLanBinding} = await import('./bootstrap.js');
+        try { await projectLanBinding(opts.configPath, opts.origin, lanImId); }
+        catch { throw new LocalAdminHttpError(500, 'local_inspect_failed', 'Could not apply the LAN binding'); }
+      }
+      opts.lanImId = lanImId;
     }
     const data = await handlers[key](input, opts);
     process.stdout.write(JSON.stringify(localAdminSuccess.parse({ok:true,status:200,data})) + '\n');

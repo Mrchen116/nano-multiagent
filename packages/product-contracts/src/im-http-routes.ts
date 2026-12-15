@@ -103,6 +103,7 @@ const routes = {
   '/im/v1/auth/refresh': route({ POST: 'json' }),
   '/im/v1/auth/register': route({ POST: 'json' }),
   '/im/v1/auth/setup': route({ POST: 'json' }),
+  '/im/v1/lan/identity': { ...read, requires: 'solo' },
   '/im/v1/auth/solo-access-policy': { ...route({ PUT: 'json' }), requires: 'solo' },
   '/im/v1/auth/solo-bootstrap': { ...route({ POST: 'json' }), requires: 'solo' },
   '/im/v1/auth/ws-ticket': route({ POST: 'json' }),

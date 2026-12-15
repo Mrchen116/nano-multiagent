@@ -33,6 +33,7 @@ import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
+import { LanIdentity } from './lan-identity.js';
 import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
@@ -65,7 +66,7 @@ try {
 const deletionLedger = new AgentDeletionLedger(`${configPath}.deletions.sqlite3`);
 const configuration = await NodeConfiguration.read(configPath,deletionLedger.states());
 const config = configuration.value;
-await protectConnectionDirectory(configPath, config.im_service.url);
+await protectConnectionDirectory(configPath, config.im_service.url, false, config.im_service.lan_im_id);
 const release = await loadNodeRelease();
 let stopping = false;
 let updateHolding: string | undefined;
@@ -734,20 +735,30 @@ const signatures = new AgentSignatures(agents,
   agentId => configuration.roleHome(agentId),
   prompt => runtime.request('configuration.signature',prompt) as Promise<{text:string}>,
 );
+const lan = config.im_service.lan_im_id === undefined ? undefined : new LanIdentity(config.im_service, configPath);
+const authorizeLan = lan && (async () => {
+  if (!relay.ready) throw new Error('LAN IM unavailable');
+  const signal = await lan.authorize();
+  if (!relay.ready || signal.aborted) throw new Error('LAN IM unavailable');
+  return signal;
+});
 const relay = new WebRelayConnection({
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
-  credentials: () => ({ accessToken: config.im_service.token, registration: {
-    node_id: config.node.node_id, node_name: config.node.node_name ?? config.node.node_id, version: release.version, release,
-    agents: agents.map(agent => agent.agentId), user_id: config.node.user_id, model_revision: configuration.modelRevision,
-    agent_configurations: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)])),
-    agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
-    agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
-    agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
-    agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
-    agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
-    ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
-  } }),
+  credentials: async () => {
+    if (lan) await lan.reconnect();
+    return { accessToken: config.im_service.token, registration: {
+      node_id: config.node.node_id, node_name: config.node.node_name ?? config.node.node_id, version: release.version, release,
+      agents: agents.map(agent => agent.agentId), user_id: config.node.user_id, model_revision: configuration.modelRevision,
+      agent_configurations: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)])),
+      agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
+      agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
+      agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
+      agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
+      agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
+      ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
+    } };
+  },
   heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version, signature_roles: signatures.snapshot() }),
   onFrame: async frame => {
     if (stopping) return;
@@ -806,6 +817,7 @@ const relay = new WebRelayConnection({
     if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id), { recover: true });return;}
     if (frame.type === 'trajectory.prepare') {
       const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
+      if (authorizeLan) (await authorizeLan()).throwIfAborted();
       trajectory.prepare(scope,ticket); return;
     }
     if (frame.type === 'trajectory.close') { trajectory.close(String(payload.observer_id)); return; }
@@ -882,6 +894,10 @@ const relay = new WebRelayConnection({
   onState: async state => {
     clearTimeout(relayRecoveryTimer);
     if (state !== 'ready') {
+      if (lan && state !== 'connecting' && state !== 'registering') {
+        lan.disconnect();
+        workAvailable = false;
+      }
       capabilityRequests.cancelAll();
       await lifecycle.connected(false);
       trajectory?.closeAll();
@@ -1281,12 +1297,19 @@ async function downloadImage(url: string, agentId: string) {
     const target = new URL(url, config.im_service.url);
     if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
     setMediaDownloadAgent(target, agentId);
-    const response = await fetchImHttp(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
+    const signal = await authorizeLan?.();
+    const response = await fetchImHttp(target, { signal, ...(signal ? {redirect:'error'} : {}), headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
     if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
     return Buffer.from(await response.arrayBuffer()).toString('base64');
 }
 
 async function im(path: string, options?: ImRequestOptions): Promise<unknown> {
+    if (authorizeLan) {
+      const signal = await authorizeLan();
+      if (new URL(path, config.im_service.url).origin !== new URL(config.im_service.url).origin)
+        throw new Error('Invalid LAN IM destination');
+      options = {...options, redirect:'error', signal:options?.signal ? AbortSignal.any([options.signal, signal]) : signal};
+    }
     return requestIm(config.im_service.url, relay.registration?.gateway_access_token ?? config.im_service.token, path, options);
 }
 
@@ -1419,7 +1442,7 @@ managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('
   agentId: channel.name.slice(7), enabled: channel.enabled !== false, appId: channel.settings.appId!, appSecret: channel.settings.appSecret!, botOpenId: channel.settings.botOpenId, ownerOpenId: channel.settings.ownerOpenId,
 })));
 let workAvailable=false;
-const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
+const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,authorize:authorizeLan,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
   readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
     session => store.bindingForSession(session)?.agentId),
 });
@@ -1436,7 +1459,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   uploadScreenshot: input => uploadScreenshot(im, input),
   stageExternalImage: input => external.stageOutboundImage(input),
   uploadAttachment: input => uploadAttachment(im, input),
-  downloadAttachment: input => downloadAttachment({ baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
+  downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
   onError: error => reportError(error),
   onWork: () => workSync.signal(),
   authorityEpoch: () => relay.registration?.node_epoch,
@@ -1894,6 +1917,7 @@ runtime.onNotification((method, value) => {
   if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
 });
 const updater = new NodeUpdater(configuration, {
+  authorize:authorizeLan,
   onError: error => reportError(error),
   prepare: async operationId => {
     if (updateHolding && updateHolding !== operationId) return false;

@@ -13,10 +13,17 @@ enum SessionTermination: Equatable, Sendable {
 
 /// Owns token rotation and prevents an old account's suspended requests from publishing.
 actor Session {
-    nonisolated let baseURL: URL
+    private nonisolated let endpoint: OSAllocatedUnfairLock<(URL, LANBinding?)>
+    nonisolated var baseURL: URL { endpoint.withLock { $0.0 } }
+    nonisolated var binding: LANBinding? { endpoint.withLock { $0.1 } }
+    nonisolated var storageOrigin: URL { binding?.scope ?? baseURL }
+    private let bindingFile: URL?
+    private let probe: any HTTPTransport
+    private var identityFlight: (id: UUID, task: Task<Void, Error>)?
+    private var updateID: UUID?
     nonisolated let sendAttempts: SendAttemptStore
     private let transport: any HTTPTransport
-    private let credentials: any CredentialStore
+    private var credentials: any CredentialStore
     private var stored: StoredSession?
     private var access: String?
     private var generation = 0
@@ -27,11 +34,50 @@ actor Session {
     private var observers: [UUID: AsyncStream<AuthUser?>.Continuation] = [:]
     private var chatLocations: [String: ChatStorageLocation] = [:]
 
-    init(baseURL: URL, transport: any HTTPTransport = LiveTransport(), credentials: (any CredentialStore)? = nil, sendAttempts: SendAttemptStore = SendAttemptStore()) {
-        self.baseURL = baseURL
+    init(baseURL: URL, transport: any HTTPTransport = LiveTransport(), credentials: (any CredentialStore)? = nil, sendAttempts: SendAttemptStore = SendAttemptStore(),
+         binding: LANBinding? = nil, bindingFile: URL? = nil, probe: any HTTPTransport = LANTransport.shared) {
+        endpoint = OSAllocatedUnfairLock(initialState: (binding?.origin ?? baseURL, binding))
+        self.bindingFile = bindingFile ?? (credentials == nil ? LANBinding.file : nil)
+        self.probe = probe
         self.transport = transport
-        self.credentials = credentials ?? KeychainCredentials(origin: baseURL)
+        self.credentials = credentials ?? KeychainCredentials(origin: binding?.scope ?? baseURL)
         self.sendAttempts = sendAttempts
+    }
+
+    func updateLANAddress(_ candidate: URL, userID: String) async throws {
+        guard var next = binding, next.userID == userID, LANBinding.parse(candidate.absoluteString) == candidate else {
+            throw URLError(.badURL)
+        }
+        let revision = generation, id = UUID()
+        try assertOwner(userID, revision: revision)
+        updateID = id
+        defer { if updateID == id { updateID = nil } }
+        try await next.verify(candidate, transport: probe)
+        try Task.checkCancellation()
+        try assertOwner(userID, revision: revision)
+        guard updateID == id, refreshFlight == nil else { throw CancellationError() }
+        if let bindingFile, LANBinding.load(from: bindingFile) != next { throw CancellationError() }
+        next.origin = candidate
+        if let bindingFile { try next.save(to: bindingFile) }
+        invalidateRequests()
+        endpoint.withLock { [next] in $0 = (candidate, next) }
+    }
+
+    // Only concurrent callers may share a probe. A later request needs fresh evidence.
+    func verifyLANIdentity() async throws {
+        guard let binding else { return }
+        let expected = generation
+        let flight: (id: UUID, task: Task<Void, Error>)
+        if let identityFlight { flight = identityFlight }
+        else {
+            let probe = self.probe
+            flight = (UUID(), Task { try await binding.verify(binding.origin, transport: probe) })
+            identityFlight = flight
+        }
+        defer { if identityFlight?.id == flight.id { identityFlight = nil } }
+        try await flight.task.value
+        try Task.checkCancellation()
+        guard expected == generation else { throw CancellationError() }
     }
 
     func updates() -> AsyncStream<AuthUser?> {
@@ -65,12 +111,12 @@ actor Session {
     }
     /// The controller registers the exact test/production location before starting its opener.
     func useChatStorage(_ partition: ChatPartition, location: ChatStorageLocation) {
-        guard partition.origin == baseURL else { return }
+        guard partition.origin == storageOrigin else { return }
         chatLocations[partition.userID] = location
     }
 
     private func attemptStorage(_ userID: String) -> ChatAttemptPersistence {
-        let partition = ChatPartition(origin: baseURL, userID: userID)
+        let partition = ChatPartition(origin: storageOrigin, userID: userID)
         let location: ChatStorageLocation
         if let configured = chatLocations[userID] { location = configured }
         else if sendAttempts.directory.standardizedFileURL == ChatStorageLocation.legacyAttemptRoot.standardizedFileURL {
@@ -98,7 +144,7 @@ actor Session {
             let policy = try persistence.policy()
             var attempts: [SendAttempt] = []
             if policy.purgeGeneration == nil {
-                attempts = try sendAttempts.load(origin: baseURL, userID: userID).filter {
+                attempts = try sendAttempts.load(origin: storageOrigin, userID: userID).filter {
                     policy.conversationCleanups[$0.conversationID] == nil
                 }
             }
@@ -110,29 +156,29 @@ actor Session {
     /// Read the card ledger off the main actor, fenced to the authenticated owner.
     func draftWatermarks(userID: String, revision: Int) throws -> [String: String] {
         try assertOwner(userID, revision: revision)
-        return try sendAttempts.loadDraftWatermarks(origin: baseURL, userID: userID)
+        return try sendAttempts.loadDraftWatermarks(origin: storageOrigin, userID: userID)
     }
     func draftDiscardIntents(userID: String, revision: Int) throws -> [String: String] {
         try assertOwner(userID, revision: revision)
-        return try sendAttempts.loadDraftDiscards(origin: baseURL, userID: userID)
+        return try sendAttempts.loadDraftDiscards(origin: storageOrigin, userID: userID)
     }
     func noteDraftSaved(_ conversationID: String, updatedAt: String, userID: String, revision: Int) throws -> [String: String] {
         try assertOwner(userID, revision: revision)
-        return try sendAttempts.noteDraftSaved(conversationID, updatedAt: updatedAt, origin: baseURL, userID: userID)
+        return try sendAttempts.noteDraftSaved(conversationID, updatedAt: updatedAt, origin: storageOrigin, userID: userID)
     }
     func updateDraftDiscard(_ conversationID: String, through: String, confirmed: Bool = false, userID: String, revision: Int) throws {
         try assertOwner(userID, revision: revision)
-        try sendAttempts.updateDraftDiscard(conversationID, through: through, confirmed: confirmed, origin: baseURL, userID: userID)
+        try sendAttempts.updateDraftDiscard(conversationID, through: through, confirmed: confirmed, origin: storageOrigin, userID: userID)
     }
     func draftLedgerConversationIDs(userID: String, revision: Int) throws -> Set<String> {
         try assertOwner(userID, revision: revision)
-        let watermarks = try sendAttempts.loadDraftWatermarks(origin: baseURL, userID: userID)
-        let discards = try sendAttempts.loadDraftDiscards(origin: baseURL, userID: userID)
+        let watermarks = try sendAttempts.loadDraftWatermarks(origin: storageOrigin, userID: userID)
+        let discards = try sendAttempts.loadDraftDiscards(origin: storageOrigin, userID: userID)
         return Set(watermarks.keys).union(discards.keys)
     }
     func removeDraftLedger(_ conversationID: String, userID: String, revision: Int) throws {
         try assertOwner(userID, revision: revision)
-        try sendAttempts.removeDraftLedger(origin: baseURL, userID: userID, conversationID: conversationID)
+        try sendAttempts.removeDraftLedger(origin: storageOrigin, userID: userID, conversationID: conversationID)
     }
     func removeSendAttempt(_ attempt: SendAttempt, userID: String, revision: Int) throws {
         try assertOwner(userID, revision: revision)
@@ -278,6 +324,7 @@ actor Session {
             guard let trimmed = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
             return String(trimmed.prefix(128))
         }()
+        try await verifyLANIdentity()
         let request = try authRequest(.identityPairRedeem, body: IMPairRedeemBody(code: trimmedCode, device_name: cleanDevice))
         let (data, _) = try await Self.perform(request, transport: transport)
         return try TokenPair.decode(data, for: .identityPairRedeem)
@@ -285,6 +332,7 @@ actor Session {
 
     /// Adopts an already-verified `TokenPair` into this `Session` and persists it to `credentials`.
     func adopt(_ pair: TokenPair) throws -> AuthUser {
+        if let binding, binding.id != pair.lan_im_id { throw LANIdentityMismatch() }
         invalidateRequests()
         let expected = generation
         stored = nil; access = nil; termination = nil
@@ -316,6 +364,7 @@ actor Session {
         // Register in refreshFlight so any concurrent 401 awaits this rotated pair rather than refreshing the revoked token.
         let flightID = UUID()
         let task = Task<TokenPair, Error> {
+            try await verifyLANIdentity()
             let (data, _) = try await Self.perform(firstRequest, transport: transport)
             return try TokenPair.decode(data, for: .identityChangePassword)
         }
@@ -334,6 +383,7 @@ actor Session {
             let retryRequest = baseRequest
             let retryID = UUID()
             let retryTask = Task<TokenPair, Error> {
+                try await verifyLANIdentity()
                 let (data, _) = try await Self.perform(retryRequest, transport: transport)
                 return try TokenPair.decode(data, for: .identityChangePassword)
             }
@@ -349,19 +399,29 @@ actor Session {
     @discardableResult
     func signOut() async -> Bool {
         let old = stored?.refresh_token
+        let previousBinding = binding
         if let userID = stored?.user.id {
-            try? sendAttempts.removeDraftLedger(origin: baseURL, userID: userID)
+            try? sendAttempts.removeDraftLedger(origin: storageOrigin, userID: userID)
         }
         let flight = refreshFlight?.task
         invalidateRequests()
         stored = nil; access = nil; refreshFlight = nil
         let removed = (try? credentials.remove()) != nil
+        if let bindingFile, binding != nil {
+            UserDefaults.standard.set(baseURL.absoluteString, forKey: "nano.server")
+            try? FileManager.default.removeItem(at: bindingFile)
+        }
+        if previousBinding != nil {
+            endpoint.withLock { $0.1 = nil }
+            if credentials is KeychainCredentials { credentials = KeychainCredentials(origin: baseURL) }
+        }
         termination = .signedOut
         publish(nil)
         let rotated = try? await flight?.value
         guard let refresh = rotated?.refresh_token ?? old else { return removed }
         do {
             let request = try authRequest(.identityLogout, body: IMRefreshCredential(refresh_token: refresh))
+            if let previousBinding { try await previousBinding.verify(previousBinding.origin, transport: probe) }
             let (data, _) = try await Self.perform(request, transport: transport)
             try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityLogout.template, method: "POST", operations: IMLogoutReceipt.imReplies)
             return try JSONDecoder().decode(IMLogoutReceipt.self, from: data).ok && removed
@@ -376,7 +436,7 @@ actor Session {
         let next = StoredSession(refresh_token: previous.refresh_token, user: user)
         if !user.accountEnabled {
             invalidateRequests(); termination = .deactivated
-            try? sendAttempts.removeDraftLedger(origin: baseURL, userID: user.id)
+            try? sendAttempts.removeDraftLedger(origin: storageOrigin, userID: user.id)
         } else { termination = nil }
         try credentials.save(next); stored = next; publish(user)
         return user
@@ -508,6 +568,7 @@ actor Session {
             let transport = self.transport
             let flightID = UUID()
             let task = Task {
+                try await verifyLANIdentity()
                 let (data, _) = try await Self.perform(request, transport: transport)
                 return try TokenPair.decode(data, for: .identityRefresh)
             }
@@ -528,7 +589,7 @@ actor Session {
         } catch {
             if generation != expected { throw CancellationError() }
             if (error as? APIError)?.status == 401 {
-                try? sendAttempts.removeDraftLedger(origin: baseURL, userID: stored.user.id)
+                try? sendAttempts.removeDraftLedger(origin: storageOrigin, userID: stored.user.id)
                 invalidateRequests(); self.stored = nil; access = nil
                 try? credentials.remove()
                 // Termination is written before the publish: the observer clears the partition
@@ -542,19 +603,35 @@ actor Session {
 
     private func install(_ pair: TokenPair, expected: Int) throws {
         guard generation == expected else { throw CancellationError() }
+        if let stored, stored.user.id != pair.user.id { throw CancellationError() }
+        if stored == nil {
+            if let existing = binding, existing.id != pair.lan_im_id { throw LANIdentityMismatch() }
+            if let id = pair.lan_im_id, baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? "") {
+                guard id.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil else { throw LANIdentityMismatch() }
+                let next = LANBinding(id: id, userID: pair.user.id, origin: baseURL)
+                if credentials is KeychainCredentials { credentials = KeychainCredentials(origin: next.scope) }
+                if let bindingFile { try next.save(to: bindingFile) }
+                endpoint.withLock { $0.1 = next }
+            }
+        }
         // An unavailable account keeps its `user` (no extra nil publish): the observer reads
         // the reason from here and shows the access screen instead of a login form.
         termination = pair.user.accountEnabled ? nil : .deactivated
-        if !pair.user.accountEnabled { try? sendAttempts.removeDraftLedger(origin: baseURL, userID: pair.user.id) }
+        if !pair.user.accountEnabled { try? sendAttempts.removeDraftLedger(origin: storageOrigin, userID: pair.user.id) }
         let next = StoredSession(refresh_token: pair.refresh_token, user: pair.user)
         try credentials.save(next)
         stored = next; access = pair.access_token; publish(pair.user)
     }
     private func invalidateRequests() {
         generation += 1
+        updateID = nil
+        identityFlight?.task.cancel()
+        identityFlight = nil
         requests.values.forEach { $0.cancel() }; requests.removeAll()
     }
     private func tracked(_ request: URLRequest, expected: Int) async throws -> (Data, HTTPURLResponse) {
+        try await verifyLANIdentity()
+        guard expected == generation else { throw CancellationError() }
         let id = UUID(), transport = self.transport
         let task = Task { try await Self.perform(request, transport: transport) }
         requests[id] = task

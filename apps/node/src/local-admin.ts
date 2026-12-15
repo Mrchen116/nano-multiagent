@@ -963,6 +963,7 @@ export async function connectLocalNode(input: {
   origin: string;
   ownerId: string;
   accessToken: string;
+  lanImId?: string;
   confirmTransfer?: boolean;
   configPath?: string;
   activeMetadata?: { sha256?: string | null; version?: string; version_root?: string; ui_root?: string };
@@ -971,7 +972,7 @@ export async function connectLocalNode(input: {
     throw new LocalAdminHttpError(401, 'unauthorized', 'Sign in before connecting this computer');
   }
   const targetPath = connectionConfigPathForOrigin(input.origin, input.configPath);
-  const config = await bootstrapNode(input.origin, targetPath);
+  const config = await bootstrapNode(input.origin, targetPath, input.lanImId);
   const value = config.value;
   const sameOwnerBound = value.node.user_id === input.ownerId && Boolean(value.im_service.token);
 

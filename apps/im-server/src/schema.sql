@@ -1243,6 +1243,11 @@ CREATE TABLE IF NOT EXISTS solo_pairing_codes (
 );
 CREATE INDEX IF NOT EXISTS solo_pairing_codes_owner ON solo_pairing_codes(owner_user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS solo_lan_identity (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  lan_im_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS solo_team_hosting (
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
   invite_enabled INTEGER NOT NULL DEFAULT 0,

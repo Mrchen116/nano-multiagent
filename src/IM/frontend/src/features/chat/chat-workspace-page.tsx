@@ -1,3 +1,4 @@
+import { LanEntry } from "../../desktop/desktop-lan";
 import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
@@ -2176,7 +2177,7 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
-          joinRequestsEntry={<JoinRequestsEntry />}
+          joinRequestsEntry={<><JoinRequestsEntry /><LanEntry mode="sidebar" /></>}
           conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}

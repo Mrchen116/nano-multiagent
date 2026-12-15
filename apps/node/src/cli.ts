@@ -112,8 +112,10 @@ if (values.help) {
         if (current.state.release?.kind === 'source') throw new Error('This computer runs a source checkout. Update it using its original deployment method.');
         if (current.state.release?.updater_protocol === 1) {
           const request = nodeUpdateHttp.report.request({body:{node_id: config.value.node.node_id, action: 'request_install', request_id: randomUUID(), version: target.version, sha256: target.sha256}});
+          const {verifyLanIdentity} = await import('./lan-identity.js');
+          await verifyLanIdentity(config.value.im_service);
           const response = await fetchImHttp(new URL(request.path, config.value.im_service.url), {
-            ...request.init, headers: {...request.init.headers, Authorization: `Bearer ${config.value.im_service.token}`},
+            ...request.init, ...(config.value.im_service.lan_im_id ? {redirect:'error'} : {}), headers: {...request.init.headers, Authorization: `Bearer ${config.value.im_service.token}`},
             signal: AbortSignal.timeout(10000),
           });
           if (!response.ok) throw new Error('The selected installation version is no longer available. Run the installation command again.');

@@ -23,6 +23,7 @@ const owners = {
     'packages/cli-runtime/src/mcp/host-mcp-stdio.ts',
   ],
   'native-http': [
+    'src/IM/ios/NanoIM/Client/LANBinding.swift',
     'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server.rs',
     'apps/desktop/src/updater.rs', 'apps/desktop/src/updater/installer_download.rs',
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',

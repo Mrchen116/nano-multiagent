@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { randomUuid } from "../../../random-uuid";
-import { desktopScopedKey, getDesktopBootContext } from "../../../desktop/desktop-context";
+import { desktopScopedKey, getDesktopBootContext, getDesktopStorageKey } from "../../../desktop/desktop-context";
 import type { Attachment } from "../chat-types";
 import { forgetSendAttempts } from "./send-attempt-store";
 
@@ -81,6 +81,7 @@ type PersistedComposerEntry = Omit<ComposerSnapshot, "uploads">;
 function desktopSessionStorageKeyFor(rawOwner: string): string | null {
   const boot = getDesktopBootContext();
   if (!boot || typeof window === "undefined") return null;
+  if (boot.storageKey?.startsWith("lan://")) return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.storageKey}::${rawOwner}`;
   return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.imOrigin}::${boot.contextEpoch}::${rawOwner}`;
 }
 
@@ -91,7 +92,7 @@ function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): 
     const toRemove: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
-      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !k.startsWith(validPrefix)) {
+      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) && !k.startsWith(validPrefix)) {
         toRemove.push(k);
       }
     }
@@ -109,6 +110,8 @@ export function clearDesktopComposerDraftStorage(userId?: string): void {
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
       if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
+      if (k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) &&
+          !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
       if (!userId || k.endsWith(`::${userId}`)) {
         toRemove.push(k);
       }
