@@ -1594,6 +1594,24 @@
       "idLabel": "ID",
       "openAccount": "Account profile"
     },
+    "identityCard": {
+      "trigger": "View {{name}}’s card",
+      "mentionSender": "Mention {{name}}",
+      "myPersonalAssistant": "My personal assistant",
+      "ownerPersonalAssistant": "{{owner}}’s personal assistant",
+      "ownerPersonalAssistantSuffix": "’s personal assistant",
+      "managedByMe": "Managed by me",
+      "managedByOwner": "Managed by {{owner}}",
+      "managedByPrefix": "Managed by",
+      "managedBySuffix": "",
+      "agentRole": "Agent",
+      "disabledBadge": "Disabled",
+      "disabledNotice": "This assistant is disabled and not accepting new messages.",
+      "deletedBadge": "Deleted",
+      "unavailableNotice": "This contact is currently unavailable.",
+      "openingChat": "Opening…",
+      "workRecords": "Work records"
+    },
     "agentActivity": {
       "starting": "Starting",
       "trigger": "View {{name}}’s activity",

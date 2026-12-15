@@ -130,7 +130,7 @@ export function ConversationTasksPanel({
     if (!selectedRef || editorTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector(".chat-agent-activity, .tasks-more-dropdown")) return;
+      if (document.querySelector('[data-identity-card="true"], .tasks-more-dropdown')) return;
       setSelectedRef(null);
     };
     document.addEventListener("keydown", onKeyDown);

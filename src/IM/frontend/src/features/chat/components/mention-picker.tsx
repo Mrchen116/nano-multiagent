@@ -20,10 +20,9 @@ export interface MentionPickerProps {
  * Keyboard navigation (ArrowUp/ArrowDown/Enter) is supported so the user can
  * select without leaving the keyboard.
  *
- * bugfix-358: handle column (@user_id) is always shown on every row so the
- * user can verify the wire ID of the candidate they are about to select.
- * Disambiguation under duplicate display_names is then a natural consequence
- * of two distinct user_ids being visible.
+ * feat-982: secondary handle column shows readable identity metadata
+ * (human `@username`, Agent role/owner subtitle) when supplied by the
+ * workspace, falling back to `@user_id` for minimal fixtures.
  */
 export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onClose }: MentionPickerProps) {
   const { t } = useTranslation();
@@ -125,7 +124,9 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
         >
           <Avatar id={c.user_id} size={26} />
           <span className="chat-mention-picker-name">{c.display_name}</span>
-          <span className="chat-mention-picker-handle">@{c.user_id}</span>
+          <span className="chat-mention-picker-handle">
+            {c.subtitle ?? (c.username ? `@${c.username}` : `@${c.user_id}`)}
+          </span>
         </button>
       ))}
     </div>

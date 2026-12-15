@@ -107,7 +107,12 @@ import {
   type GroupSettingsAgentOption,
   type GroupSettingsMember
 } from "./components/group-settings";
-import { PersonPopover, type PersonPopoverAnchor } from "./components/person-popover";
+import {
+  IdentityCardPopover,
+  formatAgentOwnershipSubtitle,
+  resolveIdentitySubject,
+  type IdentityCardAnchor,
+} from "./components/identity-card-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
 import { clearMessageTargetHighlight, flashMessageTarget, MessagePane } from "./components/message-pane";
 import { MentionDirectory } from "./components/mention-directory";
@@ -448,8 +453,7 @@ export function ChatWorkspacePage() {
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillSubmitting, setDistillSubmitting] = useState(false);
   const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; replace?: boolean; focusOnly?: boolean } | null>(null);
-  const [mentionSeed, setMentionSeed] = useState<{ id: string; conversationId: string; userId: string; displayName: string } | null>(null);
-  const [groupPersonAnchor, setGroupPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
+  const [groupIdentityAnchor, setGroupIdentityAnchor] = useState<IdentityCardAnchor | null>(null);
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
   const viewer = useAuthStore((s) => s.user);
@@ -720,15 +724,49 @@ export function ChatWorkspacePage() {
 
   const mentionCandidates = useMemo(() => {
     if (!displayConversation) return [];
-    return displayConversation.participants.filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user")).map((p) => ({
-      user_id: p.user_id || p.id,
-      agent_id: p.type === "agent" ? p.id : undefined,
-      role:p.role, avatar_variant:p.avatar_variant,
-      display_name: p.display_name || p.user_id || p.id,
-      initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
-      status: p.type === "agent" ? publicAgents.find(a => a.agent_id === p.id)?.status ?? "offline" : "online" as const
-    }));
-  }, [displayConversation, contactsQuery.data]);
+    const base = displayConversation.participants
+      .filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user"))
+      .map((p) => {
+        const uid = p.user_id || p.id;
+        const contact =
+          p.type === "agent"
+            ? publicAgents.find(a => a.agent_id === p.id)
+            : visibleHumansById.get(uid);
+        const username = p.type === "user" ? contact?.username ?? null : null;
+        const subtitle =
+          p.type === "agent"
+            ? contact
+              ? formatAgentOwnershipSubtitle(contact, selfUserId, t)
+              : t("chat.identityCard.agentRole")
+            : username
+              ? `@${username}`
+              : t("chat.contacts.person");
+        return {
+          user_id: uid,
+          agent_id: p.type === "agent" ? p.id : undefined,
+          role: p.role,
+          avatar_variant: p.avatar_variant,
+          display_name: p.display_name || p.user_id || p.id,
+          username,
+          subtitle,
+          initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
+          status: p.type === "agent" ? contact?.status ?? "offline" : ("online" as const),
+        };
+      });
+    const counts = new Map<string, number>();
+    for (const item of base) {
+      const key = `${item.display_name}\0${item.subtitle ?? ""}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return base.map((item) => {
+      const key = `${item.display_name}\0${item.subtitle ?? ""}`;
+      if ((counts.get(key) ?? 0) > 1) {
+        const shortId = (item.agent_id ?? item.user_id).slice(0, 6);
+        return { ...item, subtitle: item.subtitle ? `${item.subtitle} · ${shortId}` : `@${shortId}` };
+      }
+      return item;
+    });
+  }, [displayConversation, publicAgents, visibleHumansById, selfUserId, t]);
 
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),
@@ -861,8 +899,19 @@ export function ChatWorkspacePage() {
     return activeConversation.participants.map((p) => {
       const userId = p.user_id ?? (p.type === "user" ? p.id : null);
       let status: "online" | "offline" | null = null;
+      let subtitle: string | null = null;
       if (p.type === "agent") {
-        status = publicAgents.find(a => a.agent_id === p.id)?.status ?? "offline";
+        const agentContact = publicAgents.find(a => a.agent_id === p.id);
+        status = agentContact?.status ?? "offline";
+        const stateLabel = agentContact?.lifecycle_disabled
+          ? t("chat.identityCard.disabledBadge")
+          : status === "online"
+            ? t("chat.groupSettings.online")
+            : t("chat.groupSettings.offline");
+        const ownerLabel = agentContact
+          ? formatAgentOwnershipSubtitle(agentContact, selfUserId, t)
+          : t("chat.groupSettings.agentRole");
+        subtitle = `${stateLabel} · ${ownerLabel}`;
       }
       return {
         id: p.id,
@@ -870,13 +919,15 @@ export function ChatWorkspacePage() {
         type: p.type,
         displayName: p.display_name ?? p.id,
         username: p.type === "user" && userId ? visibleHumansById.get(userId)?.username ?? null : null,
+        subtitle,
+        actor: p,
         isSelf: p.type === "user" && userId === selfUserId,
         isCreator: userId != null && userId === activeConversation.creator_id,
         status,
         isStale: p.is_deleted || p.is_stale || null
       };
     });
-  }, [activeConversation, contactsQuery.data, visibleHumansById, selfUserId]);
+  }, [activeConversation, publicAgents, visibleHumansById, selfUserId, t]);
 
   const groupHasOwnedPrivateAgent = useMemo(() => {
     if (!activeConversation || activeConversation.type !== "group") return false;
@@ -924,7 +975,7 @@ export function ChatWorkspacePage() {
   // Switching conversations closes any open settings surface.
   useEffect(() => {
     setShowGroupSettings(false);
-    setGroupPersonAnchor(null);
+    setGroupIdentityAnchor(null);
   }, [conversationId]);
 
   const [streamState, dispatch] = useReducer(streamReducer, emptyConversationState);
@@ -2036,7 +2087,7 @@ export function ChatWorkspacePage() {
     await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
     setShowNewChat(false);
     setShowGroupSettings(false);
-    setGroupPersonAnchor(null);
+    setGroupIdentityAnchor(null);
     navigate(`/chat/${chat.id}`);
   }, [navigate, queryClient]);
 
@@ -2282,9 +2333,8 @@ export function ChatWorkspacePage() {
             mentionCandidates={mentionCandidates}
             composerStore={composerStoreFor(selfUserId)}
             draftSeed={draftSeed}
-            mentionSeed={mentionSeed}
-            onMentionSeedConsumed={() => setMentionSeed(null)}
             contacts={contactsQuery.data}
+            teamDiscoveryEnabled={!soloState.isSoloPersonalOnly}
             onStartDirectChat={openDirectChatWithContact}
             onComposeMessage={handleComposeMessage}
             slashSkills={slashSkills}
@@ -2493,7 +2543,7 @@ export function ChatWorkspacePage() {
           addableAgents={addableAgents}
           isMobile={isMobile}
           isBusy={groupSettingsBusy}
-          onClose={() => { setGroupPersonAnchor(null); setShowGroupSettings(false); }}
+          onClose={() => { setGroupIdentityAnchor(null); setShowGroupSettings(false); }}
           onRename={isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
           onAddParticipants={async (agentIds) => {
             const actors = agentIds.map(id => ({ type: addableAgents.find(a => a.agentId === id)?.type ?? "agent", id } as Actor));
@@ -2510,11 +2560,14 @@ export function ChatWorkspacePage() {
           onRemoveParticipant={(userId) => removeParticipantMutation.mutateAsync(userId)}
           onLeave={async () => { await removeParticipant(activeConversation.id, selfUserId!); await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); navigate("/chat"); }}
           onDissolve={() => dissolveMutation.mutateAsync()}
-          onOpenAgentConfig={(agentId) => navigate(`/settings/agents/${agentId}`)}
-          onSelectHumanMember={(uid, element) => {
-            if (uid !== selfUserId && visibleHumansById.has(uid)) {
-              setGroupPersonAnchor(cur => cur?.element === element ? null : { userId: uid, element });
-            }
+          onSelectMember={(member, element) => {
+            const actor: Actor = member.actor ?? {
+              type: member.type === "agent" ? "agent" : "user",
+              id: member.id,
+              ...(member.userId ? { user_id: member.userId } : {}),
+              display_name: member.displayName,
+            };
+            setGroupIdentityAnchor(cur => cur?.element === element ? null : { actor, element });
           }}
         />
       )}
@@ -2558,36 +2611,35 @@ export function ChatWorkspacePage() {
           </div>
         </div>
       )}
-      {showGroupSettings && activeConversation && groupPersonAnchor && visibleHumansById.get(groupPersonAnchor.userId) && (
-        <PersonPopover
-          key={`group:${groupPersonAnchor.userId}`}
-          anchor={groupPersonAnchor}
-          contact={visibleHumansById.get(groupPersonAnchor.userId)!}
-          canMention={
-            !activeConversation.external_source
-            && activeConversation.can_write !== false
-            && !activeConversation.dissolved_at
-            && activeConversation.participants.some(p => !p.is_deleted && p.type === "user" && (p.user_id ?? p.id) === groupPersonAnchor.userId)
-          }
-          onMessage={openDirectChatWithContact}
-          onMention={contact => {
-            setGroupPersonAnchor(null);
-            setShowGroupSettings(false);
-            setMentionSeed({
-              id: randomUuid(),
-              conversationId: activeConversation.id,
-              userId: contact.user_id,
-              displayName: contact.display_name
-            });
-          }}
-          onClose={() => {
-            setGroupPersonAnchor(cur => {
-              if (cur?.element.isConnected) cur.element.focus({ preventScroll: true });
-              return null;
-            });
-          }}
-        />
-      )}
+      {showGroupSettings && activeConversation && groupIdentityAnchor && (() => {
+        const subject = resolveIdentitySubject({
+          actor: groupIdentityAnchor.actor,
+          contacts: contactsQuery.data,
+          selfUserId,
+          teamDiscoveryEnabled: !soloState.isSoloPersonalOnly,
+          canStartDirectChat: true,
+          globalAgentIds: publicAgents
+            .filter(a => a.work_mode === "global" && (a.role !== "personal" || (a.owner_user_id ?? a.owner_id) === selfUserId))
+            .map(a => a.agent_id!),
+          manageableWorkAgentIds: publicAgents
+            .filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId)
+            .map(a => a.agent_id!),
+        });
+        return (
+          <IdentityCardPopover
+            key={`group:${subject.kind}:${subject.id}`}
+            anchor={groupIdentityAnchor}
+            subject={subject}
+            onMessage={openDirectChatWithContact}
+            onClose={() => {
+              setGroupIdentityAnchor(cur => {
+                if (cur?.element.isConnected) cur.element.focus({ preventScroll: true });
+                return null;
+              });
+            }}
+          />
+        );
+      })()}
       <DesktopWorkspaceSwitchDialog
         open={showWorkspaceSwitch}
         onClose={() => setShowWorkspaceSwitch(false)}

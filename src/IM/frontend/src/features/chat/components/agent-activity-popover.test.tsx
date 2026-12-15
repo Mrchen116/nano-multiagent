@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { renderRouter } from "../../../test/render-router";
 import { authFetch } from "../../auth/auth-fetch";
-import { AgentActivityPopover } from "./agent-activity-popover";
+import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
 
 vi.mock("../../auth/auth-fetch", () => ({authFetch: vi.fn()}));
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => {}}));
@@ -21,8 +21,17 @@ it("shows active assignments on open and links each to its available records", a
       {...worker, session_id: "old", title: "核对部署清单"},
     ],
   })));
-  const anchor = {agentId: "root", name: "Global", element: document.createElement("button")};
-  renderRouter({initialEntries: ["/"], routes: [{path: "/", element: <AgentActivityPopover signature="整理你的日程" anchor={anchor} canConfigure={false} onClose={() => {}} />}]});
+  const actor = { type: "agent" as const, id: "root", display_name: "Global" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({
+    actor,
+    globalAgentIds: ["root"],
+    signatureOverride: "整理你的日程",
+  });
+  renderRouter({
+    initialEntries: ["/"],
+    routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} /> }],
+  });
   const toggle = await screen.findByRole("button", {name: /2 个执行中/});
   expect(screen.getByText("整理你的日程")).toBeVisible();
   expect(screen.queryByText(/个待授权/)).toBeNull();
@@ -45,10 +54,58 @@ it.each(["current", "catching_up"])("shows only the Native root while child reco
     latest_tool: {name:"read", label:"周报", status:"running", turn_id:"t", item_id:"i", session_id:"main"},
     running_count: 1, waiting_permission_count: 0, sessions: [{session_id:"child", title:"查资料", status:"running"}],
   })));
-  const anchor = {agentId:"native", name:"Native", element:document.createElement("button")};
-  renderRouter({initialEntries:["/"], routes:[{path:"/",element:<AgentActivityPopover anchor={anchor} canConfigure onClose={() => {}}/>}]});
+  const actor = { type: "agent" as const, id: "native", display_name: "Native" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({
+    actor,
+    globalAgentIds: ["native"],
+    manageableWorkAgentIds: ["native"],
+  });
+  renderRouter({
+    initialEntries: ["/"],
+    routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onClose={() => {}} /> }],
+  });
   expect(await screen.findByText(/周报/)).toBeVisible();
   expect(screen.getByText("主 Agent")).toBeVisible();
-  expect(screen.getByRole("link",{name:"打开工作记录"})).toBeVisible();
+  expect(screen.getByRole("link", { name: "工作记录" })).toHaveAttribute("href", "/settings/agents/native?view=work");
   expect(screen.queryAllByText(/子 Agent|个执行中|查资料|加载更多/)).toHaveLength(0);
+});
+
+it("hides the Subagents row for idle Native global agents while keeping Message and Work records", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  setLanguage("zh");
+  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+    revision: 2, main_session_id: "main", execution_mode: "native", next_cursor: null, main_execution: "idle",
+    node_connection_state: "online", record_sync_state: "current",
+    latest_tool: null, running_count: 0, waiting_permission_count: 0, sessions: [],
+  })));
+  const actor = { type: "agent" as const, id: "native-idle", display_name: "Native Idle" };
+  const contact = {
+    id: "u_native_idle",
+    kind: "agent" as const,
+    display_name: "Native Idle",
+    user_id: "u_native_idle",
+    agent_id: "native-idle",
+    work_mode: "global" as const,
+    owner_user_id: "u_lin",
+    owner_display_name: "Lin Xia",
+    health: { state: "healthy" as const },
+  };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({
+    actor,
+    contacts: [contact],
+    selfUserId: "u_me",
+    globalAgentIds: ["native-idle"],
+    canStartDirectChat: true,
+  });
+  renderRouter({
+    initialEntries: ["/"],
+    routes: [{ path: "/", element: <IdentityCardPopover anchor={anchor} subject={subject} onMessage={vi.fn()} onClose={() => {}} /> }],
+  });
+  expect(await screen.findByText("空闲")).toBeVisible();
+  expect(screen.getByText("主 Agent")).toBeVisible();
+  expect(screen.getByRole("button", { name: "发消息" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "工作记录" })).toHaveAttribute("href", "/settings/agents/native-idle?view=work");
+  expect(screen.queryAllByText(/子 Agent|0 个执行中/)).toHaveLength(0);
 });

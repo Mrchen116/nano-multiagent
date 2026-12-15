@@ -10,7 +10,7 @@ export function bindAnchoredPopover(
   measure = (): DOMRect | undefined => anchor.getBoundingClientRect(),
   observeSize = (reposition: () => void): ResizeObserver | null =>
     typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reposition),
-  placement: "side" | "below" = "side",
+  placement: "side" | "below" | "below-start" = "side",
 ) {
   function position() {
     const rect = measure();
@@ -19,8 +19,8 @@ export function bindAnchoredPopover(
     const gap = 8;
     let left = rect.left;
     let top = rect.bottom + gap;
-    if (placement === "below") {
-      left = rect.right - panel.offsetWidth;
+    if (placement === "below" || placement === "below-start") {
+      left = placement === "below" ? rect.right - panel.offsetWidth : rect.left;
       const above = rect.top - gap - panel.offsetHeight;
       if (top + panel.offsetHeight > window.innerHeight - gap && above >= gap) top = above;
     } else {
