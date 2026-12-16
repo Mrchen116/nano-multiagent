@@ -1479,7 +1479,8 @@ struct ComposerTextView: UIViewRepresentable {
             let nextLinks = ComposerTaskLink.reconcile(
                 previousText: lastSettledText,
                 nextText: nextText,
-                links: lastSettledLinks
+                links: lastSettledLinks,
+                nextCursor: textView.selectedRange.location
             )
             let hadLinks = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty
             lastSettledText = nextText

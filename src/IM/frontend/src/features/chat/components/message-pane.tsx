@@ -2947,7 +2947,7 @@ function tryParseInlineMarkdownLinkAt(
   let closedLabel = false;
   while (i < text.length) {
     const ch = text[i]!;
-    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "[" || ch === "\n" || ch === "\r") return null;
     if (ch === "\\" && i + 1 < text.length) {
       const next = text[i + 1]!;
       if (next === "\\" || next === "[" || next === "]") {

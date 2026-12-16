@@ -226,4 +226,60 @@ struct ComposerTaskLinkTests {
         #expect(textView.text == "先看  再说")
         #expect(textView.selectedRange == NSRange(location: 3, length: 0))
     }
+
+    @Test("Reconcile preserves task link when typing or deleting a matching leading char before the link")
+    func reconcileLeadingMatchingCharAndRemoveTrailingAppended() {
+        let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_lead?node=n1")!
+        let title = "让 PA 私聊里更新后的结果容易找对"
+        let titleLen = (title as NSString).length
+        let initial = [DraftTaskLink(label: title, url: taskURL, start: 0, end: titleLen)]
+
+        // Repro A: user inserts "让我看一下 " right before a link starting with "让" (caret at 6).
+        let insertedPrefix = "让我看一下 "
+        let insertedText = insertedPrefix + title
+        let afterInsert = ComposerTaskLink.reconcile(
+            previousText: title,
+            nextText: insertedText,
+            links: initial,
+            nextCursor: (insertedPrefix as NSString).length
+        )
+        #expect(afterInsert == [
+            DraftTaskLink(
+                label: title,
+                url: taskURL,
+                start: (insertedPrefix as NSString).length,
+                end: (insertedPrefix as NSString).length + titleLen
+            )
+        ])
+
+        // Repro B: user deletes duplicate leading "让" right before link at [1..1+titleLen] (caret at 0).
+        let dupPrev = "让" + title
+        let dupLinks = [DraftTaskLink(label: title, url: taskURL, start: 1, end: 1 + titleLen)]
+        let afterDelete = ComposerTaskLink.reconcile(
+            previousText: dupPrev,
+            nextText: title,
+            links: dupLinks,
+            nextCursor: 0
+        )
+        #expect(afterDelete == [DraftTaskLink(label: title, url: taskURL, start: 0, end: titleLen)])
+
+        // S1: unescaped '[' before a valid link on the same line does not swallow the link.
+        let decoded = ComposerTaskLink.decodeStoredDraft(
+            "[note [任务A](https://im.nanoim.win/tasks/tg_lead?node=n1)",
+            origin: origin
+        )
+        #expect(decoded.text == "[note 任务A")
+        #expect(decoded.links == [DraftTaskLink(label: "任务A", url: taskURL, start: 6, end: 9)])
+
+        // S2: removeTrailingAppended handles both standalone and preceded-by-draft cases.
+        let payload = TaskReferencePayload(title: title, url: taskURL)
+        let standaloneRemoved = ComposerTaskLink.removeTrailingAppended(from: title, links: initial, payload: payload)
+        #expect(standaloneRemoved?.text == "")
+        #expect(standaloneRemoved?.links.isEmpty == true)
+
+        let appended = ComposerTaskLink.append(to: "已有草稿", existingLinks: [], payload: payload)
+        let restored = ComposerTaskLink.removeTrailingAppended(from: appended.text, links: appended.links, payload: payload)
+        #expect(restored?.text == "已有草稿")
+        #expect(restored?.links.isEmpty == true)
+    }
 }

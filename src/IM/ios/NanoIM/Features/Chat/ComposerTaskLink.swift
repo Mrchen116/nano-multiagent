@@ -215,7 +215,8 @@ enum ComposerTaskLink {
     static func reconcile(
         previousText: String,
         nextText: String,
-        links: [DraftTaskLink]
+        links: [DraftTaskLink],
+        nextCursor: Int? = nil
     ) -> [DraftTaskLink] {
         let resolved = resolve(previousText, links: links)
         guard !resolved.isEmpty else { return [] }
@@ -226,9 +227,11 @@ enum ComposerTaskLink {
         let prevLen = prevNS.length
         let nextLen = nextNS.length
         let minLen = min(prevLen, nextLen)
+        let delta = nextLen - prevLen
+        let prefixCap = nextCursor.map { min(minLen, max(0, min($0, nextLen) - max(0, delta))) } ?? minLen
 
         var prefixLen = 0
-        while prefixLen < minLen && prevNS.character(at: prefixLen) == nextNS.character(at: prefixLen) {
+        while prefixLen < prefixCap && prevNS.character(at: prefixLen) == nextNS.character(at: prefixLen) {
             prefixLen += 1
         }
 
@@ -240,7 +243,6 @@ enum ComposerTaskLink {
         }
 
         let prevEditEnd = prevLen - suffixLen
-        let delta = nextLen - prevLen
         var updated: [DraftTaskLink] = []
 
         for span in resolved {
@@ -367,7 +369,7 @@ enum ComposerTaskLink {
                         closedLabel = true
                         break
                     }
-                    if ch == "\n" {
+                    if ch == "[" || ch == "\n" {
                         break
                     }
                     unescaped.append(ch)

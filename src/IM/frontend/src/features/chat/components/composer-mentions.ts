@@ -151,10 +151,13 @@ export function matchMentionTrigger(
   if (
     taskLinks.some(
       (span) =>
+        Boolean(span.label) &&
+        Boolean(span.url) &&
         Number.isInteger(span.start) &&
         Number.isInteger(span.end) &&
         span.start >= 0 &&
         span.end <= text.length &&
+        span.end - span.start === span.label.length &&
         text.slice(span.start, span.end) === span.label &&
         ((cursor > span.start && cursor <= span.end) || overlaps(start, cursor, span.start, span.end)),
     )

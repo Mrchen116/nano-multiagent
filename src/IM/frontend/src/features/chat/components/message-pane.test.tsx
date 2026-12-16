@@ -2364,6 +2364,7 @@ it("renders inline Markdown task links as clickable anchors in human message bub
     content: [
       "[让 PA 私聊里更新后的结果容易找对](/tasks/tg_8c?scope=n1&node=n1) 这啥意思",
       `[修复 \\[iOS\\] \`code\` 输入框](${origin}/tasks/tg_9?node=n2)`,
+      "[note [内层任务](/tasks/tg_inner?node=n3)",
       "`[not a link](/tasks/tg_code)` arr[0](x) [bad](javascript:alert(1))",
     ].join("\n"),
   };
@@ -2375,6 +2376,9 @@ it("renders inline Markdown task links as clickable anchors in human message bub
 
   const absLink = within(bubble).getByRole("link", { name: "修复 [iOS] `code` 输入框" });
   expect(absLink).toHaveAttribute("href", `${origin}/tasks/tg_9?node=n2`);
+
+  const innerLink = within(bubble).getByRole("link", { name: "内层任务" });
+  expect(innerLink).toHaveAttribute("href", "/tasks/tg_inner?node=n3");
 
   expect(within(bubble).queryByText(/\]\(\/tasks\/tg_8c/)).toBeNull();
   expect(within(bubble).getByText("[not a link](/tasks/tg_code)").tagName).toBe("CODE");
