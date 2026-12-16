@@ -2,6 +2,8 @@
 
 ## 范围与版本
 
+- validated_at: `70e465f4b75eb2c1a726d826a5df6c9c9c7694aa`
+
 - 范围见 [motivation.md](motivation.md) 和 [design.md](design.md)。与 feat-867、refactor-888、bugfix-895 和 bugfix-912 的既有保证共同核对。
 - executed_base 与 effective_base 为 `021213f74`，validated_at 与 effective_through 为 `70e465f4b`。初始基线 `f7aae9bb1`，合并 develop 时保留 feat-986 话题目标不可用提示和重定位行为，按双方契约重新生成 iOS 校验文件。此后仅归并契约与归档，设计报告末尾按原裁决补标题。
 - 整体结论 Approved。独立 reviewer 为 Codex review，全量审查及集成复核，owner 归集。原始证据保存于本机 nano-evidence/journeys/refactor-991/raw，未提交录屏、调试数据和日志。
