@@ -222,4 +222,17 @@ struct CapabilitySelectionTests {
         #expect(removed.contains(.init(kind: "tool", name: "computer_use")))
         #expect(removed.contains(.init(kind: "skill", name: "nano-computer-use")))
     }
+
+    @Test func externalCliPreservesNodeManagementOnlyForPersonalAgent() {
+        #expect(AgentDraft.externalCliSupportedTools.contains("node_management"))
+        var draft = AgentDraft()
+        draft.work_mode = "global"
+        draft.tool_allowlist = ["read", "bash", "agent_management", "node_management"]
+        draft.switchMainRuntime(to: "codex")
+        #expect(draft.tool_allowlist == ["read", "agent_management", "node_management"])
+        let personalPayload = draft.payload(personal: true)
+        #expect(personalPayload["tool_allowlist"] == .array([.string("read"), .string("agent_management"), .string("node_management")]))
+        let ordinaryPayload = draft.payload(personal: false)
+        #expect(ordinaryPayload["tool_allowlist"] == .array([.string("read")]))
+    }
 }
