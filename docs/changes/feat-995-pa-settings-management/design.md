@@ -1,9 +1,14 @@
 # feat-995: 主 PA 承接节点管理与独立助手启停/重连 — 工具规划与技术方案
 
 > 对应 [spec](spec.md)，基线 `origin/develop` (`502acbe22`)
-> 状态：已通过独立 Gate 2 设计与 Agent Context 审查（Round 2 Approved），待用户审阅确认工具规划与技术方案后方可进入实施
+> 状态：设计定稿并已获主人确认进入实施（Round 3 独立 Agent Context & Design 复审已通过，离线改名默认与实施已授权）
 
 ## Changelog
+
+- **用户边界收紧修订（Round 3）**：
+  1. 收紧只读触发语义：删除 `node_management` 与 `agent_management` 工具 description 中 `"Use list/get freely"` 类宽泛表述，明确只读仅响应当前由主人明确提出的管理查询，或为执行该主人明确管理操作所必需的目标定位与前置查询（前置查询不增加逐步请示或逐次只读审批），严禁主动巡检、后台定时/心跳/主动筹划、群旁观或外部事件轮次读取私有配置。
+  2. 对齐 DSH 与外部 CLI 硬门禁：在 DSH `approval.ts`（`isExternalEventTurn || route === 'unattended'`）与外部 CLI `security-gate.ts`（`isExternalEvent || !interactive`）中，均对 `node_management` 与 `agent_management` 的**全部动作（含只读与写入）**统一 fail-closed 拦截，消除此前 DSH 在 `external_event`/`unattended` 下仍放行只读的缝隙（不扩大既有 `agent_management` 重构，仅把判断前置到只读快速放行之前）。
+  3. 明确区分**硬门禁**、**消息溯源的真实保证边界**（`source_message_id` / `ownerMessage` 证明直达主人的合法消息身份与渠道，不等于机器自动校验自然语言语义授权）与**行为约束**（Tool description + 专属 Skill），不夸大机器保证，不擅自加逐次只读审批。
 
 - **Round 1 独立设计/上下文审查修订**：
   1. 纳入 `packages/channels/src/index.ts` 与 `packages/personal-assistant/src/personal-assistant.ts` 的按请求 `timeoutMs` 覆盖，消除 `WebRelayConnection` 默认 10s `ackTimeoutMs` 截断慢 RPC（`reconnect` / `refresh_workers` / `upsert_acp_worker` / 冷启动 `get`）的问题。
@@ -27,12 +32,12 @@
   - `src/product-bridge.ts`：在反向调用边界拦截非绑定主 PA 根会话或子会话对 `node_management` 的调用。
   - `src/capabilities.ts`：将 `node_management` 纳入 `MAIN_AGENT_EXCLUSIVE_TOOLS` 与子 Agent/Worker 的 `disabled` 清单。
   - `src/global-mode.ts`：在 `paExclusiveNote` 中纳入 `node_management`。
-  - `src/policy/approval.ts`：对 `node_management` 只读动作（`list`/`get`）快速放行（`allow('owner_node_query')`），写动作在 `isExternalEventTurn(agent)` 轮次 fail-closed 拒绝（`node_management_mutation_forbidden_in_external_event_turn`）并排除在 `alwaysAllowTools` 之外；同步确保 `agent_management` 新增写动作（`set_enabled`、`reconnect`）继续受既有 `external_event` 拒绝与非 `alwaysAllowTools` 约束保护。（注：DSH 保持既有“只读允许、写入拦截”策略，外部 CLI `security-gate.ts` 保持既有“外部事件轮次全动作拦截”策略，二者在所有写操作上均严格 fail-closed。）
+  - `src/policy/approval.ts`：在 `isExternalEventTurn(agent) || this.route(agent, config) === 'unattended'`（覆盖 `external_event`、`schedule`、`heartbeat`、`proactive_review`、`proactive_nightly`）轮次，**先于只读快速放行**直接 fail-closed 拒绝 `node_management` 与 `agent_management` 的**全部动作（含只读 `list`/`get`/`get_role` 与全部写动作）**；在正常主人交互轮次，只读动作快速放行（`allow('owner_node_query')` / `allow('owner_agent_query')`，不增加逐次只读审批），所有写动作排除在 `alwaysAllowTools` 之外并走既有写审批链。
   - `src/evaluation/{halo,halo-runtime}.ts`：离线评测宿主工具清单同步纳入 `node_management`。
   - 轨迹/工作同步记录处对 `node_management` 参数中的 `acp_worker.env_updates[*].value` 统一脱敏为 `"[REDACTED]"`。
 - **外部 CLI 主引擎层（`packages/cli-runtime`）**：
   - `src/mcp/host-gateway.ts`：仅向 `personal === true` 的主 PA 根暴露 `node_management` 与扩展后的 `agent_management`（对普通 Agent 与 Worker 隐藏），并在上报 `onToolTrace` 前对 `acp_worker.env_updates[*].value` 做 `"[REDACTED]"` 脱敏。
-  - `src/mcp/security-gate.ts`：对 `node_management` 写动作及 `agent_management` 新增写动作执行 `external_event` 拒绝与当轮 `ownerRequestRefs` 内的 `source_message_id` 必传校验。
+  - `src/mcp/security-gate.ts`：在 `effectiveTurn.isExternalEvent || !effectiveTurn.interactive`（覆盖外部事件及定时/心跳/主动筹划等无人值守轮次）统一 fail-closed 拒绝 `node_management` 与 `agent_management` 的**全部动作（含只读与写入）**；在正常交互轮次放行只读动作（不增加逐次只读审批），并强制所有写动作携带当轮 `ownerRequestRefs` 内的 `source_message_id`。
   - `src/runtime/{prompt-builder,catalog-inspector}.ts`：同步纳入 `node_management` 提示与工具目录声明。
 - **PA 宿主路由与随包 Skill 层（`packages/personal-assistant` + `apps/node`）**：
   - `packages/personal-assistant/src/global-agent.ts`：校验仅绑定主 PA 根会话可调用 `node_management` 并分发到 `PersonalAssistant`。
@@ -107,7 +112,7 @@ flowchart LR
     NodeTool["node_management<br/>(list/get/rename/refresh/runtime/acp)"]
     AgentTool["agent_management<br/>(原有 5 动作 + set_enabled/reconnect)"]
     Skills["PA 专属 Skills<br/>nano-node-management<br/>nano-agent-management"]
-    Gate["审批与安全门禁<br/>读: 快速放行(DSH) / 禁 ext-event<br/>写: 禁 external_event + 校验 source_message_id"]
+    Gate["审批与安全门禁<br/>后台/定时/外部事件: 读写统一拦截<br/>交互轮次: 只读免逐次审, 写验来源"]
     NodeTool --> Gate
     AgentTool --> Gate
   end
@@ -189,8 +194,17 @@ flowchart LR
   - Node 端 `apps/node/src/configuration.ts` 保存 `upsert_acp_worker` 时按完整对象写入 `display_name`/`command`/`args`/`mode`（省略 `mode` 会清空已有 `mode`），仅 `env_updates` 省略时保留既有环境变量。因此在参数 description 与 `nano-node-management` Skill 中明确要求：编辑已有自定义 ACP 引擎前必须先调用 `get` 读取完整现有配置并原样保留不想改动的 `display_name`/`command`/`args`/`mode`。
   - 返回结构严格复用 `customAcpWorkerMetadataSchema`（仅含 `env_keys: string[]`，绝不回显值）；同时在 DSH 轨迹/工作同步与外部 CLI `host-gateway` `onToolTrace` 中对 `acp_worker.env_updates[*].value` 统一脱敏为 `"[REDACTED]"`，错误详情亦不回显任何环境变量值；Skill 明确引导涉及 API Key/Token 等密钥型环境变量时提醒主人前往 `/settings/nodes` 填写。
 
-### 7. 统一硬边界与老 PA 升级策略（与 `feat-925` 同口径）
-- **硬边界**：主 PA 根独占（DSH 与外部 CLI 双主引擎同步强制）、`external_event` 轮次写操作 fail-closed 拦截、排除在 `alwaysAllowTools` 之外、IM 服务端双阶段复核 `authority`/`requireLifecycle`/`ownerMessage`、Gateway `effect` 门禁、PA 设置页 `tool_allowlist` 独立门控（未启用返回 `403 node_management_disabled`）。
+### 7. 安全与触发边界分层（明确区分硬门禁、消息溯源保证与行为约束，不夸大机器保证）
+
+为落实“仅在主人明确要求时才可调用（含只读查询与写操作）”，同时不引入繁琐的逐次只读审批弹窗、不扩大现有 `agent_management` 重构，方案严格区分以下三层及其**真实保证边界**：
+
+| 层级 | 实施落点 | 真实保证范围 | 明确边界（不宣称能做到什么） |
+|---|---|---|---|
+| **硬门禁 1：身份与开关隔离** | DSH `personal-security`/`ToolSelection`/`product-bridge`、CLI `host-gateway`、PA 宿主 `toolAllowlist`、IM 服务端 `tool_allowlist` 与归属守卫 | 普通 Agent、子 Agent、Worker 零可见零调用；关闭设置页开关后宿主与服务端双重拒调（`403 node_management_disabled` / `agent_management_disabled`）；只能读写主人名下未吊销节点与非 PA 独立 Agent。 | 不判定交互轮次内主人自然语言的语义意图。 |
+| **硬门禁 2：后台 / 定时 / 外部事件全动作拦截** | DSH `approval.ts`（`isExternalEventTurn \|\| route === 'unattended'` 前置于只读放行）；CLI `security-gate.ts`（`isExternalEvent \|\| !interactive`）；Gateway `effect` 生命周期门禁 | `external_event`、`schedule`、`heartbeat`、`proactive_review`、`proactive_nightly` 等无人值守与外部事件轮次下，**`node_management` 与 `agent_management` 的只读与写入动作均 fail-closed 拦截**，杜绝后台巡检或外部事件驱动读取私有配置。 | 不拦截正常真人消息交互轮次（如非主人私聊或主人普通闲聊）中的只读调用；前置定位查询不增加逐次只读审批。 |
+| **硬门禁 3：写操作消息身份与渠道溯源** | DSH 排除 `alwaysAllowTools` + 既有写审批；CLI `security-gate` 校验当轮 `ownerRequestRefs`；IM 双阶段复核 `authority`/`requireLifecycle`/`ownerMessage(source_message_id)` | 机器证明存在一条主人本人直接发给 PA 的合法消息（非旁观群、非他人、非 PA 代发、绑定有效、来源未排除/仍可读），并防止异步排队期解绑/换代竞态。 | **消息身份校验仅证明发信人与渠道溯源，不等于机器自动校验主人自然语言原话的语义确实授权了本次具体写参数。** |
+| **行为约束 + 对外披露兜底** | `node_management` / `agent_management` 工具 description、`nano-node-management` / `nano-agent-management` Skill、PA 既有独立对外披露审核 | 约束模型：只读仅用于响应主人当前明确提出的管理查询，或为执行该主人明确管理操作做必需定位/前置读取（无需逐步请示）；绝不主动巡检、绝不在群旁观或非主人对话中查询或泄露私有配置；每个写动作须与主人明确要求一一对应；对外消息受既有披露审核兜底。 | 依赖模型遵守上下文指令与对外披露审核，属于行为层与出站层约束而非交互只读硬锁。 |
+
 - **老 PA 升级**：新建 PA 默认启用 `node_management`；存量激活且启用 `agent_management` 的 PA 通过 [deployment-prompt.md](deployment-prompt.md) 停服双端原子迁移补齐，不写启动期兼容代码。
 
 ## 接口与数据流
@@ -198,7 +212,7 @@ flowchart LR
 ### 1. 新增工具 `node_management`（DSH `personal-security.ts` 与外部 CLI `host-gateway.ts` 同口径）
 
 - **工具 description（自带未读 Skill 时的最小防错兜底）**：
-  > Main PA only: list, inspect, or perform routine configuration on your owner’s computers/nodes (status, version, errors, hosted agents, read-only update availability, alias rename, worker runtime refresh, allowed background worker runtimes, tool approval model, and custom ACP workers). Never triggers or cancels node online updates/reboots, never binds/revokes nodes, and never touches model API keys or passwords. Load `nano-node-management` when available. Use `list`/`get` freely; all write actions require `source_message_id` from the owner’s direct request. Call `list` first to resolve `node_id` (clarify if ambiguous), and `get` before updating runtime settings or editing ACP workers. `upsert_acp_worker` replaces `display_name`/`command`/`args`/`mode` as a complete definition (preserve `mode` when editing; omit `env_updates` to keep existing env vars). Never ask for or echo secrets in `env_updates`; direct the owner to `/settings/nodes` for sensitive credentials or node updates. Report degraded agent `failure_category` only in owner-only chats.
+  > Main PA only: list, inspect, or perform routine configuration on your owner’s computers/nodes (status, version, errors, hosted agents, read-only update availability, alias rename, worker runtime refresh, allowed background worker runtimes, tool approval model, and custom ACP workers). Never triggers or cancels node online updates/reboots, never binds/revokes nodes, and never touches model API keys or passwords. Load `nano-node-management` when available. Call `list`/`get` ONLY to answer an explicit management query from the owner or as a prerequisite lookup (`node_id`, live runtimes/models) strictly needed to carry out the owner’s explicit management request—never patrol proactively or query private node state during background, scheduled, heartbeat, external-event, group-observation, or non-owner turns. Prerequisite lookups need no extra confirmation; every write action requires explicit owner authorization plus `source_message_id` from the owner’s direct request. Clarify if the target computer is ambiguous. `upsert_acp_worker` replaces `display_name`/`command`/`args`/`mode` as a complete definition (load via `get` and preserve `mode` when editing; omit `env_updates` to keep existing env vars). Never ask for or echo secrets in `env_updates`; direct the owner to `/settings/nodes` for sensitive credentials or node updates. Report node errors and degraded agent `failure_category` only in owner-only chats.
 
 ```ts
 // node_management 静态参数 Schema（不随节点数变化，保持 Prompt Cache 前缀稳定）
@@ -276,8 +290,8 @@ flowchart LR
 
 ### 2. 增量扩展工具 `agent_management`（DSH `personal-security.ts` 与外部 CLI `host-gateway.ts` 同口径）
 
-- **更新后工具 description（在原有说明基础上增量补齐 `set_enabled` 与 `reconnect` 最小兜底）**：
-  > Main PA only: list, inspect, update configuration/`ROLE.md`, enable/disable (`set_enabled`), or reconnect the main runtime (`reconnect`) of your owner’s other persistent Agents (never modifies the PA itself, never deletes, migrates nodes, or changes `workspace_root`/`work_mode`). Load `nano-agent-management` when available. Use `list`/`get`/`get_role` freely; all write actions (`update`, `update_role`, `set_enabled`, `reconnect`) require `source_message_id` from the owner’s direct request (and on a second-turn retry such as `force_unverified: true`, use the owner’s new confirmation message ID). For `set_enabled`, call `get` first to read `lifecycle.revision` (`expected_lifecycle_revision`) and report `pending_confirmation` honestly instead of claiming completion; disabling freezes active tasks and interrupts running messages. `reconnect` applies only to enabled Global Agents on online computers and verifies the saved runtime first; never set `force_unverified: true` unless a prior call returned `verification_uncertain` and the owner explicitly accepted the risk. Keep existing `skills` denylist, Feature dependency, and owner-only `presence`/`failure_category` reporting rules.
+- **更新后工具 description（在原有说明基础上增量补齐 `set_enabled` 与 `reconnect` 最小兜底，并收紧只读触发口径）**：
+  > Main PA only: list, inspect, update configuration/`ROLE.md`, enable/disable (`set_enabled`), or reconnect the main runtime (`reconnect`) of your owner’s other persistent Agents (never modifies the PA itself, never deletes, migrates nodes, or changes `workspace_root`/`work_mode`). Load `nano-agent-management` when available. Call `list`/`get`/`get_role` ONLY to answer an explicit management query from the owner or as a prerequisite lookup (target `agent_id`, `workspace_root`, current version, capabilities, or lifecycle revision) strictly needed to carry out the owner’s explicit request (including referencing an existing Agent during `agent_creation`)—never patrol proactively or inspect private Agent state during background, scheduled, heartbeat, external-event, group-observation, or non-owner turns. Prerequisite lookups need no extra confirmation; every write action (`update`, `update_role`, `set_enabled`, `reconnect`) requires explicit owner authorization plus `source_message_id` from the owner’s direct request (and on a second-turn retry such as `force_unverified: true`, use the owner’s new confirmation message ID). For `set_enabled`, call `get` first to read `lifecycle.revision` (`expected_lifecycle_revision`) and report `pending_confirmation` honestly instead of claiming completion; disabling freezes active tasks and interrupts running messages. `reconnect` applies only to enabled Global Agents on online computers and verifies the saved runtime first; never set `force_unverified: true` unless a prior call returned `verification_uncertain` and the owner explicitly accepted the risk. Keep existing `skills` denylist, Feature dependency, and owner-only `presence`/`failure_category` reporting rules.
 
 - `action` 枚举扩展为：`['list', 'get', 'update', 'get_role', 'update_role', 'set_enabled', 'reconnect']`
 - 新增参数（均为可选，不改变既有 5 个动作的任何字段语义）：
@@ -319,7 +333,8 @@ flowchart LR
   - 避免“读了 Skill 后设置页关了工具仍绕过”：关闭 `node_management` 后 DSH `ToolSelection` / CLI `host-gateway` 移出工具，PA 宿主与 IM 服务端双重拒调。
   - 避免“把 `pending_confirmation`、`verification_uncertain` 或 `failed` 误报为成功”：返回状态字段显式区分，不在笼统成功态下掩盖未确认或失败语义。
   - 避免“外部 CLI 第二轮 `force_unverified: true` 误用旧轮 `source_message_id` 触发 `security-gate` 拒放”：在 `force_unverified` schema 说明、`verification_uncertain.message` 及 `nano-agent-management/SKILL.md` 三处显式指明传入主人新的确认消息 ID。
-  - 避免“非主人或外部事件唤醒触发改节点/停助手”：DSH `approval.ts`、CLI `security-gate.ts` 与 IM `ownerMessage` 三层拦截。
+  - 避免“主动巡检或在后台/定时/外部事件/旁观/非主人对话中读取私有配置”：DSH `approval.ts` 与 CLI `security-gate.ts` 对 `external_event` 与 `unattended`（定时/心跳/主动筹划）轮次统一硬拦截**全部读写动作**；交互轮次通过移除 `"Use list/get freely"`、在工具 description 与 `nano-node-management`/`nano-agent-management` 明确“仅响应主人明确管理查询或必需前置查询、严禁主动巡检与非主人泄露”落实行为约束，并由既有对外披露审核兜底；同时不擅自增加逐次只读审批弹窗。
+  - 避免“误将 `source_message_id` 当成自然语言语义审批”：设计、Skill 与审查明确区分消息身份/渠道溯源硬校验与自然语言授权的行为约束，防止后续实现或评审错误高估机器保证。
 
 ## 五端对齐矩阵
 
@@ -357,7 +372,7 @@ flowchart LR
 
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| Group 1：代码、契约与模型上下文审查 | 1. 工具规划是否收敛对称、Relay 按请求 `timeoutMs` 覆盖慢 RPC 无 10s 截断、IM 共享 helper 无漂移、双阶段复核与外部事件/Worker 隔离无漏洞、`set_enabled` 精确状态机与 `reconnect` 全部边界（含 `unsupported` 归一化、在途配置检查、`force_unverified` 不绕过硬失败、外部 CLI 新确认消息 ID）准确、ACP `env_updates` 返回与轨迹零回显？<br/>2. DSH 与外部 CLI 双主引擎下，主 PA 真实首轮工具 schema 静态且缓存前缀稳定、返回紧凑无噪声、`nano-node-management`/`nano-agent-management`/`nanoassistant-docs` 一致且普通 Agent/Worker 零可见？<br/>3. iOS `AgentModels.swift`、`NativeHTTPValidation.js` 与最终 delta-spec 是否完整对齐？ | `change-code-review` + `agent-context-review`（实施完成后单编组联合审查） | 核对 diff、契约/单测/iOS 测试输出与随包 Skill；`agent-context-review` 须亲读主 PA 实际模型请求中的 `node_management`/`agent_management` schema、Skill 目录、在线/离线 `get` 返回载荷，以及普通 Agent/Worker 请求零泄漏证据。证据写入 `review.md`。 |
+| Group 1：代码、契约与模型上下文审查 | 1. 工具规划是否收敛对称、Relay 按请求 `timeoutMs` 覆盖慢 RPC 无 10s 截断、IM 共享 helper 无漂移、双阶段复核与外部事件/无人值守全动作（含只读）及 Worker 隔离无漏洞、`set_enabled` 精确状态机与 `reconnect` 全部边界（含 `unsupported` 归一化、在途配置检查、`force_unverified` 不绕过硬失败、外部 CLI 新确认消息 ID）准确、ACP `env_updates` 返回与轨迹零回显？<br/>2. DSH 与外部 CLI 双主引擎下，主 PA 真实首轮工具 schema 静态且缓存前缀稳定、description 无 `"Use list/get freely"` 且准确传达“仅主人明确查询/必需前置查询、禁主动巡检、前置查免逐步请示”、返回紧凑无噪声、`nano-node-management`/`nano-agent-management`/`nanoassistant-docs` 一致且普通 Agent/Worker 零可见？<br/>3. iOS `AgentModels.swift`、`NativeHTTPValidation.js` 与最终 delta-spec 是否完整对齐？ | `change-code-review` + `agent-context-review`（实施完成后单编组联合审查） | 核对 diff、契约/单测/iOS 测试输出与随包 Skill；`agent-context-review` 须亲读主 PA 实际模型请求中的 `node_management`/`agent_management` schema、Skill 目录、在线/离线 `get` 返回载荷，以及普通 Agent/Worker 请求零泄漏与外部事件/无人值守轮次读+写拦截证据。证据写入 `review.md`。 |
 | Group 2：真实产品旅程验收 | 在隔离真实栈中，用真实模型驱动主 PA 完成：① 查哪台电脑离线/版本/报错/助手/可用更新；② 改指定电脑别名（含离线与设置页读回）；③ 刷新引擎目录、调整后台引擎/审批模型及自定义 ACP（含占用拒绝、末引擎拒绝与 `mode` 保留）；④ 启停独立 Agent（含 `applied`/`pending_confirmation`/`unchanged`）与重连 Global Agent（含验证通过/失败/超时确认/忙碌/SingleThread 拒绝）；⑤ 非主人/外部事件/关开关拒写与 `deployment-prompt.md` 隔离副本双端迁移验证。 | `product-journey-review`（实施完成后基于隔离真实栈验收） | 使用 `./scripts/e2e-up.sh --profile daily` 隔离起栈，结合可控多节点/离线夹具与真实模型验证完整对话链路及设置页一致回读，验收后执行 `./scripts/e2e-down.sh` 回收。 |
 
 ## Runbook for Reviewer

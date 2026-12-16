@@ -28,3 +28,16 @@ Approved
   3. `reconnect` 的 `unsupported` 归一化、在途配置操作检查（`activeConfigOperation(ctx.db, targetAgentId, ownerId)`）、显式 `node_updating` 错误码、全量失败码映射、`force_unverified` 不绕过硬失败以及外部 CLI 跨轮新 `source_message_id` 约束均已补齐。
   4. DSH 与 CLI 的更新后 `agent_management` description、`acp_worker` 全量对象替换说明与轨迹脱敏、`agent_count === agents.length`、`degraded` `failure_category` 仅主人私域披露、`rename` 边界、`source` 归一化与 `NativeHTTPValidation.js` 同步检查均已落盘。
 - 注：本审查为技术设计与 Agent Context 独立审查通过，**不代表用户已验收技术方案**；进入实施前仍须先获得用户对工具规划与方案的明确确认。
+
+## Round 3
+
+### Verdict
+Approved
+
+### 复审核验（主人明确要求边界收紧与 DSH/CLI 对齐）
+- 审查方式：独立只读审查者（`research` subagent，角色 `Round 3 Design & Context Reviewer`）逐项核对 `spec.md`、`design.md`、`specs/gateway/personal-agent.md`、`specs/im/personal-agent.md` 及真实源码（`approval.ts`、`security-gate.ts`、`cli-main-runtime.ts`、`host-gateway.ts`、`personal-agent.ts`、`personal-security.ts`）。
+- 核验结果：
+  1. 已彻底移除 `node_management` / `agent_management` description 中的宽泛只读放行表述（`"Use list/get freely"`），收紧为仅响应当前主人明确管理查询或执行该主人明确管理操作所必需的定位与前置查询，严禁主动巡检及后台/定时/心跳/外部事件/群旁观/非主人轮次查询，且前置查询不增加逐步请示或逐次只读审批。
+  2. DSH `approval.ts`（`isExternalEventTurn || route === 'unattended'` 前置于只读放行）与外部 CLI `security-gate.ts`（`isExternalEvent || !interactive`）与真实源码完全对齐，均对 `node_management` 与 `agent_management` 的全部动作（只读+写入） fail-closed 拦截。
+  3. 准确区分硬门禁、消息溯源保证（`ownerMessage` / `directOwnerMessage` 证明发信人与渠道溯源且来源未排除/仍可读，不宣称机器校验自然语言意图）与行为约束；未扩大现有 `agent_management` 重构或 `agent_creation` 范围。
+  4. 实施备忘（非阻塞）：M1 同步修订 `nano-agent-management/SKILL.md` 第 10 行小标题，并在 `security-gate.ts` 中保持 `agent_creation` 既有行为不变。
