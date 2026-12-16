@@ -993,17 +993,21 @@ export class InboxStore {
     ownerAccess?: { ownerCanRead: boolean; conversationUrl?: string },
     tasksAvailable=true,
   ): Record<string, unknown> {
-    const prior = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
-    if(prior) {
-      const page=JSON.parse(this.restrictedRead(session,call)??prior.body);
-      if(!tasksAvailable && page.messages.some((m:{event?:string})=>m.event==='task_graph'))throw Error('Task source unavailable for this saved read');
-      return page;
-    }
+    const prior = this.db.prepare('SELECT body,fragments FROM reads WHERE session_id=? AND call_id=?').get(session, call) as {body:string;fragments:string}|undefined;
+    const page = prior && JSON.parse(this.restrictedRead(session,call)??prior.body);
+    if (page && (tasksAvailable || !page.messages.some((m:{event?:string})=>m.event==='task_graph'))) return page;
+
+    // Retrying a prepared page must not broaden the original selection. The saved
+    // continuation can be a short model reference, unlike incoming tool arguments.
+    const continuation = page?.next_cursor;
+    const cursorText = prior
+      ? (continuation && (this.toolReferences?.arguments(agent,'inbox',{cursor:continuation}).cursor ?? continuation))
+      : args.cursor;
     let snapshot: Snapshot;
     let snapshotId: string;
     let offset = 0;
-    if (args.cursor) {
-      const cursor = JSON.parse(Buffer.from(args.cursor, 'base64url').toString()) as { id: string; offset: number };
+    if (cursorText) {
+      const cursor = JSON.parse(Buffer.from(cursorText, 'base64url').toString()) as { id: string; offset: number };
       const saved = this.db.prepare('SELECT data FROM snapshots WHERE id=?').get(cursor.id) as { data: string } | undefined;
       if (!saved || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) throw new Error('Invalid inbox cursor');
       snapshot = JSON.parse(saved.data) as Snapshot;
@@ -1011,14 +1015,14 @@ export class InboxStore {
       snapshotId = cursor.id; offset = cursor.offset;
     } else {
       snapshotId = randomUUID();
-      snapshot = { agent, target: args.target, fragments: this.entries(agent, args.target).flatMap(row => {
+      snapshot = { agent, target: args.target, fragments: prior ? [] : this.entries(agent, args.target).flatMap(row => {
         const message = JSON.parse(row.payload) as RelayInput;
         if (message.metadata.task_context) return [];
         const count = this.parts(message, row.seq).length;
         return Array.from({ length: count }, (_, part) => ({ seq: row.seq, part }))
           .filter(fragment => !this.db.prepare('SELECT 1 FROM fragments WHERE seq=? AND part=?').get(fragment.seq, fragment.part));
       }) };
-      this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(snapshotId, JSON.stringify(snapshot));
+      if (!prior) this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(snapshotId, JSON.stringify(snapshot));
     }
     // Keep cursor offsets fixed, but revalidate eligibility at every unread page.
     // A saved cut is not permission to replay withdrawn or directly consumed content.
@@ -1034,7 +1038,8 @@ export class InboxStore {
       }
       return cached;
     };
-    const candidates = snapshot.fragments.slice(offset).filter(unread).filter(fragment=>{
+    const pending:Fragment[] = prior ? JSON.parse(prior.fragments) : snapshot.fragments.slice(offset);
+    const candidates = pending.filter(unread).filter(fragment=>{
       if(tasksAvailable)return true;
       const input=sourceInput(fragment.seq);
       return input.message.sender_type!=='system'||input.message.system_notice?.kind!=='task_graph';
@@ -1129,7 +1134,17 @@ export class InboxStore {
         ...(failureNotice ? { system_notice: failureNotice } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
-    const next = selected.length ? snapshot.fragments.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
+    let next = selected.length ? offset + pending.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
+    if (!tasksAvailable && selected.length) {
+      // Branch the frozen cursor: skipped tasks stay ahead of later messages,
+      // without repeating already visible text or pulling in newer arrivals.
+      const rest = pending.filter(fragment => !selected.includes(fragment) && unread(fragment));
+      if (prior) rest.push(...snapshot.fragments.slice(offset));
+      snapshot = {agent,target:args.target,fragments:rest};
+      snapshotId = randomUUID();
+      next = 0;
+      this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(snapshotId, JSON.stringify(snapshot));
+    }
     const latestInput = selectedInputs.at(-1) ?? first;
     const resolvedOwnerCanRead = ownerAccess !== undefined
       ? ownerAccess.ownerCanRead
@@ -1154,7 +1169,13 @@ export class InboxStore {
       ...(reactivated ? { follow_reactivated: true, follow_reactivated_notice: 'You had unfollowed this thread; a mention or quote reactivated your follow.' } : {}),
       messages, ...(snapshot.fragments.slice(next).some(unread) ? { next_cursor: Buffer.from(JSON.stringify({ id: snapshotId, offset: next })).toString('base64url') } : {}) });
     const text = JSON.stringify(body);
-    this.db.prepare('INSERT INTO reads VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(selected), text, hash(text));
+    if (prior) {
+      writeTransaction(this.db,()=>{
+        this.db.prepare('DELETE FROM read_content WHERE session_id=? AND call_id=?').run(session,call);
+        this.db.prepare('UPDATE reads SET fragments=?,body=?,digest=? WHERE session_id=? AND call_id=?')
+          .run(JSON.stringify(selected),text,hash(text),session,call);
+      });
+    } else this.db.prepare('INSERT INTO reads VALUES(?,?,?,?,?)').run(session, call, JSON.stringify(selected), text, hash(text));
     return body;
   }
   private actorRisk(input: RelayInput): Record<string, unknown> {

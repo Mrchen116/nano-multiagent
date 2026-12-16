@@ -1,5 +1,15 @@
 /** Shared progressive task-graph contracts across IM, Gateway, Web, and iOS. */
 
+/** Whether a trusted task event records a human decision on an existing proposal. */
+export function isHumanProposalDecision(event:Record<string,unknown>):boolean {
+  const actor=event.actor as {type?:string}|undefined;
+  const changes=event.changes as {status?:{from?:string;to?:string};deleted?:boolean}|undefined;
+  const from=changes?.status?.from ?? event.previous_status;
+  const to=changes?.status?.to ?? event.status;
+  const deleted=changes?.deleted || (Array.isArray(event.change_kinds) && event.change_kinds.includes('deleted'));
+  return actor?.type==='user' && from==='proposed' && (deleted || ['backlog','todo','doing','closed'].includes(String(to)));
+}
+
 export const TASK_MODES = ['none', 'dag', 'explore'] as const;
 export type TaskMode = (typeof TASK_MODES)[number];
 

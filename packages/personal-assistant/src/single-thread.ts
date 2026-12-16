@@ -449,16 +449,12 @@ export class SingleThread {
         const affected=batch.filter(item=>withdrawn.has(item.message.id));
         members=members.filter(item=>!withdrawn.has(item.message.id));
         const carrierGone=withdrawn.has(input.message.id);
-        const replacement=carrierGone?members.at(-1):undefined;
-        store.withholdTaskInputs(binding,inputId,affected,retry,replacement);
-        if(retry)this.schedule(this.options.agents.find(agent=>agent.agentId===binding.agentId)!);
-        else for(const item of affected)await this.options.relay.request('node.delivery_receipt',{
+        store.withholdTaskInputs(binding,inputId,affected,retry,carrierGone?members:[]);
+        if(retry||carrierGone)this.schedule(this.options.agents.find(agent=>agent.agentId===binding.agentId)!);
+        if(!retry)for(const item of affected)await this.options.relay.request('node.delivery_receipt',{
           node_id:this.options.nodeId,relay_task_id:item.relay_task_id,delivery_status:'skipped'
         });
-        if(carrierGone) {
-          if(replacement)await this.submitAdmitted(binding,replacement,current);
-          return;
-        }
+        if(carrierGone)return;
       }
       const chatBatch = members.length > 0 && input.metadata.chat_batch;
       const deadline = chatBatch === 'deadline';

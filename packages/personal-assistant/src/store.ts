@@ -538,7 +538,7 @@ export class NodeStore {
       if (!duplicate) {
         const rows = this.db.prepare(`SELECT payload,due_at FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0 ORDER BY rowid`)
           .all(binding.agentId, binding.conversationId) as {payload:string;due_at:number|null}[];
-        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null}));
+        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null, dueAt:row.due_at}));
         let carrier = trigger;
         if (!carrier) {
           let latest = -Infinity;
@@ -549,9 +549,9 @@ export class NodeStore {
         }
         if (carrier) {
           const nativeId = idOf(carrier);
-          for (const {input} of members) {
+          for (const {input,dueAt} of members) {
             if (idOf(input) === nativeId) continue;
-            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true}}, nativeId);
+            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true, parked_due_at:dueAt}}, nativeId);
           }
           this.receive(binding.sessionId, {...carrier, metadata:{...carrier.metadata, chat_batch:trigger ? 'high' : 'deadline'}}, nativeId);
           this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
@@ -630,21 +630,26 @@ export class NodeStore {
     return !!this.db.prepare('SELECT 1 FROM inputs WHERE input_id=? AND scope_blocked=1').get(inputId);
   }
   /** Split an unsubmitted batch without losing its authorized siblings on restart. */
-  withholdTaskInputs(binding:SessionBinding, nativeId:string, items:RelayInput[], retry:boolean, replacement?:RelayInput):void {
+  withholdTaskInputs(binding:SessionBinding, nativeId:string, items:RelayInput[], retry:boolean, parked:RelayInput[]):void {
     writeTransaction(this.db,()=>{
       for(const item of items) {
         const id=item.agent_id+':'+item.message.id;
         if (retry) {
           this.db.prepare('DELETE FROM inputs WHERE input_id=? AND accepted=0').run(id);
-          this.bufferGroup(item,Date.now()+30_000);
+          const due=item.metadata.parked_due_at;
+          const passive=item.metadata.context_only && typeof due!=='number';
+          this.bufferGroup(item,passive?null:Math.max(Number(due??0),Date.now()+30_000));
         } else {
           this.skipChat(item);
           this.db.prepare("UPDATE inputs SET scope_blocked=1,evidence_final=1,terminal=? WHERE input_id=?").run(JSON.stringify({kind:'cancelled_by_scope'}),id);
         }
       }
-      if(replacement) {
-        this.db.prepare('UPDATE inputs SET native_input_id=? WHERE session_id=? AND native_input_id=? AND scope_blocked=0 AND accepted=0')
-          .run(replacement.agent_id+':'+replacement.message.id,binding.sessionId,nativeId);
+      // The failed trigger never earned an immediate wake for its background siblings.
+      for(const item of parked) {
+        const due=item.metadata.parked_due_at;
+        this.db.prepare('DELETE FROM inputs WHERE session_id=? AND native_input_id=? AND input_id=? AND accepted=0')
+          .run(binding.sessionId,nativeId,item.agent_id+':'+item.message.id);
+        this.bufferGroup(item,typeof due==='number'?due:null);
       }
     });
   }

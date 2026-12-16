@@ -335,3 +335,32 @@ it('delivers ordinary group input while task revalidation is down, then admits t
     expect(JSON.stringify(submitted).match(/sensitive/g)).toHaveLength(1);
   }finally{await product.stop();store.close();}
 });
+
+it.each(['revoked carrier','context only'])('retains the original group wake eligibility for %s',async scenario=>{
+  const store=new NodeStore(':memory:','owner');
+  const submitted:Record<string,unknown>[]=[];
+  const revoked=scenario==='revoked carrier';
+  const product=createSingleThread({store,agents:[{agentId:'a',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp',revision:'1'}],
+    runtime:{async request(method,args){
+      if(method==='session.submit')submitted.push(args);
+      if(method==='session.lookup')return {accepted:submitted.some(row=>row.inputId===args.inputId)};
+      return {durable:true,events:[]};
+    }},relay:{async request(method){
+      if(method==='task.context.sync'&&!revoked)throw Error('unavailable');
+      return {type:'ack',payload:{ok:true,result:{revoked_message_ids:['sys']}}};
+    }}});
+  const ordinary:RelayInput={agent_id:'a',conversation_id:'group',relay_task_id:'text',idempotency_key:'text',
+    metadata:{conversation_type:'group',mentioned_agent_ids:revoked?[]:['a']},
+    message:{id:'text',sender_type:'user',sender_user_id:'user',content:'ordinary',attachments:[]}};
+  const sys:RelayInput={...ordinary,relay_task_id:'sys',idempotency_key:'sys',
+    metadata:{conversation_type:'group',context_only:!revoked,mentioned_agent_ids:revoked?['a']:[],explicit_mentioned_agent_ids:revoked?['a']:[]},
+    message:{...ordinary.message,id:'sys',sender_type:'system',system_notice:{kind:'task_graph',title:'held'}}};
+  try{
+    await product.receive(revoked?ordinary:sys);
+    const deadlines=store.groupDeadlines('a');
+    expect(deadlines.length).toBe(revoked?1:0);
+    await product.receive(revoked?sys:ordinary);
+    expect(store.groupDeadlines('a')).toEqual(deadlines);
+    expect(submitted.map(row=>row.mode)).toEqual(revoked?[]:['steer']);
+  }finally{await product.stop();store.close();}
+});

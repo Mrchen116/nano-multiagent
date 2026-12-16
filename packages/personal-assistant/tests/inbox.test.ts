@@ -1,3 +1,4 @@
+import {taskSignal} from '../src/system-notice.js';
 import { validateWireValue } from '@nano/product-contracts/runtime-rpc';
 import { workerRuntimes } from '@nano/product-contracts/worker-runtimes';
 import { execFileSync } from 'node:child_process';
@@ -664,7 +665,7 @@ it('withholds unverifiable task fields on a mixed page, then validates the recov
   try {
     const msg=input('m-change','private event');
     msg.message.sender_type='system';
-    msg.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],title:'private event'};
+    msg.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],previous_status:'proposed',status:'doing',title:'private event'};
     store.receive(msg,true);
     store.receive(input('text','ordinary content'),true);
     const page=store.read('alice','root','mixed',{target:'group-a'},undefined,undefined,false);
@@ -681,4 +682,45 @@ it('withholds unverifiable task fields on a mixed page, then validates the recov
     expect(store.commitRead('root','hist',[{type:'text',text:JSON.stringify(history)}],false,2)).toBe(true);
     expect(store.taskReadSignals('alice',[{sessionId:'root',callId:'hist'}])).toMatchObject([{messageId:'m-change',human:true}]);
   } finally { store.close(); }
+});
+
+it.each([false,true])('keeps held tasks in the frozen cursor and commits only visible text (saved retry %s)',saved=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const task=input('held','withheld title');
+    task.message.sender_type='system';
+    task.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],title:'withheld title'};
+    store.receive(task,true);
+    store.receive(input('first','visible text'),true);
+    store.receive(input('second','remaining text'),true);
+    const args={target:'group-a',limit:saved?2:1};
+    if(saved) {
+      const initial=store.read('alice','root','page',args);
+      expect(initial.messages).toMatchObject([{id:'held'},{id:'first'}]);
+    }
+    const page=store.read('alice','root','page',args,undefined,undefined,false);
+    expect(page.messages).toMatchObject([{id:'first'}]);
+    expect(JSON.stringify(page)).not.toContain('withheld title');
+    expect(page.task_context_unavailable).toBe(true);
+    expect(page.next_cursor).toBeTruthy();
+    expect(store.commitRead('root','page',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    store.receive(input('later','after the cut'),true);
+    const next=store.read('alice','root','rest',{target:'group-a',cursor:String(page.next_cursor)});
+    expect(next.messages).toMatchObject([{id:'held'},{id:'second'}]);
+    expect(next.next_cursor).toBeUndefined();
+  } finally { store.close(); }
+});
+
+it('only counts a human decision on a proposal toward low-volume consolidation',()=>{
+  const msg=input('signal','event');
+  msg.message.sender_type='system';
+  const signal=(type:string,previous_status:string,status:string|null,kind='status')=>{
+    msg.message.system_notice={kind:'task_graph',actor:{type},change_kinds:[kind],previous_status,status};
+    return taskSignal(msg)[0]?.human;
+  };
+  expect(signal('user','proposed','proposed','title')).toBe(false);
+  expect(signal('user','doing','closed')).toBe(false);
+  expect(signal('agent','proposed','closed')).toBe(false);
+  expect(signal('user','proposed','backlog')).toBe(true);
+  expect(signal('user','proposed',null,'deleted')).toBe(true);
 });

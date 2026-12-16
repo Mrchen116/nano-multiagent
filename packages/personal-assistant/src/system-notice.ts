@@ -1,3 +1,4 @@
+import {isHumanProposalDecision} from '@nano/product-contracts';
 import type { RelayInput } from '@nano/product-contracts';
 
 type Fields = Record<string, unknown>;
@@ -38,6 +39,5 @@ export function taskNoticeFields(notice: Fields): Fields {
 export function taskSignal(input: RelayInput) {
   const notice = input.message.system_notice;
   if (input.message.sender_type !== 'system' || notice?.kind !== 'task_graph') return [];
-  const actor = notice.actor as Fields | undefined;
-  return [{ messageId:input.message.id, human:actor?.type === 'user' }];
+  return [{ messageId:input.message.id, human:isHumanProposalDecision(notice) }];
 }

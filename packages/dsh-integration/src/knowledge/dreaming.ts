@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_DREAMING_SCHEDULE } from '@nano/product-contracts';
+import { DEFAULT_DREAMING_SCHEDULE, isHumanProposalDecision } from '@nano/product-contracts';
 import { definitionsForRole, effectiveCapabilityFeatures } from '@nano/product-contracts/capabilities';
 import { lstat, mkdir, readFile, realpath, writeFile, readdir, chmod, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -116,23 +116,11 @@ function parseJsonObject(value: unknown): Record<string, unknown> | undefined {
   }
 }
 
-function isHumanTaskRecord(text: string, source?: Record<string, unknown>): boolean {
-  if (source && (('humanControl' in source && Boolean(source.humanControl)) || ('human_control' in source && Boolean(source.human_control)))) {
-    return true;
-  }
-  if (text.includes('Application-attested human Task control follows.') || text.startsWith('Your access or handling eligibility')) {
-    return true;
-  }
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('{')) continue;
-    const parsed = parseJsonObject(trimmed);
-    if (!parsed) continue;
-    if (parsed.human_control) return true;
-    const actor = parsed.actor;
-    if (actor && typeof actor === 'object' && (actor as { type?: unknown }).type === 'user') return true;
-  }
-  return false;
+function isHumanTaskRecord(text: string): boolean {
+  return text.split('\n').some(line=>{
+    const event=parseJsonObject(line.trim());
+    return !!event && isHumanProposalDecision(event);
+  });
 }
 
 /** Determine whether a memory repository still holds only its initial empty seed.
@@ -488,7 +476,7 @@ export class Dreaming {
         const source=record?.source as {taskSignals?:Signal[];kind?:string;channel?:string;messageId?:string}|undefined;
         if(source?.taskSignals)items.push(...source.taskSignals);
         if(source?.kind==='nano-system' && source.channel==='task-context' && source.messageId) {
-          items.push({messageId:source.messageId,human:isHumanTaskRecord(textBlocksToString(record.content),source)});
+          items.push({messageId:source.messageId,human:isHumanTaskRecord(textBlocksToString(record.content))});
         }
         if(record?.type==='tool/result' && !record.isError && typeof record.callId==='string'
           && textBlocksToString(record.content).includes('task_graph')) {

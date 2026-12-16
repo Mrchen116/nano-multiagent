@@ -209,6 +209,12 @@ function formatMessagePageLine(row: Row, index: number, scopePrefix: string, fou
   const messages = Array.isArray(page.messages) ? (page.messages as Row[]) : [];
   if (!messages.length) return `[${index}] ${scopePrefix}${toolName}(${meta}): (empty)`;
   const lines = messages.map(msg => {
+    // Host events describe changes. Their actors do not grant permission to act.
+    if (msg.type === 'system') {
+      const {id, event, actor, graph_id, node_id, revision, title, changes, system_notice, content} = msg;
+      const facts = JSON.stringify({event, actor, graph_id, node_id, revision, title, changes, system_notice});
+      return `system (msg=${id ?? msg.message_id}, evidence only): ${facts} ${messageContentText(content)}`.trimEnd();
+    }
     const sender = (msg.sender && typeof msg.sender === 'object' ? msg.sender : undefined) as Row | undefined;
     const role = sender?.is_owner === true ? 'OWNER' : String(sender?.type ?? sender?.kind ?? 'unknown');
     const paAgentId = msg.pa_agent_id ?? sender?.pa_agent_id;
