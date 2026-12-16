@@ -20,6 +20,7 @@ EXPECTED_ENUM_NAMES = {
     "TaskStatusContract",
     "AgentLifecycleDesiredContract",
     "AgentLifecycleObservedContract",
+    "AgentDisplayStatusContract",
     "CollaborationScopeContract",
     "WorkerRuntimeContract",
     "MessageReceiptStatusContract",
@@ -31,6 +32,7 @@ SWIFT_CONTRACT_CASE_MARKERS = (
     "TaskStatusContract",
     "AgentLifecycleDesiredContract",
     "AgentLifecycleObservedContract",
+    "AgentDisplayStatusContract",
     "CollaborationScopeContract",
     "WorkerRuntimeContract",
     "MessageReceiptStatusContract",
@@ -47,6 +49,7 @@ RUST_CONTRACT_CASE_MARKERS = (
     "TaskStatusContract::",
     "AgentLifecycleDesiredContract::",
     "AgentLifecycleObservedContract::",
+    "AgentDisplayStatusContract::",
     "CollaborationScopeContract::",
     "WorkerRuntimeContract::",
     "MessageReceiptStatusContract::",
@@ -197,6 +200,7 @@ def test_shared_golden_vectors_are_symlinked_into_ios_tests() -> None:
     """iOS NanoIMTests bundle symlinks point directly to canonical src/IM/shared vectors."""
     for name in (
         "avatar-test-cases.json",
+        "agent-status-vectors.json",
         "unread-badge-test-cases.json",
         "timeline-divider-test-cases.json",
     ):

@@ -6,6 +6,7 @@ import { externalAvatarId } from './identity.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
+import { isAgentDisableRequested } from './agent-status.js';
 import { all, fail, now, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
@@ -266,7 +267,7 @@ export class MessageRecords {
     // The relay's transport "sent" does not mean the node acknowledged this message.
     // Only a committed read in a running turn can advance the line past acceptance.
     const recipient = receipts.length === 1 ? receipts[0]?.recipient : undefined;
-    if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id) {
+    if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id && !isAgentDisableRequested(this.db, recipient.id)) {
       const relay = this.db.prepare(`
         SELECT r.receipt_status, json_extract(t.payload,'$.status') AS turn_status
         FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id

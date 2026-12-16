@@ -229,12 +229,16 @@ export class Gateway {
   publishAgentHealth(agentId: string, nodeId: string, health: AgentHealthSummary) {
     this.sendAgentStatuses({kind: 'health', agentId, nodeId, health});
   }
+  publishPersonalRuntimeAvailability(agentId: string, nodeId: string, available: boolean) {
+    this.sendAgentStatuses({kind: 'runtime', agentId, nodeId, runtimeUnavailable: !available});
+  }
 
   // Presence has no durable cursor or notification hint. A whole node transition
   // can share the same session and project checks without changing the wire format.
   private sendAgentStatuses(change:
     | {kind: 'node'; nodeId: string; ownerId: string; status: string}
     | {kind: 'health'; agentId: string; nodeId: string; health: AgentHealthSummary}
+    | {kind: 'runtime'; agentId: string; nodeId: string; runtimeUnavailable: boolean}
     | {kind: 'replay'; browser: Browser; viewer: Row}
   ) {
     const db = this.ctx.db;
@@ -262,12 +266,24 @@ export class Gateway {
       const nodeId = replay ? agent.node_id : change.nodeId;
       const status = 'status' in change ? change.status : agent.status ?? (!replay && this.isOnline(nodeId) ? 'online' : 'offline');
       const health = 'health' in change ? change.health : agent.state ? {...agent, state: agent.state} : null;
+      const includeRuntimeUnavailable = 'runtimeUnavailable' in change || !!agent.binding_id;
+      const runtimeUnavailable = 'runtimeUnavailable' in change ? change.runtimeUnavailable : !!agent.runtime_unavailable;
+      const lifecycleFlags = replay
+        ? {
+            lifecycle_disabled: !!agent.lifecycle_disabled,
+            lifecycle_stopping: !!agent.lifecycle_stopping,
+          }
+        : {};
       for (const b of browsers) {
         const viewer = byId.get(b.userId);
         if (!viewer || !allowed(viewer, agent)) continue;
-        const projected = projectAgentHealthForViewer(health, viewer.owner_id === agent.owner_id, {includeHealthy: !replay});
+        const isOwner = viewer.owner_id === agent.owner_id;
+        const projected = projectAgentHealthForViewer(health, isOwner, {includeHealthy: !replay});
         this.write(b.socket, {op:'event', event_type:'agent.status_changed', data:{
-          agent_id:agent.agent_id, node_id:nodeId, status, ...(projected ? {health:projected} : {}),
+          agent_id:agent.agent_id, node_id:nodeId, status,
+          ...lifecycleFlags,
+          ...(includeRuntimeUnavailable ? { runtime_unavailable: runtimeUnavailable } : {}),
+          ...(projected ? {health:projected} : {}),
         }});
       }
     }
@@ -769,11 +785,16 @@ export class Gateway {
       }
     }
     if (type === "node.heartbeat") {
+      const nextStatus = p.status ?? "online";
+      const prevNode = one(db, "SELECT status FROM nodes WHERE node_id=?", c.node_id);
       db.prepare(
         "UPDATE nodes SET status=?,last_heartbeat_at=?,last_error=?,agent_count=COALESCE(?,agent_count) WHERE node_id=?",
-      ).run(p.status ?? "online", now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
+      ).run(nextStatus, now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
+      if (prevNode && prevNode.status !== nextStatus) {
+        this.publishNodeStatus(c, nextStatus, { last_error: p.last_error ?? null });
+      }
       // Pending observations survive transient review failures. Existing heartbeats retry them without a new user message.
-      if((p.status??'online')==='online') {
+      if(nextStatus==='online') {
         if (p.signature_roles) void this.signatures.observe(c,p.signature_roles).catch(()=>{});
         this.ctx.personal?.retryObservations(c);
         this.ctx.credentialRequests?.retryWakeups(c);

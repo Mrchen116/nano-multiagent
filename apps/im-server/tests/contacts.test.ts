@@ -299,9 +299,11 @@ it('bounds replay and live status queries as both the team and its assistants gr
   gateway.validBrowserSessionIds = ids => new Set(ids);
   const single = [...gateway.browsers][0]!;
   const replay = readsDuring(() => gateway.replay(single,0));
+  const replaySent = sent.splice(0);
   const live = readsDuring(() => gateway.publishAgentHealth('helper-0','n',{state:'degraded',detail:'private'}));
+  expect(replaySent).toHaveLength(61);
   expect(sent).toHaveLength(60);
-  expect(sent.join('')).not.toContain('private');
+  expect([...replaySent, ...sent].join('')).not.toContain('private');
   expect(live.length).toBeLessThanOrEqual(10);
   expect(replay.length).toBeLessThanOrEqual(10);
 });

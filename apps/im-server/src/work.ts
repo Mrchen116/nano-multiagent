@@ -4,6 +4,7 @@ import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
 import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
+import { readAgentStatusSignals } from './agent-status.js';
 import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -156,10 +157,15 @@ export class Work {
       record_sync_state: state === 'main_only' ? 'catching_up' as const : state,
     };
   }
-  view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number): WorkView {
+  view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number, isOwner = false): WorkView {
     const {node_id, ...view} = this.records.view(root, before, limit, summary, messageId, separate, combinedBefore);
     const connection = this.connection(node_id, root);
+    const signals = readAgentStatusSignals(this.db, root);
+    const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     return {...view, ...connection,
+      lifecycle_disabled: signals.lifecycle_disabled,
+      lifecycle_stopping: signals.lifecycle_stopping,
+      ...(health ? { health } : {}),
       main_execution: connection.node_connection_state === 'offline' && ['running', 'waiting_permission'].includes(view.main_execution) ? 'unknown' : view.main_execution,
     };
   }
@@ -170,7 +176,10 @@ export class Work {
     const online = connection.node_connection_state === 'online';
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
+    const signals = readAgentStatusSignals(this.db, root);
     return {...connection, revision: this.revision(root), main_session_id: main,
+      lifecycle_disabled: signals.lifecycle_disabled,
+      lifecycle_stopping: signals.lifecycle_stopping,
       ...(health ? { health } : {}),
       ...this.records.summaries.activity(root, main,
         online && state === 'current', after, limit, online && (state === 'current' || state === 'main_only'))};
@@ -725,12 +734,13 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   }
   app.route({ ...workHttp.view.route, handler: (req) => {
     const q = query(req, workHttp.view.route), agentId = params(req).agent_id;
-    rejectDeletedExecution(ctx,ctx.identity.authenticateRequest(req),agentId,q.message_id ? 'message' : 'agent',q.message_id ?? agentId);
+    const viewer = ctx.identity.authenticateRequest(req);
+    rejectDeletedExecution(ctx, viewer, agentId, q.message_id ? 'message' : 'agent', q.message_id ?? agentId);
     const p = profile(req);
     const combined = q.timeline === 'combined';
     if (q.timeline !== undefined && (!combined || q.catalog !== 'separate' || q.before_turn !== undefined)) fail(400, 'invalid_arguments');
     const before = combined ? integer(q.before_seq, Number.MAX_SAFE_INTEGER) : undefined;
-    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
+    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before, viewer.owner_id === p.owner_id));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
     const q = query(req, workHttp.activity.route), agentId = params(req).agent_id;

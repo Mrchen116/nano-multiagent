@@ -85,6 +85,16 @@ enum AgentLifecycleObservedContract: String, Codable, CaseIterable, Sendable, Ha
     case stopUnconfirmed = "stop_unconfirmed"
 }
 
+/// Canonical 6-state Agent display availability across Web, Desktop, and iOS.
+enum AgentDisplayStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case deleted
+    case disabled
+    case stopping
+    case offline
+    case degraded
+    case online
+}
+
 /// Visibility and communication boundary for an Agent or PA.
 enum CollaborationScopeContract: String, Codable, CaseIterable, Sendable, Hashable {
     case team
