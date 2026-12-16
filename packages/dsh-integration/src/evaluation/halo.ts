@@ -101,7 +101,6 @@ export interface HaloEvaluationProduct extends EvaluationProductCallbacks {
   proactiveSyncObservations?(value: unknown): Promise<unknown>;
   taskExecution?: {
     snapshot(value: unknown): Promise<unknown>;
-    ack(value: unknown): Promise<unknown>;
   };
   modelCheck?(value: unknown): Promise<{ published: boolean }>;
   close(): Promise<void> | void;
@@ -387,9 +386,6 @@ export class NanoHaloEvaluationController {
       product.taskExecution
         ? product.taskExecution.snapshot(value)
         : { kind: 'quiescent', tasks: [], repair_task_ids: [] }
-    ));
-    client.rpc.handle('product.task_execution.ack', async value => (
-      product.taskExecution ? product.taskExecution.ack(value) : { ok: true }
     ));
     client.rpc.handle('knowledge.role.workspace', async () => ({ workspace }));
     client.rpc.handle('model.check', async value => (product.modelCheck ? product.modelCheck(value) : { published: true }));

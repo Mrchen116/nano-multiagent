@@ -78,9 +78,6 @@ describe('assemblePersonalAssistantRuntime', () => {
         ready: true,
         request: async (type, payload) => {
           relayRequests.push({ type, payload });
-          if (type === 'task.execution.scopes') {
-            return { type: `${type}.result`, payload: { ok: true, result: { conversation_ids: [] } } };
-          }
           return { type: `${type}.result`, payload: { ok: true, result: {} } };
         },
       },
@@ -92,35 +89,19 @@ describe('assemblePersonalAssistantRuntime', () => {
     try {
       expect(pa.proactive).toBeUndefined();
 
-      // Default handleTaskExecutionChanged uses non-recover changed(agentId, false).
       await pa.handleTaskExecutionChanged(agent.agentId);
-      expect(calls.at(-1)).toEqual({
+      expect(relayRequests).toEqual([]);
+      expect(calls).toEqual([{
         method: 'task.execution.changed',
-        params: expect.objectContaining({ agentId: agent.agentId, reset: false }),
-      });
+        params: expect.objectContaining({ agentId: agent.agentId }),
+      }]);
 
-      // Explicit reset: true forwards reset=true.
-      await pa.handleTaskExecutionChanged(agent.agentId, { reset: true });
-      expect(calls.at(-1)).toEqual({
-        method: 'task.execution.changed',
-        params: expect.objectContaining({ agentId: agent.agentId, reset: true }),
-      });
-
-      // Production recover: true invokes task.execution.scopes + changed(agentId, true).
-      await pa.handleTaskExecutionChanged(agent.agentId, { recover: true });
-      expect(relayRequests.some(req => req.type === 'task.execution.scopes')).toBe(true);
-      expect(calls.at(-1)).toEqual({
-        method: 'task.execution.changed',
-        params: expect.objectContaining({ agentId: agent.agentId, reset: true }),
-      });
-
-      // evaluationGatewayHooks wires both task.execution.changed (reset=false) and task.wait.validate.
       const hooks = pa.evaluationGatewayHooks({ defaultAgentId: agent.agentId });
       hooks.onGatewayFrame({ type: 'task.execution.changed', payload: {} });
       await new Promise(resolve => setImmediate(resolve));
       expect(calls.at(-1)).toEqual({
         method: 'task.execution.changed',
-        params: expect.objectContaining({ agentId: agent.agentId, reset: false }),
+        params: expect.objectContaining({ agentId: agent.agentId }),
       });
 
       const waitProof = await hooks.taskRuntimeHooks.validateWait({

@@ -12,6 +12,7 @@ export function configurationDependencies(ctx: ImContext): ConfigurationDependen
     request: (node, command, payload) => ctx.gateway.request(node, command, payload),
     deliverLifecycle: agent => new AgentLifecycles(ctx).deliver(lifecycle(ctx.db, agent)),
     captureContacts: agent => captureContactChanges(ctx, {agentIds:[agent]}),
+    queueTaskNotice: message => ctx.messaging.queueTaskNotice(message),
     publishScopeTransition: (agent, operationId, effects) =>
       publishCollaborationScopeTransitionEffects(ctx, agent, operationId, effects),
   };

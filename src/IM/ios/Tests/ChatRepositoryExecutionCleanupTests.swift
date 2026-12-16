@@ -60,6 +60,23 @@ extension ChatRepositoryTests {
         try await reopened.close()
     }
 
+    func testTaskNoticeInteractions() throws {
+        let info: [String: Any] = ["kind": "task_graph", "actor": ["type": "agent", "id": "a2"],
+            "actor_display_name": "林", "title": "清单", "change_kinds": ["created"]]
+        let content = "林 新建了[清单](/tasks/g?scope=n&node=n)"
+        let notice = try message(1, extra: ["system_notice": info, "content": content])
+        XCTAssertNil(notice.availableReply)
+        XCTAssertFalse(notice.canStartThread)
+        let people = [ActorRef(type: "agent", id: "a1", display_name: "林"), ActorRef(type: "agent", id: "a2", display_name: "林")]
+        XCTAssertEqual(notice.taskNoticeActor(in: people)?.id, "a2")
+        XCTAssertNil(notice.taskNoticeActor(in: [people[0]]))
+        let preview = try JSONDecoder().decode(ChatPreviewNotice.self, from: JSONSerialization.data(withJSONObject: info))
+        XCTAssertEqual(preview.summary(content: content), "林 新建了清单")
+        let ordinary = try message(2, extra: ["content": content])
+        XCTAssertNotNil(ordinary.availableReply)
+        XCTAssertTrue(ordinary.canStartThread)
+    }
+
     func testTaskPreviewUsesNoticeIdentityAndClearsItForOrdinaryMessages() async throws {
         let raw = #"Test User \(u\_internal\)：[发布清单](/tasks/graph?scope=root&node=child)，已创建"#
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(conversation("a"))) as? [String: Any])

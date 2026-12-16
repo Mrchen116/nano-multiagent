@@ -276,11 +276,11 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
     assignee: { type: 'agent', id: 'alice-company-bot' },
   })).json();
 
-  // Cross-space team Global Agent sees its company:default task in list, focus, and executionScopes!
+  // Cross-space team Global Agent sees its company:default task in list, focus, and executionSnapshot!
   const crossActor = { kind: 'agent' as const, id: 'alice-personal-team', node_id: 'node-alice', lifecycle_revision: 1 };
   expect(app.im.gateway.tasks.execute(crossActor, 'list', {}).items.map((i: any) => i.title)).toContain('Cross-space deliverable');
   expect(app.im.gateway.tasks.execute(crossActor, 'focus', { scope: 'all' }).active.map((i: any) => i.title)).toContain('Cross-space deliverable');
-  expect(app.im.gateway.tasks.executionScopes(crossActor).conversation_ids).toContain(pubGroup.id);
+  expect(app.im.gateway.tasks.executionSnapshot(crossActor).items.map((item:any)=>item.conversation.id)).toContain(pubGroup.id);
 
   // 2. Tighten alice-company-bot from team -> owner_only via PATCH config!
   sentFrames.length = 0;
@@ -304,11 +304,11 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
   const revokedRelays = sentFrames.filter(f => f.type === 'relay.message' && f.payload.agent_id === 'alice-company-bot' && f.payload.message?.system_notice?.change_kinds?.includes('access_revoked'));
   expect(revokedRelays.map(f => f.payload.conversation_id)).toEqual(expect.arrayContaining([pubGroup.id, bobDm.id]));
 
-  // 3. owner_only alice-company-bot calling list, focus, and executionScopes does NOT crash on public groups or frozen bobDm, and returns only ownerDm!
+  // 3. owner_only alice-company-bot calling list, focus, and executionSnapshot does NOT crash on public groups or frozen bobDm, and returns only ownerDm!
   const privateActor = { kind: 'agent' as const, id: 'alice-company-bot', node_id: 'node-alice', lifecycle_revision: 1 };
   expect(app.im.gateway.tasks.execute(privateActor, 'list', {}).items.map((i: any) => i.graph_id)).toEqual([ownerDmGraph.graph_id]);
   expect(app.im.gateway.tasks.execute(privateActor, 'focus', { scope: 'all' }).active.map((i: any) => i.graph_id)).toEqual([ownerDmGraph.graph_id]);
-  expect(app.im.gateway.tasks.executionScopes(privateActor).conversation_ids).toEqual([ownerDm.id]);
+  expect(app.im.gateway.tasks.executionSnapshot(privateActor).items.map((item:any)=>item.conversation.id)).toEqual([ownerDm.id]);
 
   // 4. Colleague Bob in frozen agent_private bobDm can still read existing task graph, but create/apply/delete are blocked with 403 agent_private!
   expect((await request(bob.access_token, 'GET', `/im/v1/task-graphs/${bobDmGraph.graph_id}`)).statusCode).toBe(200);

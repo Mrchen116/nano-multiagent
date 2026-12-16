@@ -44,6 +44,9 @@ it('publishes an Agent quote from server-owned history and rejects a changed tar
   expect(ctx.messaging.publishAgent(principal,'a','quote',publication)).toEqual(receipt);
   expect(()=>ctx.messaging.publishAgent(principal,'a','quote',{...publication,reply_to_message_id:other.id})).toThrow('identity conflict');
   db.prepare("INSERT INTO conversations(id,title,created_at) VALUES('hidden','Hidden',datetime('now'))").run();
+  const notice=ctx.messaging.persistTaskNotice('chat','u1','Task',{kind:'task_graph',actor:{type:'user',id:'u1'},mentioned_user_ids:[]});
+  expect(()=>ctx.messaging.publishAgent(principal,'a','system-quote',{...publication,reply_to_message_id:notice.id})).toThrow('reply target is not available');
+  expect(()=>ctx.messaging.publishAgent(principal,'a','system-topic',{...publication,reply_to_message_id:undefined,in_thread_of:notice.id})).toThrow('thread root is not available');
   const hidden=ctx.messaging.insertMessage('hidden','u2','user','PRIVATE');
   expect(()=>ctx.messaging.publishAgent(principal,'a','cross',{...publication,reply_to_message_id:hidden.id})).toThrow('reply target not found');
 });
