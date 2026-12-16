@@ -1135,7 +1135,7 @@ export class InboxStore {
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
     let next = selected.length ? offset + pending.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
-    if (!tasksAvailable && selected.length) {
+    if (!tasksAvailable && (selected.length || continuation)) {
       // Branch the frozen cursor: skipped tasks stay ahead of later messages,
       // without repeating already visible text or pulling in newer arrivals.
       const rest = pending.filter(fragment => !selected.includes(fragment) && unread(fragment));

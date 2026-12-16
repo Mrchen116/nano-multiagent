@@ -724,3 +724,23 @@ it('only counts a human decision on a proposal toward low-volume consolidation',
   expect(signal('user','proposed','backlog')).toBe(true);
   expect(signal('user','proposed',null,'deleted')).toBe(true);
 });
+
+it('keeps the rest of a saved cut when permission failure hides its whole first page',()=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const task=input('only-task','private text');
+    task.message.sender_type='system';
+    task.message.system_notice={kind:'task_graph',change_kinds:['status']};
+    store.receive(task,true);
+    store.receive(input('text','later in cut'),true);
+    const args={target:'group-a',limit:1};
+    expect(store.read('alice','root','first',args).next_cursor).toBeTruthy();
+    store.receive(input('new','outside cut'),true);
+    const retry=store.read('alice','root','first',args,undefined,undefined,false);
+    expect(retry.messages).toEqual([]);
+    expect(retry.next_cursor).toBeTruthy();
+    const text=store.read('alice','root','text',{...args,cursor:String(retry.next_cursor)},undefined,undefined,false);
+    expect(text.messages).toMatchObject([{id:'text'}]);
+    expect(store.read('alice','root','rest',{...args,cursor:String(text.next_cursor)}).messages).toMatchObject([{id:'only-task'}]);
+  }finally{store.close();}
+});
