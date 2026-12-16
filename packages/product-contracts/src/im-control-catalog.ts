@@ -83,9 +83,18 @@ export function settingsRead<T extends z.ZodType>(data:T) {
   return z.object({source:z.enum(['current','last_known','unavailable']),captured_at:text.nullable(),data:data.nullable(),
     error:z.object({code:text,message:text}).nullable()});
 }
+export const liveModels = z.object({
+  platform_default_model:text.nullable(),
+  tool_approval_model:text.nullish(),
+  models:z.array(model),
+  worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+  main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+});
 export const settings = z.object({
   config:profile, node:z.object({node_id:text.nullable(),state:text}), display:settingsRead(display),
-  live_capabilities:catalog.nullable(),pending_operation:z.object({operation_id:text,status:text}).nullable(),ready:flag,
+  live_capabilities:catalog.nullable(), live_models:liveModels.nullish(),
+  pending_operation:z.object({operation_id:text,status:text}).nullable(),ready:flag,
 });
+export type WireLiveModels = z.output<typeof liveModels>;
 export type WireAgentConfig = z.output<typeof profile>;
 export type ConfigurationDisplay = z.output<typeof display>;

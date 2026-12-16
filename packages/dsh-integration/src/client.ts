@@ -13,8 +13,8 @@ import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {load as loadYaml} from 'js-yaml';
-import {ConfigurationInspector, type ConfigurationInspection} from './configuration-inspector.js';
-export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
+import {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
+export {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
 export { terminateRuntimeTree } from './runtime-health.js';
@@ -175,9 +175,23 @@ export class RuntimeClient {
         const input = value as ConfigurationInspection;
         // DSH settings can rewrite this trusted profile as YAML after initialization.
         const profilePatch = loadYaml(await readFile(join(options.home,'profiles','nano','cordis.patch.yml'),'utf8')) as unknown[];
-        return this.inspector!.inspect({...input,profilePatch});
+        try {
+          return await this.inspector!.inspect({...input,profilePatch});
+        } catch (error) {
+          if (error instanceof InspectionError) {
+            throw new RpcError(-32000, error.message, { diagnostic_code: error.code });
+          }
+          throw error;
+        }
       });
-      this.rpc.onNotification((method, _params) => {if (this.ownsInspector && method === 'configuration.catalog.changed') this.inspector!.invalidate();});
+      this.rpc.onNotification((method, params) => {
+        if (this.ownsInspector && method === 'configuration.catalog.changed') {
+          const agentId = typeof (params as { agentId?: unknown } | undefined)?.agentId === 'string'
+            ? (params as { agentId: string }).agentId
+            : undefined;
+          this.inspector!.invalidate(agentId ? { agentId } : undefined);
+        }
+      });
     }
     this.process.stderr.setEncoding('utf8');
     this.process.stderr.on('data', chunk => options.onLog?.(String(chunk)));

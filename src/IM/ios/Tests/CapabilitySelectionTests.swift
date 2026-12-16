@@ -222,4 +222,44 @@ struct CapabilitySelectionTests {
         #expect(removed.contains(.init(kind: "tool", name: "computer_use")))
         #expect(removed.contains(.init(kind: "skill", name: "nano-computer-use")))
     }
+
+    @Test func liveModelsDecodeAndProjectForTimeoutDegradedSettings() throws {
+        let payload = """
+        {
+          "platform_default_model": "openai:gpt-6.2",
+          "models": [
+            {
+              "name": "openai:gpt-6.2",
+              "provider": "openai",
+              "display_name": "GPT 6.2",
+              "reasoning": { "kind": "selectable", "default": "medium", "levels": ["low", "medium", "high"] }
+            },
+            {
+              "name": "anthropic:gpt-6.3",
+              "provider": "anthropic",
+              "display_name": "GPT 6.3"
+            }
+          ]
+        }
+        """
+        let liveModels = try JSONDecoder().decode(AgentLiveModels.self, from: Data(payload.utf8))
+        let projected = liveModels.asModelCapabilities(nodeID: "macbook-air")
+        #expect(projected.node_id == "macbook-air")
+        #expect(projected.platform_default_model == "openai:gpt-6.2")
+        #expect(projected.models(for: "dsh").map(\.name) == ["openai:gpt-6.2", "anthropic:gpt-6.3"])
+        #expect(projected.models(for: "dsh").first?.reasoning?.levels == ["low", "medium", "high"])
+        #expect(projected.tools.isEmpty)
+        #expect(projected.skills.isEmpty)
+    }
+
+    @Test func agentErrorDistinguishesCatalogTimeoutBusyAndCapabilityUsageUnavailable() {
+        let timeoutMsg = agentError(APIError(status: 504, detail: "Capability inspection timed out", code: "catalog_timeout", blocks: []))
+        let busyMsg = agentError(APIError(status: 503, detail: "Capability inspections are busy", code: "catalog_busy", blocks: []))
+        let usageMsg = agentError(APIError(status: 503, detail: "Unable to confirm capability usage", code: "capability_usage_unavailable", blocks: []))
+        #expect(timeoutMsg != usageMsg)
+        #expect(busyMsg != usageMsg)
+        #expect(timeoutMsg.contains("超时") || timeoutMsg.lowercased().contains("timed out"))
+        #expect(busyMsg.contains("较忙") || busyMsg.lowercased().contains("busy"))
+        #expect(usageMsg.contains("正在使用") || usageMsg.lowercased().contains("features are in use"))
+    }
 }

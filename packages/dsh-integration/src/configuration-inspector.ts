@@ -7,7 +7,9 @@ import {lstat, mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
+import {load as loadYaml} from 'js-yaml';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
+import {resolveAgentHome} from './agent-home.js';
 import type {AgentConfiguration} from './index.js';
 import {prepareProfile, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
 import {terminateRuntimeTree} from './runtime-health.js';
@@ -30,6 +32,8 @@ export interface ConfigurationInspection {
   freshDefaultWorkspace?: true;
   /** Read-only node creation catalog, distinct from validating a concrete save. */
   nodeCatalog?: boolean;
+  /** Narrow save-validation catalog skipping model_reasoning and workflow enumeration. */
+  validationOnly?: boolean;
   requestId?: string;
   deadlineAt?: number;
 }
@@ -59,10 +63,24 @@ interface Spare {
 interface Flight {
   id: string;
   generation: number;
+  agentId: string;
+  cwd: string;
   abort: AbortController;
   waiters: number;
   result: Promise<unknown>;
 }
+export interface InvalidateScope {
+  agentId?: string;
+  workspace?: string;
+}
+const AGENT_CONTEXT_BUNDLE = 'dsh-agent-context';
+const STANDARD_PLUGIN_DIR_ENTRIES = new Set([
+  'package.json',
+  'cordis.patch.yml',
+  'pnpm-workspace.yaml',
+  'runtime.json',
+  'nano-tool-owners.json',
+]);
 const cancelled = () => new InspectionError('catalog_cancelled', 'Capability inspection was superseded or cancelled');
 const cleanupFailed = () => new InspectionError('catalog_cleanup_failed', 'Temporary inspection cleanup could not be confirmed');
 
@@ -73,20 +91,93 @@ function installedProfile(input: ConfigurationInspection): boolean {
   return [false,true].some(agentDeletion => isDeepStrictEqual(input.profilePatch, standardProfilePatch(providerPatch, agentDeletion)));
 }
 
+async function hasNoConfiguredExtensions(extensions: AgentConfiguration['extensions']): Promise<boolean> {
+  for (const manifest of Object.values(extensions ?? {})) {
+    if (!manifest) continue;
+    // Only the cold CLI has the native cwd needed to resolve relative owner paths.
+    if (!isAbsolute(manifest)) return false;
+    try { await lstat(manifest); return false; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
+  }
+  return true;
+}
+
+/** Check that agentHome/plugins has no custom Cordis plugins beyond the shipped agentContextBundle. */
+async function hasNoCustomAgentPlugins(config: AgentConfiguration, cwd: string): Promise<boolean> {
+  const agentHome = resolveAgentHome(config, cwd);
+  if (!agentHome) return true;
+  const dir = join(agentHome, 'plugins');
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  if (entries.length === 0) return true;
+  if (entries.some(name => !STANDARD_PLUGIN_DIR_ENTRIES.has(name))) return false;
+  if (entries.includes('cordis.patch.yml')) {
+    try {
+      const parsed = loadYaml(await readFile(join(dir, 'cordis.patch.yml'), 'utf8'));
+      if (parsed !== undefined && parsed !== null && (!Array.isArray(parsed) || parsed.length > 0)) return false;
+    } catch { return false; }
+  }
+  if (entries.includes('pnpm-workspace.yaml')) {
+    try {
+      const parsed = loadYaml(await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null | undefined;
+      if (parsed && parsed.packages !== undefined) {
+        if (!Array.isArray(parsed.packages) || parsed.packages.some(item => item !== '.')) return false;
+      }
+    } catch { return false; }
+  }
+  if (entries.includes('runtime.json')) {
+    try {
+      const parsed = JSON.parse(await readFile(join(dir, 'runtime.json'), 'utf8')) as unknown;
+      if (!Array.isArray(parsed) || parsed.length > 0) return false;
+    } catch { return false; }
+  }
+  if (entries.includes('package.json')) {
+    try {
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, unknown>;
+        devDependencies?: Record<string, unknown>;
+        optionalDependencies?: Record<string, unknown>;
+        dsh?: { profile?: { bundles?: unknown; localPackages?: unknown; linkedRoots?: unknown; overlays?: unknown } };
+      };
+      for (const depMap of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies]) {
+        if (depMap && Object.keys(depMap).some(name => name !== AGENT_CONTEXT_BUNDLE)) return false;
+      }
+      const profile = pkg.dsh?.profile;
+      if (Array.isArray(profile?.bundles) && profile.bundles.some(b => b !== AGENT_CONTEXT_BUNDLE)) return false;
+      if (Array.isArray(profile?.localPackages) && profile.localPackages.length > 0) return false;
+      if (Array.isArray(profile?.linkedRoots) && profile.linkedRoots.length > 0) return false;
+      if (Array.isArray(profile?.overlays) && profile.overlays.length > 0) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/** Check whether a workspace can safely reuse a prewarmed macOS spare worker.
+ * Owner plugins (all three extension scopes and agentHome/plugins) and .env* files
+ * require native CLI startup in the target cwd so profileContext.cwd and layered .env match.
+ */
+async function canUsePrewarmedSpare(input: ConfigurationInspection): Promise<boolean> {
+  if (process.platform !== 'darwin' || input.method !== 'catalog' || !installedProfile(input)) return false;
+  try {
+    const dirEntries = await readdir(input.cwd);
+    if (dirEntries.some(name => /^\.env(?:\.|$)/.test(name))) return false;
+    if (!await hasNoConfiguredExtensions(input.config.extensions)) return false;
+    if (!await hasNoCustomAgentPlugins(input.config, input.cwd)) return false;
+    return true;
+  } catch { return false; }
+}
+
 /** Take one filesystem snapshot for both worker admission and the synthetic catalog.
  * Owner plugins and project .env files need the official CLI launched in that workspace.
  */
 async function shippedCreationCatalog(input: ConfigurationInspection): Promise<boolean> {
   try {
     if ((await readdir(input.cwd)).length) return false;
-    for (const manifest of Object.values(input.config.extensions ?? {})) {
-      if (!manifest) continue;
-      // Only the cold CLI has the native cwd needed to resolve relative owner paths.
-      if (!isAbsolute(manifest)) return false;
-      try { await lstat(manifest); return false; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
-    }
-    return true;
+    return await hasNoConfiguredExtensions(input.config.extensions);
   } catch { return false; }
 }
 
@@ -98,13 +189,14 @@ async function shippedCreationCatalog(input: ConfigurationInspection): Promise<b
  */
 export class ConfigurationInspector {
   private readonly flights = new Map<string, Flight>();
-  private readonly failures = new Map<string, {until: number; error: Error}>();
+  private readonly failures = new Map<string, {until: number; error: Error; agentId: string; cwd: string}>();
   private generation = 0;
   private closed = false;
   private startup?: Promise<void>;
   private cleanupError?: Error;
   private active = 0;
   private spare?: Spare;
+  private prewarmEnabled = false;
   private orphanTotal = 0;
   private readonly totals = {current:0, timeout:0, error:0, cancelled:0};
   private readonly duration = {count:0, sum:0, buckets:[0,0,0,0,0]};
@@ -120,6 +212,7 @@ export class ConfigurationInspector {
     // Launch hooks change the profile bootstrap itself and must run with their real environment.
     if (process.platform !== 'darwin' || (this.options.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS)
       || this.closed || this.cleanupError || this.spare || this.active >= (this.options.maxWorkers ?? 2)) return;
+    this.prewarmEnabled = true;
     const slot: WorkerSlot = {id:randomUUID()};
     const spare: Spare = {slot,launched:Promise.resolve()};
     this.spare = spare;
@@ -145,21 +238,25 @@ export class ConfigurationInspector {
    *   The unchanged native catalog or prompt projection.
    */
   inspect(input: ConfigurationInspection, signal?: AbortSignal): Promise<unknown> {
-    if (input.method === 'catalog' && input.freshDefaultWorkspace && input.config.workspace === input.cwd && installedProfile(input)) {
+    if (input.method === 'catalog' && installedProfile(input)) {
       const generation = this.generation;
-      return shippedCreationCatalog(input).then(fresh => {
+      const checkFresh = Boolean(input.freshDefaultWorkspace && input.config.workspace === input.cwd);
+      return Promise.all([
+        checkFresh ? shippedCreationCatalog(input) : Promise.resolve(false),
+        canUsePrewarmedSpare(input),
+      ]).then(([fresh, spareEligible]) => {
         if (generation !== this.generation) throw cancelled();
-        return this.inspectCandidate(input, signal, fresh);
+        return this.inspectCandidate(input, signal, fresh, spareEligible);
       });
     }
-    return this.inspectCandidate(input, signal, false);
+    return this.inspectCandidate(input, signal, false, false);
   }
 
-  private inspectCandidate(input: ConfigurationInspection, signal: AbortSignal | undefined, fresh: boolean): Promise<unknown> {
+  private inspectCandidate(input: ConfigurationInspection, signal: AbortSignal | undefined, fresh: boolean, spareEligible: boolean): Promise<unknown> {
     if (this.closed || signal?.aborted) return Promise.reject(cancelled());
     if (this.cleanupError && this.active) return Promise.reject(this.cleanupError);
     const key = createHash('sha256').update(JSON.stringify([this.generation, input.method, input.config, input.cwd,
-      input.providers, input.packageManager, input.profilePatch, fresh, !!input.nodeCatalog])).digest('hex');
+      input.providers, input.packageManager, input.profilePatch, fresh, !!input.nodeCatalog, !!input.validationOnly])).digest('hex');
     const now = Date.now();
     for (const [id, failure] of this.failures) if (failure.until <= now) this.failures.delete(id);
     const failed = this.failures.get(key);
@@ -175,7 +272,7 @@ export class ConfigurationInspector {
       }
       if (this.active >= (this.options.maxWorkers ?? 2)) return Promise.reject(new InspectionError('catalog_busy', 'Capability inspections are busy; retry shortly'));
       const spare = this.spare;
-      const taken = fresh && spare && !spare.releasing ? spare : undefined;
+      const taken = (fresh || spareEligible) && spare && !spare.releasing ? spare : undefined;
       if (taken) {
         clearTimeout(taken.expiry);
         this.spare = undefined;
@@ -183,20 +280,20 @@ export class ConfigurationInspector {
         // Reserve this slot for the real request, including the time to remove the spare.
         released = this.retireSpare(spare);
       }
-      flight = {id:taken?.slot.id ?? randomUUID(), generation:this.generation, abort:new AbortController(), waiters:0, result:Promise.resolve()};
+      flight = {id:taken?.slot.id ?? randomUUID(), generation:this.generation, agentId:input.config.agentId, cwd:input.cwd, abort:new AbortController(), waiters:0, result:Promise.resolve()};
       const owned = flight;
       this.active++;
       this.flights.set(key, owned);
       owned.result = this.run(owned, input, fresh, taken, released).catch(error => {
         if (!(error instanceof InspectionError && error.code === 'catalog_cancelled')) {
-          this.failures.set(key, {until:Date.now() + (this.options.retryMs ?? 1000), error});
+          this.failures.set(key, {until:Date.now() + (this.options.retryMs ?? 1000), error, agentId:input.config.agentId, cwd:input.cwd});
         }
         throw error;
       }).finally(() => {
         this.active--;
         if (this.flights.get(key) === owned) this.flights.delete(key);
         this.log('inspection.released',{refresh_id:owned.id});
-        if (fresh && owned.generation === this.generation && !owned.abort.signal.aborted) this.prewarm();
+        if ((fresh || (spareEligible && (taken || this.prewarmEnabled))) && owned.generation === this.generation && !owned.abort.signal.aborted) this.prewarm();
       });
     }
     const shared = flight;
@@ -231,12 +328,27 @@ export class ConfigurationInspector {
     });
   }
 
-  /** Fence new joins and all old completions after a real model/plugin change. */
-  invalidate(): void {
-    this.generation++;
-    if (this.spare) void this.retireSpare(this.spare);
-    this.failures.clear();
-    for (const flight of this.flights.values()) flight.abort.abort(cancelled());
+  /** Fence new joins and all old completions after a real model/plugin/skill change. */
+  invalidate(scope?: InvalidateScope): void {
+    const matches = (entry: { agentId: string; cwd: string }) => {
+      if (!scope?.agentId && !scope?.workspace) return true;
+      if (scope.agentId && entry.agentId === scope.agentId) return true;
+      if (scope.workspace && entry.cwd === scope.workspace) return true;
+      return false;
+    };
+    if (!scope?.agentId && !scope?.workspace) {
+      this.generation++;
+      if (this.spare) void this.retireSpare(this.spare);
+      this.failures.clear();
+      for (const flight of this.flights.values()) flight.abort.abort(cancelled());
+      return;
+    }
+    for (const [id, failure] of this.failures) {
+      if (matches(failure)) this.failures.delete(id);
+    }
+    for (const flight of this.flights.values()) {
+      if (matches(flight)) flight.abort.abort(cancelled());
+    }
   }
 
   /** Cancel and reclaim all owned workers before releasing the node's lock. */
@@ -376,7 +488,10 @@ export class ConfigurationInspector {
           this.log('inspection.ready', {...trace,modules,elapsed_ms:Date.now()-started});
         }
         stage = input.method;
-        return worker!.rpc.request(`configuration.${input.method}`, {config:input.config,cwd:input.cwd,freshDefaultWorkspace:fresh || undefined});
+        return worker!.rpc.request(`configuration.${input.method}`, {
+          config:input.config,cwd:input.cwd,freshDefaultWorkspace:fresh || undefined,
+          ...(input.method === 'catalog' && input.validationOnly ? {validationOnly:true} : {}),
+        });
       })();
       let rejectAbort: () => void;
       const aborted = new Promise<never>((_resolve, reject) => {
