@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - 一个 M1 覆盖 [需求](spec.md)、[方案](design.md) 与 [离线切换](deployment-prompt.md)。Gate 2 见 [设计复审](design-review.md)。
-- executed_base 与 effective_base 均为 `303b7ace4`，复取 origin/develop 后未变。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。R5 中文文案增量为 `ed3c7e078`，定向修订后的 validated_at 与 effective_through 均为 `a8a394f19c4e3ad9bd32a49eb899f1f553176af9`。报告提交只更新本记录。
+- executed_base 与 effective_base 均为 `303b7ace4`，复取 origin/develop 后未变。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。R5 中文文案增量为 `ed3c7e078`，定向修订为 `a8a394f19`。追加两项通知规则的 validated_at 与 effective_through 均为 `e2458837df4ae34b74f94a270cfdb527dd90fa2b`。报告提交只更新本记录。
 - 独立代码审查在 R4 Approved。整体为 **Blocked (Inconclusive)**。仍保留 active unit，未归并 canonical spec、未上线。
 
 ## 审查结果
@@ -19,6 +19,8 @@
 | J4 定位与任务链接 | frontend-experience-review 和 product-journey-review，gate_client，R1、R2 | pass | 真实 Web 1440×900 和 390×844 均定位后打开任务详情。独立 macOS 测试壳重复点击定位到 480c3f98 的创建行，未误选后两次更新，打开 tg_7b8f15b9/n1。iOS 小屏模拟器话题定位、长按、名片和任务入口有观察证据。 |
 | J4 其他平台与边界 | frontend-experience-review 和 product-journey-review，gate_client | inconclusive | 无 Windows 客户端环境。iOS 主线和失权、深分页、同名操作者、普通消息操作对照、非法 Agent 回复缺完整实测。macOS 真壳未保留前后连续录像。未做三系统 CI。 |
 | 新建、开工和改派文案 | frontend-experience-review，gate_client 与 change-code-review，gate_backend，R5 | pass | Web 1440 和 390 像素实测三句均完整显示。新旧通知去掉时间和图 ID 后结构一致，真实提及数依次为 0、1、2。已实点改派行任务链接。原有平台和旅程缺口不变。 |
+| 换拍板人和退回待办 | change-code-review、agent-context-review、product-journey-review，gate_backend，增量 | pass | 复核 b65d74a42..e2458837d。原件 fa4a7231 仅提及新拍板人，旧人仅作变更前事实。17266747 提及原负责人，高优收取一次。亲读 1797396166874-50831 及后续请求，离线派工和退回同批入站，模型查 rev2 后未执行、未发言。独立窄测 83 项通过，最终增量契约 aligned。 |
+| 两项提醒的聊天呈现 | frontend-experience-review，gate_client，增量 | pass | 对照 Web 1440 与 390 像素实测画面及原件，拍板人和原负责人提醒准确，任务链接和换行正常。 |
 
 ## Findings 与关闭
 
@@ -34,6 +36,8 @@
 | F8 | R5 有明确拍板人的自领和未分配提议初稿显示相同 | 定向修订明确自领者，未变更提及。独立复审 Approved，增量契约 aligned。 |
 
 ## 流程收口
+
+- 追加两条规则的主执行者验证覆盖 17 文件 230 项、三包类型检查、客户端契约、iOS runtime 和 16 项依赖检查。关联截图 events1440.png、events390.png、真实输入摘录 inbox.jsonl、提醒和执行记录见本机证据根 final/decisions。隔离环境已回收。退回待办按聊天提及处理，不全局打断或强制终止在途工具。指派能力和批准按钮按用户选择保持原样，原有未验项仍未关闭。
 
 - R5 主执行者复测 IM 类型与 7 文件 39 项。新通知采用动作句，旧消息正文不回写。截图与链接实测见同一证据根的 final/wording。追加隔离栈已回收。
 
