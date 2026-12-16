@@ -19,7 +19,7 @@
 
 - 主聊天与话题共用行合并、气泡结构和日期算法。在线同 ID 胜出，按时序呈现，保留在线顺序、分界与定位范围。在线操作只由完整消息提供。保持本机先读、原地补全及阅读锚点。
 - 由根消息承载话题入口。在线摘要优先，无摘要时使用已读话题索引。缺根时单列有可见标题的已读话题导航，保留入口，根出现即去重。
-- IM 为可见作者返回可选稳定 sender_user_id、sender_type，外部影子身份不误认，禁止按昵称推断。旧数据中性展示并保留署名，核对后补齐。新宿主支持可选字段并声明能力，新 UI 对旧宿主省略扩展写入，老 UI 仍可读基础投影。禁止记录新增私有信息或扩大读取范围。
+- IM 为可见作者返回可选稳定 sender_user_id、sender_type，外部影子身份不误认，禁止按昵称推断。旧数据中性展示并保留署名，核对后补齐。新 UI 在核对时发送 x-crewden-history-author: 1，新 Rust 代理将此头加入转发白名单，新 IM 只在收到该头时返回稳定身份。三者任一为旧版本则省略扩展，保留原严格请求体和旧宿主能写的字段。旧磁盘行可缺省身份，Rust 行头可忽略附加字段。禁止记录新增私有信息或扩大读取范围。
 - 按会话隔离核对异常，保留串行、身份变更与撤权屏障。新读批次区分在途和成功，瞬时失败在恢复信号下复核仍可见记录，禁止无限定时重试、离开后重放和清除后补写。
 
 ## 接口与数据流
@@ -44,7 +44,7 @@ IM reconcileReadHistory → DesktopHistorySession → 宿主写入和本机读�
 
 | 审查编组 | 必须回答的问题 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| 一致性 | 五项复现、隔离、兼容、契约和历史能力是否成立 | change-code-review + frontend-experience-review，实施后 | 检查源码、定向测试、实际前端交互录像及隔离宿主 / IM 测试，证据在本机 nano991 目录 |
+| 一致性 | 五项复现、隔离、兼容、契约和历史能力是否成立 | change-code-review + frontend-experience-review + product-journey-review，实施后 | 检查源码、定向测试、实际前端交互录像及隔离宿主 / IM 测试，证据在本机 nano991 目录 |
 
 ## 契约层增量 (delta-spec)
 
@@ -56,7 +56,7 @@ IM reconcileReadHistory → DesktopHistorySession → 宿主写入和本机读�
 
 ## Runbook for Reviewer
 
-运行前端 desktop-read-history、主聊天与话题用例，IM read-history-reconcile 与 Rust read_history 测试。使用独立临时数据、合成账号和隔离浏览器打开真实构建，观察根入口、点击、跨日和在线补齐。录制桌面尺寸关键旅程，以用户截图作前态。无新增跨进程旅程、安装包或模型入口。现场与命令交给审查者，区分受控输入和实际端到端证据。
+运行前端 desktop-read-history、主聊天与话题用例，IM read-history-reconcile 与 Rust read_history 测试。独立临时数据与合成账号，启动构建后的 IM 与 Rust crewden-desktop --headless-host --isolated-root，以 Playwright 打开宿主引导的前端构建。真实阅读并检查持久化后断开 IM 后重启桌面宿主，进入话题后恢复 IM，观察根入口、点击、跨日和在线补齐。录制桌面尺寸关键旅程，以用户截图作前态。验证现有跨进程链路，范围不含 Tauri 窗框、安装器或模型入口。现场与命令交给审查者，区分受控输入和实际端到端证据。
 
 ## Milestones
 
