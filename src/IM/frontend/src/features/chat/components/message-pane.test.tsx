@@ -2334,3 +2334,24 @@ it.each([false, true])("shows only visible assistant signatures in DMs and avata
   rerender(pane(DIRECT_CONV, {...props, contacts: [{...agent, role: "personal"}]}));
   expect(screen.queryByText(agent.signature)).toBeNull();
 });
+
+it("merges retained text in order, keeps one topic entry, and replaces it with the live summary", () => {
+  const saved = {
+    generation:"g",
+    messages:[
+      {id:"m1", root_id:null, author:"You", text:"Saved root", created_at:SAMPLE_MESSAGES[0]!.created_at, position:1},
+      {id:"later", root_id:null, author:"Planner", text:"Later", created_at:"2026-01-02T00:00:00Z", position:3},
+    ],
+    topics:[{root_id:"m1", preview:"Local preview", created_at:"2026-01-01T00:00:05Z"}],
+  };
+  const {container, rerender} = render(pane(DIRECT_CONV, {saved, messages:SAMPLE_MESSAGES}));
+  expect(screen.queryByText("Saved root")).toBeNull();
+  expect(screen.getByTestId("message-bubble-m1")).toContainElement(screen.getByText("Local preview"));
+  expect([...container.querySelectorAll("[data-message-id]")].map(el=>el.getAttribute("data-message-id"))).toEqual(["m1","m2","later"]);
+  const root = {...SAMPLE_MESSAGES[0]!, thread:{reply_count:1, unread_count:0,
+    recent_replies:[{id:"reply", sender_user_id:"u2", display_name:"Other", preview:"Online preview"}]}};
+  rerender(pane(DIRECT_CONV, {saved, messages:[root, SAMPLE_MESSAGES[1]!]}));
+  expect(screen.queryByText("Local preview")).toBeNull();
+  expect(screen.getByTestId("message-bubble-m1")).toContainElement(screen.getByText("Online preview"));
+  expect(container.querySelectorAll(".chat-thread-entry")).toHaveLength(1);
+});

@@ -20,12 +20,23 @@ pub(crate) enum Role {
     Observer,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SenderType {
+    User,
+    Agent,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
     id: String,
     root_id: Option<String>,
     author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_type: Option<SenderType>,
     text: String,
     created_at: String,
     position: i64,
@@ -83,6 +94,10 @@ struct Row {
     id: String,
     root_id: Option<String>,
     author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_type: Option<SenderType>,
     created_at: String,
     position: i64,
     seen: u64,
@@ -337,6 +352,8 @@ impl Snapshot {
                         id: r.id.clone(),
                         root_id: r.root_id.clone(),
                         author: r.author.clone(),
+                        sender_user_id: r.sender_user_id.clone(),
+                        sender_type: r.sender_type,
                         text,
                         created_at: r.created_at.clone(),
                         position: r.position,
@@ -840,6 +857,7 @@ impl Store {
 fn entry_size(entry: &Entry) -> u64 {
     (entry.id.len()
         + entry.author.len()
+        + entry.sender_user_id.as_ref().map_or(0, String::len)
         + entry.text.len()
         + entry.created_at.len()
         + entry.root_id.as_ref().map_or(0, String::len)) as u64
@@ -850,6 +868,8 @@ fn row_index(e: &Entry, seen: u64, offset: u32) -> Row {
         id: e.id.clone(),
         root_id: e.root_id.clone(),
         author: e.author.clone(),
+        sender_user_id: e.sender_user_id.clone(),
+        sender_type: e.sender_type,
         created_at: e.created_at.clone(),
         position: e.position,
         seen,
@@ -923,6 +943,8 @@ mod tests {
             id: id.to_string(),
             root_id: root.map(String::from),
             author: "Reader".into(),
+            sender_user_id: None,
+            sender_type: None,
             text: format!("visible text {id}"),
             created_at: "2026-01-01".into(),
             position: id as i64,
@@ -944,6 +966,28 @@ mod tests {
             .unwrap()
             .map(|e| allocated(&e.unwrap().path()).unwrap())
             .sum()
+    }
+
+    #[test]
+    fn legacy_rows_gain_author_identity_on_reconcile_and_keep_it_after_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("read-history");
+        let scope = Scope::new("https://im.example", "reader");
+        let mut store = Store::new(dir.clone());
+        store.apply(&scope, observed("room", vec![entry(1, None), entry(2, Some("1"))])).unwrap();
+        let mut reopened = Store::new(dir.clone());
+        let mut reply = serde_json::to_value(&reopened.read(&scope, "room", Some("1")).unwrap().0[0]).unwrap();
+        assert!(reply.get("sender_user_id").is_none() && reply.get("sender_type").is_none());
+        reply["sender_user_id"] = "agent-user".into();
+        reply["sender_type"] = "agent".into();
+        let action = serde_json::from_value(serde_json::json!({
+            "action":"reconcile", "conversation_id":"room", "role":"member", "revision":0,
+            "dissolved":false, "queried_ids":["2"], "messages":[reply]
+        })).unwrap();
+        reopened.apply(&scope, action).unwrap();
+        let mut after = Store::new(dir);
+        assert_eq!(serde_json::to_value(&after.read(&scope, "room", Some("1")).unwrap().0[0]).unwrap(), reply);
+        assert_eq!(after.read(&scope, "room", None).unwrap().0, vec![entry(1, None)]);
     }
 
     #[test]

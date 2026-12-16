@@ -146,7 +146,7 @@ it("keeps unified chat header, composer shell, and chat-bubble styling when swit
     if (path.endsWith("/read")) {
       return Response.json({generation:"g", topics:[], messages:[
         {id:"m1", root_id:null, author:"jj", text:"Cached reply from jj", created_at:"2026-12-02T10:00:00Z", position:1},
-        {id:"m2", root_id:null, author:"Alice", text:"Cached message from self", created_at:"2026-12-02T10:01:00Z", position:2},
+        {id:"m2", root_id:null, author:"Alice", sender_type:"user", sender_user_id:user.id, text:"Cached message from self", created_at:"2026-12-02T10:01:00Z", position:2},
       ]});
     }
     // Keep remote detail/history in flight to observe the switching frame.
@@ -319,8 +319,8 @@ it("matches direct-chat bubble conventions (no repeated peer sender label, self 
     }
     if (path.endsWith("/read")) {
       return Response.json({generation:"g", topics:[], messages:[
-        {id:"d1", root_id:null, author:"禅", text:"Agent reply", created_at:"2026-12-02T10:00:00Z", position:1},
-        {id:"d2", root_id:null, author:"Alice", text:"User question", created_at:"2026-12-02T10:01:00Z", position:2},
+        {id:"d1", root_id:null, author:"禅", sender_type:"agent", sender_user_id:"u-zen", text:"Agent reply", created_at:"2026-12-02T10:00:00Z", position:1},
+        {id:"d2", root_id:null, author:"Alice", sender_type:"user", sender_user_id:user.id, text:"User question", created_at:"2026-12-02T10:01:00Z", position:2},
       ]});
     }
     return new Promise(() => {});
@@ -658,4 +658,38 @@ it("preserves peer sender labels for saved-only chats, hides offline Join button
   await vi.waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
   resolveDetail(Response.json({...staleChat, can_write:false}));
   await vi.waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument());
+});
+
+it("keeps saved topics on their roots, uses stable authors and groups dates in both readers", async () => {
+  useAuthStore.setState({user, hydrated:true, accessToken:null, sessionMode:"offline_cached"});
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:9, readHistory:true});
+  const topic = {root_id:"root", preview:"Follow-up", created_at:"2026-12-05T10:00:00Z"};
+  const rows = ["root","other","legacy","reply1","reply2"].map((id, index) => ({
+    id, text:"Body " + id, root_id:index < 3 ? null : "root", author:"Alice", position:index,
+    created_at:"2026-12-0"+(1+index)+"T10:00:00Z",
+    ...(id === "legacy" ? {} : {sender_type:"user", sender_user_id:index === 0 ? user.id : "second"}),
+  }));
+  vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
+    if (String(input).endsWith("/state")) return Response.json({generation:"g",user_id:user.id,im_origin:origin,bytes:4096,
+      conversations:[{conversation_id:"c",title:"Chat",role:"member",revision:0,suspended:false,message_ids:rows.map(r=>r.id),topics:[topic]}]});
+    if (String(input).endsWith("/read")) return Response.json({generation:"g",topics:[topic],
+      messages:rows.filter(row=>row.root_id === JSON.parse(String(init?.body)).root_id)});
+    throw new Error("Offline");
+  });
+  const {container} = render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/chat/c"]}>
+    <DesktopHistoryProvider><Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes></DesktopHistoryProvider>
+  </MemoryRouter></QueryClientProvider>);
+  await screen.findByText("Body root");
+  const row = (id:string) => container.querySelector('[data-message-id="'+id+'"]');
+  const entry = screen.getByText("Follow-up");
+  expect(row("root")).toContainElement(entry);
+  expect(container.querySelectorAll(".chat-thread-entry")).toHaveLength(1);
+  expect(row("root")).toHaveClass("chat-bubble--user");
+  expect(row("other")).not.toHaveClass("chat-bubble--user");
+  expect(row("legacy")).not.toHaveClass("chat-bubble--user");
+  expect(screen.getAllByTestId("chat-time-divider")).toHaveLength(3);
+  expect(screen.queryByText("Body reply1")).toBeNull();
+  fireEvent.click(entry);
+  expect(await screen.findByText("Body reply2")).toBeVisible();
+  expect(screen.getAllByTestId("thread-time-divider")).toHaveLength(2);
 });
