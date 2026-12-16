@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deriveAgentLifecycleFlags } from '@nano/product-contracts/agent-health';
+import { deriveAgentLifecycleFlags } from '@nano/product-contracts';
 import { one, type Row } from './context.js';
 
 /** Canonical SQL projection for effective node status, forcing revoked nodes offline. */
