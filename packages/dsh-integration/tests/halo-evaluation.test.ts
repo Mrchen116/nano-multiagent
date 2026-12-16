@@ -229,7 +229,7 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
       store,
       inbox,
       runtime: stubRuntime,
-      relay: { ready: true, request: async (type, p) => (await chat.executeRelayCall(type, p)) as unknown as RelayReply },
+      relay: { ready: true, request: async (type, p) => (await chat.executeRelayCall(type, p, {timestampMs: nowMs})) as unknown as RelayReply },
       image: async url => url,
       onError: err => { throw err; },
       proactive: { available: () => true },
@@ -273,21 +273,31 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
       expect(syncRes).toHaveProperty('unread_conversations');
 
       // Owner mutations in historical runs must reach the assembled PA through the chat relay.
+      nowMs += 60_000;
+      chat.setLogicalNow(nowMs);
       const proposal = await chat.taskGraphAsAgent('create', {
         conversation_id: 'c_clock_owner', request_key: 'offer', status: 'proposed',
         title: 'Cargo watch', description: 'Check on arrival',
       }, nowMs) as { graph_id: string; revision: number; root_node_id: string };
       expect(inbox.taskNotices('pa_clock')).toEqual([]);
       nowMs += 60_000;
+      chat.setLogicalNow(nowMs);
+      const sentBefore = submitted.length;
       await chat.taskGraphAsOwner('apply', {
         graph_id: proposal.graph_id, base_revision: proposal.revision, request_key: 'dismiss', change_note: '',
         operations: [{ op: 'update_task', node_id: proposal.root_node_id, patch: { status: 'closed' } }],
       }, nowMs);
-      await vi.waitFor(() => expect(inbox.taskNotices('pa_clock')).toMatchObject([{
+      await vi.waitFor(() => expect(submitted).toHaveLength(sentBefore + 1));
+      expect(chat.getLogicalNow()).toBe(nowMs);
+      const wake = (submitted.at(-1)!.content as Array<{text:string}>)[0]!.text;
+      const snapshot = JSON.parse(wake.slice(wake.lastIndexOf('\n') + 1));
+      const owner = snapshot.sources.find((source:{delivery:string}) => source.delivery === 'participant');
+      expect(Date.parse(owner.latest_message_at)).toBe(nowMs);
+      expect(inbox.taskNotices('pa_clock')).toMatchObject([{
         message: { created_at: new Date(nowMs).toISOString(), system_notice: {
           graph_id: proposal.graph_id, status: 'closed', previous_status: 'proposed',
         } },
-      }]));
+      }]);
     } finally {
       await runtime.stop();
       inbox.close();
