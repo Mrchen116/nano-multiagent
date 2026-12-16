@@ -3,8 +3,9 @@ import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
 import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
+import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ChatComposer } from "./chat-composer";
-import { canReplyMessage, canShareMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
 import { MessageReferenceCards } from "./message-reference-cards";
 import {
@@ -23,7 +24,7 @@ import {
   type IdentityCardAnchor,
 } from "./identity-card-popover";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
+import { ArrowDown, Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -153,6 +154,7 @@ export interface MessagePaneProps {
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;
+  threadVisitKey?: string;
   unreadThreads?: import("../chat-types").UnreadThreadSummary[];
   onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
   onOpenThread?(id: string): void;
@@ -239,9 +241,12 @@ export interface MessagePaneProps {
   composerStore?: Map<string, ComposerSnapshot>;
   /** All known conversations available as writable Forward destinations. */
   forwardTargets?: readonly Conversation[];
+  /** Optional callback to return from search-jumped historical context to the latest timeline. */
+  onExitContext?(): void;
 }
 
 const NEAR_BOTTOM_PX = 80;
+const SCROLL_TO_BOTTOM_THRESHOLD_PX = 200;
 
 /**
  * Right-hand message pane — header (avatar / title / participants / node chip /
@@ -261,6 +266,7 @@ const NEAR_BOTTOM_PX = 80;
 export function MessagePane({
   conversation,
   forwardTargets,
+  onExitContext,
   readingPositions,
   initialHistoryStatus,
   savedTopicLinks,
@@ -272,6 +278,7 @@ export function MessagePane({
   initialThreadId,
   directReadThroughId,
   threadMessageId,
+  threadVisitKey,
   unreadThreads,
   onJumpToUnreadThread,
   onOpenThread,
@@ -333,6 +340,8 @@ export function MessagePane({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const hasFocusedMessage = Boolean(focusMessageId);
+  // A link can target the live timeline. Only a separate history window has an exit action.
+  const isHistoryContext = Boolean(onExitContext);
   const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
     .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
   const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
@@ -899,10 +908,70 @@ export function MessagePane({
     if (el.scrollTop <= scrollable / 3) onLoadOlder();
   }
 
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const scrollingToBottomRef = useRef<{ active: boolean; lastScrollTop: number }>({
+    active: false,
+    lastScrollTop: 0,
+  });
+  const seenTailRef = useRef<{
+    conversationId: string;
+    hydrated: boolean;
+    tailId: string | null;
+    knownIds: Set<string>;
+  }>({
+    conversationId: conversation.id,
+    hydrated: false,
+    tailId: null,
+    knownIds: new Set(),
+  });
+
   function updateNearBottom() {
     const el = messagesContainerRef.current;
     if (!el) return;
-    nearBottomRef.current = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (scrollingToBottomRef.current.active) {
+      if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+        scrollingToBottomRef.current.active = false;
+      } else if (el.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
+        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking.
+        scrollingToBottomRef.current.active = false;
+      } else {
+        // Intermediate downward frame of smooth scroll-to-bottom: keep pill hidden and stay near-bottom.
+        scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
+        return;
+      }
+    }
+    nearBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
+    const scrolledUp = distanceFromBottom > SCROLL_TO_BOTTOM_THRESHOLD_PX;
+    setIsScrolledUp(scrolledUp);
+    if (nearBottomRef.current) {
+      setUnseenWhileScrolledUp(0);
+    }
+  }
+
+  function scrollToLatestBottom() {
+    if (onExitContext) {
+      scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
+      setUnseenWhileScrolledUp(0);
+      setIsScrolledUp(false);
+      nearBottomRef.current = true;
+      onExitContext();
+      return;
+    }
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    scrollingToBottomRef.current = { active: true, lastScrollTop: el.scrollTop };
+    nearBottomRef.current = true;
+    setIsScrolledUp(false);
+    setUnseenWhileScrolledUp(0);
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+      scrollingToBottomRef.current.active = false;
+    }
+    reportReadBoundary();
   }
 
   function reportReadBoundary() {
@@ -952,7 +1021,72 @@ export function MessagePane({
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
+    scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
+    setIsScrolledUp(false);
+    setUnseenWhileScrolledUp(0);
+    seenTailRef.current = {
+      conversationId: conversation.id,
+      hydrated: false,
+      tailId: null,
+      knownIds: new Set(),
+    };
   }, [conversation.id, hasFocusedMessage]);
+
+  useEffect(() => {
+    const tracker = seenTailRef.current;
+    if (tracker.conversationId !== conversation.id) {
+      seenTailRef.current = {
+        conversationId: conversation.id,
+        hydrated: messages.length > 0,
+        tailId: messages.at(-1)?.id ?? null,
+        knownIds: new Set(messages.map((m) => m.id)),
+      };
+      return;
+    }
+    // Historical context view never counts context loads as newly arrived messages.
+    if (isHistoryContext) {
+      for (const m of messages) tracker.knownIds.add(m.id);
+      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
+      tracker.hydrated = messages.length > 0;
+      return;
+    }
+    if (!tracker.hydrated) {
+      if (messages.length > 0) {
+        for (const m of messages) tracker.knownIds.add(m.id);
+        tracker.tailId = messages.at(-1)?.id ?? null;
+        tracker.hydrated = true;
+      }
+      return;
+    }
+    // Only messages strictly after the previous tail (or last known message if tail was replaced)
+    // count as newly arrived; older-history prepends before the anchor are never counted.
+    let anchorIdx = tracker.tailId ? messages.findIndex((m) => m.id === tracker.tailId) : -1;
+    if (anchorIdx < 0) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (tracker.knownIds.has(messages[i].id)) {
+          anchorIdx = i;
+          break;
+        }
+      }
+    }
+    const appendedSlice = anchorIdx >= 0 ? messages.slice(anchorIdx + 1) : [];
+    let incomingCount = 0;
+    for (const m of appendedSlice) {
+      if (tracker.knownIds.has(m.id)) continue;
+      if (isSystemMessage(m)) continue;
+      const isSelf =
+        Boolean(selfUserId) &&
+        (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
+      if (!isSelf) incomingCount += 1;
+    }
+    for (const m of messages) tracker.knownIds.add(m.id);
+    if (messages.length > 0) {
+      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
+    }
+    if (incomingCount > 0 && !nearBottomRef.current) {
+      setUnseenWhileScrolledUp((prev) => prev + incomingCount);
+    }
+  }, [conversation.id, hasFocusedMessage, isHistoryContext, messages, selfUserId]);
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
@@ -1010,7 +1144,7 @@ export function MessagePane({
         returnPosition.current = undefined;
       }
     }
-    if (hasFocusedMessage && !forceScrollToBottomRef.current) {
+    if (isHistoryContext && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
       nearBottomRef.current = false;
       return;
@@ -1041,12 +1175,12 @@ export function MessagePane({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, isHistoryContext, latestAt, hasMoreHistory, isLoadingHistory]);
 
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
 
     // Cards and media can grow after the message data has already rendered.
     const observer = new ResizeObserver(() => {
@@ -1057,7 +1191,7 @@ export function MessagePane({
     observer.observe(list);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [hasFocusedMessage, messages.length === 0 && tailOptimistic.length === 0]);
+  }, [isHistoryContext, messages.length === 0 && tailOptimistic.length === 0]);
 
   useEffect(() => {
     reportReadBoundary();
@@ -1378,7 +1512,13 @@ export function MessagePane({
         event.preventDefault();
         closeThread();
       }}>
-      <div className="chat-pane-main">
+      <AttachmentDropzone
+        className="chat-pane-main"
+        scopeKey={conversation.id}
+        onAdd={handleAdd}
+        disabled={conversation.can_write === false || composerBusy}
+        overlayLabel={zh ? "松开以上传文件到当前会话" : "Drop files to upload to this chat"}
+      >
       <header className="chat-pane-header">
         {onBack && (
           <button type="button" className="chat-pane-back" onClick={onBack} aria-label="Back">
@@ -1491,7 +1631,11 @@ export function MessagePane({
 
       {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
-      <div className="chat-pane-messages-stage">
+      <div
+        className={`chat-pane-messages-stage${
+          isScrolledUp || unseenWhileScrolledUp > 0 ? " chat-pane-messages-stage--has-scroll-bottom" : ""
+        }`}
+      >
       {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
         <ThreadUnreadJumpPill
           conversationId={conversation.id}
@@ -1653,6 +1797,34 @@ export function MessagePane({
           {collaborationContent}
         </div>
       </div>
+      {(isScrolledUp || unseenWhileScrolledUp > 0) && (
+        <button
+          type="button"
+          className="chat-scroll-to-bottom-pill"
+          data-testid="chat-scroll-to-bottom-pill"
+          onClick={scrollToLatestBottom}
+          aria-label={
+            unseenWhileScrolledUp > 0
+              ? zh
+                ? `${unseenWhileScrolledUp} 条新消息，回到底部`
+                : `${unseenWhileScrolledUp} new messages, jump to bottom`
+              : zh
+                ? "回到底部"
+                : "Back to bottom"
+          }
+        >
+          <ArrowDown size={14} aria-hidden="true" />
+          <span>
+            {unseenWhileScrolledUp > 0
+              ? zh
+                ? `${unseenWhileScrolledUp} 条新消息`
+                : `${unseenWhileScrolledUp} new`
+              : zh
+                ? "回到底部"
+                : "Back to bottom"}
+          </span>
+        </button>
+      )}
       </div>
 
       {readOnlyBanner}
@@ -1816,9 +1988,10 @@ export function MessagePane({
         </ContextMenu>
       )}
 
-      </div>
+      </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
+          visitKey={threadVisitKey}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
@@ -2254,7 +2427,7 @@ function MessageBubble({
 }) {
   const { t } = useTranslation();
   const directory = useMentionDirectory();
-  const isSystem = message.sender.type === "system";
+  const isSystem = isSystemMessage(message);
   const isHuman = message.sender.type === "user";
   const isUser = isHuman && (message.sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = message.sender.type === "agent";
@@ -2301,7 +2474,7 @@ function MessageBubble({
 
   if (isSystem) {
     return (
-      <div className="chat-bubble-system">
+      <div className="chat-bubble-system" id={`chat-message-${message.id}`} data-message-id={message.id}>
         <SystemNoticeBody
           message={message}
           isDirectChat={isDirectChat}
@@ -2482,7 +2655,7 @@ function SystemNoticeBody({
   const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
   const parsedOperator =
     !noticeText && message.system_notice?.kind === "task_graph"
-      ? parseTaskNoticeOperator(message.content, message.system_notice.actor, participants)
+      ? parseTaskNoticeOperator(message.content, message.system_notice, participants)
       : null;
   return (
     <>
@@ -2508,7 +2681,7 @@ function SystemNoticeBody({
           ) : (
             <span>{parsedOperator.displayName}</span>
           )}
-          <span>：</span>
+          {parsedOperator.separator}
           <MarkdownContent
             content={parsedOperator.restMarkdown}
             participants={participants}
@@ -2524,49 +2697,28 @@ function SystemNoticeBody({
 
 function parseTaskNoticeOperator(
   content: string,
-  noticeActor: { type: "user" | "agent"; id: string } | undefined,
+  notice: NonNullable<Message["system_notice"]>,
   participants: Actor[] | undefined,
-): { actor: Actor; displayName: string; restMarkdown: string } | null {
+) {
+  const ref = notice.actor;
+  if (!ref) return null;
+  const actor = participants?.find(p => p.type === ref.type && (p.id === ref.id || p.user_id === ref.id));
+  if (!actor || actor.is_deleted) return null;
+
+  const displayName = notice.actor_display_name;
+  if (displayName) {
+    // The server escapes Markdown in the snapshot. Never derive identity from the text.
+    const prefix = displayName.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replace(/[\[\]()*_`]/g, "\\$&") + " ";
+    if (!content.startsWith(prefix)) return null;
+    return { actor, displayName, separator: " ", restMarkdown: content.slice(prefix.length) };
+  }
+
   const match = /^((?:\\.|[^：\n\[])+?)\s*(?:：|:\s+)\s*([\s\S]+)$/.exec(content);
   if (!match) return null;
-  const unescapedPrefix = match[1]!.replace(/\\([\[\]()*_`])/g, "$1").trim();
-  const idMatch = /^(.+?)\s*(?:\(([a-zA-Z0-9_:-]{2,})\))?$/.exec(unescapedPrefix);
-  const rawName = (idMatch?.[1] ?? unescapedPrefix).trim();
-  const legacyId = idMatch?.[2];
-  if (!rawName) return null;
-
-  const byNotice = noticeActor
-    ? participants?.find(
-        p => p.type === noticeActor.type && (p.id === noticeActor.id || p.user_id === noticeActor.id),
-      )
-    : undefined;
-  const byLegacy =
-    !byNotice && legacyId
-      ? participants?.find(p => p.id === legacyId || p.user_id === legacyId)
-      : undefined;
-  const byName =
-    !byNotice && !byLegacy
-      ? participants?.find(p => p.display_name === rawName || p.id === rawName)
-      : undefined;
-  const matched = byNotice ?? byLegacy ?? byName;
-  const inferredType: "user" | "agent" =
-    matched?.type === "agent" ||
-    noticeActor?.type === "agent" ||
-    Boolean(legacyId && (legacyId.startsWith("pa_") || legacyId.startsWith("agent_")))
-      ? "agent"
-      : "user";
-  const inferredId = matched?.id ?? noticeActor?.id ?? legacyId ?? rawName;
-  const displayName = matched?.display_name || rawName;
-  return {
-    actor: matched ?? {
-      type: inferredType,
-      id: inferredId,
-      display_name: displayName,
-      role: inferredId.startsWith("pa_") ? "personal" : undefined,
-    },
-    displayName,
-    restMarkdown: match[2]!,
-  };
+  const name = match[1]!.replace(/\\([\[\]()*_`])/g, "$1").trim();
+  const suffix = ` (${ref.id})`;
+  return { actor, displayName: name.endsWith(suffix) ? name.slice(0, -suffix.length) : name, separator: "：", restMarkdown: match[2]! };
 }
 
 function resolveMentionActor(

@@ -1,3 +1,4 @@
+import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
@@ -359,7 +360,13 @@ export class GlobalAgent {
   private async receiveAdmitted(input: RelayInput): Promise<void> {
     const config = this.options.agents.find(agent=>agent.agentId===input.agent_id && agent.mode==='global');
     if (!config) throw new Error('No global Agent for input');
-    if(this.outsideScope(input,config)) {
+    if (input.metadata.task_context) {
+      // The authority sync owns this ID. A chat skip would cancel its pending control.
+      this.options.inbox.settleRelay(input,'sent');
+      this.scheduleReceipts();
+      return;
+    }
+    if (this.outsideScope(input,config)) {
       this.options.inbox.skip(input);this.scheduleReceipts();return;
     }
     const command = controlText(input);
@@ -584,7 +591,6 @@ export class GlobalAgent {
       }
     }
     const edits=this.options.inbox.restrict(agentId,input=>{
-      if(input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph')return true;
       const base=splitThreadTarget(input.conversation_id).base;
       if(!revoked.has(base))return true;
       return !!config.personal && input.metadata.personal_delivery==='observer';
@@ -597,16 +603,14 @@ export class GlobalAgent {
     this.options.inbox.markConversationExternal(agentId,conversationId);
   }
   private outsideScope(input:RelayInput,config:AgentConfiguration):boolean {
-    if(input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph')return false;
+    if (ownTaskNotice(input)) return true;
     return this.options.inbox.skipped(input) || input.metadata.scope_skipped===true || chatDelivery(input,config,this.options.ownerId)==='skip';
   }
   private classifyInputFlags(input: RelayInput, config: AgentConfiguration): { attention: boolean; high: boolean } {
     const command = controlText(input);
     const unaddressedControl = /^\/(compact|effort|workflows|config)(?:\s|$)/.test(command);
-    const notice = input.message.system_notice as { kind?: string; attention_actor_ids?: string[] } | undefined;
-    const isTaskNotice = notice?.kind === 'task_graph';
-    const attention = !unaddressedControl && !isTaskNotice && (!config.personal || input.metadata.personal_delivery === 'participant') && needsAttention(input, config);
-    const high = !unaddressedControl && !isTaskNotice && chatDelivery(input, config, this.options.ownerId) === 'high';
+    const attention = !unaddressedControl && (!config.personal || input.metadata.personal_delivery === 'participant') && needsAttention(input, config);
+    const high = !unaddressedControl && !input.metadata.context_only && chatDelivery(input, config, this.options.ownerId) === 'high';
     return { attention, high };
   }
   private resolveReviewConversation(agentId: string, rawTarget: string | undefined): string | undefined {
@@ -742,16 +746,14 @@ export class GlobalAgent {
     const unaddressedControl = /^\/(compact|effort|workflows|config)(?:\s|$)/.test(command);
     const notice=input.message.system_notice as {kind?:string;attention_actor_ids?:string[]}|undefined;
     const isTaskNotice=notice?.kind==='task_graph';
-    const taskContext=isTaskNotice&&(input.metadata.task_context===true||notice.attention_actor_ids?.includes(config.agentId)===true);
-    const attention = !unaddressedControl && !isTaskNotice && (!config.personal || input.metadata.personal_delivery === 'participant') && needsAttention(input, config);
-    if(taskContext)input={...input,metadata:{...input.metadata,task_context:true}};
-    if((isTaskNotice && !taskContext) || this.outsideScope(input,config)){this.options.inbox.skip(input);this.scheduleReceipts();return;}
-    const high=!unaddressedControl && !isTaskNotice && chatDelivery(input,config,this.options.ownerId)==='high';
+    const attention = !unaddressedControl && (!config.personal || input.metadata.personal_delivery === 'participant') && needsAttention(input, config);
+    if(this.outsideScope(input,config)){this.options.inbox.skip(input);this.scheduleReceipts();return;}
+    const high=!unaddressedControl && !input.metadata.context_only && chatDelivery(input,config,this.options.ownerId)==='high';
     const nowMs = this.options.clockNow?.() ?? Date.now();
     if (config.personal && !isExternalCliMainRuntime(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
       const currentState = this.options.inbox.reviews.get(config.agentId, input.message.id)?.state;
       if (currentState !== 'admitted') {
-        const dueAt = input.metadata.context_only || isTaskNotice ? null : (high ? 0 : nowMs + 600_000);
+        const dueAt = input.metadata.context_only ? null : (high ? 0 : nowMs + 600_000);
         input = this.options.inbox.stagePersonal(input, attention, dueAt);
         void this.receipt(input, 'accepted');
         if (high || this.options.inbox.reviews.pendingCount(config.agentId, input.conversation_id) >= 20) {
@@ -1504,6 +1506,10 @@ export class GlobalAgent {
       const personalConfig = this.options.agents.find(agent=>agent.agentId===binding.agentId && agent.personal);
       const agentConfig = this.options.agents.find(agent=>agent.agentId===binding.agentId);
       if (call.method === 'memory.sources.refresh') {
+        if (agentConfig?.mode==='global' && Array.isArray(call.args.taskReads)) {
+          return {synchronized:true, taskSignals:this.options.inbox.taskReadSignals(binding.agentId,
+            call.args.taskReads as {sessionId:string;callId:string}[])};
+        }
         if (personalConfig) {
           if (call.args.includePendingTaskContext === true && this.taskContext) {
             if (this.options.inbox.reviews.pendingConversations(personalConfig.agentId, this.clockNow()).length > 0) {
@@ -1698,8 +1704,9 @@ export class GlobalAgent {
                 : {}),
             }
           : undefined;
+        const tasksAvailable=await this.taskContext?.validateRead(call.agentId,call.args.target);
         return this.options.inbox.read(call.agentId, call.sessionId, call.callId, call.args as { target: string; cursor?: string; limit?: number },
-          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>, ownerAccess);
+          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>, ownerAccess, tasksAvailable);
       }
       if (call.method === 'inbox.image') {
         const source = this.options.inbox.imageSources(call.sessionId, call.callId).find(source => source.url === call.args.url && source.messageId === call.args.message_id);

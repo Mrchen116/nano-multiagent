@@ -1,9 +1,10 @@
+import { taskNotice } from './task-context-access.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
+import { projectFailureNoticeForPeerAgent, projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { readAgentStatusSignals } from './agent-status.js';
 import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
@@ -593,6 +594,8 @@ export class Work {
       const messageTarget = m.thread_root_message_id ? `${m.conversation_id}:${m.thread_root_message_id}` : m.conversation_id;
       return {
         message_id: m.id,
+        ...(m.sender_type==='system'?{sender_type:m.sender_type,system_notice:(m.system_notice as Row)?.kind==='agent_processing_failed'
+          ? projectFailureNoticeForPeerAgent(m.system_notice as Row) : m.system_notice}:{}),
         ...(memory ? { created_at: m.created_at, content_hash: createHash('sha256').update(m.content).digest('hex'),
           delivery: personalFacts?.delivery ?? 'participant', version_scope: 'verified_at_cutoff' } : {}),
         ...(m.pa_agent_id?{pa_agent_id:m.pa_agent_id}:{}),
@@ -650,7 +653,10 @@ export class Work {
       if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
-      if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
+      if (taskNotice(m)) {
+        // A Task is one immutable event. Its display text must not generate extra history fragments.
+        if (JSON.stringify(m.system_notice).length > 24000) m.system_notice = {...taskNotice(m),task_refs:undefined};
+      } else if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
         const snippet = extractSnippetWindow(m.content, terms, SEARCH_SNIPPET_LIMIT);
         parts.push({ type: "text", text: snippet.text });
         snippetTruncated = snippet.truncated;
@@ -668,7 +674,7 @@ export class Work {
       const partCount = Math.max(1, parts.length);
       while (part < partCount && page.length < limit) {
         const content = parts[part],
-          cost = content?.text?.length ?? 0;
+          cost = taskNotice(m) ? Math.min(24000, JSON.stringify(m.system_notice).length) : content?.text?.length ?? 0;
         if (cost > budget || (content?.type === "image" && images >= 4)) break;
         budget -= cost;
         if (content?.type === "image") images++;

@@ -9,6 +9,10 @@ extension IMClient {
         let query = IMQuery.chatListMessages(limit: "60", before_message_id: before)
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
     }
+    func latestMessageSummaries(_ id: String, limit: Int = 5) async throws -> MessagePage {
+        let query = IMQuery.chatListMessages(limit: String(limit), view: "summary")
+        return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
+    }
     func createConversation(title: String, type: String, participants: [ActorRef], userID: String, visibility: String? = nil, confirmProjectContextShare: Bool = false) async throws -> Conversation {
         struct Body: Encodable, Sendable, IMHTTPBody {
             static let imRequests: Set<IMNativeOperation> = [.chatCreateConversation]

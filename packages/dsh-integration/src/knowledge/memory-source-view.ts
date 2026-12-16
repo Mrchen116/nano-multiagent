@@ -8,7 +8,7 @@ export function isWorkerReport(source: import('@deepseek-ai/dsh-llm').MessageSou
 
 /** Passive Task-Graph updates injected into the session carry authoritative status and human decision feedback. */
 export function isTaskContext(source: import('@deepseek-ai/dsh-llm').MessageSource): boolean {
-  return source.kind === 'nano-system' && source.channel === 'task-context';
+  return source.kind === 'nano-system' && (source.channel === 'task-context' || source.channel === 'task-notice' || 'taskSignals' in source);
 }
 
 /** Keep original event identity while selecting model-visible messages and paired tool records. */

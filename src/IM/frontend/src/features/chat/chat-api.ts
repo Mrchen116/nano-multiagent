@@ -51,6 +51,58 @@ export function listUnreadThreads(conversationId: string, signal?: AbortSignal) 
   return readChat(chatRelayHttp.unreadThreads.request({params:{conversation_id:conversationId}}),'listUnreadThreads',signal);
 }
 
+/**
+ * Mark both main-timeline and unread-thread boundaries read using authoritative server tails
+ * (never trusting stale local caches for inactive conversations).
+ */
+export async function markConversationAllRead(
+  conversation: Pick<Conversation, "id" | "unread_count" | "main_unread_count" | "unread_thread_count">,
+): Promise<void> {
+  const hasMainUnread =
+    conversation.main_unread_count !== undefined
+      ? conversation.main_unread_count > 0
+      : conversation.unread_count > 0;
+  if (hasMainUnread) {
+    const page = await listMessages(conversation.id, { limit: 5, view: "summary" });
+    const latestMain = [...page.items]
+      .reverse()
+      .find((item) => item.type === "message" && !item.message.id.includes(":relay:"));
+    if (latestMain && latestMain.type === "message") {
+      await markConversationRead(conversation.id, latestMain.message.id);
+    }
+  }
+
+  if ((conversation.unread_thread_count ?? 0) > 0) {
+    const unread = await listUnreadThreads(conversation.id);
+    const roots = unread.unread_threads.map((item) => item.root_message_id);
+    const concurrency = Math.min(4, roots.length);
+    let cursor = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < roots.length) {
+        const rootId = roots[cursor++];
+        try {
+          const threadPage = await readChat(
+            chatRelayHttp.thread.request({
+              params: { conversation_id: conversation.id, root_id: rootId },
+              query: { limit: 1 },
+            }),
+            "readThreadTailForMarkRead",
+          );
+          const latestReply = [...threadPage.items]
+            .reverse()
+            .find((item) => !item.message.id.includes(":relay:"));
+          if (latestReply) {
+            await markConversationRead(conversation.id, latestReply.message.id);
+          }
+        } catch {
+          // Best-effort per-thread tolerance so one unavailable thread does not abort others.
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+}
+
 export async function listMessages(
   conversationId: string,
   opts: ListMessagesOptions = {}

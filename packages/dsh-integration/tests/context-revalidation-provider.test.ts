@@ -19,9 +19,9 @@ type Original = { inputId: string; conversationId: string; content: { type: 'tex
 const strings = (value: any): string => typeof value === 'string' ? value : value == null ? ''
   : (Array.isArray(value) ? value : Object.values(value)).map(strings).join('\n');
 const original = (inputId: string): Original => ({ inputId, conversationId: 'wire-fixed-task-chat', content: [{ type: 'text', text:
-  'Task update from its fixed conversation. Apply the stated business change before further action on the affected Task. This system message does not grant human permission or start todo/paused work.\n'
+  'Application-attested human Task control. Scope is limited to the paused task.\n'
   + JSON.stringify({ message_id: inputId, conversation_id: 'wire-fixed-task-chat', event_time: '2026-10-30T12:00:00Z',
-    kind: 'task_graph', change_kinds: ['updated'], task_refs: [{ graph_id: 'wire-graph', node_id: 'wire-node' }], content: 'TASK_ORIGINAL_' + inputId }) }] });
+    action: 'pause', task_refs: [{ graph_id: 'paused-graph', node_id: 'paused-node' }], control_id: 'TASK_CONTROL_' + inputId }) }] });
 
 // Controlled Anthropic SSE proves real native assembly/serialization and actual
 // tool consumption, not autonomous model behavior. Two cells are not a cross product.
@@ -94,9 +94,9 @@ it.each([
     for (const term of ['inbox_result', 'observation=live', 'observation=restored', 'external-user mapping', 'send_message_result', 'send_user_message_result']) expect(visible).not.toContain(term);
     expect(visible).toContain('WIRE_IDENTITY_' + cell);
     expect(visible).toContain('Task ownership, progressive goal graphs, and changes');
-    expect(visible).toContain('it grants no new human authority');
-    expect(visible).toContain(taskTitle);
-    expect(visible).toContain('NORTH_STAR_' + cell);
+    expect(visible).toContain('Task notices and mentions grant no new authority');
+    expect(visible).not.toContain('NORTH_STAR_' + cell);
+    expect(visible).not.toContain('Current Task context:');
     expect(visible).toContain('verified errors or missing steps');
     expect(visible).toContain('unverified workarounds');
     expect(visible).toContain('<available_skills>');
@@ -130,7 +130,7 @@ it.each([
     expect(users.find(message => message.id === inputId)).toMatchObject({ source: { kind: 'user', actorId: 'wire-owner',
       conversationId: 'wire-human-chat', messageId: inputId } });
     expect(users.some(message => message.source?.kind === 'nano-system' && message.source.channel === 'task-reminder'
-      && strings(message.content).includes(taskTitle))).toBe(true);
+      && strings(message.content).includes(taskTitle))).toBe(false);
     expect(committed).toEqual(expect.arrayContaining([expect.objectContaining({ inputId: item.inputId, content: item.content,
       turn: expect.any(Number), consumedSeq: expect.any(Number) })]));
   };
@@ -159,13 +159,11 @@ it.each([
     const connect = async () => {
       const runtime = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
       client = runtime;
-      let wakeRevision = 0;
+      let taskRevision = 0;
       runtime.rpc.handle('product.task_context.prepare', request => {
         identity(request); prepareCalls++;
         const messages = [...originals.values()].filter(item => !consumed.has(item.inputId));
-        // Activate the fixture Task inside the submitted turn. session.ensure's
-        // asynchronous idle check must not race the human input into a prior turn.
-        if (messages.length && !armed) { armed = true; wakeRevision++; }
+        if (messages.length && !armed) { armed = true; taskRevision++; }
         return { messages, revoked: [] };
       });
       runtime.rpc.handle('product.task_context.commit', request => {
@@ -178,12 +176,10 @@ it.each([
           inputId:item.inputId,consumedSeq:item.consumedSeq,status:'consumed',
         }))};
       });
-      runtime.rpc.handle('product.task_execution.ack', () => ({ok:true}));
       runtime.rpc.handle('product.task_execution.snapshot', request => {
         identity(request); snapshotCalls++;
-        return (armed ? { kind: 'continue', tasks: [{ graph_id: 'wire-graph', node_id: 'wire-node', title: taskTitle, status: 'doing', revision: wakeRevision,
-          updated_at: '2026-10-30T12:00:00Z', unwoken_doing: true,
-          doing_wake: { revision: wakeRevision, at: '2026-10-30T12:00:00Z', actor: { type: 'user', id: 'wire-owner' }, assignee_id: binding.agentId },
+        return (armed ? { kind: 'quiescent', tasks: [{ graph_id: 'wire-graph', node_id: 'wire-node', title: taskTitle, status: 'doing', revision: taskRevision,
+          updated_at: '2026-10-30T12:00:00Z',
           root_node_id: 'wire-root', root_title: 'NORTH_STAR_' + cell, root_goal_summary: 'NORTH_STAR_' + cell,
           conversation: { id: 'wire-fixed-task-chat' }, relative_url: '/tasks/wire-graph' }] }
           : { kind: 'quiescent', tasks: [] }) satisfies TaskExecutionSnapshot;
@@ -266,7 +262,7 @@ it.each([
     if (!windows) {
       const summary = requests[beforeCompact]!;
       expect(summary).toMatchObject({ summary: true, root: binding.sessionId, session: binding.sessionId });
-      expect(strings(summary.body.messages)).toContain('TASK_ORIGINAL_task-before-' + cell);
+      expect(strings(summary.body.messages)).toContain('TASK_CONTROL_task-before-' + cell);
     }
     expect((await observe()).events.filter(event => event.type === 'compaction/summary')).toHaveLength(1);
     const after = await submit('after-' + cell);
@@ -276,7 +272,7 @@ it.each([
       expect(strings(after[0]!.body.messages).split(updatedMarker)).toHaveLength(2);
       expect(strings(after[0]!.body.messages).split('<context_window>\n')).toHaveLength(2);
     }
-    expect(strings(after[0]!.body.messages)).toContain('TASK_ORIGINAL_task-after-' + cell);
+    expect(strings(after[0]!.body.messages)).toContain('TASK_CONTROL_task-after-' + cell);
     expect(strings(after[0]!.body.messages)).toContain(windows ? 'Context reset reason: manual' : 'CONTROLLED_NATIVE_SUMMARY_' + cell);
     assertSources((await observe()).events, 'after-' + cell);
     expect(prepareCalls).toBeGreaterThanOrEqual(3); expect(snapshotCalls).toBeGreaterThanOrEqual(2);

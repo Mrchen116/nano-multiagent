@@ -649,7 +649,7 @@ export class Gateway {
       if(!c.agent_lifecycle_v1&&lifecycle(db,id).desired==='disabled')db.prepare("UPDATE agent_lifecycle SET observed='stop_unconfirmed',error_code='node_upgrade_required',error_detail='Update this node to confirm all managed execution has stopped' WHERE agent_id=?").run(id);
       this.ctx.messaging.agentUser(id);
     }
-    withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id);
+    withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id,m=>this.ctx.messaging.queueTaskNotice(m));
     });
     publishContacts();
     this.ctx.messaging.publishMessages(withdrawals);
@@ -817,7 +817,7 @@ export class Gateway {
       const result=this.ctx.messaging.syncTaskContext(p.agent_id,p.after??0,p.through,p.limit,binding?id=>this.ctx.personal!.sourceAllowed(binding,id):undefined,p.pending??[]);
       return {type:'task.context.sync.result',payload:{request_id:p.request_id,ok:true,result}};
     }
-    if(['task.execution.snapshot','task.execution.pause','task.execution.scopes','task.execution.expire_waiting'].includes(type)) {
+    if(['task.execution.snapshot','task.execution.pause','task.execution.expire_waiting'].includes(type)) {
       try {
         this.requireAgent(c,p.agent_id);
         const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
@@ -835,7 +835,7 @@ export class Gateway {
         if(type==='task.execution.pause'&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
         const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
         const policy=binding?{ownerUserId:binding.owner_user_id,sourceAllowed:(id:string)=>this.ctx.personal!.sourceAllowed(binding,id)}:undefined;
-        const result=type==='task.execution.scopes'?this.tasks.executionScopes(actor,policy):type==='task.execution.snapshot'?this.tasks.executionSnapshot(actor,p.conversation_id,policy):this.tasks.pauseExecution(actor,p.conversation_id,p.request_key,policy,{messageId:p.control_message_id,nodeId:c.node_id});
+        const result=type==='task.execution.snapshot'?this.tasks.executionSnapshot(actor,p.conversation_id,policy):this.tasks.pauseExecution(actor,p.conversation_id,p.request_key,policy,{messageId:p.control_message_id,nodeId:c.node_id});
         return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
       } catch(error) {return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:error instanceof TaskGraphError?error.asDict():{code:'source_unavailable',message:String(error)}}};}
     }

@@ -6,9 +6,9 @@ import {NodeStore} from '../src/store.js';
 import {InboxStore} from '../src/inbox.js';
 import {TaskContext} from '../src/task-context.js';
 const agent:AgentConfiguration={agentId:'a',mode:'global',workspace:'/tmp',revision:'1',provider:'p',model:'m'};
-const original=(id:string):RelayInput=>({agent_id:'a',conversation_id:'chat',idempotency_key:id,relay_task_id:id,message:{id,content:'Original '+id,sender_type:'system',sender_user_id:'human',attachments:[],system_notice:{kind:'task_graph',attention_actor_ids:['a']}},metadata:{task_context:true}});
+const original=(id:string):RelayInput=>({agent_id:'a',conversation_id:'chat',idempotency_key:id,relay_task_id:id,message:{id,content:'Original '+id,sender_type:'system',sender_user_id:'human',attachments:[],system_notice:{kind:'task_graph',change_kinds:['access_revoked']}},metadata:{task_context:true}});
 const runtime={request:async()=>({}),onNotification:()=>()=>{}};
-it('persists a fixed multi-page cut, then revalidates all unread originals before admission',async()=>{
+it('persists a fixed multi-page cut and revalidates pending control originals before admission',async()=>{
  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
  const binding=store.bind({agentId:'a',sessionId:'s',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
  let receivedPages=0,refreshed=0;const requests:Record<string,unknown>[]=[];
@@ -16,7 +16,7 @@ it('persists a fixed multi-page cut, then revalidates all unread originals befor
    requests.push(args);const after=args.after as number,through=args.through??33,pending=args.pending as string[];
    if(pending.length)return {type:'result',payload:{ok:true,result:{through,next:after,items:[],revoked_message_ids:pending.includes('m1')?['m1']:[]}}};
    receivedPages++;const end=Math.min(after+32,33);
-   return {type:'result',payload:{ok:true,result:{through,next:end,items:Array.from({length:end-after},(_,n)=>{const seq=after+n+1;return {seq,message_id:'m'+seq,conversation_id:'chat',allowed:true,input:original('m'+seq)};}),revoked_message_ids:[]}}};
+   return {type:'result',payload:{ok:true,result:{through,next:end,items:Array.from({length:end-after},(_,n)=>{const seq=after+n+1;return {projection_kind:'revoked',seq,message_id:'m'+seq,conversation_id:'chat',allowed:true,input:original('m'+seq)};}),revoked_message_ids:[]}}};
  }}});
  try{
   const identity={agentId:'a',ownerId:'owner',sessionId:binding.sessionId};

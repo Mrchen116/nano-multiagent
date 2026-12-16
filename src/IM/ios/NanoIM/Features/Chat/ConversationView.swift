@@ -62,9 +62,11 @@ struct ConversationView: View {
     }
 
     private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
-        guard message.sender.type != "system",
-              message.sender.avatar_id?.hasPrefix("external:") != true
-        else { return nil }
+        if message.isSystemMessage {
+            guard let actor = message.taskNoticeActor(in: conversation?.participants ?? []) else { return nil }
+            return { card = ChatCardTarget(actor: actor) }
+        }
+        guard message.sender.avatar_id?.hasPrefix("external:") != true else { return nil }
         let actor = conversation?.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
             ?? ActorRef(
                 avatar_id: message.sender.avatar_id,
@@ -424,12 +426,12 @@ struct ConversationView: View {
                         history = nil
                         historyVisit = nil
                         updateReadingCallbacks(live: true)
-                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                        flashRoot(target.messageID, revision: revision)
                     case .history(let page):
                         history = page
                         historyVisit = target.id
                         updateReadingCallbacks(live: false)
-                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                        flashRoot(target.messageID, revision: revision)
                     case .thread(let root):
                         scrollState.endLocation(target.messageID, revision: revision, found: false)
                         targetReply = target.messageID
@@ -439,8 +441,12 @@ struct ConversationView: View {
             } catch {
                 if !Task.isCancelled, store.messageLocation == target, scrollState.policy.revision == revision {
                     scrollState.endLocation(target.messageID, revision: revision, found: false)
-                    operationError = error.localizedDescription
-                    if ![403, 404].contains((error as? APIError)?.status ?? 0) { retryLocation = target }
+                    if let api = error as? APIError, [403, 404].contains(api.status) {
+                        operationError = L("原消息已删除或你已无权查看。", "The original message was deleted or is no longer accessible.")
+                    } else {
+                        operationError = error.localizedDescription
+                        retryLocation = target
+                    }
                     if history == nil && store.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
                 }
             }
@@ -847,24 +853,20 @@ struct ConversationView: View {
 
     private var completion: ChatText.Completion? {
         guard editing, !composing, !dismissedCompletion else { return nil }
-        return ChatText.completion(draft.wrappedValue, selection: selection, mentions: conversation?.type == "group")
+        return ChatText.completion(
+            draft.wrappedValue,
+            selection: selection,
+            mentions: conversation?.type == "group",
+            participants: conversation?.participants ?? []
+        )
     }
-    private struct CommandChoice: Identifiable {
-        let id: String
-        let label: String
-        let source: String
-        let description: String
-        let insertion: String
-    }
-    private func commandChoices(_ query: String) -> [CommandChoice] {
-        let deletedAgents = Set((conversation?.participants ?? []).filter { $0.is_deleted == true }.map(\.id))
-        return commands.filter { !deletedAgents.contains($0.agent_id) }.flatMap { group in
-            group.commands.map { command in
-                CommandChoice(id: "\(group.agent_id)/\(command.name)", label: "/" + command.name, source: group.display_name, description: command.description, insertion: ChatText.command(command.name, agentID: conversation?.type == "group" ? group.agent_id : nil).trimmingCharacters(in: .whitespaces))
-            } + group.skills.map { skill in
-                CommandChoice(id: "\(group.agent_id)/skill:\(skill.skill_key)", label: "/skill:" + skill.name, source: group.display_name, description: skill.description, insertion: ChatText.skill(skill.name).trimmingCharacters(in: .whitespaces))
-            }
-        }.filter { query.isEmpty || $0.label.dropFirst().lowercased().hasPrefix(query.lowercased()) }
+    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
+        ChatText.filterCommandChoices(
+            commands,
+            participants: conversation?.participants ?? [],
+            isGroup: conversation?.type == "group",
+            completion: completion
+        )
     }
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
         let result = ChatText.replacing(draft.wrappedValue, completion: completion, with: value)
@@ -872,10 +874,13 @@ struct ConversationView: View {
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
-        let members = (conversation?.participants ?? []).filter {
-            $0.is_deleted != true && ($0.user_id ?? $0.id) != store.user.id && (completion.query.isEmpty || ($0.display_name ?? $0.id).localizedCaseInsensitiveContains(completion.query) || $0.id.localizedCaseInsensitiveContains(completion.query))
-        }
-        let choices = commandChoices(completion.query)
+        let members = ChatText.filterMentionParticipants(
+            conversation?.participants ?? [],
+            selfID: store.user.id,
+            query: completion.query,
+            usernameFor: { contactForMention($0)?.username }
+        )
+        let choices = commandChoices(completion)
         let height = min(220, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -1008,14 +1013,14 @@ struct ConversationView: View {
                 onCardFocus: { editing = false },
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
-            if let thread = message.thread {
+            if !message.isSystemMessage, let thread = message.thread {
                 TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id, participants: conversation?.participants ?? []) { threadRoot = message }
             }
         }
             .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(message.id)))
             .id(message.id)
             .accessibilityElement(children: .contain)
-            .accessibilityActions { messageActions(message) }
+            .accessibilityActions { if !message.isSystemMessage { messageActions(message) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
                 scrollState.rowChanged(message.id, frame: frame)
             }

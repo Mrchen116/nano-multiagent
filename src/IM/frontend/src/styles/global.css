@@ -1366,6 +1366,7 @@ body {
 }
 
 .chat-pane-main {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -1378,6 +1379,7 @@ body {
 }
 
 .chat-thread-column {
+  position: relative;
   width: min(440px, 46%);
   flex: none;
   align-self: stretch;
@@ -1519,6 +1521,53 @@ body {
 
 .chat-thread-jump-wrap--below {
   bottom: 12px;
+}
+
+.chat-pane-messages-stage--has-scroll-bottom .chat-thread-jump-wrap--below {
+  justify-content: flex-start;
+  padding-right: 156px;
+}
+
+.chat-scroll-to-bottom-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 13;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--im-border-strong);
+  background: var(--im-surface);
+  color: var(--im-accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16);
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+.chat-scroll-to-bottom-pill:hover {
+  background: var(--im-surface-2);
+  transform: translateY(-1px);
+}
+
+.chat-scroll-to-bottom-pill:focus-visible {
+  outline: 2px solid var(--im-accent);
+  outline-offset: 2px;
+}
+
+.chat-sidebar-draft-tag {
+  color: var(--im-danger);
+  font-weight: 600;
+}
+
+.chat-sidebar-row--keyboard-active {
+  background: color-mix(in srgb, var(--im-accent) 12%, var(--im-surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--im-accent) 36%, transparent);
 }
 
 .chat-thread-jump-group {
@@ -1887,6 +1936,32 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+}
+
+.chat-dropzone-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--im-accent) 10%, var(--im-surface) 78%);
+  backdrop-filter: blur(2px);
+  border: 2px dashed var(--im-accent);
+  border-radius: 12px;
+}
+
+.chat-dropzone-overlay-card {
+  padding: 0.75rem 1.25rem;
+  border-radius: 999px;
+  background: var(--im-surface);
+  color: var(--im-accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  border: 1px solid color-mix(in srgb, var(--im-accent) 32%, var(--im-border));
 }
 
 .chat-pane-composer-chips {

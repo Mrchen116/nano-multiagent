@@ -1075,12 +1075,15 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("hides skill distillation in both menus and leaves the native context menu alone", async () => {
+  it("hides skill distillation in both menus while exposing regular sidebar quick actions", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
     const row = await screen.findByRole("button", { name: /Planner/ });
-    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(fireEvent.contextMenu(row)).toBe(false);
+    expect(screen.getByRole("menuitem", { name: /Pin|置顶/ })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: /Mute|静音/ })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "Distill to skill" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
     const trigger = screen.getByRole("button", { name: "New conversation" });
     expect(trigger.title).not.toContain("Generate skill");
     await user.click(trigger);

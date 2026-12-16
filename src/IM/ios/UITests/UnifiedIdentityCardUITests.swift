@@ -40,6 +40,39 @@ final class UnifiedIdentityCardUITests: XCTestCase {
         }
     }
 
+    func testTaskNoticeJourney() throws {
+        try launchAndSignIn()
+        let groupTitle = try required("NANO_UI_CHAT_TITLE")
+        let groupRow = app.staticTexts[groupTitle].firstMatch
+        XCTAssertTrue(groupRow.waitForExistence(timeout: 25))
+        groupRow.tap()
+        let source = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "查看原动态")).firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 12))
+        saveShot("ios-notice-link")
+        source.tap()
+        let marker = try required("NANO_UI_MESSAGE")
+        let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 30))
+        saveShot("ios-notice-highlight")
+        // Press the assignment text. The title itself is a separate, actionable task link.
+        notice.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.8)).press(forDuration: 0.75)
+        XCTAssertFalse(app.buttons["引用"].exists)
+        XCTAssertFalse(app.buttons["在话题中回复"].exists)
+        XCTAssertFalse(app.buttons["复制正文"].exists)
+        saveShot("ios-notice-press")
+        let actor = notice.links["nano-action:task-operator"].firstMatch
+        XCTAssertTrue(actor.waitForExistence(timeout: 5))
+        actor.tap()
+        XCTAssertTrue(app.buttons["关闭"].firstMatch.waitForExistence(timeout: 5))
+        saveShot("ios-notice-actor")
+        app.buttons["关闭"].firstMatch.tap()
+        let task = notice.links.matching(NSPredicate(format: "identifier CONTAINS %@", "/tasks/")).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        task.tap()
+        XCTAssertTrue(app.navigationBars["事项详情"].waitForExistence(timeout: 10))
+        saveShot("ios-notice-task")
+    }
+
     func testUnifiedIdentityCardAndLongPressMentionJourney() throws {
         try launchAndSignIn()
 
