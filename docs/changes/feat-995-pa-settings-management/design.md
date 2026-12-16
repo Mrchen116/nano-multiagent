@@ -41,7 +41,7 @@
   - `src/runtime/{prompt-builder,catalog-inspector}.ts`：同步纳入 `node_management` 提示与工具目录声明。
 - **PA 宿主路由与随包 Skill 层（`packages/personal-assistant` + `apps/node`）**：
   - `packages/personal-assistant/src/global-agent.ts`：校验仅绑定主 PA 根会话可调用 `node_management` 并分发到 `PersonalAssistant`。
-  - `packages/personal-assistant/src/personal-assistant.ts`：扩展 `request()` 支持透传 `timeoutMs`；新增 `manageNode()`（校验本地 `toolAllowlist`、将 `node_id` 映射为 `target_node_id` 防覆盖调用者信封 `node_id`、按动作设置 `timeoutMs`、透传 `lifecycle_revision`、写动作断线返回 `{ status: 'unknown', node_id, message }`）；扩展 `manageAgent()`（将 `set_enabled`、`reconnect` 纳入写动作 `unknown` 兜底，为 `reconnect` 设置 `timeoutMs: 90_000`，在 `set_enabled` 省略 `request_id` 时使用稳定兜底 `pa-lifecycle:${call.callId}` 并透出以便幂等重试）。
+  - `packages/personal-assistant/src/personal-assistant.ts`：扩展 `request()` 支持透传 `timeoutMs`；新增 `manageNode()`（校验本地 `toolAllowlist`、将 `node_id` 映射为 `target_node_id` 防覆盖调用者信封 `node_id`、按动作设置 `timeoutMs`、透传 `lifecycle_revision`、写动作断线返回 `{ status: 'unknown', node_id, message }`）；扩展 `manageAgent()`（将 `set_enabled`、`reconnect` 纳入写动作 `unknown` 兜底，为 `reconnect` 设置 `timeoutMs: 90_000`，在 `set_enabled` 省略 `request_id` 时使用稳定兜底 `pa-lifecycle:${call.callId}`，在 Gateway 线协议映射为 `lifecycle_request_id` 以避免与 `WebRelayConnection` 传输层 `request_id` 碰撞，并在结果与 `unknown` 兜底中回传 `request_id` 以便幂等重试）。
   - `packages/personal-assistant/src/tool-references.ts`：将 `node_management` 加入 `source_message_id` 短引用还原名单。
   - `packages/personal-assistant/assets/personal-skills/nano-node-management/SKILL.md`：新增 PA 专属内置 Skill（托管于既有 `builtin-skills/personal/`，对普通 Agent 与 Worker 完全不可见）。
   - `packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md`：同步增补启用/停用与主引擎重连指引（含 `pending_confirmation` 如实汇报、`force_unverified` 必须使用主人新一轮确认消息 ID）。
@@ -162,8 +162,8 @@ flowchart LR
 ### 4. `agent_management(action="reconnect")` 由 IM 服务端原子编排「在途核查 → 真实试答验证 → 重连」，不暴露原始票据
 - **理由**：底层 `agent.runtime.reconnect` 强制消费 `node.runtime.verify` 签发的 90 秒一次性 `ticket`。由 IM 服务端在 `ops.serialized(targetAgentId)` 内串行编排，避免与并发 `update` 竞争且不向模型泄漏原始 `verification_id` / `ticket`：
   1. **前置校验与双阶段复核**：进入队列前与每次异步等待返回后均复核 `admitWrite()`、目标归属、非 PA、`!profile.is_stale`、非删除中；显式检查：
-     - `profile.work_mode !== 'global'` → `422 reconnect_unsupported_for_single_thread`
-     - `lifecycle.desired !== 'enabled'` → `409 agent_disabled`
+     - `profile.work_mode !== 'global'` → `409 { code: 'single_thread_reconnect_unsupported' }`
+     - `lifecycle.desired !== 'enabled'` → `409 { code: 'agent_unavailable' }`
      - `ctx.updates?.gate(profile.node_id)` → `409 { code: 'node_updating' }`（先于 `requireSettingsNodeOnline`，确保返回结构化错误码）
      - 离线 → `503 { code: 'agent_node_offline' }`
      - 若存在未完成 `activeConfigOperation(ctx.db, targetAgentId, ownerId)`，先尝试 `ops.recover(targetAgentId, ownerId)`；仍未完结则拒绝并返回 `409 { code: 'config_operation_pending' }`，防止 IM 已存配置与节点当前生效路由漂移导致 `verification.consume()` 失败。
@@ -172,7 +172,7 @@ flowchart LR
      - `verify.status === 'timeout' || verify.status === 'unsupported'` → 强制归一化 `verificationCode = verify.status === 'unsupported' ? 'unsupported' : 'timeout'`（修正 Node 端对 `unsupported` 返回 `connection_failed` 的字段偏差）；若 `force_unverified !== true`，拒绝重连并返回 `{ status: 'verification_uncertain', agent_id, verification_code: verificationCode, message, urls }`，明确说明需要主人显式同意后使用**主人新确认消息 ID 作为 `source_message_id`** 并传 `force_unverified: true` 重试；
      - `verify.status === 'verified'`（或 `timeout`/`unsupported` 且 `force_unverified === true` 且拿到 `verify.ticket`）→ 再次复核 `admitWrite()`、在线态与生命周期版本，然后调用 `agent.runtime.reconnect({ agent_id, lifecycle_revision: state.revision, runtime_verification: { ticket: verify.ticket, ...(verify.status !== 'verified' ? { allow_unverified: true } : {}) } })`。
   3. **重连结果完整映射**：
-     - `{ ok: true }` → `{ status: 'reconnected', agent_id, unverified: verify.status !== 'verified', message, urls }`
+     - `{ ok: true }` → `{ status: 'reconnected', agent_id, main_runtime, verification: verify.status === 'verified' ? 'verified' : 'forced_unverified', message, urls }`
      - `{ ok: false, message: 'agent_busy' }` → `{ status: 'busy', code: 'agent_busy', agent_id, message, urls }`
      - `{ ok: false, message: 'agent_unavailable' | 'runtime_verification_expired' | 'recovery_failed' }` → `{ status: 'failed', code: result.message, agent_id, message, urls }`（附明确下一步指引，如稍后重试或检查设置页）。
 
@@ -306,17 +306,17 @@ flowchart LR
 - **`pa.node.management` 返回**：
   - `list`：`{ nodes: Array<{ node_id, display_name, alias, node_name, status, connected, version, last_heartbeat_at, last_error, agent_count, agents: Array<{ agent_id, display_name, is_personal, presence, failure_category?, lifecycle_desired }>, update: { available, current_version, target_version, installation, in_progress, reason } | null }>, urls: { settings } }`
     - `agent_count` 严格等于过滤后的 `agents.length`；`failure_category` 仅在 `presence === 'degraded'` 时附带（复用 `managedPresence` 口径，离线时不输出）。
-  - `get`：`{ node: <同 list 单项>, capabilities_status: 'loaded' | 'unavailable', unavailable_reason?: 'node_offline' | 'node_updating' | 'timeout' | 'unavailable', runtime_settings?: { enabled_worker_runtimes: string[], tool_approval_model: string | null, registered_models: Array<{ name, display_name?, provider }>, worker_runtimes: Array<{ runtime, display_name?, source: 'builtin' | 'custom_acp', enabled, available, ready_for_main?, unready_reason?, model_probe_status, default_model, models: Array<{ id, display_name?, is_default? }>, acp?: { command, args, mode?, env_keys } }> }, urls: { settings } }`
+  - `get`：`{ node: <同 list 单项>, runtime_settings?: { enabled_worker_runtimes: string[], tool_approval_model: string | null, registered_models: Array<{ name, display_name?, provider }>, worker_runtimes: Array<{ runtime, display_name?, source: 'builtin' | 'custom_acp', enabled, available, ready_for_main?, unready_reason?, model_probe_status, default_model, models: Array<{ id, display_name?, is_default? }>, acp?: { command, args, mode?, env_keys } }> }, runtime_error: { code: 'node_offline' | 'node_updating' | 'timeout' | 'runtime_settings_unavailable', message } | null, urls: { settings } }`
     - `worker_runtimes[].source` 统一归一化为 `item.source ?? (isCustomAcpWorkerRuntime(item.runtime) ? 'custom_acp' : 'builtin')`。
   - `rename`：`{ status: 'updated', node: <同 list 单项>, urls: { settings } }`
-  - `refresh_workers`：`{ status: 'refreshed', node_id, worker_runtimes: <同 get 紧凑列表>, urls: { settings } }`
-  - `update_runtime_settings`：`{ status: 'updated', node_id, enabled_worker_runtimes, tool_approval_model, worker_runtimes: <同 get 紧凑列表>, urls: { settings } }`
-  - `upsert_acp_worker`：`{ status: 'saved', node_id, runtime_id, catalog_item: <紧凑条目，含 env_keys 不含值>, worker_runtimes: <紧凑列表>, urls: { settings } }`
-  - `delete_acp_worker`：`{ status: 'deleted', node_id, runtime_id, worker_runtimes: <紧凑列表>, urls: { settings } }`
+  - `refresh_workers`：`{ status: 'refreshed', node_id, enabled_worker_runtimes, worker_runtimes: <同 get 紧凑列表>, urls: { settings } }`
+  - `update_runtime_settings`：`{ status: 'updated', node_id, enabled_worker_runtimes, tool_approval_model, urls: { settings } }`
+  - `upsert_acp_worker`：`{ status: 'saved', node_id, runtime_id, enabled_worker_runtimes, worker: <紧凑条目，含 env_keys 不含值>, urls: { settings } }`
+  - `delete_acp_worker`：`{ status: 'deleted', node_id, runtime_id, enabled_worker_runtimes, urls: { settings } }`
 - **`pa.agent.management` 增量返回**：
   - `list` 每项增量追加 `lifecycle_observed`；`get` 增量追加 `lifecycle: { desired, observed, revision, applied_revision, error_code }`。
   - `set_enabled`：`{ status: 'applied' | 'pending_confirmation' | 'unchanged', agent_id, request_id, lifecycle: { desired, observed, revision, applied_revision, error_code }, urls: { settings, chat? } }`
-  - `reconnect`：`{ status: 'reconnected' | 'verification_failed' | 'verification_uncertain' | 'busy' | 'failed', agent_id, unverified?: boolean, verification_code?, code?, message, urls: { settings, chat? } }`
+  - `reconnect`：`{ status: 'reconnected' | 'verification_failed' | 'verification_uncertain' | 'busy' | 'failed', agent_id, main_runtime, verification?: 'verified' | 'forced_unverified', verification_code?, can_force?: boolean, code?, message, urls: { settings, chat? } }`
 
 ### 4. Agent Context 影响分析
 

@@ -9,7 +9,7 @@
 #### Scenario: 查询主人名下电脑列表与单台电脑实时配置
 - **WHEN** 可信主 PA 调用节点管理只读查询（`list` 或 `get`）
 - **THEN** IM 服务端仅返回当前主人名下未吊销（`revoked_at IS NULL`）的电脑记录，包含与电脑设置页一致的 `status`（`online` / `offline` / `degraded`）、实时连接态 `connected`、版本、最近心跳、最近连接报错、过滤后的非 stale/非删除中助手摘要（`agent_count === agents.length`，且仅在 `presence === 'degraded'` 时附带 `failure_category`）以及只读可用更新状态（不含触发或取消升级能力）
-- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时明确返回 `capabilities_status: "unavailable"` 及原因，不误报为空
+- **AND** `get` 在目标电脑在线且未升级时同步返回紧凑的实时后台执行引擎目录（`source` 统一归一化为 `builtin` / `custom_acp`）、已启用后台引擎列表、已注册模型列表、工具审批模型与自定义 ACP 引擎元数据（仅 `env_keys`，绝不返回环境变量值）；目标电脑离线、升级中或目录读取超时时省略 `runtime_settings` 并明确返回 `runtime_error`（`{ code: "node_offline" | "node_updating" | "timeout" | "runtime_settings_unavailable", message }`），不误报为空
 
 #### Scenario: 按主人原始指令执行节点日常运维修改
 - **WHEN** 可信主 PA 携带主人直接发给 PA 的原始消息来源与有效代际，提交节点别名修改（`rename`）、刷新后台执行引擎目录（`refresh_workers`）、更新后台执行引擎或审批模型（`update_runtime_settings`）、新增/编辑自定义 ACP 引擎（`upsert_acp_worker`）或删除自定义 ACP 引擎（`delete_acp_worker`）

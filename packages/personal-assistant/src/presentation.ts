@@ -63,12 +63,44 @@ function computerProcess(call:RuntimeEvent, state:'running'|'failed'|'completed'
     ...(result?{duration_ms:result.time-call.time}:{})};
 }
 
+function redactAcpEnvUpdates(obj: Record<string, unknown>): Record<string, unknown> {
+  const acpWorker = obj.acp_worker;
+  if (!acpWorker || typeof acpWorker !== 'object' || Array.isArray(acpWorker)) return obj;
+  const workerObj = acpWorker as Record<string, unknown>;
+  if (!Array.isArray(workerObj.env_updates)) return obj;
+  return {
+    ...obj,
+    acp_worker: {
+      ...workerObj,
+      env_updates: workerObj.env_updates.map(entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+        const item = entry as Record<string, unknown>;
+        return typeof item.value === 'string' ? { ...item, value: '[REDACTED]' } : item;
+      }),
+    },
+  };
+}
+
+function redactToolArguments(name: unknown, input: Record<string, unknown>): Record<string, unknown> {
+  if (name !== 'node_management') return input;
+  if (typeof input.raw === 'string' && input.raw.includes('env_updates')) {
+    return { ...input, raw: '[REDACTED]' };
+  }
+  if (input.raw && typeof input.raw === 'object' && !Array.isArray(input.raw)) {
+    return { ...input, raw: redactAcpEnvUpdates(input.raw as Record<string, unknown>) };
+  }
+  return redactAcpEnvUpdates(input);
+}
+
 /** Project durable tool events using their original names and stable call identity. */
 export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[], linkChildren = true) {
   const data = event.data;
-  if (event.type === 'tool/call') return computerProcess(event,'running') ?? screenshotProcess(event, 'running') ?? {
-    id: typeof data.callId === 'string' ? data.callId : undefined, name: typeof data.name === 'string' ? data.name : undefined, input: argumentsObject(data.arguments), status: 'running', output: toolSummary(data.name, argumentsObject(data.arguments), data.nanoToolView as NativeToolView | undefined), detail: {native_view: (data.nanoToolView as NativeToolView | undefined)?.call ?? {card: 'generic'}, native_call: (data.nanoToolView as NativeToolView | undefined)?.call}, ...workflowDetail(data.name,argumentsObject(data.arguments)),
-  };
+  if (event.type === 'tool/call') {
+    const safeArgs = redactToolArguments(data.name, argumentsObject(data.arguments));
+    return computerProcess(event,'running') ?? screenshotProcess(event, 'running') ?? {
+      id: typeof data.callId === 'string' ? data.callId : undefined, name: typeof data.name === 'string' ? data.name : undefined, input: safeArgs, status: 'running', output: toolSummary(data.name, safeArgs, data.nanoToolView as NativeToolView | undefined), detail: {native_view: (data.nanoToolView as NativeToolView | undefined)?.call ?? {card: 'generic'}, native_call: (data.nanoToolView as NativeToolView | undefined)?.call}, ...workflowDetail(data.name,safeArgs),
+    };
+  }
   if (event.type === 'tool/result') {
     // Replacement timestamps describe context edits, not tool completion; retain append-origin facts.
     if (typeof event.surfaceOp === 'object' && event.surfaceOp?.op === 'replace') return undefined;
@@ -88,10 +120,11 @@ export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[], li
     if (view) detail = {content: output, ...detail, native_view: view.result ?? view.call, native_call: view.call, child_session_id: view.childSessionId, delegation_kind: view.delegationKind};
     else if (!detail) detail = {content: output, native_view: {card: 'generic', content: message.content}};
     if (!linkChildren && detail) delete detail.child_session_id;
-    return { id: typeof message.toolCallId === 'string' ? message.toolCallId : undefined, name: typeof call.data.name === 'string' ? call.data.name : undefined, input: argumentsObject(call.data.arguments),
+    const safeArgs = redactToolArguments(call.data.name, argumentsObject(call.data.arguments));
+    return { id: typeof message.toolCallId === 'string' ? message.toolCallId : undefined, name: typeof call.data.name === 'string' ? call.data.name : undefined, input: safeArgs,
       reason, status: message.isError ? 'failed' : 'completed', duration_ms: event.time - call.time,
-      output: toolSummary(call.data.name, argumentsObject(call.data.arguments), view, output, message.isError), detail: {...detail, ...(error ? {error} : {})},
-      ...workflowDetail(call.data.name,argumentsObject(call.data.arguments),message.content.filter(block=>block.type==='text').map(block=>block.text??'').join(''),message.isError),
+      output: toolSummary(call.data.name, safeArgs, view, output, message.isError), detail: {...detail, ...(error ? {error} : {})},
+      ...workflowDetail(call.data.name,safeArgs,message.content.filter(block=>block.type==='text').map(block=>block.text??'').join(''),message.isError),
     };
   }
   return undefined;

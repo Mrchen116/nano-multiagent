@@ -1,18 +1,20 @@
 ---
 name: nano-agent-management
-description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑、与界面一致的在线/离线/运行异常、工作目录（workspace）、配置与职责约定（ROLE.md），或按主人直接要求修改已有独立 Agent 的常规配置与 ROLE.md 时使用。新建 Agent 使用 agent_creation / nano-agent-creation；删除、跨电脑迁移、修改 workspace_root 或修改 PA 自身配置不通过此工具执行。"
+description: "仅主 PA：当主人明确要求查看或管理自己名下其他独立 Agent 的运行电脑、与界面一致的在线/离线/运行异常、启停状态、工作目录（workspace）、配置、职责约定（ROLE.md），或按主人明确要求修改配置、启用/停用或重连独立 Agent 主引擎时使用。管理电脑本身使用 node_management / nano-node-management；新建 Agent 使用 agent_creation / nano-agent-creation；删除、跨电脑迁移、修改 workspace_root 或修改 PA 自身配置不通过此工具执行。"
 ---
 
 # 查看与修改主人名下已有独立 Agent
 
 使用 `agent_management` 查看或修改当前主人名下的**其他长期独立 Agent**（不含 PA 自身，也不含其他成员名下的 Agent）。
 
-## 随时可做的只读查询
+## 仅按主人明确要求进行的只读查询
 
-- **`action="list"`**：列出主人名下所有非 PA 独立 Agent 的运行电脑（`node_id` / `node_name`）、与界面头像一致的 `presence`（在线 / 离线 / 运行异常）、启停状态（`lifecycle_desired`）、真实工作目录（`workspace_root`）、工作模式、协作范围、主运行引擎（`main_runtime`）、默认模型、配置版本与直达链接。
-  - 当主人询问“我有哪些助手 / 某助手在哪台电脑、哪个目录”，或在新建 Agent 时要求“和某已有助手用同一台电脑、同一个代码仓”，直接调用 `list`（需要详情再调用 `get`），无需反问主人或去私聊询问对方。
+仅在主人**当前明确提出助手管理查询**，或为执行**该主人明确管理操作**所必需的目标定位与前置状态读取（如获取 `agent_id`、`profile_version`、`lifecycle.revision`、`role.version`）时，才调用 `list`、`get` 或 `get_role`。必需的前置查询直接执行，无需逐步请示；**严禁**主动巡检，也**严禁**在后台定时、心跳、主动筹划、外部事件、群旁观或非主人对话中读取私有助手配置。
+
+- **`action="list"`**：列出主人名下所有非 PA 独立 Agent 的运行电脑（`node_id` / `node_name`）、与界面头像一致的 `presence`（在线 / 离线 / 运行异常）、启停状态（`lifecycle_desired` 与 `lifecycle_observed`）、真实工作目录（`workspace_root`）、工作模式、协作范围、主运行引擎（`main_runtime`）、默认模型、配置版本与直达链接。
+  - 当主人明确询问“我有哪些助手 / 某助手在哪台电脑、哪个目录 / 哪些助手被停用了”，或在新建 Agent 时明确要求“和某已有助手用同一台电脑、同一个代码仓”，直接调用 `list`（需要详情再调用 `get`），无需反问主人或去私聊询问对方。
   - 名下尚无其他独立 Agent 时如实说明，不把 PA 自己混作待管理助手。
-- **`action="get"`**（提供 `agent_id`）：读取单个独立 Agent 的完整常规配置、当前版本号（`profile_version`）、目标电脑实时可用能力目录（`capabilities`）与当前职责约定（`role`）。
+- **`action="get"`**（提供 `agent_id`）：读取单个独立 Agent 的完整常规配置、当前版本号（`profile_version`）、完整生命周期状态（`lifecycle`：`desired` / `observed` / `revision` / `applied_revision` / `error_code`）、目标电脑实时可用能力目录（`capabilities`）与当前职责约定（`role`）。
   - `role.status === "loaded"` 且 `content === ""`（`version === null`）表示职责尚未设置；
   - `role.status === "unavailable"` 表示当前不可读取（如 `node_offline` 电脑离线、`node_updating` 升级中、`legacy_memory_mode` 旧记忆模式不支持或 `role_unavailable` 读取失败），**绝不要把不可读取误报为“未设置”**。
   - `presence` 为 `offline` 时如实说明电脑已离线，并可据返回的持久化配置与 `last_known_summary` 汇报已知只读信息。此时没有 `failure_category`，即使健康记录里还留着上次的运行异常。
@@ -49,6 +51,19 @@ description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑�
    - **放宽权限与安全边界**：如开启高敏能力（如 `computer_use`）。
    - **大幅重写或清空 `ROLE.md`**：先向主人简述核心变化（或说明清空后该 Agent 将恢复未设置职责状态），收到明确同意后再提交。
 
+3. **启用 / 停用独立助手（`action="set_enabled"`）**：
+   - 先用 `get` 读取当前 `lifecycle`（重点看 `desired`、`observed`、`revision`）。
+   - **停用（`enabled=false`）**：若主人已明确直接下令停用某助手，可直接提交（携带 `source_message_id` 与 `expected_lifecycle_revision`）；若仅为模糊建议或顺带提及，先简要说明“停用会中断该助手当前运行并暂缓其任务”再获确认。停用支持电脑离线时写入期望状态，此时返回 `status="pending_confirmation"`（待电脑上线后收敛），须如实告知，勿说成已完成停机。
+   - **重新启用（`enabled=true`）**：若 `observed` 尚未确认完全停机（如 `stopping` 或 `stop_unconfirmed`），服务端会返回 `stop_not_confirmed`，不可强行启用；若 `observed === "stop_unconfirmed"`，可由主人明确要求后用 `retry_stop=true`（不传 `enabled=true`）重试停机确认。
+   - 若返回 `status="unchanged"`，说明原本就处于目标生效状态；若返回 `revision_conflict` 或 `status="unknown"`，先用 `get` 刷新后再核实。
+4. **重连独立全局助手主运行引擎（`action="reconnect"`）**：
+   - 仅支持已启用的 `global` 模式独立助手（单线程助手返回 `single_thread_reconnect_unsupported`，已停用返回 `agent_unavailable`），且要求目标电脑在线且未在升级中。
+   - **两段式验证保护**：
+     - 首次调用**绝不传 `force_unverified=true`**，服务端先对主引擎做真实探活验证，验证通过才重连（返回 `status="reconnected", verification="verified"`）。
+     - 若返回 `status="verification_failed"`（`can_force=false`）：说明凭据/登录/网络等硬失败，**无法强制跳过**，如实告知主人 `verification_code` 与排查建议。
+     - 若返回 `status="verification_uncertain"`（`verification_code` 为 `timeout` 或 `unsupported`，`can_force=true`）：说明尚未执行重连；**先向主人说明原因与风险**，仅在主人明确回复同意强制重连后，再用**主人这条新确认消息的 ID 作为 `source_message_id`**，携带 `force_unverified=true` 发起重试。
+     - 若返回 `status="busy"`（`agent_busy`）：说明目标助手正在处理消息，提示主人等待完成或先停止后再重连。
+
 ## 局部修改规则与硬边界
 
 - 内置引擎新建时固定 Codex 审批策略，暂时不可修改，即使主人确认也不要提交或清空 `approval_mode`。这不影响切换主运行引擎。
@@ -59,6 +74,6 @@ description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑�
 - **必须携带真实指令来源与当前版本**：`update` 必须传 `source_message_id`（来自主人直接面向你的真实消息）和 `expected_profile_version`；`update_role` 必须传 `source_message_id` 和 `expected_role_version`。发生版本冲突（`profile_version_conflict` / `role_conflict`）或返回 `status="unknown"` 时，先重新调用 `get` / `get_role` 核对最新状态再告知主人或确认重试，不静默覆盖。
 - **不支持的操作明确引导设置页**：
   - `workspace_root` 与 `work_mode` 创建后不可修改；
-  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接。
+  - 删除 Agent、跨电脑迁移以及修改 PA 自身配置均不通过 `agent_management` 执行，如实告知主人并提供对应设置页链接；管理电脑/节点（查看节点状态、改别名、刷新引擎、改审批模型或自定义 ACP）请改用 `node_management`。
   - 目标电脑离线或升级中时无法写入，明确告知原因并保持原设置不变。
   - 主人可在 PA 设置页独立关闭 `agent_management`；工具不可用时说明需要在设置页开启，不通过其他方式绕过。

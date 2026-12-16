@@ -24,7 +24,7 @@ export interface BatchReviewSummary {
 type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.review'>;
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
-  relay: {request(type: string, payload: Data): Promise<ProtocolFrame>}; onError(error: unknown): void;
+  relay: {request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>}; onError(error: unknown): void;
   queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -72,11 +72,19 @@ export class PersonalAssistant {
     return this.reviewBatches.size > 0;
   }
 
-  async request(config: AgentConfiguration, method: PersonalAgentMethod, args: Data = {}): Promise<Data> {
+  async request(
+    config: AgentConfiguration,
+    method: PersonalAgentMethod,
+    args: Data = {},
+    options?: { priority?: 'control' | 'normal'; timeoutMs?: number },
+  ): Promise<Data> {
     const identity = config.personal;
     if (!identity || identity.ownerId !== this.options.ownerId) throw new Error('Missing trusted personal binding');
-    const response = await this.options.relay.request(method, { ...args, request_id: randomUUID(), node_id: this.options.nodeId,
-      agent_id: config.agentId, binding_id: identity.bindingId, epoch: identity.epoch });
+    const payload = { ...args, request_id: randomUUID(), node_id: this.options.nodeId,
+      agent_id: config.agentId, binding_id: identity.bindingId, epoch: identity.epoch };
+    const response = options
+      ? await this.options.relay.request(method, payload, options)
+      : await this.options.relay.request(method, payload);
     if (response.payload.ok !== true) throw Object.assign(new Error(JSON.stringify(response.payload.error ?? 'Personal source unavailable')), {detail:response.payload.error});
     return response.payload.result as Data;
   }
@@ -462,20 +470,64 @@ export class PersonalAssistant {
   async manageAgent(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
     if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can manage Agents');
     if (config.toolAllowlist && !config.toolAllowlist.includes('agent_management')) throw new Error('Agent management tool is not enabled');
-    const {agent_id,...args}=call.args;
-    const isMutation = args.action === 'update' || args.action === 'update_role';
+    const {agent_id, request_id: rawLifecycleRequestId, ...args}=call.args;
+    const action = String(args.action ?? '');
+    const isMutation = ['update', 'update_role', 'set_enabled', 'reconnect'].includes(action);
+    const requestOptions = action === 'reconnect' ? { timeoutMs: 90_000 } : undefined;
+    const effectiveLifecycleRequestId = action === 'set_enabled'
+      ? (typeof rawLifecycleRequestId === 'string' && rawLifecycleRequestId.trim() ? rawLifecycleRequestId : `pa-lifecycle:${call.callId}`)
+      : undefined;
+    const lifecycleRequestId = effectiveLifecycleRequestId ? { lifecycle_request_id: effectiveLifecycleRequestId } : {};
     try {
       return await this.request(config,'pa.agent.management',{
         ...args,
+        ...lifecycleRequestId,
         ...(agent_id !== undefined ? {target_agent_id:agent_id} : {}),
         lifecycle_revision:call.lifecycle_revision,
-      });
+      }, requestOptions);
     } catch(error) {
       if (isMutation && error instanceof RelayDeliveryError && error.delivery === 'unknown') {
         return {
           status: 'unknown',
           agent_id,
+          ...(effectiveLifecycleRequestId ? { request_id: effectiveLifecycleRequestId } : {}),
           message: 'Outcome unknown. Reload the Agent with action="get" or action="get_role" before retrying.',
+        };
+      }
+      throw error;
+    }
+  }
+
+  /** Preserve caller PA identity while forwarding management operations for an owned computer/node. */
+  async manageNode(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+    if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can manage computers/nodes');
+    if (config.toolAllowlist && !config.toolAllowlist.includes('node_management')) throw new Error('Node management tool is not enabled');
+    const { node_id, ...args } = call.args;
+    const action = String(args.action ?? '');
+    const isMutation = ['rename', 'refresh_workers', 'update_runtime_settings', 'upsert_acp_worker', 'delete_acp_worker'].includes(action);
+    const requestOptions =
+      action === 'refresh_workers' || action === 'upsert_acp_worker'
+        ? { timeoutMs: 70_000 }
+        : action === 'get' || action === 'update_runtime_settings' || action === 'delete_acp_worker'
+          ? { timeoutMs: 35_000 }
+          : undefined;
+    try {
+      return await this.request(
+        config,
+        'pa.node.management',
+        {
+          ...args,
+          ...(node_id !== undefined ? { target_node_id: node_id } : {}),
+          lifecycle_revision: call.lifecycle_revision,
+        },
+        requestOptions,
+      );
+    } catch (error) {
+      if (isMutation && error instanceof RelayDeliveryError && error.delivery === 'unknown') {
+        return {
+          status: 'unknown',
+          node_id,
+          message: 'Outcome unknown. Reload the computer with action="get" before retrying.',
         };
       }
       throw error;
