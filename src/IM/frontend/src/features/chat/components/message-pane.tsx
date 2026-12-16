@@ -3,6 +3,7 @@ import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
 import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
+import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ChatComposer } from "./chat-composer";
 import { canReplyMessage, canShareMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
@@ -1353,7 +1354,13 @@ export function MessagePane({
         event.preventDefault();
         closeThread();
       }}>
-      <div className="chat-pane-main">
+      <AttachmentDropzone
+        className="chat-pane-main"
+        scopeKey={conversation.id}
+        onAdd={handleAdd}
+        disabled={conversation.can_write === false || composerBusy}
+        overlayLabel={zh ? "松开以上传文件到当前会话" : "Drop files to upload to this chat"}
+      >
       <header className="chat-pane-header">
         {onBack && (
           <button type="button" className="chat-pane-back" onClick={onBack} aria-label="Back">
@@ -1779,7 +1786,7 @@ export function MessagePane({
         </ContextMenu>
       )}
 
-      </div>
+      </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
