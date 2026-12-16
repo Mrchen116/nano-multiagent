@@ -1618,16 +1618,31 @@ describe("MessagePane", () => {
       expect(uploadAttachment).toHaveBeenCalledWith(fallbackImage);
     });
 
+    it("uploads regular pasted files like PDFs into the pending queue once", async () => {
+      const pdf = new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" });
+      const uploadAttachment = vi.fn().mockResolvedValue({
+        url: "http://im.local/im/uploads/notes.pdf",
+        content_type: "application/pdf",
+        file_name: "notes.pdf",
+      });
+      render(pane(DIRECT_CONV, { uploadAttachment }));
+      const composer = screen.getByRole("textbox");
+
+      const event = dispatchPaste(composer, {
+        items: [fileItem(pdf)],
+        files: [pdf],
+      });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(uploadAttachment).toHaveBeenCalledTimes(1);
+      expect(uploadAttachment).toHaveBeenCalledWith(pdf);
+    });
+
     it.each([
       {
         label: "plain text",
         items: [{ kind: "string", type: "text/plain", getAsString: vi.fn() } as unknown as DataTransferItem],
         files: [] as File[]
-      },
-      {
-        label: "a non-image file",
-        items: [fileItem(new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" }))],
-        files: [new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" })]
       },
       {
         label: "an unusable image item without a files fallback",

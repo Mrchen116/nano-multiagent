@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
+import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
@@ -883,7 +884,15 @@ export function ThreadColumn({
 
   return (
     <AvatarIdentities actors={actors}>
-      <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
+      <AttachmentDropzone
+        as="aside"
+        className="chat-thread-column"
+        ariaLabel={t("chat.messagePane.threadTitle")}
+        scopeKey={draftKey}
+        onAdd={addFiles}
+        disabled={!canWrite || !composerVisible}
+        overlayLabel={i18n.language.startsWith("zh") ? "松开以上传文件到当前话题" : "Drop files to upload to this thread"}
+      >
         <header className="chat-pane-header">
           {isMobile && (
             <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
@@ -1055,7 +1064,7 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
-      </aside>
+      </AttachmentDropzone>
     </AvatarIdentities>
   );
 }

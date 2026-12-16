@@ -15,9 +15,8 @@ import React, {
 
 import { useTranslation } from "../../../i18n";
 import { AttachmentChip } from "../attachments/attachment-chip";
-import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
-import { pasteComposerImages } from "../attachments/use-attachment-upload";
+import { pasteComposerFiles } from "../attachments/use-attachment-upload";
 import type { Attachment, MentionCandidate, ReplyReference } from "../chat-types";
 import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
@@ -32,6 +31,7 @@ import {
 } from "./composer-mentions";
 import { MentionPicker } from "./mention-picker";
 import {
+  filterSlashCandidates,
   matchSlashTrigger,
   type SlashCandidate,
   type SlashCommandCandidate,
@@ -138,7 +138,7 @@ export function ChatComposer({
   onSubmit,
   onPickerOpenChange,
 }: ChatComposerProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
@@ -187,10 +187,48 @@ export function ChatComposer({
     (mentionCandidates.length === 0 || filteredMentionCandidates.length > 0);
   const hasSelectableMention = mentionVisible && filteredMentionCandidates.length > 0;
   const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
-  const slashMatch =
-    !mentionVisible && !slashDismissed && !directControlCommand
-      ? matchSlashTrigger(draft)
-      : null;
+  const slashMatch = useMemo(
+    () =>
+      !mentionVisible && !slashDismissed && !directControlCommand
+        ? matchSlashTrigger(
+            draft,
+            currentSelection.start,
+            currentSelection.end,
+            draftMentions,
+            mentionCandidates,
+          )
+        : null,
+    [
+      mentionVisible,
+      slashDismissed,
+      directControlCommand,
+      draft,
+      currentSelection.start,
+      currentSelection.end,
+      draftMentions,
+      mentionCandidates,
+    ],
+  );
+  const filteredSlashCandidates = useMemo(
+    () =>
+      slashMatch !== null
+        ? filterSlashCandidates({
+            skills: slashSkills,
+            commands: slashCommands,
+            query: slashMatch.prefix,
+            skillMode: slashMatch.skillMode,
+            isGroup,
+            builtInDescriptions: {
+              stop: t("chat.slash.stopDesc"),
+              new: t(isGroup ? "chat.slash.newGroupDesc" : "chat.slash.newDesc"),
+              compact: t("chat.slash.compactDesc"),
+            },
+            leadingAgentId: slashMatch.leadingAgentId,
+          })
+        : [],
+    [slashMatch, slashSkills, slashCommands, isGroup, t],
+  );
+  const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
   const pickerOpen = mentionVisible || slashMatch !== null;
   useEffect(() => {
@@ -251,29 +289,73 @@ export function ChatComposer({
   const composerRows = Math.min(maxRows, draft.split("\n").length);
 
   function handleSlashSelect(c: SlashCandidate) {
-    let insert = c.kind === "command" ? `/${c.name} ` : `/skill:${c.name} `;
+    const match = slashMatch ?? {
+      start: 0,
+      end: draft.length,
+      skillMode: false,
+      prefix: "",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+    };
+    const baseToken = c.kind === "command" ? `/${c.name}` : `/skill:${c.name}`;
+    const after = draft.slice(match.end);
+    const hasTrailingSpace = after.startsWith(" ");
     const target =
       isGroup && c.kind === "command" && c.targetAgentId
         ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
         : undefined;
-    const label = target ? `@${target.display_name}` : "";
-    const nextMentions: DraftMention[] = target
-      ? [{ label, type: "user", target_id: target.user_id, start: 0, end: label.length }]
-      : [];
-    if (target) insert = `${label} ${insert}`;
+
+    // When a group Agent-scoped command (like `/effort`) is chosen:
+    // - If a single leading mention already targets that exact Agent, keep the leading mention and insert only `/<cmd>`.
+    // - Otherwise replace from index 0 with `@Target /<cmd>` so the command never silently targets the wrong Agent.
+    const reuseLeadingTarget = Boolean(
+      target && match.hasLeadingMention && match.leadingAgentId === target.agent_id,
+    );
+    const replaceStart = target && !reuseLeadingTarget ? 0 : match.start;
+    const prefixBefore = draft.slice(0, replaceStart);
+    const label = target && !reuseLeadingTarget ? `@${target.display_name}` : "";
+    const insertionCore = label ? `${label} ${baseToken}` : baseToken;
+    const insertion = hasTrailingSpace ? insertionCore : `${insertionCore} `;
+    const nextDraft = `${prefixBefore}${insertion}${after}`;
+    const nextCursor = prefixBefore.length + insertionCore.length + 1;
+    const delta = insertion.length - (match.end - replaceStart);
+
+    const resolvedMentions = resolveMentionSpans(draft, draftMentions);
+    const preservedBefore = resolvedMentions.filter((span) => span.end <= replaceStart);
+    const shiftedAfter = resolvedMentions
+      .filter((span) => span.start >= match.end)
+      .map((span) => ({
+        ...span,
+        start: span.start + delta,
+        end: span.end + delta,
+      }));
+    const injectedMention: DraftMention[] =
+      target && !reuseLeadingTarget
+        ? [
+            {
+              label,
+              type: "user",
+              target_id: target.user_id,
+              start: replaceStart,
+              end: replaceStart + label.length,
+            },
+          ]
+        : [];
+    const nextMentions: DraftMention[] = [...preservedBefore, ...injectedMention, ...shiftedAfter];
+
     setDismissedMentionKey(null);
     setSelectionState({
       scopeKey: draftScopeKey,
-      draft: insert,
-      start: insert.length,
-      end: insert.length,
+      draft: nextDraft,
+      start: nextCursor,
+      end: nextCursor,
     });
-    onDraftPatch({ draft: insert, draftMentions: nextMentions, slashDismissed: false });
+    onDraftPatch({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
     const el = inputRef.current;
     if (el) {
       el.focus();
       requestAnimationFrame(() => {
-        el.setSelectionRange(insert.length, insert.length);
+        el.setSelectionRange(nextCursor, nextCursor);
         syncMirrorScroll();
       });
     }
@@ -366,13 +448,11 @@ export function ChatComposer({
       setDismissedMentionKey(currentDismissKey);
       return;
     }
-    if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-      }
+    if (hasSelectableSlash && e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (hasSelectableMention) return;
       e.preventDefault();
       onSubmit(false);
@@ -409,7 +489,7 @@ export function ChatComposer({
           </button>
         </div>
       )}
-      <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={onAddFiles} disabled={disabled}>
+      <div className="chat-pane-composer-dropzone">
         <div className="chat-composer-input">
           {(standalonePending.length > 0 || uploads.length > 0) && (
             <div className="chat-pane-composer-chips">
@@ -464,6 +544,8 @@ export function ChatComposer({
                   query={slashMatch.prefix}
                   skillMode={slashMatch.skillMode}
                   isGroup={isGroup}
+                  isMobile={isMobile}
+                  leadingAgentId={slashMatch.leadingAgentId}
                   ownerInputRef={inputRef}
                   onSelect={handleSlashSelect}
                   onClose={() => onDraftPatch({ slashDismissed: true })}
@@ -484,7 +566,7 @@ export function ChatComposer({
                 onKeyDown={handleKeyDown}
                 enterKeyHint={isMobile ? "enter" : undefined}
                 onPaste={(event) => {
-                  if (!disabled) pasteComposerImages(event, onAddFiles);
+                  if (!disabled) pasteComposerFiles(event, onAddFiles);
                 }}
                 disabled={disabled}
                 onScroll={syncMirrorScroll}
@@ -510,7 +592,7 @@ export function ChatComposer({
             </button>
           </div>
         </div>
-      </AttachmentDropzone>
+      </div>
     </form>
   );
 }

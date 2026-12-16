@@ -45,20 +45,21 @@ export async function uploadOneAttachment(file: File, conversationId: string): P
   return request.decode(await res.json());
 }
 
-/** Add pasted images once, leaving ordinary text and files to the native input. */
-export function pasteComposerImages(event: ClipboardEvent<HTMLTextAreaElement>, addFiles: (files: File[]) => void) {
+/** Add pasted images or regular files once, leaving plain text without files to the native input. */
+export function pasteComposerFiles(event: ClipboardEvent<HTMLTextAreaElement>, addFiles: (files: File[]) => void) {
   const clipboard = event.clipboardData;
-  const itemImages = Array.from(clipboard.items)
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+  const itemFiles = Array.from(clipboard.items ?? [])
+    .filter((item) => item.kind === "file")
     .map((item) => item.getAsFile())
     .filter((file): file is File => file !== null);
-  // Browsers commonly expose the same image through both collections. Files
-  // are therefore compatibility fallback, never an additional source.
-  const files = itemImages.length > 0
-    ? itemImages
-    : Array.from(clipboard.files).filter((file) => file.type.startsWith("image/"));
+  // Browsers commonly expose the same pasted image/file through both collections.
+  // `clipboard.files` is therefore a compatibility fallback, never an additional source.
+  const files = itemFiles.length > 0 ? itemFiles : Array.from(clipboard.files ?? []);
   if (files.length) {
     event.preventDefault();
     addFiles(files);
   }
 }
+
+/** Backward-compatible alias for `pasteComposerFiles`. */
+export const pasteComposerImages = pasteComposerFiles;
