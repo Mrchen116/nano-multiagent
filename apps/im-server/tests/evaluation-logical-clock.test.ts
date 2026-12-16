@@ -24,19 +24,25 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
     const startTime = Date.UTC(2026, 6, 1, 9, 0, 0);
     const id = makeIdentity(startTime);
     const frames: Array<{ type: string; payload: unknown }> = [];
+    let fallbackMs = startTime + 4 * 3_600_000;
 
     const chat = new EvaluationChat({
       ...id,
       path: join(root, 'im.sqlite'),
       onGatewayFrame: frame => frames.push(frame),
       taskRuntimeHooks: {
-        validateWait: input => ({
-          valid: true,
-          checked_at: new Date(chat.getLogicalNow()).toISOString(),
-          owner_agent_id: String(input.agent_id ?? id.agentId),
-          session_id: id.rootSessionId,
-          next_check_at: new Date(chat.getLogicalNow() + 2 * 3_600_000).toISOString(),
-        }),
+        validateWait: input => {
+          const next = input.schedule_id === 'sched_moved' ? fallbackMs : startTime + 2 * 3_600_000;
+          const valid = next > chat.getLogicalNow();
+          return {
+            valid,
+            checked_at: new Date(chat.getLogicalNow()).toISOString(),
+            owner_agent_id: String(input.agent_id ?? id.agentId),
+            session_id: id.rootSessionId,
+            next_check_at: new Date(next).toISOString(),
+            ...(!valid && { reason_code: 'expired' }),
+          };
+        },
       },
     });
 
@@ -91,6 +97,20 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
               },
               {
                 op: 'add_task',
+                client_ref: 'c_composite',
+                container_id: 'n1',
+                title: 'Reply with fallback',
+                status: 'waiting',
+                assignee: { type: 'agent', id: id.agentId },
+                wait: {
+                  kind: 'event_cue',
+                  reason: 'Reply or nudge',
+                  schedule_id: 'sched_moved',
+                  expires_at: expiresAt,
+                },
+              },
+              {
+                op: 'add_task',
                 client_ref: 'c_sched',
                 container_id: 'n1',
                 title: 'Timed check-in',
@@ -122,8 +142,9 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
       expect((beforeExp.payload.result as { expired_count: number }).expired_count).toBe(0);
       expect((beforeExp.payload.result as { next_expiry_at: string | null }).next_expiry_at).toBe(expiresAt);
 
-      // After logical expiry: expire_waiting auto-closes only the event_cue node.
-      const afterMs = startTime + 5 * 3_600_000;
+      // Move the same schedule ID without editing its graph, then sweep at the original time.
+      const afterMs = fallbackMs;
+      fallbackMs += 2 * 3_600_000;
       chat.setLogicalNow(afterMs);
       const afterExp = await chat.executeRelayCall('task.execution.expire_waiting', {
         agent_id: id.agentId,
@@ -131,7 +152,7 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
         now_iso: new Date(afterMs).toISOString(),
       });
       expect(afterExp.payload.ok).toBe(true);
-      expect((afterExp.payload.result as { expired_count: number }).expired_count).toBe(1);
+      expect(afterExp.payload.result).toMatchObject({ expired_count: 1, next_expiry_at: new Date(fallbackMs).toISOString() });
 
       const getRes = await chat.executeRelayCall('task_graph.command', {
         agent_id: id.agentId,
@@ -145,6 +166,15 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
       const schedNode = nodes.find(n => n.title === 'Timed check-in');
       expect(cueNode?.status).toBe('closed');
       expect(schedNode?.status).toBe('waiting');
+      expect(nodes.find(n => n.title === 'Reply with fallback')?.status).toBe('waiting');
+
+      chat.setLogicalNow(fallbackMs);
+      const atFallback = await chat.executeRelayCall('task.execution.expire_waiting', {
+        agent_id: id.agentId,
+        request_id: randomUUID(),
+        now_iso: new Date(fallbackMs).toISOString(),
+      });
+      expect(atFallback.payload).toMatchObject({ ok: true, result: { expired_count: 1, next_expiry_at: null } });
     } finally {
       chat.close();
       await rm(root, { recursive: true, force: true });

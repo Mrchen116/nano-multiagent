@@ -593,6 +593,29 @@ interface TaskExecutionHooks {
 }
 type CheckedWait = {node_id:string; wait:Obj; preserved?:boolean};
 
+function eventCueExpiry(node: Obj, agentId: string): number | null {
+  if (node.status !== 'waiting' || node.assignee?.type !== 'agent' || node.assignee.id !== agentId ||
+      node.wait?.kind !== 'event_cue' || typeof node.wait.expires_at !== 'string') return null;
+  const expiry = Date.parse(node.wait.expires_at);
+  if (!Number.isFinite(expiry)) return null;
+  const check = Date.parse(node.wait.next_check_at);
+  return node.wait.schedule_id && Number.isFinite(check) ? Math.max(expiry, check) : expiry;
+}
+
+// Unknown evidence must not suppress the next sweep. Only a definitive terminal
+// result from the original owner and session permits closing a composite wait.
+function scheduleExpiry(wait: Obj, proof: TaskWaitInspection | undefined, nowMs: number): number {
+  const retry = nowMs + 60_000;
+  if (!proof || !proof.owner_agent_id || proof.owner_agent_id !== wait.owner_agent_id ||
+      !proof.session_id || proof.session_id !== wait.session_id || proof.pending_occurrence_id) return retry;
+  if (!proof.valid) {
+    return proof.reason_code === 'missing' || proof.reason_code === 'inactive' || proof.reason_code === 'expired'
+      ? nowMs : retry;
+  }
+  const next = Date.parse(proof.next_check_at ?? '');
+  return next > nowMs ? next : retry;
+}
+
 /** Persist graph documents and replay receipts in the same synchronous transaction. */
 export class TaskGraphService {
   constructor(private db: DatabaseSync, private messaging: Messaging,
@@ -1370,55 +1393,92 @@ export class TaskGraphService {
     }catch(error){this.db.exec('ROLLBACK');throw error;}
     if(publish) {this.messaging.publishMessages(notices);this.execution?.changed({agent_ids:[agentId],conversation_ids:[]});}
   }
-  /** Deterministically close expired pure event_cue waiting nodes owned by an Agent without LLM wakeups.
+  /** Close expired event cues after checking any due fallback schedules without LLM wakeups.
    *
    * Args:
    *   actor: Authenticated Agent identity requesting expiry sweep.
    *   nowIso: Effective ISO timestamp (server clock in production; logical clock only in isolated E2E).
    *   restrictedConversationId: When present (e.g. PA direct-write boundary), restrict mutations to this conversation.
+   *   reauthorize: Recheck the requesting connection and its PA scope at commit time.
    * Returns:
    *   Count and identifiers of expired waiting nodes closed in this pass.
    */
-  expireDueEventCues(
+  async expireDueEventCues(
     actor: TaskGraphActor,
     nowIso: string,
     restrictedConversationId?: string,
-  ): { expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null } {
+    reauthorize?: () => void,
+  ): Promise<{ expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null }> {
     if (actor.kind !== 'agent') forbidden();
     const nowMs = Date.parse(nowIso);
     if (!Number.isFinite(nowMs)) fail('invalid_arguments', 'now_iso must be a valid ISO timestamp');
     const agentUserId = this.messaging.agentUser(actor.id).id;
-    if (lifecycle(this.db, actor.id).desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
+    const generation = lifecycle(this.db, actor.id);
+    if (generation.desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
     const notices: ChatMessage[] = [];
     const expiredNodes: { graph_id: string; node_id: string }[] = [];
     const touchedConversations = new Set<string>();
     let nextExpiryMs: number | null = null;
+    const candidates = (scheduledOnly = false) => this.rows(
+      `SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n
+       WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=?
+         AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue'
+         AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL AND (? IS NULL OR g.conversation_id=?)
+         AND (?=0 OR json_extract(n.value,'$.wait.schedule_id') IS NOT NULL)`,
+      actor.id, restrictedConversationId ?? null, restrictedConversationId ?? null, Number(scheduledOnly),
+    );
+    const canWrite = (doc: Obj) => {
+      if (restrictedConversationId !== undefined && doc.conversation_id !== restrictedConversationId) return false;
+      const access = conversationAccess(this.db, doc.conversation_id, agentUserId);
+      return access?.can_write && !access.dissolved_at;
+    };
+    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, doc.revision, doc.conversation_id, node.id, node.wait.schedule_id]);
+    const proofs = new Map<string, TaskWaitInspection>();
+    const probes: (() => Promise<void>)[] = [];
+    for (const row of candidates(true)) {
+      const doc = JSON.parse(row.document_json);
+      const due = doc.nodes.filter((node: Obj) => {
+        const at = eventCueExpiry(node, actor.id);
+        return at !== null && at <= nowMs && node.wait.schedule_id;
+      });
+      if (!due.length || !canWrite(doc)) continue;
+      for (const node of due) {
+        probes.push(async () => {
+          try {
+            const proof = await this.execution?.inspect({
+              agent_id: actor.id, conversation_id: doc.conversation_id, graph_id: doc.graph_id,
+              node_id: node.id, schedule_id: node.wait.schedule_id,
+            });
+            if (proof) proofs.set(key(doc, node), proof);
+          } catch { /* Missing evidence schedules a retry, even when the node is offline. */ }
+        });
+      }
+    }
+    // Keep RPCs outside SQLite transactions and bound concurrent requests to a single node.
+    for (let i = 0; i < probes.length; i += 8) {
+      await Promise.all(probes.slice(i, i + 8).map(inspect => inspect()));
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const rows = this.rows(
-        "SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=? AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue' AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL",
-        actor.id,
-      );
-      for (const row of rows) {
+      if (probes.length) reauthorize?.();
+      requireLifecycle(this.db, actor.id, generation.revision);
+      // Re-read after inspection. New or edited waits have no proof for this revision.
+      for (const row of candidates()) {
         const before = JSON.parse(row.document_json);
-        if (restrictedConversationId && before.conversation_id !== restrictedConversationId) continue;
-        const access = conversationAccess(this.db, before.conversation_id, agentUserId);
-        if (!access?.can_write || access.dissolved_at) continue;
+        if (!canWrite(before)) continue;
         const doc = structuredClone(before);
         let changed = false;
         for (const node of doc.nodes) {
-          if (node.status !== 'waiting') continue;
-          if (node.assignee?.type !== 'agent' || node.assignee.id !== actor.id) continue;
-          if (node.wait?.kind !== 'event_cue' || typeof node.wait.expires_at !== 'string') continue;
-          const expMs = Date.parse(node.wait.expires_at);
-          if (!Number.isFinite(expMs)) continue;
-          const nextCheckMs = typeof node.wait.next_check_at === 'string' ? Date.parse(node.wait.next_check_at) : NaN;
-          const effectiveAt = node.wait.schedule_id && Number.isFinite(nextCheckMs) ? Math.max(expMs, nextCheckMs) : expMs;
+          let effectiveAt = eventCueExpiry(node, actor.id);
+          if (effectiveAt === null) continue;
+          if (effectiveAt <= nowMs && node.wait.schedule_id) {
+            const proof = node.wait.owner_agent_id === actor.id ? proofs.get(key(doc, node)) : undefined;
+            effectiveAt = scheduleExpiry(node.wait, proof, nowMs);
+          }
           if (effectiveAt > nowMs) {
             if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
             continue;
           }
-          if (node.wait.schedule_id && !Number.isFinite(nextCheckMs)) continue;
           node.status = 'closed';
           delete node.wait;
           delete node.resume_request;

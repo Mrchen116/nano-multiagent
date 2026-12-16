@@ -609,6 +609,16 @@ export class SingleThread {
     return {content, contextEnvelope, attachmentSources:content.map((_,index) => imageSources.get(index) ?? null), renderedThreadRoot};
   }
 
+  /** Load only the original schedule session. A /new reset retains its delivery chat. */
+  async scheduleBinding(agentId: string, sessionId: string): Promise<SessionBinding | undefined> {
+    const { store, ownerId } = this.options;
+    const binding = store.bindingForSession(sessionId);
+    if (!binding || binding.agentId !== agentId || binding.ownerId !== ownerId ||
+        binding.conversationId.startsWith('history:')) return;
+    await this.ensure(binding);
+    return binding;
+  }
+
   /** A first proactive turn reserves the future owner chat without creating a visible bubble. */
   async heartbeatBinding(config: AgentConfiguration): Promise<SessionBinding> {
     const { store, runtime } = this.options;

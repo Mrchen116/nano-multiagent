@@ -121,6 +121,11 @@ function toModelTask(row: HostScheduleTaskRow): ScheduleOutput<'create'> {
   };
 }
 
+function nextUpdatedAt(previous: string, nowMs: number): string {
+  const prevMs = Date.parse(previous);
+  return new Date(Math.max(nowMs, Number.isFinite(prevMs) ? prevMs + 1 : nowMs)).toISOString();
+}
+
 function compareTasksForList(left: HostScheduleTaskRow, right: HostScheduleTaskRow): number {
   const leftActive = left.status === 'active' ? 0 : 1;
   const rightActive = right.status === 'active' ? 0 : 1;
@@ -222,12 +227,20 @@ export class HostScheduler {
     }
   }
 
-  /** Update target `sessionId` binding on all active schedules for `agentId` (e.g. after DSH <-> CLI switch). */
-  rebindAgentSessions(agentId: string, newSessionId: string): void {
-    const rows = this.loadRows(agentId);
-    for (const row of rows) {
-      this.upsertRow(agentId, { ...row, sessionId: newSessionId });
-    }
+  /**
+   * Rebind schedules after an engine switch.
+   *
+   * Args:
+   *   agentId: Owner of the schedules.
+   *   newSessionId: Destination session in the new engine.
+   *   oldSessionId: Restrict the move to this source session. Omit for Global's shared root.
+   */
+  rebindAgentSessions(agentId: string, newSessionId: string, oldSessionId?: string): void {
+    const source = oldSessionId === undefined ? [] : [oldSessionId];
+    this.dbFor(agentId).prepare(`
+      UPDATE schedules SET session_id = ?, payload_json = json_set(payload_json, '$.sessionId', ?)
+      WHERE agent_id = ? ${source.length ? 'AND session_id = ?' : ''}
+    `).run(newSessionId, newSessionId, agentId, ...source);
   }
 
   /** True if the agent currently has any active scheduled tasks. */
@@ -311,42 +324,8 @@ export class HostScheduler {
     if (!row || (sessionId && row.sessionId !== sessionId)) {
       return { id, code: 'schedule_not_found' };
     }
-    const nowMs = this.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const messageId = `sched_manual_${randomUUID()}`;
-    const delivery = await this.options.deliver({
-      agentId,
-      sessionId: row.sessionId,
-      scheduleId: row.id,
-      title: row.record.title,
-      prompt: row.record.prompt,
-      scheduledAt: nowIso,
-      scheduledAtLocal: formatScheduleLocalTime(row.record, nowIso),
-      messageId,
-      trigger: 'manual',
-    });
-    const receipt: ScheduleDeliveryReceipt = {
-      scheduledAt: nowIso,
-      deliveredAt: nowIso,
-      messageId,
-      targetSessionId: delivery.targetSessionId ?? row.sessionId,
-      prompt: row.record.prompt,
-    };
-    const appended = [...row.deliveryHistory.records, receipt];
-    const floor = nowMs - RETENTION_DAYS * DAY_MS;
-    const retained = appended.filter(r => Date.parse(r.deliveredAt) >= floor).slice(-RETENTION_RECORDS);
-    const nextRow: HostScheduleTaskRow = {
-      ...row,
-      lastDelivery: receipt,
-      deliveryHistory: {
-        records: retained,
-        earlierRecordsUnavailable: row.deliveryHistory.earlierRecordsUnavailable || retained.length !== appended.length,
-        earlierRecordsPruned: row.deliveryHistory.earlierRecordsPruned || retained.length !== appended.length,
-      },
-      updatedAt: nowIso,
-    };
-    this.upsertRow(agentId, nextRow);
-    return { ...toModelTask(nextRow), triggered: delivery.accepted };
+    const { accepted, current } = await this.deliver(row, this.now());
+    return { ...(current ? toModelTask(current) : { id }), triggered: accepted };
   }
 
   /** Unified dispatcher matching `schedule.command` RPC actions. */
@@ -428,7 +407,7 @@ export class HostScheduler {
       updatedAt: nowIso,
       deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
     };
-    this.upsertRow(agentId, row);
+    this.insertRow(this.dbFor(agentId), row);
     return toModelTask(row);
   }
 
@@ -541,15 +520,13 @@ export class HostScheduler {
       if (args.active === false) nextStatus = 'paused';
       else if (args.active === true || (changedRule && current.status === 'ended')) nextStatus = 'active';
 
-      const prevMs = Date.parse(current.updatedAt);
-      const updatedAt = new Date(Math.max(nowMs, Number.isFinite(prevMs) ? prevMs + 1 : nowMs)).toISOString();
       const updated: HostScheduleTaskRow = {
         ...current,
         record: nextRecord,
         status: nextStatus,
-        updatedAt,
+        updatedAt: nextUpdatedAt(current.updatedAt, nowMs),
       };
-      this.upsertRow(agentId, updated);
+      this.updateRow(updated);
       return toModelTask(updated);
     } catch (error) {
       if (error instanceof HostScheduleInputError) return { code: error.code, message: error.message };
@@ -754,7 +731,7 @@ export class HostScheduler {
           const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
           for (const candidate of extractLegacyTasks(raw)) {
             if (this.loadRowRaw(db, candidate.id)) continue;
-            this.upsertRowRaw(db, {
+            this.insertRow(db, {
               ...candidate,
               agentId,
             });
@@ -779,60 +756,22 @@ export class HostScheduler {
     let delivered = 0;
     for (const agentId of targets) {
       if (this.options.isAgentPaused?.(agentId)) continue;
-      const rows = this.loadRows(agentId).filter(r => r.status === 'active');
-      for (const row of rows) {
-        const key = `${agentId}:${row.id}`;
+      const db = this.dbFor(agentId);
+      const candidates = db.prepare("SELECT id, scheduled_at FROM schedules WHERE agent_id = ? AND status = 'active'")
+        .all(agentId) as Array<{ id: string; scheduled_at: string }>;
+      for (const { id, scheduled_at } of candidates) {
+        if (Date.parse(scheduled_at) > nowMs) continue;
+        // A previous delivery may have yielded to a pause, edit, deletion or another tick.
+        if (this.dbs.get(agentId) !== db || this.options.isAgentPaused?.(agentId)) break;
+        const key = `${agentId}:${id}`;
         if (this.delivering.has(key)) continue;
+        const row = this.loadRowRaw(db, id);
+        if (!row || row.status !== 'active') continue;
         const due = resolveDueOccurrence(row.record, nowMs);
         if (!due) continue;
         this.delivering.add(key);
         try {
-          const messageId = `schedule:${row.id}:${Date.parse(due.dueScheduledAt)}`;
-          const res = await this.options.deliver({
-            agentId,
-            sessionId: row.sessionId,
-            scheduleId: row.id,
-            title: row.record.title,
-            prompt: row.record.prompt,
-            scheduledAt: due.dueScheduledAt,
-            scheduledAtLocal: formatScheduleLocalTime(row.record, due.dueScheduledAt),
-            messageId,
-            trigger: 'timed',
-          });
-          if (!res.accepted) continue;
-
-          const deliveredAt = new Date(nowMs).toISOString();
-          const receipt: ScheduleDeliveryReceipt = {
-            scheduledAt: due.dueScheduledAt,
-            deliveredAt,
-            messageId,
-            targetSessionId: res.targetSessionId ?? row.sessionId,
-            prompt: row.record.prompt,
-          };
-          const appended = [...row.deliveryHistory.records, receipt];
-          const floor = nowMs - RETENTION_DAYS * DAY_MS;
-          const retained = appended.filter(r => Date.parse(r.deliveredAt) >= floor).slice(-RETENTION_RECORDS);
-          const pruned = retained.length !== appended.length;
-
-          const nextStatus: ScheduleStatus = due.nextScheduledAt ? 'active' : 'ended';
-          const nextRecord: HostScheduleRecord = due.nextScheduledAt
-            ? { ...row.record, scheduledAt: due.nextScheduledAt }
-            : row.record;
-
-          this.upsertRow(agentId, {
-            ...row,
-            sessionId: res.targetSessionId ?? row.sessionId,
-            record: nextRecord,
-            status: nextStatus,
-            updatedAt: deliveredAt,
-            lastDelivery: receipt,
-            deliveryHistory: {
-              records: retained,
-              earlierRecordsUnavailable: row.deliveryHistory.earlierRecordsUnavailable || pruned,
-              earlierRecordsPruned: row.deliveryHistory.earlierRecordsPruned || pruned,
-            },
-          });
-          delivered++;
+          if ((await this.deliver(row, nowMs, due)).accepted) delivered++;
         } catch (error) {
           this.options.onError?.(error);
         } finally {
@@ -841,6 +780,54 @@ export class HostScheduler {
       }
     }
     return delivered;
+  }
+
+  private async deliver(
+    row: HostScheduleTaskRow,
+    nowMs: number,
+    due?: ReturnType<typeof resolveDueOccurrence>,
+  ): Promise<{ accepted: boolean; current?: HostScheduleTaskRow }> {
+    const { agentId, id, sessionId, record } = row;
+    const deliveredAt = new Date(nowMs).toISOString();
+    const scheduledAt = due?.dueScheduledAt ?? deliveredAt;
+    const messageId = due ? `schedule:${id}:${Date.parse(scheduledAt)}` : `sched_manual_${randomUUID()}`;
+    const result = await this.options.deliver({
+      agentId, sessionId, scheduleId: id, title: record.title, prompt: record.prompt,
+      scheduledAt, scheduledAtLocal: formatScheduleLocalTime(record, scheduledAt),
+      messageId, trigger: due ? 'timed' : 'manual',
+    });
+
+    // Merge into the live row synchronously. A deletion cannot retract accepted input.
+    const db = this.dbs.get(agentId);
+    const current = db && this.loadRowRaw(db, id);
+    const accepted = result.accepted === true;
+    if (!accepted || !current) return { accepted, current };
+
+    const receipt = {
+      scheduledAt, deliveredAt, messageId, targetSessionId: result.targetSessionId ?? sessionId, prompt: record.prompt,
+    };
+    if (due) {
+      if (current.sessionId === sessionId) current.sessionId = receipt.targetSessionId;
+      // Edits can change the next occurrence even when the accepted occurrence is unchanged.
+      const liveDue = current.updatedAt === row.updatedAt ? due : resolveDueOccurrence(current.record, nowMs);
+      if (current.status === 'active' && liveDue?.dueScheduledAt === scheduledAt) {
+        if (liveDue.nextScheduledAt) current.record.scheduledAt = liveDue.nextScheduledAt;
+        else current.status = 'ended';
+      }
+    }
+
+    const history = current.deliveryHistory;
+    const appended = [...history.records, receipt];
+    const floor = nowMs - RETENTION_DAYS * DAY_MS;
+    history.records = appended.filter(r => Date.parse(r.deliveredAt) >= floor).slice(-RETENTION_RECORDS);
+    if (history.records.length !== appended.length) {
+      history.earlierRecordsUnavailable = true;
+      history.earlierRecordsPruned = true;
+    }
+    current.lastDelivery = receipt;
+    current.updatedAt = nextUpdatedAt(current.updatedAt, nowMs);
+    this.updateRow(current);
+    return { accepted, current };
   }
 
   private dbPathFor(agentId: string): string {
@@ -866,6 +853,7 @@ export class HostScheduler {
           updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_schedules_agent_status ON schedules(agent_id, status, scheduled_at);
+        CREATE INDEX IF NOT EXISTS idx_schedules_agent_session ON schedules(agent_id, session_id);
         CREATE TABLE IF NOT EXISTS metadata (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
@@ -895,21 +883,17 @@ export class HostScheduler {
     return row ? (JSON.parse(row.payload_json) as HostScheduleTaskRow) : undefined;
   }
 
-  private upsertRow(agentId: string, row: HostScheduleTaskRow): void {
-    const db = this.dbFor(agentId);
-    this.upsertRowRaw(db, row);
+  private updateRow(row: HostScheduleTaskRow): void {
+    this.dbFor(row.agentId).prepare(`
+      UPDATE schedules SET session_id = ?, status = ?, scheduled_at = ?, payload_json = ?, updated_at = ?
+      WHERE id = ? AND agent_id = ?
+    `).run(row.sessionId, row.status, row.record.scheduledAt, JSON.stringify(row), row.updatedAt, row.id, row.agentId);
   }
 
-  private upsertRowRaw(db: DatabaseSync, row: HostScheduleTaskRow): void {
+  private insertRow(db: DatabaseSync, row: HostScheduleTaskRow): void {
     db.prepare(`
       INSERT INTO schedules(id, agent_id, session_id, status, scheduled_at, payload_json, updated_at)
       VALUES(?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        session_id = excluded.session_id,
-        status = excluded.status,
-        scheduled_at = excluded.scheduled_at,
-        payload_json = excluded.payload_json,
-        updated_at = excluded.updated_at
     `).run(row.id, row.agentId, row.sessionId, row.status, row.record.scheduledAt, JSON.stringify(row), row.updatedAt);
   }
 }
