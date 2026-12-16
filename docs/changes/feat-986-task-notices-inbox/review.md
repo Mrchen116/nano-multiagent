@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - 一个 M1 覆盖 [需求](spec.md)、[方案](design.md) 与 [离线切换](deployment-prompt.md)。Gate 2 见 [设计复审](design-review.md)。
-- executed_base 与 effective_base 均为 `303b7ace4`，复取 origin/develop 后未变。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。validated_at 与 effective_through 均为 `b4a3767c05f93355a6685b0cffe271d6e56e7b05`。报告提交只更新本记录。
+- executed_base 与 effective_base 均为 `303b7ace4`，复取 origin/develop 后未变。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。R5 中文文案增量为 `ed3c7e078`，定向修订后的 validated_at 与 effective_through 均为 `a8a394f19c4e3ad9bd32a49eb899f1f553176af9`。报告提交只更新本记录。
 - 独立代码审查在 R4 Approved。整体为 **Blocked (Inconclusive)**。仍保留 active unit，未归并 canonical spec、未上线。
 
 ## 审查结果
@@ -18,6 +18,7 @@
 | J2、J3 其他场景 | product-journey-review 与 agent-context-review，gate_backend | inconclusive | 真实外部 CLI 主引擎、长工具忙碌、各类话题关注、撤权恢复、停止与定时组合、低增量跨夜整理器输入及全量旧版升级演练仍缺覆盖。受控测试与离线副本不能代替这些旅程。 |
 | J4 定位与任务链接 | frontend-experience-review 和 product-journey-review，gate_client，R1、R2 | pass | 真实 Web 1440×900 和 390×844 均定位后打开任务详情。独立 macOS 测试壳重复点击定位到 480c3f98 的创建行，未误选后两次更新，打开 tg_7b8f15b9/n1。iOS 小屏模拟器话题定位、长按、名片和任务入口有观察证据。 |
 | J4 其他平台与边界 | frontend-experience-review 和 product-journey-review，gate_client | inconclusive | 无 Windows 客户端环境。iOS 主线和失权、深分页、同名操作者、普通消息操作对照、非法 Agent 回复缺完整实测。macOS 真壳未保留前后连续录像。未做三系统 CI。 |
+| 新建、开工和改派文案 | frontend-experience-review，gate_client 与 change-code-review，gate_backend，R5 | pass | Web 1440 和 390 像素实测三句均完整显示。新旧通知去掉时间和图 ID 后结构一致，真实提及数依次为 0、1、2。已实点改派行任务链接。原有平台和旅程缺口不变。 |
 
 ## Findings 与关闭
 
@@ -30,8 +31,11 @@
 | F5 P1 | SingleThread 混批撤掉触发项会丢普通消息原截止，静默暂停可能被单独调度 | R3 保留组批前的截止和静默状态，撤权及服务故障的两项受控复现通过。 |
 | F6 P2 | 真人改标题也会越过低增量拍板门槛 | R3 对已读与待整理使用相同的真人提议决定判据。改名、普通完结、自收起及暂存、删除对照通过。 |
 | F7 P2 | 审批模型将结构化系统动态渲染为空白 unknown | R3 独立核实真实审批模型收到来源、操作者、图节点和变化，仍与真人授权区分。 |
+| F8 | R5 有明确拍板人的自领和未分配提议初稿显示相同 | 定向修订明确自领者，未变更提及。独立复审 Approved，增量契约 aligned。 |
 
 ## 流程收口
+
+- R5 主执行者复测 IM 类型与 7 文件 39 项。新通知采用动作句，旧消息正文不回写。截图与链接实测见同一证据根的 final/wording。追加隔离栈已回收。
 
 - 代码、Agent 角色及权限边界的已确认缺陷均已关闭。R3、R4 没有客户端增量。R4 仅影响暂缓整页的游标，正常投递和客户端既有观察继续有效。
 - 主执行者自检包括 R3 的类型、客户端契约、iOS runtime、契约清单、16 项依赖检查及 94 文件 679 项测试。R4 补跑 PA 类型和 9 文件 151 项。Web 8 文件 182 项及 iOS testTaskNoticeJourney 通过，各组覆盖重叠，不合并计数。
