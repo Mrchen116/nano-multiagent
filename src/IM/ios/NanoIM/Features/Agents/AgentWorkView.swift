@@ -2,21 +2,40 @@ import SwiftUI
 
 /// Pure presentation helpers for Agent Work views so status wording can be verified directly in unit tests.
 enum AgentWorkPresentation {
-    /// Produce a header status that reflects active background work when `main_execution` is `"idle"`.
+    /// Produce a header status that respects canonical 6-state Agent status before `main_execution`.
     static func headerStatus(root: AgentWorkPage, online: Bool) -> String {
-        guard online else { return L("离线", "Offline") }
-        let main = root.main_execution ?? "unknown"
-        if main == "idle" {
-            let otherStatuses = (root.other_executions ?? []).compactMap(\.status)
-            let activeTurnStatuses = root.turns.map(\.status)
-            if otherStatuses.contains("waiting_permission") || activeTurnStatuses.contains("waiting_permission") {
-                return L("协作待授权", "Delegation awaiting permission")
+        let effectiveNodeStatus = online ? "online" : (root.node_connection_state == "online" ? "offline" : root.node_connection_state)
+        let status = resolveAgentDisplayStatus(
+            nodeStatus: effectiveNodeStatus,
+            healthState: root.health?.state,
+            lifecycleDisabled: root.lifecycle_disabled == true,
+            lifecycleStopping: root.lifecycle_stopping == true
+        )
+        switch status {
+        case .deleted:
+            return L("已删除", "Deleted")
+        case .disabled:
+            return L("已停用", "Disabled")
+        case .stopping:
+            return L("正在停用", "Stopping")
+        case .offline:
+            return L("离线", "Offline")
+        case .degraded:
+            return L("运行异常", "Degraded")
+        case .online:
+            let main = root.main_execution ?? "unknown"
+            if main == "idle" {
+                let otherStatuses = (root.other_executions ?? []).compactMap(\.status)
+                let activeTurnStatuses = root.turns.map(\.status)
+                if otherStatuses.contains("waiting_permission") || activeTurnStatuses.contains("waiting_permission") {
+                    return L("协作待授权", "Delegation awaiting permission")
+                }
+                if otherStatuses.contains("running") || activeTurnStatuses.contains("running") {
+                    return L("后台进行中", "Running in background")
+                }
             }
-            if otherStatuses.contains("running") || activeTurnStatuses.contains("running") {
-                return L("后台进行中", "Running in background")
-            }
+            return agentWorkStatus(main)
         }
-        return agentWorkStatus(main)
     }
 }
 

@@ -627,14 +627,19 @@ struct ThreadView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if completion.kind == .mention {
                         ForEach(members, id: \.id) { actor in
+                            let mentionContact = contactForMention(actor)
+                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
                             Button { selectCompletion(completion, value: ChatText.mention(actor, participants: liveConversation.participants)) } label: {
                                 HStack(spacing: 10) {
-                                    AvatarView(id: .actor(actor), size: 32)
+                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
                                     Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
+                                    if actor.type == "agent", mentionContact?.displayStatus == .disabled {
+                                        CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                                    }
                                     Spacer()
                                     Text(ChatIdentityPresentation.mentionCandidateSubtitle(
                                         actor: actor,
-                                        contact: contactForMention(actor),
+                                        contact: mentionContact,
                                         user: store.user
                                     )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
                                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

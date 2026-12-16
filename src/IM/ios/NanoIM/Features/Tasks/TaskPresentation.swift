@@ -363,10 +363,20 @@ struct TaskActorLabel: View {
     var size: CGFloat = 24
     var showKind = false
     var compact = false
+    var agentDisplayStatus: AgentDisplayStatusContract? = nil
+    var agentAvatarDot: AgentPresenceDot? = nil
+
+    private var resolvedPresence: AgentPresenceDot? {
+        guard actor?.type == "agent" else { return nil }
+        if let agentAvatarDot { return agentAvatarDot }
+        if let agentDisplayStatus { return resolveAgentAvatarDot(agentDisplayStatus) }
+        return nil
+    }
+
     var body: some View {
         HStack(spacing: compact ? 5 : 8) {
             if let actor {
-                AvatarView(id: .actor(actor), size: size)
+                AvatarView(id: .actor(actor), size: size, presence: resolvedPresence)
             } else {
                 Image(systemName: "person")
                     .font(.system(size: size * 0.5, weight: .medium))
@@ -375,7 +385,12 @@ struct TaskActorLabel: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(actor?.taskName ?? L("未分配", "Unassigned")).foregroundStyle(NanoTheme.ink)
+                HStack(spacing: 5) {
+                    Text(actor?.taskName ?? L("未分配", "Unassigned")).foregroundStyle(NanoTheme.ink)
+                    if actor?.type == "agent", agentDisplayStatus == .disabled {
+                        CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                    }
+                }
                 if showKind, let actor {
                     Text(actor.type == "agent" ? "Agent" : L("真人", "Person"))
                         .font(.caption).foregroundStyle(NanoTheme.muted)
