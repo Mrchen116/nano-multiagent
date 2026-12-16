@@ -79,7 +79,10 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       if (!old) {
         kinds.push('created');
         if (n.status === 'todo') action = '创建了待办'+title;
-        else if (n.status === 'proposed') action = '提出了'+title+'，待拍板';
+        else if (n.status === 'proposed') {
+          const verb = self && n.proposed_for_user_id ? '提议由自己负责' : '提出了';
+          action = verb+title+'，待拍板';
+        }
         else action = '创建了'+title;
       }
       if (assignmentChanged) {

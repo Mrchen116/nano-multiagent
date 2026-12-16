@@ -180,6 +180,12 @@ it('does not ask the operator to start their own work or lose a simultaneous han
   const [created]=taskNotices(graph([proposal]),null,'PA',resolve,()=>true,pa);
   expect(created!.content).toBe('PA 提出了'+title+'，待拍板');
   expect(created!.metadata.mentioned_user_ids).toEqual([]);
+  const forOwner={...proposal,proposed_for_user_id:'owner'};
+  const [mine]=taskNotices(graph([forOwner]),null,'PA',resolve,()=>true,pa);
+  const [open]=taskNotices(graph([{...forOwner,assignee:null}]),null,'PA',resolve,()=>true,pa);
+  expect(mine!.content).toBe('PA 提议由自己负责'+title+'，待拍板。<mention type="user" target_id="owner"/>');
+  expect(open!.content).toBe('PA 提出了'+title+'，待拍板。<mention type="user" target_id="owner"/>');
+  expect(mine!.metadata.mentioned_user_ids).toEqual(['owner']);
   const [started]=taskNotices(graph([own]),graph([{...own,status:'todo'}]),'PA',resolve,()=>true,pa);
   expect(started!.content).toBe('PA 开始处理'+title);
   const [approved]=taskNotices(graph([node('a','worker')]),graph([proposal]),'Owner',resolve,()=>true,{kind:'user',id:'user'});
