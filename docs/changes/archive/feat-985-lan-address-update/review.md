@@ -2,7 +2,8 @@
 
 ## 范围与版本
 
-- [需求](spec.md) S1–S6、[设计](design.md)、[原型](prototype.html) 和本目录 specs 增量。执行基线 executed_base 为 303b7ace4，集成 effective_base 为 f7aae9bb1。代码首审 validated_at 为 0d8fa2236，集成复核 effective_through 为 34edcb1c3。
+- [需求](spec.md) S1–S6、[设计](design.md)、[原型](prototype.html) 和本目录 specs 增量。执行基线 executed_base 为 303b7ace4，集成 effective_base 为 f7aae9bb1。代码首审 validated_at 为 0d8fa2236，集成复核见下。
+- effective_through: 34edcb1c3
 - 总体 Approved。按用户指定的单 Mac 双实例模拟范围关闭，归并四份增量。没有实机跨端或生产部署结论。
 - 本机证据目录为 ~/.cache/nano-evidence/journeys/feat-985-lan-address-update/。地址与身份均为测试数据。Node 25.8.2 超出仓库声明的 24/26 范围。
 
