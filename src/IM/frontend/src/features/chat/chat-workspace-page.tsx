@@ -46,6 +46,7 @@ import {
   listMessages,
   type ListMessagesResult,
   searchMessages,
+  markConversationAllRead,
   markConversationRead,
   getConversationCommands,
   removeParticipant,
@@ -119,7 +120,7 @@ import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
+import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
@@ -2119,6 +2120,42 @@ export function ChatWorkspacePage() {
     if (location.state?.fromThreadTimeline) navigate(-1);
     else navigate(location.pathname,{replace:true,state:location.state});
   }
+  const composerStore = composerStoreFor(selfUserId);
+  const draftPreviews = useComposerDraftPreviews(composerStore, {
+    image: i18n.language.startsWith("zh") ? "[图片]" : "[Image]",
+    file: i18n.language.startsWith("zh") ? "[文件]" : "[File]",
+  });
+  const handleSidebarTogglePin = useCallback(
+    (target: Conversation) => {
+      if (!isOnlineAuth) return;
+      void updateConversation(target.id, { is_pinned: !target.is_pinned })
+        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .catch(() => undefined);
+    },
+    [isOnlineAuth, queryClient],
+  );
+  const handleSidebarToggleMute = useCallback(
+    (target: Conversation) => {
+      if (!isOnlineAuth) return;
+      void updateConversation(target.id, { is_muted: !target.is_muted })
+        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .catch(() => undefined);
+    },
+    [isOnlineAuth, queryClient],
+  );
+  const handleSidebarMarkRead = useCallback(
+    (target: Conversation) => {
+      if (!isOnlineAuth) return;
+      void markConversationAllRead(target)
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "unread-threads", target.id] });
+        })
+        .catch(() => undefined);
+    },
+    [isOnlineAuth, queryClient],
+  );
+
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
@@ -2198,6 +2235,9 @@ export function ChatWorkspacePage() {
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
               active={isPersonalConversation}
               hasFailedSend={Boolean(personalBinding && failedSendConversationIds.has(personalBinding.conversation_id))}
+              draftPreview={personalBinding ? draftPreviews.get(personalBinding.conversation_id) : undefined}
+              onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
+              onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}
               onSelect={() => personalBinding
                 ? navigate(`/chat/${personalBinding.conversation_id}`)
                 : personalSetupPending
@@ -2230,6 +2270,10 @@ export function ChatWorkspacePage() {
           onEnterDistillMode={DISTILL_ENTRY_ENABLED ? enterDistillMode : undefined}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
+          draftPreviews={draftPreviews}
+          onTogglePin={isOnlineAuth ? handleSidebarTogglePin : undefined}
+          onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
+          onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}
           agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: contactPresenceStatus(a) }))}
         />
       )}
@@ -2335,7 +2379,8 @@ export function ChatWorkspacePage() {
             globalAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.role!=='personal'||(a.owner_user_id ?? a.owner_id)===selfUserId)).map(a => a.agent_id!)}
             manageableWorkAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId).map(a => a.agent_id!)}
             mentionCandidates={mentionCandidates}
-            composerStore={composerStoreFor(selfUserId)}
+            composerStore={composerStore}
+            onExitContext={showContext ? () => navigate(location.pathname, { replace: true, state: location.state }) : undefined}
             draftSeed={draftSeed}
             contacts={contactsQuery.data}
             teamDiscoveryEnabled={!soloState.isSoloPersonalOnly}

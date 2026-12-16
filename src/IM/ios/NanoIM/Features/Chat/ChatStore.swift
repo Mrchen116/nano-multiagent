@@ -2003,8 +2003,7 @@ final class ChatStore {
     }
 
 
-    func markRead(_ id: String, messageID: String) async {
-        guard selectedID == id, let request = try? await readRequest() else { return }
+    private func submitReadBoundary(_ id: String, messageID: String, request: ReadRequest) async {
         do {
             let updated: Conversation = try await client.send("/im/v1/conversations/\(id.pathComponent)/read", body: ["last_read_message_id": messageID])
             guard await isCurrent(request) else { return }
@@ -2012,6 +2011,67 @@ final class ChatStore {
             // U1 records only the confirmed boundary. U3 owns monotonic read semantics.
             try? await request.repository?.markReadBoundary(id, messageID: messageID)
         } catch { /* Reading stays usable; the next visible message retries the boundary. */ }
+    }
+
+    func markRead(_ id: String, messageID: String) async {
+        guard selectedID == id, let request = try? await readRequest() else { return }
+        await submitReadBoundary(id, messageID: messageID, request: request)
+    }
+
+    /// Marks an entire conversation (main timeline + all unread threads) as read from the chat list,
+    /// fetching authoritative server tails instead of trusting potentially stale local caches.
+    func markConversationAllRead(_ id: String) async {
+        guard let request = try? await readRequest(),
+              let chat = conversations.first(where: { $0.id == id }) else { return }
+        let segments = chat.unreadSegments()
+
+        if segments.main > 0 {
+            if let page = try? await client.latestMessageSummaries(id, limit: 5),
+               let latestMainID = page.items.reversed().compactMap({ item -> String? in
+                   guard item.type == "message", let msg = item.message, !msg.id.contains(":relay:") else { return nil }
+                   return msg.id
+               }).first {
+                await submitReadBoundary(id, messageID: latestMainID, request: request)
+            }
+        }
+
+        if segments.threads > 0 {
+            if let unread = try? await client.unreadThreads(id) {
+                let roots = unread.unread_threads.map(\.root_message_id)
+                let batchSize = 4
+                var offset = 0
+                while offset < roots.count {
+                    guard await isCurrent(request) else { return }
+                    let slice = Array(roots[offset..<min(offset + batchSize, roots.count)])
+                    offset += batchSize
+                    let replyIDs: [String] = await withTaskGroup(of: String?.self) { group in
+                        for rootID in slice {
+                            group.addTask { [client] in
+                                guard let threadPage = try? await client.threadMessages(id, root: rootID, limit: 1) else { return nil }
+                                return threadPage.items.reversed().compactMap { row -> String? in
+                                    guard let msg = row.message, !msg.id.contains(":relay:") else { return nil }
+                                    return msg.id
+                                }.first
+                            }
+                        }
+                        var ids: [String] = []
+                        for await replyID in group {
+                            if let replyID { ids.append(replyID) }
+                        }
+                        return ids
+                    }
+                    for replyID in replyIDs {
+                        guard await isCurrent(request) else { return }
+                        await submitReadBoundary(id, messageID: replyID, request: request)
+                    }
+                }
+                guard await isCurrent(request) else { return }
+                if let refreshed = try? await client.unreadThreads(id) {
+                    guard await isCurrent(request) else { return }
+                    unreadThreads[id] = applyingThreadReads(refreshed.unread_threads, request: request)
+                }
+            }
+        }
     }
     /// Add a picked or pasted photo to the compact composer strip and begin quiet background pre-upload.
     /// Pre-upload failures stay silent here; sending always succeeds or reports failure inside the outgoing bubble.

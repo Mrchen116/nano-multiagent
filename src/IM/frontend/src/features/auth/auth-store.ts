@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
+import {
+  clearDesktopComposerDraftStorage,
+  clearWebComposerDraftStorage,
+} from "../chat/components/composer-draft-store";
 import { clearCachedProfile, peekCachedProfileUserId, saveCachedProfile } from "./cached-profile";
 
 export type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
@@ -109,8 +113,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       clearCachedProfile();
       if (previousUserId) {
         void forgetChatListCache(previousUserId);
+        clearDesktopComposerDraftStorage(previousUserId);
+        clearWebComposerDraftStorage(previousUserId);
       } else {
         void forgetAllOriginChatListCaches();
+        clearDesktopComposerDraftStorage();
+        clearWebComposerDraftStorage();
       }
     }
     set({

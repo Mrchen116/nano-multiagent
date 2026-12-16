@@ -13,6 +13,7 @@ import { forgetChatListCache } from "../features/chat/chat-list-cache";
 
 import {
   clearDesktopComposerDraftStorage,
+  clearWebComposerDraftStorage,
   forgetComposerUser,
 } from "../features/chat/components/composer-draft-store";
 import { forgetInteractionBackground } from '../features/chat/interaction-background';
@@ -83,9 +84,10 @@ export function AppProviders({ children }: PropsWithChildren) {
           clearCachedProfile();
           void forgetChatListCache(previousUserId);
         }
-      } else if (nextUserId === null) {
+      } else if (nextUserId === null && state.sessionMode === "signed_out") {
         clearAvatarBlobStore();
         clearDesktopComposerDraftStorage();
+        clearWebComposerDraftStorage();
       } else if (
         previousUserId === nextUserId &&
         previousSessionMode === "offline_cached" &&

@@ -18,6 +18,44 @@ struct ChatListView: View {
     @State private var joinRequestsPresented = false
     @State private var newChat = false
     @State private var distill = false
+    /// Formats an unsent draft summary without polluting the pure-text `preview(_:)` used by search.
+    static func draftSummary(text: String?, photoCount: Int) -> String? {
+        if let raw = text {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+                    .components(separatedBy: .whitespacesAndNewlines)
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+            }
+        }
+        if photoCount > 0 {
+            return L("[图片]", "[Image]")
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func rowPreview(conversationID: String?, fallback: String, lineLimit: Int, color: Color) -> some View {
+        if let conversationID,
+           let draft = Self.draftSummary(
+               text: store.drafts[conversationID],
+               photoCount: store.draftPhotos[conversationID]?.count ?? 0
+           ) {
+            (Text(L("[草稿] ", "[Draft] "))
+                .foregroundStyle(NanoTheme.dangerText)
+                .fontWeight(.semibold)
+                + Text(draft).foregroundStyle(color))
+                .font(.subheadline)
+                .lineLimit(lineLimit)
+        } else {
+            Text(fallback)
+                .font(.subheadline)
+                .foregroundStyle(color)
+                .lineLimit(lineLimit)
+        }
+    }
+
     private func preview(_ chat: Conversation) -> String? {
         if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview) { return notice }
         let content: String?
@@ -102,7 +140,7 @@ struct ChatListView: View {
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
                     personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id), presence: store.agentPresence(for: personal?.binding?.agent_id ?? chat.peerAgent?.id)) { open(chat.id) }
-                        .modifier(ChatRowActions(chat: chat, patch: patch))
+                        .modifier(ChatRowActions(chat: chat, patch: patch, markRead: markAllRead))
                 } else if let binding = personal?.binding, let id = personalID {
                     personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding), presence: store.agentPresence(for: binding.agent_id)) { open(id) }
                 } else if personal != nil {
@@ -223,8 +261,12 @@ struct ChatListView: View {
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
-                        Text(chat.flatMap(preview) ?? emptyPrompt)
-                            .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
+                        rowPreview(
+                            conversationID: rowID,
+                            fallback: chat.flatMap(preview) ?? emptyPrompt,
+                            lineLimit: 2,
+                            color: NanoTheme.ink.opacity(0.8)
+                        )
                         Spacer(minLength: 0)
                         if let chat { unreadSegmentsBadge(chat) }
                     }
@@ -271,8 +313,12 @@ struct ChatListView: View {
                     HStack(spacing: 6) {
                         if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
-                        Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
-                            .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                        rowPreview(
+                            conversationID: chat.id,
+                            fallback: preview(chat) ?? L("开始聊天", "Start a conversation"),
+                            lineLimit: 1,
+                            color: NanoTheme.muted
+                        )
                         Spacer(minLength: 0)
                         unreadSegmentsBadge(chat)
                     }
@@ -281,7 +327,7 @@ struct ChatListView: View {
         }.buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
-            .modifier(ChatRowActions(chat: chat, patch: patch))
+            .modifier(ChatRowActions(chat: chat, patch: patch, markRead: markAllRead))
     }
 
     @ViewBuilder
@@ -347,19 +393,31 @@ struct ChatListView: View {
     private func patch(_ chat: Conversation, _ key: String, _ value: Bool) {
         Task { await store.updateConversationPreference(chat.id, key: key, value: value) }
     }
+    private func markAllRead(_ chat: Conversation) {
+        Task { await store.markConversationAllRead(chat.id) }
+    }
 }
 
 private struct ChatRowActions: ViewModifier {
     let chat: Conversation
     let patch: (Conversation, String, Bool) -> Void
+    let markRead: (Conversation) -> Void
+    private var hasUnread: Bool {
+        let segments = chat.unreadSegments()
+        return segments.main > 0 || segments.threads > 0
+    }
     func body(content: Content) -> some View {
         if chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "") { content }
         else {
             content.contextMenu {
                 pinButton
                 muteButton
+                if hasUnread { markReadButton }
             }.swipeActions(edge: .leading, allowsFullSwipe: false) { pinButton.tint(NanoTheme.accent) }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) { muteButton.tint(.gray) }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    muteButton.tint(.gray)
+                    if hasUnread { markReadButton.tint(NanoTheme.accent) }
+                }
         }
     }
     private var pinButton: some View {
@@ -370,6 +428,11 @@ private struct ChatRowActions: ViewModifier {
     private var muteButton: some View {
         Button { patch(chat, "is_muted", !chat.is_muted) } label: {
             Label(chat.is_muted ? L("取消静音", "Unmute") : L("静音", "Mute"), systemImage: chat.is_muted ? "bell" : "bell.slash")
+        }
+    }
+    private var markReadButton: some View {
+        Button { markRead(chat) } label: {
+            Label(L("标为已读", "Mark as read"), systemImage: "checkmark.circle")
         }
     }
 }

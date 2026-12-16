@@ -639,6 +639,9 @@ actor StubTransport: HTTPTransport {
     private var messageData = Data(#"{"items":[],"next_before_message_id":null}"#.utf8)
     private var messagePages: [String: Data] = [:]
     private var messageFailure: URLError?
+    private var unreadThreadsData = Data(#"{"unread_threads":[]}"#.utf8)
+    private var threadPages: [String: Data] = [:]
+    private var readPayloadsData: [String] = []
     private var heldPath: String?
     private var heldBefore: String?
     private var heldBody = Data()
@@ -666,6 +669,9 @@ actor StubTransport: HTTPTransport {
     func failList(_ error: URLError?) { listFailure = error }
     func setMessages(_ data: Data) { messageData = data }
     func setMessages(_ data: Data, before: String) { messagePages[before] = data }
+    func setUnreadThreads(_ data: Data) { unreadThreadsData = data }
+    func setThreadPage(_ data: Data, root: String) { threadPages[root] = data }
+    func readPayloads() -> [String] { readPayloadsData }
     func failMessages(_ error: URLError?) { messageFailure = error }
     func observePost(_ observer: (@Sendable () -> Void)?) { postObserver = observer }
     func postPaths() -> [String] { postRequests.map { $0.url?.path ?? "" } }
@@ -702,6 +708,24 @@ actor StubTransport: HTTPTransport {
         if url.path == "/im/v1/conversations" {
             if let listFailure { throw listFailure }
             return (listData, response(url, 200))
+        }
+        if url.path.hasSuffix("/unread-threads") {
+            return (unreadThreadsData, response(url, 200))
+        }
+        if let threadsRange = url.path.range(of: "/threads/") {
+            let root = String(url.path[threadsRange.upperBound...])
+            if let data = threadPages[root] {
+                return (data, response(url, 200))
+            }
+        }
+        if url.path.hasSuffix("/read"), request.httpMethod == "POST" {
+            postRequests.append(request)
+            if let body = request.httpBody,
+               let decoded = try? JSONDecoder().decode([String: String].self, from: body),
+               let lastRead = decoded["last_read_message_id"] {
+                readPayloadsData.append(lastRead)
+            }
+            if let detailData, detailStatus == 200 { return (detailData, response(url, 200)) }
         }
         if url.path.hasPrefix("/im/v1/conversations/") {
             if let detailFailure { throw detailFailure }

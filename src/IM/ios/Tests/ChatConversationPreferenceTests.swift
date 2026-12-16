@@ -49,4 +49,54 @@ extension ChatLocalFirstTests {
             try await store.repository?.close()
         }
     }
+
+    func testChatListDraftSummaryTrimsWhitespaceAndFallsBackToImageLabel() {
+        XCTAssertNil(ChatListView.draftSummary(text: nil, photoCount: 0))
+        XCTAssertNil(ChatListView.draftSummary(text: "  \n\t ", photoCount: 0))
+        XCTAssertEqual(ChatListView.draftSummary(text: "  hello\nworld  ", photoCount: 0), "hello world")
+        XCTAssertEqual(ChatListView.draftSummary(text: "   ", photoCount: 2), L("[图片]", "[Image]"))
+    }
+
+    func testMarkConversationAllReadWorksWhenInactiveAndClearsMainAndUnreadThreads() async throws {
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
+        // Select conversation "b" so conversation "a" is inactive (`selectedID != "a"`).
+        store.selectedID = "b"
+        var unreadConv = try conversation("a")
+        unreadConv.unread_count = 3
+        unreadConv.main_unread_count = 1
+        unreadConv.unread_thread_count = 1
+        store.conversations = store.conversations.map { $0.id == "a" ? unreadConv : $0 }
+
+        var clearedConv = unreadConv
+        clearedConv.unread_count = 0
+        clearedConv.main_unread_count = 0
+        clearedConv.unread_thread_count = 0
+        await stub.setDetail(try wireFixture(clearedConv))
+
+        let mainSummaryJSON = """
+        {"items":[{"type":"message","message":{"id":"m-main-tail","conversation_id":"a","sender_user_id":"u_peer","sender_type":"user","delivery_status":"completed","permission_requests":[],"sender":{"type":"user","id":"u_peer","display_name":"Peer"},"content":"latest","attachments":[],"created_at":"2026-12-16T01:00:00Z"}}],"next_before_message_id":null}
+        """
+        await stub.setMessages(Data(mainSummaryJSON.utf8))
+
+        let unreadThreadsJSON = """
+        {"unread_threads":[{"root_message_id":"root-1","unread_count":2,"root_created_at":"2026-12-16T00:00:00Z","latest_reply_at":"2026-12-16T01:05:00Z"}]}
+        """
+        await stub.setUnreadThreads(Data(unreadThreadsJSON.utf8))
+
+        let threadPageJSON = """
+        {"root":{"id":"root-1","conversation_id":"a","sender_user_id":"u_peer","sender_type":"user","delivery_status":"completed","permission_requests":[],"sender":{"type":"user","id":"u_peer","display_name":"Peer"},"content":"root","attachments":[],"created_at":"2026-12-16T00:00:00Z"},"following":true,"items":[{"type":"message","message":{"id":"m-thread-tail","conversation_id":"a","sender_user_id":"u_peer","sender_type":"user","delivery_status":"completed","permission_requests":[],"sender":{"type":"user","id":"u_peer","display_name":"Peer"},"content":"reply","attachments":[],"created_at":"2026-12-16T01:05:00Z"}}],"next_before":null}
+        """
+        await stub.setThreadPage(Data(threadPageJSON.utf8), root: "root-1")
+
+        await store.markConversationAllRead("a")
+
+        let payloads = await stub.readPayloads()
+        XCTAssertEqual(payloads, ["m-main-tail", "m-thread-tail"])
+        let updated = try XCTUnwrap(store.conversations.first { $0.id == "a" })
+        XCTAssertEqual(updated.unread_count, 0)
+        XCTAssertEqual(updated.unread_thread_count, 0)
+
+        store.resetProjection()
+        try await store.repository?.close()
+    }
 }

@@ -24,7 +24,7 @@ import {
   type IdentityCardAnchor,
 } from "./identity-card-popover";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
+import { ArrowDown, Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -239,9 +239,12 @@ export interface MessagePaneProps {
   composerStore?: Map<string, ComposerSnapshot>;
   /** All known conversations available as writable Forward destinations. */
   forwardTargets?: readonly Conversation[];
+  /** Optional callback to return from search-jumped historical context to the latest timeline. */
+  onExitContext?(): void;
 }
 
 const NEAR_BOTTOM_PX = 80;
+const SCROLL_TO_BOTTOM_THRESHOLD_PX = 200;
 
 /**
  * Right-hand message pane — header (avatar / title / participants / node chip /
@@ -261,6 +264,7 @@ const NEAR_BOTTOM_PX = 80;
 export function MessagePane({
   conversation,
   forwardTargets,
+  onExitContext,
   readingPositions,
   initialHistoryStatus,
   savedTopicLinks,
@@ -898,10 +902,51 @@ export function MessagePane({
     if (el.scrollTop <= scrollable / 3) onLoadOlder();
   }
 
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const seenTailRef = useRef<{
+    conversationId: string;
+    hydrated: boolean;
+    tailId: string | null;
+    knownIds: Set<string>;
+  }>({
+    conversationId: conversation.id,
+    hydrated: false,
+    tailId: null,
+    knownIds: new Set(),
+  });
+
   function updateNearBottom() {
     const el = messagesContainerRef.current;
     if (!el) return;
-    nearBottomRef.current = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    nearBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
+    const scrolledUp = distanceFromBottom > SCROLL_TO_BOTTOM_THRESHOLD_PX;
+    setIsScrolledUp(scrolledUp);
+    if (nearBottomRef.current) {
+      setUnseenWhileScrolledUp(0);
+    }
+  }
+
+  function scrollToLatestBottom() {
+    if (onExitContext) {
+      setUnseenWhileScrolledUp(0);
+      setIsScrolledUp(false);
+      nearBottomRef.current = true;
+      onExitContext();
+      return;
+    }
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setIsScrolledUp(false);
+    setUnseenWhileScrolledUp(0);
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    reportReadBoundary();
   }
 
   function reportReadBoundary() {
@@ -951,7 +996,71 @@ export function MessagePane({
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
+    setIsScrolledUp(false);
+    setUnseenWhileScrolledUp(0);
+    seenTailRef.current = {
+      conversationId: conversation.id,
+      hydrated: false,
+      tailId: null,
+      knownIds: new Set(),
+    };
   }, [conversation.id, hasFocusedMessage]);
+
+  useEffect(() => {
+    const tracker = seenTailRef.current;
+    if (tracker.conversationId !== conversation.id) {
+      seenTailRef.current = {
+        conversationId: conversation.id,
+        hydrated: messages.length > 0,
+        tailId: messages.at(-1)?.id ?? null,
+        knownIds: new Set(messages.map((m) => m.id)),
+      };
+      return;
+    }
+    // Historical context view never counts context loads as newly arrived messages.
+    if (hasFocusedMessage) {
+      for (const m of messages) tracker.knownIds.add(m.id);
+      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
+      tracker.hydrated = messages.length > 0;
+      return;
+    }
+    if (!tracker.hydrated) {
+      if (messages.length > 0) {
+        for (const m of messages) tracker.knownIds.add(m.id);
+        tracker.tailId = messages.at(-1)?.id ?? null;
+        tracker.hydrated = true;
+      }
+      return;
+    }
+    // Only messages strictly after the previous tail (or last known message if tail was replaced)
+    // count as newly arrived; older-history prepends before the anchor are never counted.
+    let anchorIdx = tracker.tailId ? messages.findIndex((m) => m.id === tracker.tailId) : -1;
+    if (anchorIdx < 0) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (tracker.knownIds.has(messages[i].id)) {
+          anchorIdx = i;
+          break;
+        }
+      }
+    }
+    const appendedSlice = anchorIdx >= 0 ? messages.slice(anchorIdx + 1) : [];
+    let incomingCount = 0;
+    for (const m of appendedSlice) {
+      if (tracker.knownIds.has(m.id)) continue;
+      if (m.system_notice) continue;
+      const isSelf =
+        Boolean(selfUserId) &&
+        (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
+      if (!isSelf) incomingCount += 1;
+    }
+    for (const m of messages) tracker.knownIds.add(m.id);
+    if (messages.length > 0) {
+      tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
+    }
+    if (incomingCount > 0 && !nearBottomRef.current) {
+      setUnseenWhileScrolledUp((prev) => prev + incomingCount);
+    }
+  }, [conversation.id, hasFocusedMessage, messages, selfUserId]);
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
@@ -1461,7 +1570,11 @@ export function MessagePane({
 
       {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
-      <div className="chat-pane-messages-stage">
+      <div
+        className={`chat-pane-messages-stage${
+          isScrolledUp || unseenWhileScrolledUp > 0 ? " chat-pane-messages-stage--has-scroll-bottom" : ""
+        }`}
+      >
       {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
         <ThreadUnreadJumpPill
           conversationId={conversation.id}
@@ -1623,6 +1736,34 @@ export function MessagePane({
           {collaborationContent}
         </div>
       </div>
+      {(isScrolledUp || unseenWhileScrolledUp > 0) && (
+        <button
+          type="button"
+          className="chat-scroll-to-bottom-pill"
+          data-testid="chat-scroll-to-bottom-pill"
+          onClick={scrollToLatestBottom}
+          aria-label={
+            unseenWhileScrolledUp > 0
+              ? zh
+                ? `${unseenWhileScrolledUp} 条新消息，回到底部`
+                : `${unseenWhileScrolledUp} new messages, jump to bottom`
+              : zh
+                ? "回到底部"
+                : "Back to bottom"
+          }
+        >
+          <ArrowDown size={14} aria-hidden="true" />
+          <span>
+            {unseenWhileScrolledUp > 0
+              ? zh
+                ? `${unseenWhileScrolledUp} 条新消息`
+                : `${unseenWhileScrolledUp} new`
+              : zh
+                ? "回到底部"
+                : "Back to bottom"}
+          </span>
+        </button>
+      )}
       </div>
 
       {readOnlyBanner}
