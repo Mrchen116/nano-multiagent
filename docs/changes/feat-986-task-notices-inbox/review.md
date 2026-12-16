@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - 一个 M1 覆盖 [需求](spec.md)、[方案](design.md) 与 [离线切换](deployment-prompt.md)。Gate 2 见 [设计复审](design-review.md)。
-- 初次 executed_base 为 `303b7ace4`。本轮同步前为 `1f062c4eb`，effective_base 为 `e755ad534`，集成树为 `f68f9afa9`。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。R5 中文文案增量为 `ed3c7e078`，定向修订为 `a8a394f19`。追加两项通知规则受审于 `e2458837d`。本次补验后 validated_at 与 effective_through 均为 `3f83ff19246582ab346e638f9d03bf22d6f21928`。末次报告提交只更新本记录。
+- 初次 executed_base 为 `303b7ace4`。本轮同步前为 `1f062c4eb`，effective_base 为 `e755ad534`，集成树为 `f68f9afa9`。实现依次冻结于 R1 `505887593`、R2 `bc7674168`、R3 `8b7e2f656` 和 R4 `b4a3767c0`。R5 中文文案增量为 `ed3c7e078`，定向修订为 `a8a394f19`。追加两项通知规则受审于 `e2458837d`。撤权补验后版本为 `3f83ff192`，HALO 投递与逻辑时钟修订后的 validated_at 与 effective_through 为 `3946a5aa21c710458c9a606af8a7699d2d2feff0`。末次报告提交只更新本记录。
 - 独立代码审查在 R4 Approved，R8 增量复审 Approved。整体为 **Blocked (Inconclusive)**。仍保留 active unit，未归并 canonical spec、未上线。
 
 ## 审查结果
@@ -26,6 +26,7 @@
 | 新建、开工和改派文案 | frontend-experience-review，gate_client 与 change-code-review，gate_backend，R5 | pass | Web 1440 和 390 像素实测三句均完整显示。新旧通知去掉时间和图 ID 后结构一致，真实提及数依次为 0、1、2。已实点改派行任务链接。原有平台和旅程缺口不变。 |
 | 换拍板人和退回待办 | change-code-review、agent-context-review、product-journey-review，gate_backend，增量 | pass | 复核 b65d74a42..e2458837d。原件 fa4a7231 仅提及新拍板人，旧人仅作变更前事实。17266747 提及原负责人，高优收取一次。亲读 1797396166874-50831 及后续请求，离线派工和退回同批入站，模型查 rev2 后未执行、未发言。独立窄测 83 项通过，最终增量契约 aligned。 |
 | 两项提醒的聊天呈现 | frontend-experience-review，gate_client，增量 | pass | 对照 Web 1440 与 390 像素实测画面及原件，拍板人和原负责人提醒准确，任务链接和换行正常。 |
+| HALO 历史任务投递与时间 | change-code-review，gate_backend，CI 修订复审 | pass | 复核 68609b3e5..3946a5aa2。自建提议无回流，真人关闭只送一次聊天原件，权限同步仅保留索引。评测各组件使用相同的模拟拍板时间。独立复跑两项 HALO 合同测试。完整模型评测未执行。 |
 
 ## 关键场景复核
 
@@ -51,6 +52,7 @@ gate_client 对照受审差异和四个测试文件独立复核，四行均可�
 | F7 P2 | 审批模型将结构化系统动态渲染为空白 unknown | R3 独立核实真实审批模型收到来源、操作者、图节点和变化，仍与真人授权区分。 |
 | F8 | R5 有明确拍板人的自领和未分配提议初稿显示相同 | 定向修订明确自领者，未变更提及。独立复审 Approved，增量契约 aligned。 |
 | F9 P1 | 最小撤权提示与普通 Relay 使用同一原 ID，早到的跳过回执或晚到的会话清理会误取消提示 | R8 控制仅回执，收窄权限时保留最小撤权投影。两种顺序先复现失败，修后独立复测均通过。实测 f33850c9 在下一次合法输入时只摄入一次，无额外唤醒、旧正文或标题，增量契约 aligned。 |
+| F10 | 原 HALO 用例仍从权限同步查任务正文，实际通知使用墙钟，直接推进 IM 时间后 PA 仍在旧时刻执行 | 修正评测聊天投递，并在建卡及拍板前推进全部时钟。113 项测试、评测类型、Python 格式与五端检查通过，独立复审关闭。 |
 
 ## 流程收口
 
