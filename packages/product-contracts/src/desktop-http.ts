@@ -171,6 +171,16 @@ export const desktopHttp = {
   dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
   seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
   soloRetry: jsonRoute('POST', '/desktop/v1/solo/retry', 'none', context),
+  lanStatus: jsonRoute('GET', '/desktop/v1/lan/status', 'none', z.object({
+    role: z.enum(['owner', 'member', 'none']), version: z.number().int(),
+    previous_origin: z.string().nullable(), current_origin: z.string().nullable(),
+    pending: z.boolean(), error: z.string().nullable(), node_running: z.boolean(),
+  })),
+  lanNotice: jsonRoute('POST', '/desktop/v1/lan/notice', 'json', z.object({text: z.string()})),
+  lanAcknowledge: jsonRoute('POST', '/desktop/v1/lan/acknowledge', 'json', ok),
+  lanRetry: jsonRoute('POST', '/desktop/v1/lan/retry', 'json', ok),
+  lanVerify: jsonRoute('POST', '/desktop/v1/lan/verify', 'json', z.object({ticket: z.string()})),
+  lanCommit: jsonRoute('POST', '/desktop/v1/lan/commit', 'json', ok.extend({context_epoch: z.number().int(), node_error: z.string().optional()})),
   soloNetwork: jsonRoute('GET', '/desktop/v1/solo/network', 'none', soloNetworkStatus),
   updateSoloNetwork: jsonRoute('PUT', '/desktop/v1/solo/network', 'json', soloNetworkStatus),
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
@@ -230,6 +240,7 @@ export const desktopUpstreamHttp = {
   usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method),
   health: upstream('/health', 'GET'),
   soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
+  lanIdentity: upstream(identityHttp.lanIdentity.route.url, identityHttp.lanIdentity.route.method),
   soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
   teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method),
@@ -266,6 +277,11 @@ interface Bodies {
   updaterOpenInstaller: EmptyAction;
   updaterDismiss: DesktopUpdaterDismissInput;
   switchServer: {mode: 'solo'} | {mode?: 'remote'; im_origin: string};
+  lanNotice: {version: number};
+  lanAcknowledge: {version: number};
+  lanRetry: EmptyAction;
+  lanVerify: {storage_key: string; origin: string};
+  lanCommit: {storage_key: string; ticket: string};
   manageWorkspaces: DesktopManageWorkspaceInput;
   updateSoloNetwork: DesktopSoloNetworkUpdateInput;
   soloDockerExport: DesktopSoloDockerExportInput;

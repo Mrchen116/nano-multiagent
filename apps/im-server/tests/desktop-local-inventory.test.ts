@@ -9,7 +9,8 @@ import {discoverTypeScript} from '../../../scripts/contract-inventory/typescript
 it('identifies a missing Node subcommand, Rust IPC sender, or boot writer independently of the other peers', () => {
   const root = mkdtempSync(join(tmpdir(),'nano-local-contract-'));
   const host = 'apps/desktop/src/host_server.rs', cli = 'apps/node/src/local-admin-cli.ts';
-  const native = [host, ...['local_node','lib','tray','updater'].map(s=>'apps/desktop/src/'+s+'.rs')];
+  const lan = 'apps/desktop/src/lan.rs';
+  const native = [host, lan, ...['local_node','lib','tray','updater'].map(s=>'apps/desktop/src/'+s+'.rs')];
   const ts = [cli, 'apps/node/src/local-bridge.ts','apps/node/src/local-admin.ts','src/IM/frontend/src/desktop/desktop-context.ts'];
   try {
     symlinkSync(resolve('node_modules'),join(root,'node_modules'),'junction');
@@ -19,6 +20,10 @@ it('identifies a missing Node subcommand, Rust IPC sender, or boot writer indepe
     }
     const inspect = () => compareDesktopLocalSources([...discoverTypeScript(root,ts),...discoverNative(root,native)]);
     expect(inspect()).toEqual([]);
+    const lanSource = readFileSync(lan, 'utf8');
+    writeFileSync(join(root,lan),lanSource.replace('LocalBridgeMethod::HoldLanMove,','LocalBridgeMethod::Close,'));
+    expect(inspect()).toContainEqual(expect.stringContaining('missing consumer local.lan.hold'));
+    writeFileSync(join(root,lan),lanSource);
     const admin = 'apps/node/src/local-admin.ts';
     const initial = readFileSync(admin, 'utf8');
     writeFileSync(join(root,admin),initial.replace('method: localBridgeRequests.refreshWorkers.shape.method.value', "method: 'local.workers.unregistered'"));

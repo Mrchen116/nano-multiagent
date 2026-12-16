@@ -1,3 +1,4 @@
+import { LanEntry } from "../../../desktop/desktop-lan";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -411,6 +412,7 @@ export function RemoteAccessPage() {
                     "Zero extra software needed — connect devices on the same home or office Wi-Fi / LAN.",
                   )}
                 </p>
+                {net?.lan_enabled && <LanEntry mode="settings" />}
                 {net?.primary_lan_origin && (
                   <div className="remote-access-toggle-url" data-testid="lan-origin-url">
                     {net.primary_lan_origin}

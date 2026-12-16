@@ -44,6 +44,7 @@ export interface RelayCredentials {
 }
 /** Configures the IM connection. Timing options are milliseconds; callbacks never gate reads. */
 export interface WebRelayOptions {
+  direct?: boolean;
   url: string;
   credentials: () => RelayCredentials | Promise<RelayCredentials>;
   onFrame: (frame: ProtocolFrame) => void | Promise<void>;
@@ -163,7 +164,7 @@ export class WebRelayConnection {
       url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
       url.pathname = chatRelayHttp.gatewaySocket.route.url; url.search = ''; url.hash = '';
       // ws supplies createConnection, so Node otherwise bypasses its global agent.
-      const socket = new WebSocket(url, { agent: url.protocol === 'wss:' ? https.globalAgent : http.globalAgent,
+      const socket = new WebSocket(url, { agent: this.options.direct ? false : url.protocol === 'wss:' ? https.globalAgent : http.globalAgent,
         headers: { Authorization: `Bearer ${credentials.accessToken}`, 'User-Agent': 'nano-multiagent-gateway' } });
       this.socket = socket;
       socket.on('error', (error: Error & { code?: string }) => {

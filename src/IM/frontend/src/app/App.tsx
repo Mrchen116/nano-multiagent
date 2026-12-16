@@ -1,3 +1,4 @@
+import { LanProvider } from "../desktop/desktop-lan";
 import { DesktopHistoryProvider } from "../features/chat/desktop-history-view";
 import { useMembershipCache } from "../features/chat/use-membership-cache";
 import { useEffect, useRef } from "react";
@@ -29,7 +30,7 @@ export function App() {
   const { toast, dismiss, agentCompletionCandidate } = useGlobalMessageToast();
 
   return (
-    <AppShell>
+    <LanProvider><AppShell>
       {needsContactAvatars && <ContactAvatarSource />}
       <UserStreamConnectionNotice />
       <AgentCompletionNotifier candidate={agentCompletionCandidate} />
@@ -46,6 +47,6 @@ export function App() {
         />
       )}
       <DesktopHistoryProvider><Outlet /></DesktopHistoryProvider>
-    </AppShell>
+    </AppShell></LanProvider>
   );
 }

@@ -8,6 +8,7 @@ interface Options {
   inbox: InboxStore;
   url: string;
   credentials: () => string;
+  authorize?: () => Promise<AbortSignal>;
   readyAgents?: () => Record<string, WorkReadyCut>;
   available?: () => boolean;
   onError: (error: unknown) => void;
@@ -95,6 +96,7 @@ export class WorkSync {
   private async request({ path, init }: ReturnType<typeof workSyncHttp.cursor.request>): Promise<WorkSyncCursor> {
     if (typeof init.body === 'string' && Buffer.byteLength(init.body) > limits.requestMaxBytes)
       throw new SyncError('work_sync_request_too_large', true);
+    const generation = this.options.authorize && await this.options.authorize();
     const produced = this.options.inbox.journalSeq;
     const pending = this.options.inbox.workProcessingPending;
     const headers: Record<string, string> = {
@@ -109,9 +111,11 @@ export class WorkSync {
     }
     new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
     const response = await fetchImHttp(new URL(path, this.base), {
-      ...init, headers, signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs)]),
+      ...init, headers, ...(generation ? {redirect:'error'} : {}),
+      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs), ...(generation ? [generation] : [])]),
     });
     const result: unknown = await response.json();
+    generation?.throwIfAborted();
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('retry-after')) * 1000;
       const detail = workObject(result) && typeof result.detail === 'string' ? result.detail : `work_sync_http_${response.status}`;

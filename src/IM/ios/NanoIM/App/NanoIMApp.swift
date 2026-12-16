@@ -88,7 +88,7 @@ struct NanoIMApp: App {
                 else if let user = model.user {
                     if user.accountEnabled, let chat = model.chat, let avatarImages = model.avatarImages {
                         RootTabs(client: model.client, user: user, soloMode: model.authConfig?.solo_mode == true, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, joinTeam: { model.openTeamInvite($0) }, signOut: { Task { await model.signOut() } })
-                            .id("\(model.client.baseURL)-\(user.id)")
+                            .id("\(model.client.storageOrigin)-\(user.id)")
                     } else {
                         MembershipView(model: model, user: user)
                             .environment(\.avatarDirectory, AvatarDirectory(user: user))
@@ -209,7 +209,8 @@ final class AppModel {
         #else
         let origin = (try? ServerOrigin.parse(saved)) ?? URL(string: "https://im.nanoim.win")!
         #endif
-        let client = IMClient(baseURL: origin)
+        let binding = ProcessInfo.processInfo.environment["NANO_IM_BASE_URL"] == nil ? LANBinding.load(from: LANBinding.file) : nil
+        let client = IMClient(baseURL: origin, session: Session(baseURL: origin, binding: binding))
         self.client = client
         self.storage = storage ?? ChatStorageController(client: client)
     }
@@ -245,10 +246,10 @@ final class AppModel {
             return
         }
         if user.accountEnabled {
-            await storage.activate(ChatPartition(origin: client.baseURL, userID: user.id))
+            await storage.activate(ChatPartition(origin: client.storageOrigin, userID: user.id))
         } else {
             clearChat()
-            await storage.purge(reason: .deactivated, partition: ChatPartition(origin: client.baseURL, userID: user.id))
+            await storage.purge(reason: .deactivated, partition: ChatPartition(origin: client.storageOrigin, userID: user.id))
         }
         guard client === self.client, revision == (await client.session.revision()),
               (await client.session.currentUser())?.id == user.id else { return }
@@ -263,7 +264,7 @@ final class AppModel {
     }
 
     func ensureAvatarImages(for user: AuthUser) -> AvatarImageStore {
-        let partition = ChatPartition(origin: client.baseURL, userID: user.id)
+        let partition = ChatPartition(origin: client.storageOrigin, userID: user.id)
         if let avatarImages, avatarPartition == partition {
             return avatarImages
         }
@@ -275,7 +276,7 @@ final class AppModel {
     }
 
     private func installChat(_ user: AuthUser) {
-        let partition = ChatPartition(origin: client.baseURL, userID: user.id)
+        let partition = ChatPartition(origin: client.storageOrigin, userID: user.id)
         _ = ensureAvatarImages(for: user)
         guard chat == nil || chatPartition != partition else { return }
         chat?.resetProjection()
@@ -316,14 +317,14 @@ final class AppModel {
         do {
             let stored = try await current.session.storedUser()
             if let stored, stored.accountEnabled {
-                await storage.activate(ChatPartition(origin: current.baseURL, userID: stored.id))
+                await storage.activate(ChatPartition(origin: current.storageOrigin, userID: stored.id))
                 guard current === client, revision == (await current.session.revision()),
                       (await current.session.currentUser())?.id == stored.id else { return }
                 installChat(stored)
             } else {
                 clearChat()
                 if let stored {
-                    await storage.purge(reason: .deactivated, partition: ChatPartition(origin: current.baseURL, userID: stored.id))
+                    await storage.purge(reason: .deactivated, partition: ChatPartition(origin: current.storageOrigin, userID: stored.id))
                     _ = ensureAvatarImages(for: stored)
                 }
             }
@@ -537,6 +538,10 @@ final class AppModel {
                 deviceName: Self.pairingDeviceName
             )
 
+            if let existing = client.session.binding, existing.id == verifiedPair.lan_im_id,
+               !ServerOrigin.same(origin, client.baseURL) {
+                throw APIError(status: 0, detail: L("已加入这个团队，请在「我的」更新连接地址。", "Already joined. Update the address in Me."))
+            }
             if !ServerOrigin.same(origin, client.baseURL) {
                 try await switchOriginIfNeeded(origin)
             } else if let existingUser = self.user, existingUser.id != verifiedPair.user.id {
@@ -825,7 +830,7 @@ private struct RootTabs: View {
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
                 .tabItem { Label(L("智能体", "Agents"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
-            NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
+            NavigationStack { MeView(client: client, user: user, chat: chat, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut, joinTeam: joinTeam) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
         .environment(\.personAccountUpdated, accountUpdated)
@@ -938,7 +943,7 @@ private struct RootTabs: View {
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
             if !enabled && selectedTab == 4 { selectedTab = 0 }
         }
-        .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
+        .task(id: "\(scenePhase)-\(chat.connectionRevision)") { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
         .task(id: scenePhase) { if scenePhase == .active { _ = await client.refreshUsageConsent() } }
         .simultaneousGesture(TapGesture().onEnded {

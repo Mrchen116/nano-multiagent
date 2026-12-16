@@ -188,6 +188,7 @@ const id = str.optional(), observerId = str.min(1);
 const localRequest = <const M extends string, S extends z.ZodRawShape>(method:M, fields:S) => z.object({method:z.literal(method), id, ...fields});
 export const desktopBridgeRequests = {
   ping:localRequest('local.ping', {}),
+  holdLanMove:localRequest('local.lan.hold', {ownerId:str.min(1)}),
   prepare:localRequest('local.trajectory.prepare', {observerId, agentId:str.min(1), sessionId:str.min(1), ownerId:str.min(1), nodeEpoch:int.optional()}),
   attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
   request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),

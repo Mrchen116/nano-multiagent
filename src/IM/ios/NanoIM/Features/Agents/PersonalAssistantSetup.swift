@@ -165,7 +165,7 @@ struct PersonalAssistantSetup: View {
         var catalog: MainRuntimeCatalog { .init(hasAPI: !apiModels.isEmpty, entries: main_runtimes) }
         var ready: Bool { catalog.hasReadyRuntime }
     }
-    private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
+    private var draftKey: String { "crewden.pa-setup:\(client.storageOrigin.absoluteString):\(user.id)" }
     private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == draft.nodeID } }
     private var boundChat: String? {
         guard personal?.creation == nil else { return nil }
