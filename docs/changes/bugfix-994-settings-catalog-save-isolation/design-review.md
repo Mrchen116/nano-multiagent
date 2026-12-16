@@ -229,3 +229,96 @@
 ### Recommendations
 
 无。
+
+## Round 4
+
+### Metadata
+
+- **Reviewer**: independent-design-reviewer (`df484e07-600d-47ba-aa87-7714b534d20d`, subagent)
+- **Target**: `docs/changes/bugfix-994-settings-catalog-save-isolation` (`incident.md`, `design.md`, `specs/im/agents-nodes.md`)
+- **Review Mode**: `delta`
+- **Mode Reason**: User confirmed four bounded product UX refinements (`1B + 2B + 3A + 4B`) after Round 3 approval (adding `GET /settings?view=models`, moving capability-only timeout notice from top banner to in-place Capabilities section, and making retry progress copy explicit); D1–D3, dual-hop RPC error propagation, Gateway delta-spec, and overall architecture remain unchanged and retain Round 1–3 evidence.
+- **started_at**: `2026-12-16T18:02:00+09:00`
+- **completed_at**: `2026-12-16T18:02:59+09:00`
+- **duration**: `0m59s`
+
+### Verdict
+
+**Issues Found (Changes Requested)** — **0 CRITICAL / 2 WARNING**
+
+### Coverage 与证据
+
+- **本轮增量核验**：
+  - 核读修订后的 `incident.md`（Q4 与最终 Scenario）、`design.md`（涉及范围、架构总览、D4 §2–3、主流程 1、协议字段增量、五端对齐矩阵、审查编组、录屏计划、delta-spec 相对链接与 M1）、`specs/im/agents-nodes.md`；
+  - 对照实际源码核实 `packages/product-contracts/src/im-http-query.ts:57`、`packages/product-contracts/src/im-control-http.ts:33,66-68`、`packages/product-contracts/src/im-control-catalog.ts:86-89`、`apps/im-server/src/control-routes.ts:490`、`src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx:1772-2095`、`src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift:240-257`；
+  - 确认安全与权限不变量未因 `1B + 2B + 3A + 4B` 退化：`view=saved` 保持零节点 RPC；`view=models` 仅走纯内存 `node.models.catalog` 且保持 `live_capabilities: null, ready: false`，不授予任何能力写权限，复用 `settingsProfile` / `settingsConnection` 鉴权与租户边界；页顶保留全部整页级阻塞（离线、未知、无权限、未决操作、全页不可用）；`specs/im/agents-nodes.md` canonical 锚点与既有 Scenario 完整无回归；`../../specs/...` 相对链接已修正。
+- **延续项（`retained_from: Round 1`, `Round 2`, `Round 3`）**：D1–D3、`RpcError.data.diagnostic_code` 双跳透传、`canUsePrewarmedSpare` 全三类插件源与默认 `dsh-agent-context` 放行规则、`specs/gateway/agent-capabilities.md`、原型判断边界与无一次性迁移结论均未变更，沿用前三轮证据。
+
+### 历史问题闭环
+
+无未关闭历史问题（Round 1–3 所有问题已于 Round 3 全部闭环）。
+
+### Issues
+
+#### `R4-W1` [WARNING] `design.md` 的 G2/M1/D4 结论残留 Round 3「页顶超时横条/静默重拉」旧表述，且「自动化」页签原位提示覆盖存在盲区
+
+- **位置**：`design.md` D4 结论（L164）、G2 审查编组（L281）、M1 退出标准（L325）、D4 §3 原位提示（L187–191）
+- **证据**：
+  1. **内部口径自相矛盾**：本轮 `1B + 4B` 已将能力目录超时从页顶横条移至能力区原位，并将静默重试改为显式「正在自动重试…」，但 `design.md:164` 仍写「为超时横条提供最多 2 次退避静默自愈」、`L281`（G2）仍写「顶部超时横条文案清晰、自动退避自愈消条」、`L325`（M1 `[reviewer]` 第 1、5 条）仍写「后台静默重拉窗口」「超时横条区分原因」。独立实施与审查按 M1/G2 核验时会与 D4 §3 / `specs/im/agents-nodes.md` 冲突。
+  2. **「自动化」页签原位提示覆盖盲区**：核查 Web `src/IM/frontend/src/features/settings/agents/agent-detail-page.tsx:2032-2090`（`activeSection === "automation"`）与 iOS `src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift:255-256`（`entry == .automation`），两端的「自动化」页签同样包含依赖实时能力目录的 Feature 开关（`cron_scheduling`、`heartbeat`），能力目录超时时也会因 `capabilitiesReadOnly` / `capabilitiesDisabled` 被禁用。若原位提示仅渲染在「能力」（`abilities`）页签内，用户在超时态进入「自动化」页签将看到置灰开关却无任何原因说明与手动刷新入口。
+- **未修后果**：下游审查者按 M1/G2 验收口径冲突；用户在超时态打开「自动化」页签看到无原因置灰的定时/定期检查开关。
+- **修订方向**：① 同步更新 `design.md` L164、L281、L325 与 `1B + 2B + 4B` 完全一致（含验证 `view=models` 并行快出、页顶零打扰、原位显式「正在自动重试…」）；② 在 `design.md` D4 §3（及必要时 `specs/im/agents-nodes.md`）明确所有依赖实时能力目录的编辑页签（Web `abilities` / `automation`、iOS `.abilities` / `.automation`）均原位展示能力目录超时与重试提示，「助手设置」（基本资料与模型）保持零打扰。
+
+#### `R4-W2` [WARNING] `view=models` 查询参数契约位置在 `design.md` 中误指向不存在的 `im-control-catalog.ts` `settings.query.view`
+
+- **位置**：`design.md` D4 §2（L175）、协议字段增量（L258）
+- **证据**：核查 `packages/product-contracts/src/im-control-catalog.ts:86-89`，该文件仅定义响应体 schema `export const settings = z.object(...)`，并无 `settings.query` 字段。实际源码中：
+  - `GET /im/v1/agents/:agent_id/settings` 的允许查询参数 `view` 已声明在 `packages/product-contracts/src/im-http-query.ts:57`（`fields([], ['view'])`）；
+  - 客户端请求构造器位于 `packages/product-contracts/src/im-control-http.ts:66-68`（当前签名为 `request(agentId: string, savedOnly: boolean)`，需扩展为支持 `view?: 'saved' | 'models'`）；
+  - 服务端参数值分支/校验位于 `apps/im-server/src/control-routes.ts:490`（`query(req, controlHttp.settings.route).view`）。
+- **未修后果**：实施者按 `im-control-catalog.ts` 找 `settings.query.view` 会走弯路或遗漏更新 `im-control-http.ts:66-68` 的请求签名。修正为准确文件位置（`im-control-http.ts` 请求构造 + `im-http-query.ts` 复用已有 `view` + `control-routes.ts` 路由分支/值校验 + `im-control-catalog.ts` 响应体 `live_models`）即可。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+- **`R4-W1`** (`accepted`): 清理 `design.md` 中 D4 结论、G2 审查编组与 M1 退出标准里残留的「顶部超时横条」「静默重拉」旧表述，统一对齐 `1B`（页顶仅整页阻塞、原位提示）与 `4B`（显式「正在自动重试…」），并在 `design.md` 与 `specs/im/agents-nodes.md` 明确 Web（`abilities` + `automation` 页签）与 iOS 对应能力/自动化入口均原位展示该超时/重试提示。
+- **`R4-W2`** (`accepted`): 修正 `design.md` 中 `view=models` 的契约落点为 `packages/product-contracts/src/im-http-query.ts:57`（可选 `view` 查询参数）、`packages/product-contracts/src/im-control-http.ts:66-68`（请求构建器扩展 `view?: 'saved' | 'models'`）及 `apps/im-server/src/control-routes.ts:490`（服务端派发与校验）；`im-control-catalog.ts:86-89` 仅承担响应体 `live_models`。
+
+## Round 5
+
+### Metadata
+
+- **Reviewer**: independent-design-reviewer (`df484e07-600d-47ba-aa87-7714b534d20d`, subagent)
+- **Target**: `docs/changes/bugfix-994-settings-catalog-save-isolation` (`design.md`, `specs/im/agents-nodes.md`, `design-review.md`)
+- **Review Mode**: `closure`
+- **Mode Reason**: Round 5 verifies localized closure of Round 4 warnings (`R4-W1`, `R4-W2`) with no architectural, boundary, or requirement changes; all other items retain Round 1–4 evidence.
+- **started_at**: `2026-12-16T18:04:20+09:00`
+- **completed_at**: `2026-12-16T18:04:33+09:00`
+- **duration**: `0m13s`
+
+### Verdict
+
+**Approved** — **0 CRITICAL / 0 WARNING**
+
+### Coverage 与证据
+
+- **闭环核验**：核读 `design.md`（L164、L175、L188–191、L258、L281、L325）与 `specs/im/agents-nodes.md`（L114–115），`rg` 确认全 unit 源码文档中零残留「顶部超时横条」「静默重拉」「`settings.query.view`」，实跑 `python3 scripts/docs_check.py` 通过（259 maintained Markdown sources, 77 required routes）。
+- **延续项（`retained_from: Round 1`, `Round 2`, `Round 3`, `Round 4`）**：全部技术决策、跨进程错误透传、安全边界、双 delta-spec、五端矩阵、审查安排与录屏计划无回退，沿用前四轮证据。
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核验证据 | 状态 |
+|---|---|---|---|
+| `R4-W1` | 清理 D4 结论、G2、M1 中残留旧表述，明确 Web（`abilities` + `automation`）与 iOS 对应能力/自动化入口原位展示提示 | `design.md` L164、L188–191、L281、L325 与 `specs/im/agents-nodes.md` L114–115 全部统一至 `1B + 2B + 4B`，`rg` 确认无残留旧表述 | `closed` |
+| `R4-W2` | 修正 `view=models` 契约落点至 `im-http-query.ts:57`、`im-control-http.ts:66-68` 与 `control-routes.ts:490`，保留 `im-control-catalog.ts:86-89` 为响应体 `live_models` | `design.md` L175、L177、L258 已全部对齐实际源码落点，`rg` 确认无 `settings.query.view` 误引用 | `closed` |
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
