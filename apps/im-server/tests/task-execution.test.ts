@@ -29,7 +29,7 @@ describe('durable Task execution responsibility',()=>{
     expect(notices).toHaveLength(scope==='root'?2:1);
     for(const message of notices){
       expect(message.conversation_id).toBe('chat');
-      expect(message.content).toContain('已删除，原入口已失效');
+      expect(message.content).toMatch(/删除了「.+」，原链接已失效/);
       const active=(message.system_notice as any).previous_status==='doing';
       expect(message.content.includes('target_id="a1"')).toBe(active);
       expect((message.system_notice as any).mentioned_user_ids).toEqual(active?['a1']:[]);

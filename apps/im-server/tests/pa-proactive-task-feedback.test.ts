@@ -45,7 +45,7 @@ it('admits trusted system changes without human authority and excludes the opera
   const decision = db.prepare("SELECT id FROM messages WHERE conversation_id='chat' ORDER BY rowid DESC LIMIT 1").get()!;
   const noticeId = String(decision.id);
   const original = ctx.messaging.message(noticeId);
-  expect(original.content).toContain('未采纳（已关闭）');
+  expect(original.content).toContain('未采纳');
   expect(original.system_notice).toMatchObject({
     kind:'task_graph', previous_status:'proposed', status:'closed', actor:{type:'user',id:'u1'},
     attention_actor_ids:[], mentioned_user_ids:[],
@@ -136,7 +136,7 @@ it('admits trusted system changes without human authority and excludes the opera
     },
   );
   const selfCloseMsg = db.prepare("SELECT * FROM messages WHERE conversation_id='chat' AND sender_type='system' ORDER BY rowid DESC LIMIT 1").get() as { id: string; content: string };
-  expect(selfCloseMsg.content).toContain('过期提议已收起（已关闭）');
+  expect(selfCloseMsg.content).toContain('收起了过期提议');
   expect(selfCloseMsg.content).not.toContain('未采纳');
   const cursorAfterSelfClose = (db.prepare("SELECT coalesce(max(seq),0) AS seq FROM task_context_index WHERE agent_id='a'").get() as { seq: number }).seq;
   expect(cursorAfterSelfClose).toBe(cursorBeforeSelfClose);

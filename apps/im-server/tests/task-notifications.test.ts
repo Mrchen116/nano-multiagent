@@ -6,7 +6,7 @@ const graph=(nodes:Record<string,unknown>[],dependencies:Record<string,string>[]
 const notice=(after:ReturnType<typeof graph>,before:ReturnType<typeof graph>)=>taskNotices(after,before,'Operator',ref=>ref?{display_name:'Person '+ref.id,user_id:ref.id}:null,()=>true);
 it('states old and new assignment roles while preserving valid-member mentions',()=>{
   const [message]=notice(graph([node('a','new')]),graph([node('a','old')]));
-  expect(message!.content).toContain('已从 <mention type="user" target_id="old"/> 改派给 <mention type="user" target_id="new"/>');
+  expect(message!.content).toContain('从 <mention type="user" target_id="old"/> 改派给 <mention type="user" target_id="new"/>');
   expect(message!.content).toContain('target_id="old"');expect(message!.content).toContain('target_id="new"');
   expect(message!.metadata).toMatchObject({
     title:'Task a', actor_display_name:'Operator', mentioned_user_ids:['old','new'], attention_actor_ids:['old','new'],
@@ -38,7 +38,7 @@ it('renders nine-status Chinese labels including proposed and backlog without un
   for (const [status,label] of [
     ['proposed','待拍板'],
     ['todo','待办'],
-    ['doing','推进中'],
+    ['doing','开始处理'],
     ['waiting','等待中'],
     ['in_review','提交待确认'],
     ['done','已完成'],
@@ -58,10 +58,10 @@ it('retains the proposed change on human decisions with previous_status, while k
   const resolveActor = (ref: Record<string, any> | null) => ref ? { display_name: 'Actor ' + ref.id, user_id: ref.id } : null;
 
   for (const [nextStatus, expectedPhrase] of [
-    ['closed', '未采纳（已关闭）'],
-    ['backlog', '暂存待定（先存着）'],
-    ['todo', '已批准（待办）'],
-    ['doing', '已批准（推进中）'],
+    ['closed', '未采纳'],
+    ['backlog', '先存着'],
+    ['todo', '批准了「[Task p1](/tasks/g?scope=root&node=p1)」，列入待办'],
+    ['doing', '批准了「[Task p1](/tasks/g?scope=root&node=p1)」，开始处理'],
   ] as const) {
     const beforeDoc = graph([{ ...node('p1', null), assignee: humanAssignee, created_by: createdByPa, status: 'proposed' }]);
     const afterDoc = graph([{ ...node('p1', null), assignee: humanAssignee, created_by: createdByPa, status: nextStatus }]);
@@ -83,7 +83,7 @@ it('retains the proposed change on human decisions with previous_status, while k
     () => true,
     { kind: 'user', id: 'u1' },
   );
-  expect(deletedByHuman!.content).toContain('待拍板提议已删除，原入口已失效');
+  expect(deletedByHuman!.content).toContain('删除了待拍板的提议「Task p2」，原链接已失效');
   expect(deletedByHuman!.metadata).toMatchObject({
     previous_status: 'proposed',
     status: null,
@@ -112,7 +112,7 @@ it('retains the proposed change on human decisions with previous_status, while k
     () => true,
     { kind: 'agent', id: 'pa' },
   );
-  expect(selfClosed!.content).toContain('过期提议已收起（已关闭）');
+  expect(selfClosed!.content).toContain('收起了过期提议');
   expect(selfClosed!.content).not.toContain('未采纳');
   expect(selfClosed!.metadata).toMatchObject({
     previous_status: 'proposed',
@@ -128,7 +128,7 @@ it('retains the proposed change on human decisions with previous_status, while k
     () => true,
     { kind: 'agent', id: 'pa' },
   );
-  expect(selfDeleted!.content).toContain('过期提议已收起（已删除，原入口已失效）');
+  expect(selfDeleted!.content).toContain('删除了过期提议「Task p4」，原链接已失效');
   expect(selfDeleted!.metadata.attention_actor_ids).toEqual([]);
 });
 
@@ -154,4 +154,35 @@ it('selects action recipients by the transition, suppressing the operator, dupli
   const [msg]=taskNotices(graph([node('a','new')]),graph([node('a','old')]),'Worker',ref=>({user_id:ref!.id,display_name:'Same'}),uid=>uid!=='new',{kind:'agent',id:'old'});
   expect(msg!.metadata.mentioned_user_ids).toEqual([]);
   expect(msg!.content).not.toContain('<mention');
+});
+
+it('reads as an action by the operator from creation through start and reassignment',()=>{
+  const todo={...node('a','zen'),title:'青柠周报986',status:'todo'};
+  const active={...todo,status:'doing'};
+  const next={...active,assignee:actor('growth')};
+  const render=(after:typeof todo,before?:typeof todo)=>taskNotices(graph([after]),before?graph([before]):null,'Test User',
+    ref=>ref?{user_id:ref.id,display_name:ref.id==='zen'?'禅':'Nano Growth'}:null,()=>true,{kind:'user',id:'user'})[0]!;
+  const title='「[青柠周报986](/tasks/g?scope=root&node=a)」';
+  const created=render(todo);
+  expect(created.content).toBe('Test User 创建了待办'+title+'，由 禅 负责');
+  expect(created.metadata.mentioned_user_ids).toEqual([]);
+  expect(render(active,todo).content).toBe('Test User 让 <mention type="user" target_id="zen"/> 开始处理'+title);
+  expect(render(next,active).content).toBe('Test User 把'+title+'从 <mention type="user" target_id="zen"/> 改派给 <mention type="user" target_id="growth"/>');
+  expect(render(active,{...todo,status:'paused'}).content).toBe('Test User 让 <mention type="user" target_id="zen"/> 继续处理'+title);
+});
+
+it('does not ask the operator to start their own work or lose a simultaneous handoff',()=>{
+  const own={...node('a','pa'),created_by:actor('pa')};
+  const proposal={...own,status:'proposed'};
+  const pa={kind:'agent' as const,id:'pa'};
+  const resolve=(ref:Record<string,unknown>|null)=>ref?{user_id:ref.id,display_name:ref.id}:null;
+  const title='「[Task a](/tasks/g?scope=root&node=a)」';
+  const [created]=taskNotices(graph([proposal]),null,'PA',resolve,()=>true,pa);
+  expect(created!.content).toBe('PA 提出了'+title+'，待拍板');
+  expect(created!.metadata.mentioned_user_ids).toEqual([]);
+  const [started]=taskNotices(graph([own]),graph([{...own,status:'todo'}]),'PA',resolve,()=>true,pa);
+  expect(started!.content).toBe('PA 开始处理'+title);
+  const [approved]=taskNotices(graph([node('a','worker')]),graph([proposal]),'Owner',resolve,()=>true,{kind:'user',id:'user'});
+  expect(approved!.content).toBe('Owner 批准了'+title+'，由 <mention type="user" target_id="worker"/> 接替 pa 处理');
+  expect(approved!.metadata.mentioned_user_ids).toEqual(['worker']);
 });

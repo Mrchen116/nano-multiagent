@@ -4,13 +4,6 @@ import { EXPIRED_EVENT_CUE_CHANGE_NOTE } from './task-graphs.js';
 const same = (a: Row | null, b: Row | null) => a?.type === b?.type && a?.id === b?.id;
 const escape = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace(/[\[\]()*_`]/g, '\\$&');
 
-const proposedDecision: Record<string, string> = {
-  closed: '未采纳（已关闭）',
-  backlog: '暂存待定（先存着）',
-  todo: '已批准（待办）',
-  doing: '已批准（推进中）',
-};
-
 function nodeById(graph: Row | null, id: string) {
   return graph?.nodes.find((node: Row) => node.id === id);
 }
@@ -62,6 +55,11 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       const user = resolve(ref);
       return user && remaining.delete(user.user_id) ? token(user.user_id) : escape(user?.display_name ?? ref.id);
     };
+    const title = '「'+(n ? task(id) : escape(node.title))+'」';
+    const approved = old?.status === 'proposed' && actor?.kind === 'user' && ['doing','todo'].includes(n?.status);
+    const self = n?.assignee && actor?.kind === n.assignee.type && actor?.id === n.assignee.id;
+    // One action can express several facts. Keep the event kinds independent of the sentence.
+    let action = '';
     const note = (kind:string, text:string) => { kinds.push(kind);changes.push(text); };
     const expiredEventCueAutoClose = Boolean(
       old?.status === 'waiting' &&
@@ -72,33 +70,72 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       actor.id === old.assignee.id &&
       n.change_note === EXPIRED_EVENT_CUE_CHANGE_NOTE,
     );
-    if(!n) {
-      let message = '已删除，原入口已失效';
-      if (old?.status === 'proposed') {
-        message = creatorSelfAction ? '过期提议已收起（已删除，原入口已失效）' : '待拍板提议已删除，原入口已失效';
-      }
-      note('deleted', message);
+    if (!n) {
+      kinds.push('deleted');
+      if (old.status !== 'proposed') action = '删除了'+title;
+      else action = (creatorSelfAction ? '删除了过期提议' : '删除了待拍板的提议')+title;
+      changes.push('原链接已失效');
     } else {
-      if(!old)note('created','已创建');
-      if(assignmentChanged) {
-        note('assignment',!n.assignee?'已取消原负责人 '+person(old.assignee)+' 的分配':old?.assignee?'已从 '+person(old.assignee)+' 改派给 '+person(n.assignee):'已分配给 '+person(n.assignee));
+      if (!old) {
+        kinds.push('created');
+        if (n.status === 'todo') action = '创建了待办'+title;
+        else if (n.status === 'proposed') action = '提出了'+title+'，待拍板';
+        else action = '创建了'+title;
       }
-      if(old && old.title !== n.title)note('title','标题已更新');
-      if(old && old.description !== n.description)note('requirements','正文要求已更新，请读取最新正文');
-      if(old && old.result !== n.result)note('result','结果已更新');
+      if (assignmentChanged) {
+        kinds.push('assignment');
+        if (!old) {
+          if (!self) changes.push('由 '+person(n.assignee)+' 负责');
+          else if (n.status !== 'proposed') changes.push('自己负责');
+        } else if (approved && n.status === 'doing' && n.assignee) {
+          action = '批准了'+title;
+          const next = self ? '自己' : person(n.assignee);
+          changes.push(old.assignee ? '由 '+next+' 接替 '+person(old.assignee)+' 处理' : '由 '+next+' 开始处理');
+        } else if (!n.assignee) action = '取消了'+title+'的负责人 '+person(old.assignee);
+        else if (old.assignee) action = '把'+title+'从 '+person(old.assignee)+' 改派给 '+person(n.assignee);
+        else action = self ? '认领了'+title : '把'+title+'交给 '+person(n.assignee)+' 负责';
+      }
+      const edits:string[] = [];
+      if (old && old.title !== n.title) { kinds.push('title'); edits.push('标题'); }
+      if (old && old.description !== n.description) { kinds.push('requirements'); edits.push('要求'); }
+      if (old && old.result !== n.result) { kinds.push('result'); edits.push('结果'); }
       if(old?.status !== n.status) {
         const label = TASK_NOTICE_STATUS_LABELS[n.status as TaskStatus];
-        let statusText = label;
+        kinds.push('status');
         if (expiredEventCueAutoClose) {
-          statusText = '等待窗口已过（已关闭）';
+          if (action) changes.push('等待时间已到，已关闭');
+          else action = '关闭了'+title+'，等待时间已到';
         } else if (old?.status === 'proposed') {
-          if (creatorSelfAction && n.status === 'closed') statusText = '过期提议已收起（已关闭）';
-          else {
-            const decision = actor?.kind === 'user' ? proposedDecision[n.status] : undefined;
-            statusText = decision ?? `从待拍板转为${label}`;
-          }
+          // On a simultaneous reassignment the first clause already names the task and both people.
+          const decision = (verb:string, suffix='') => {
+            if (action) changes.push(verb+'该提议'+suffix);
+            else action = verb+title+suffix;
+          };
+          if (creatorSelfAction && n.status === 'closed') {
+            if (action) changes.push('收起了过期提议');
+            else action = '收起了过期提议'+title;
+          } else if (actor?.kind === 'user' && n.status === 'closed') decision('未采纳','，已关闭');
+          else if (actor?.kind === 'user' && n.status === 'backlog') decision('决定把','先存着');
+          else if (approved) {
+            if (n.status === 'todo') decision('批准了','，列入待办');
+            else if (!assignmentChanged || !n.assignee) {
+              decision('批准了');
+              changes.push(n.assignee && !self ? '让 '+person(n.assignee)+' 开始处理' : '开始处理');
+            }
+          } else changes.push('从待拍板转为'+label);
+        } else if (n.status === 'doing' && n.assignee && !assignmentChanged) {
+          const verb = old?.status === 'paused' || old?.status === 'waiting' ? '继续处理' : '开始处理';
+          action = (self ? '' : '让 '+person(n.assignee)+' ')+verb+title;
+        } else if (!action) {
+          action = '把'+title+'设为「'+label+'」';
+        } else if (old || !['todo','proposed'].includes(n.status)) {
+          changes.push(n.status === 'doing' ? '现在开始处理' : '状态为「'+label+'」');
         }
-        note('status',statusText);
+      }
+      if (edits.length) {
+        if (!action) action = '更新了'+title+'的'+edits.join('、');
+        else changes.push('同时更新了'+edits.join('、'));
+        if (kinds.includes('requirements')) changes.push('请查看最新要求');
       }
       if(old && n.status === 'waiting' && JSON.stringify(old.wait) !== JSON.stringify(n.wait))note('wait','等待条件或下次检查时间已更新');
       for(const field of ['container_id','derived_from_id','selected_candidate_id'])if(old && old[field]!==n[field]) {
@@ -116,10 +153,10 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
         }
       }
     }
-    if(!changes.length)continue;
+    if(!kinds.length)continue;
     const labels = [...remaining].map(token);
-    const title=escape(node.title), link='/tasks/'+doc.graph_id+'?scope='+(node.container_id??doc.root_node_id)+'&node='+id;
-    messages.push({content:escape(actorName)+' '+(n?'['+title+']('+link+')':title)+'，'+changes.join('；')+(labels.length?'。'+labels.join(' '):''),
+    const sentence = [action || '更新了'+title,...changes].join('，');
+    messages.push({content:escape(actorName)+' '+sentence+(labels.length?'。'+labels.join(' '):''),
       metadata:{kind:'task_graph',graph_id:doc.graph_id,node_id:id,scope_id:node.container_id??doc.root_node_id,
         title:node.title,actor_display_name:actorName,mentioned_user_ids:[...attention.keys()],
         ...(old && (!n || assignmentChanged) ? {previous_assignee:snapshot(old.assignee)} : {}),
