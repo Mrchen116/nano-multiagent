@@ -629,10 +629,24 @@ export class NodeStore {
   chatBlocked(inputId:string):boolean {
     return !!this.db.prepare('SELECT 1 FROM inputs WHERE input_id=? AND scope_blocked=1').get(inputId);
   }
-  /** A withdrawn carrier must not strand authorized siblings during recovery. */
-  replaceChatCarrier(sessionId:string, nativeId:string, replacement:RelayInput):void {
-    this.db.prepare('UPDATE inputs SET native_input_id=? WHERE session_id=? AND native_input_id=? AND scope_blocked=0 AND accepted=0')
-      .run(replacement.agent_id+':'+replacement.message.id,sessionId,nativeId);
+  /** Split an unsubmitted batch without losing its authorized siblings on restart. */
+  withholdTaskInputs(binding:SessionBinding, nativeId:string, items:RelayInput[], retry:boolean, replacement?:RelayInput):void {
+    writeTransaction(this.db,()=>{
+      for(const item of items) {
+        const id=item.agent_id+':'+item.message.id;
+        if (retry) {
+          this.db.prepare('DELETE FROM inputs WHERE input_id=? AND accepted=0').run(id);
+          this.bufferGroup(item,Date.now()+30_000);
+        } else {
+          this.skipChat(item);
+          this.db.prepare("UPDATE inputs SET scope_blocked=1,evidence_final=1,terminal=? WHERE input_id=?").run(JSON.stringify({kind:'cancelled_by_scope'}),id);
+        }
+      }
+      if(replacement) {
+        this.db.prepare('UPDATE inputs SET native_input_id=? WHERE session_id=? AND native_input_id=? AND scope_blocked=0 AND accepted=0')
+          .run(replacement.agent_id+':'+replacement.message.id,binding.sessionId,nativeId);
+      }
+    });
   }
   batchInputs(sessionId:string, nativeId:string):RelayInput[] {
     return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? AND scope_blocked=0 ORDER BY rowid')

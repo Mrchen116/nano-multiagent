@@ -1698,9 +1698,9 @@ export class GlobalAgent {
                 : {}),
             }
           : undefined;
-        await this.taskContext?.validateRead(call.agentId,call.args.target);
+        const tasksAvailable=await this.taskContext?.validateRead(call.agentId,call.args.target);
         return this.options.inbox.read(call.agentId, call.sessionId, call.callId, call.args as { target: string; cursor?: string; limit?: number },
-          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>, ownerAccess);
+          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>, ownerAccess, tasksAvailable);
       }
       if (call.method === 'inbox.image') {
         const source = this.options.inbox.imageSources(call.sessionId, call.callId).find(source => source.url === call.args.url && source.messageId === call.args.message_id);

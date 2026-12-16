@@ -437,20 +437,26 @@ export class SingleThread {
     if (!evidence.accepted) {
       let members = store.batchInputs(binding.sessionId,inputId);
       const batch=members.length?members:[input];
-      const revoked=await revokedTasks(this.options,binding.agentId,batch.flatMap(taskSignal).map(item=>item.messageId));
-      if (revoked.size) {
-        store.restrictChat(binding.agentId,item=>revoked.has(item.message.id));
-        store.closeRestricted(binding.sessionId,inputId);
-        for(const item of batch)if(revoked.has(item.message.id)) {
-          await this.options.relay.request('node.delivery_receipt',{node_id:this.options.nodeId,relay_task_id:item.relay_task_id,delivery_status:'skipped'});
-        }
-        members=members.filter(item=>!revoked.has(item.message.id));
-        if (revoked.has(input.message.id)) {
-          const replacement=members.at(-1);
-          if (replacement) {
-            store.replaceChatCarrier(binding.sessionId,inputId,replacement);
-            await this.submitAdmitted(binding,replacement,current);
-          }
+      const taskIds=batch.flatMap(taskSignal).map(item=>item.messageId);
+      let withdrawn:Set<string>, retry=false;
+      try { withdrawn=await revokedTasks(this.options,binding.agentId,taskIds); }
+      catch {
+        // A permission outage must not block unrelated chat or expose stale task content.
+        withdrawn=new Set(taskIds);
+        retry=true;
+      }
+      if (withdrawn.size) {
+        const affected=batch.filter(item=>withdrawn.has(item.message.id));
+        members=members.filter(item=>!withdrawn.has(item.message.id));
+        const carrierGone=withdrawn.has(input.message.id);
+        const replacement=carrierGone?members.at(-1):undefined;
+        store.withholdTaskInputs(binding,inputId,affected,retry,replacement);
+        if(retry)this.schedule(this.options.agents.find(agent=>agent.agentId===binding.agentId)!);
+        else for(const item of affected)await this.options.relay.request('node.delivery_receipt',{
+          node_id:this.options.nodeId,relay_task_id:item.relay_task_id,delivery_status:'skipped'
+        });
+        if(carrierGone) {
+          if(replacement)await this.submitAdmitted(binding,replacement,current);
           return;
         }
       }

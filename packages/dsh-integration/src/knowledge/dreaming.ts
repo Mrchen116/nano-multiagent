@@ -479,7 +479,7 @@ export class Dreaming {
   }
   /** Associate chat evidence with original IM IDs without inferring an actor from prose. */
   private async readTaskSignals(parent:Agent, batch:FrozenBatch, signal:AbortSignal) {
-    type Signal = {messageId:string;human:boolean};
+    type Signal = {messageId:string;ref?:string;human:boolean};
     const items: Signal[]=[];
     const calls:{sessionId:string;callId:string}[]=[];
     for(const unit of batch.units) {
@@ -630,7 +630,7 @@ export class Dreaming {
         }
         run=this.newRun(parent,config,work,library,target,cycleId,batch,'consolidate');
         run.importLegacy=importPending;
-        if(readSignals.length)run.readTaskIds=[...batchTaskIds];
+        if(readSignals.length)run.readTaskSignals=readSignals;
         if(selectedPending.length)run.pendingTaskContext=selectedPending;
         await this.prepare(run,library);
         await this.saveRun(run);
@@ -673,7 +673,7 @@ export class Dreaming {
               }
               batch=current.batch;
               readSignals=await this.readTaskSignals(parent,batch,signal);
-              current.readTaskIds=readSignals.map(item=>item.messageId);
+              current.readTaskSignals=readSignals;
               materials=await this.sources.children(config.agentId,target,batch,options);
             }else if(selectedPending.length>1){
               selectedPending=selectedPending.slice(0,Math.max(1,Math.floor(selectedPending.length/2)));
@@ -785,6 +785,10 @@ export class Dreaming {
     if(run.stage==='extract')inputs.push('# Task extraction',run.batch.text??'');
     else{
       inputs.push('# Batch materials (evidence included below)');
+      const integrated = new Set(owner.integratedTaskContextIds);
+      const repeated = run.readTaskSignals?.filter(item=>integrated.has(item.messageId)).map(item=>item.ref??item.messageId.slice(0,8));
+      if (repeated?.length) inputs.push('Task decisions already consolidated (message refs): '+JSON.stringify([...new Set(repeated)])+
+        '. Later reads are part of the trajectory only. Do not count these decisions again or infer new feedback.');
       for(const material of renderSessionMaterials(run.batch.units))inputs.push(`## Main Agent trajectory\n${material.text}`);
       if(run.pendingTaskContext?.length){
         const renderedPending=run.pendingTaskContext.map(item=>[
@@ -862,8 +866,8 @@ export class Dreaming {
   private async commitProgress(run:DreamingRun,owner:DreamingOwner){
     for(const range of run.batch.ranges)if(owner.streams[range.sessionId])commitSourceRange(owner.streams[range.sessionId]!,range);
     for(const summary of run.summaries)owner.integrated[summary.sessionId]=summary.sourceVersion;
-    if(run.pendingTaskContext?.length || run.readTaskIds?.length){
-      const merged=[...(owner.integratedTaskContextIds??[]),...run.readTaskIds??[],...(run.pendingTaskContext??[]).map(item=>item.messageId)];
+    if(run.pendingTaskContext?.length || run.readTaskSignals?.length){
+      const merged=[...(owner.integratedTaskContextIds??[]),...(run.readTaskSignals??[]).map(item=>item.messageId),...(run.pendingTaskContext??[]).map(item=>item.messageId)];
       owner.integratedTaskContextIds=[...new Set(merged)].slice(-512);
     }
     const anchorHour=this.configuration(run.agentId)?.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;

@@ -1,3 +1,4 @@
+import { validateWireValue } from '@nano/product-contracts/runtime-rpc';
 import { workerRuntimes } from '@nano/product-contracts/worker-runtimes';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -651,7 +652,33 @@ it('delivers reassignment as one structured Inbox item, without a second pre-ste
     const result=store.read('alice','main','call',{target:'group-a'});
     expect(result.messages).toMatchObject([{type:'system',id:'transfer',event:'task_graph',graph_id:'tg_a',node_id:'n1',revision:3,actor:{name:'Jane'},changes:{assignee:{from:{id:'bob'},to:{id:'alice'}}}}]);
     expect(JSON.stringify(result.messages)).not.toMatch(/sender|Display-only/);
+    validateWireValue('stdio','product.call','result',{method:'inbox',args:{action:'read',target:'group-a'}},result);
+    expect(store.imageSources('main','call')).toEqual([]);
     expect(store.commitRead('main','call',[{type:'text',text:JSON.stringify(result)}],false,1)).toBe(true);
     expect(store.check('alice').sources).toEqual([]);
+  } finally { store.close(); }
+});
+
+it('withholds unverifiable task fields on a mixed page, then validates the recovered chat and history evidence',()=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const msg=input('m-change','private event');
+    msg.message.sender_type='system';
+    msg.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],title:'private event'};
+    store.receive(msg,true);
+    store.receive(input('text','ordinary content'),true);
+    const page=store.read('alice','root','mixed',{target:'group-a'},undefined,undefined,false);
+    expect(page.messages).toMatchObject([{id:'text'}]);
+    expect(JSON.stringify(page)).not.toContain('private event');
+    expect(store.commitRead('root','mixed',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    expect(store.check('alice').sources).toMatchObject([{unread:1}]);
+    store.receive(input('more','later'),false);
+    const ready=store.read('alice','root','ready',{target:'group-a'});
+    expect(ready.messages).toMatchObject([{id:'m-change',content:[]},{id:'more'}]);
+    validateWireValue('stdio','product.call','result',{method:'inbox',args:{action:'read',target:'group-a'}},ready);
+    const history={messages:[{message_id:'m-change',complete_message:true}]};
+    store.recordQueryRead('alice','root','hist',history,history);
+    expect(store.commitRead('root','hist',[{type:'text',text:JSON.stringify(history)}],false,2)).toBe(true);
+    expect(store.taskReadSignals('alice',[{sessionId:'root',callId:'hist'}])).toMatchObject([{messageId:'m-change',human:true}]);
   } finally { store.close(); }
 });

@@ -35,9 +35,13 @@ export class TaskContext {
     this.options.store.lifecycle.assert(identity.agentId);return binding;
   }
   /** A delayed Inbox tool call can outlive the last native step's access check. */
-  async validateRead(agent:string,target:string):Promise<void> {
+  async validateRead(agent:string,target:string):Promise<boolean> {
     const ids=this.options.inbox.taskNotices(agent,target).map(input=>input.message.id);
-    for(const id of await revokedTasks(this.options,agent,ids))this.options.inbox.revokeSystemContext(agent,id);
+    let revoked:Set<string>;
+    try { revoked=await revokedTasks(this.options,agent,ids); }
+    catch { return false; }
+    for(const id of revoked)this.options.inbox.revokeSystemContext(agent,id);
+    return true;
   }
   private async sync(agentId:string):Promise<void> {
     const previous=this.syncing.get(agentId);

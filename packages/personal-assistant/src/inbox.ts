@@ -193,7 +193,7 @@ export class InboxStore {
         const body=JSON.parse(page.body) as {messages:{content:{content_type?:string}[]}[];next_cursor?:string};
         let imageIndex=0;
         const retainImageIndices:number[]=[];
-        for(const [index,message] of body.messages.entries())for(const part of message.content ?? []) {
+        for(const [index,message] of body.messages.entries())for(const part of message.content) {
           if(!isRasterImageMime(part.content_type))continue;
           if(keep.has(original[index]!.seq))retainImageIndices.push(imageIndex);
           imageIndex++;
@@ -828,12 +828,19 @@ export class InboxStore {
   /** Resolve only fully ingested, host-owned chat items for a selected Dreaming batch. */
   taskReadSignals(agent:string, calls:{sessionId:string;callId:string}[]) {
     if (!calls.length) return [];
-    const rows=this.db.prepare(`SELECT i.payload FROM json_each(?) c
-      JOIN reads r ON r.session_id=json_extract(c.value,'$.sessionId') AND r.call_id=json_extract(c.value,'$.callId')
-      JOIN json_each(r.fragments) f JOIN ingestions g ON g.seq=json_extract(f.value,'$.seq') AND g.session_id=r.session_id
+    const rows=this.db.prepare(`WITH calls AS (
+        SELECT json_extract(value,'$.sessionId') session_id,json_extract(value,'$.callId') call_id FROM json_each(?)
+      ), pages AS (
+        SELECT session_id,call_id,fragments FROM calls JOIN reads USING(session_id,call_id)
+        UNION ALL SELECT session_id,call_id,fragments FROM calls JOIN query_reads USING(session_id,call_id)
+      )
+      SELECT DISTINCT i.payload FROM pages p JOIN json_each(p.fragments) f
+      JOIN ingestions g ON g.seq=json_extract(f.value,'$.seq') AND g.session_id=p.session_id
       JOIN inbox i ON i.seq=g.seq AND i.agent_id=? WHERE i.consumed=1 AND i.review_state='admitted'
       AND json_extract(i.payload,'$.message.system_notice.kind')='task_graph'`).all(JSON.stringify(calls),agent);
-    return rows.flatMap(row=>taskSignal(JSON.parse(String(row.payload)) as RelayInput));
+    return rows.flatMap(row=>taskSignal(JSON.parse(String(row.payload)) as RelayInput)).map(item=>({
+      ...item,ref:this.toolReferences?.messageRef(agent,item.messageId)??item.messageId,
+    }));
   }
   /** Enumerate current admitted chat dynamics without consuming Inbox or its controls. */
   taskNotices(agentId:string,target?:string): RelayInput[] {
@@ -984,9 +991,14 @@ export class InboxStore {
     args: { target: string; cursor?: string; limit?: number },
     present: (body: Record<string, unknown>) => Record<string, unknown> = body => body,
     ownerAccess?: { ownerCanRead: boolean; conversationUrl?: string },
+    tasksAvailable=true,
   ): Record<string, unknown> {
     const prior = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
-    if (prior) return JSON.parse(this.restrictedRead(session,call)??prior.body) as Record<string, unknown>;
+    if(prior) {
+      const page=JSON.parse(this.restrictedRead(session,call)??prior.body);
+      if(!tasksAvailable && page.messages.some((m:{event?:string})=>m.event==='task_graph'))throw Error('Task source unavailable for this saved read');
+      return page;
+    }
     let snapshot: Snapshot;
     let snapshotId: string;
     let offset = 0;
@@ -1012,7 +1024,7 @@ export class InboxStore {
     // A saved cut is not permission to replay withdrawn or directly consumed content.
     const unread = (fragment: Snapshot['fragments'][number]) => !!this.db.prepare('SELECT 1 FROM inbox WHERE seq=? AND consumed=0 AND NOT EXISTS(SELECT 1 FROM fragments WHERE seq=? AND part=?)').get(fragment.seq,fragment.seq,fragment.part);
     const maxEntries = Math.min(MAX_INBOX_READ_ENTRIES, Math.max(1, args.limit ?? MAX_INBOX_READ_ENTRIES));
-    const candidates = snapshot.fragments.slice(offset).filter(unread).slice(0, maxEntries);
+
     const inputCache = new Map<number, RelayInput>();
     const sourceInput = (seq: number) => {
       let cached = inputCache.get(seq);
@@ -1022,6 +1034,11 @@ export class InboxStore {
       }
       return cached;
     };
+    const candidates = snapshot.fragments.slice(offset).filter(unread).filter(fragment=>{
+      if(tasksAvailable)return true;
+      const input=sourceInput(fragment.seq);
+      return input.message.sender_type!=='system'||input.message.system_notice?.kind!=='task_graph';
+    }).slice(0,maxEntries);
     const first = candidates.length ? sourceInput(candidates[0]!.seq) : undefined;
     const personal = first?.metadata.personal_delivery !== undefined;
     const firstContext = personal ? JSON.stringify([first!.metadata.personal_delivery, first!.metadata.conversation_type, first!.metadata.channel]) : undefined;
@@ -1077,7 +1094,8 @@ export class InboxStore {
       const sysNotice = input.message.system_notice as Record<string, unknown> | null | undefined;
       const time = instant === undefined ? null : formatLocalTime(instant as string | number, input.message.timezone);
       if (input.message.sender_type === 'system' && sysNotice?.kind === 'task_graph') {
-        return {id: input.message.id, conversation_id:input.conversation_id, time, ...taskNoticeFields(sysNotice)};
+        // The shared wire and image renderer require content even for a data-only event.
+        return {id: input.message.id, conversation_id:input.conversation_id, time, ...taskNoticeFields(sysNotice), content:[]};
       }
       const failureNotice = sysNotice?.kind === 'agent_processing_failed'
         ? {
@@ -1122,6 +1140,7 @@ export class InboxStore {
           ? latestInput.metadata.personal_conversation_url
           : undefined);
     const body = present({ target: args.target,
+      ...(!tasksAvailable?{task_context_unavailable:true}:{}),
       ...(threadRoot ? { parent_target: baseTarget } : {}),
       ...(personal ? {
         name: this.targetName(agent, args.target, first!),
@@ -1203,7 +1222,7 @@ export class InboxStore {
     const row = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
     if (!row) throw new Error('No matching inbox read');
     const body = JSON.parse(this.restrictedRead(session,call)??row.body) as { target: string; messages: { id: string; target?: string; content: { type: string; content_type?: string; url?: string }[] }[] };
-    return body.messages.flatMap(message => (message.content ?? []).filter(part => isRasterImageMime(part.content_type)).map(part => ({
+    return body.messages.flatMap(message => message.content.filter(part => isRasterImageMime(part.content_type)).map(part => ({
       kind: 'chat' as const, conversationId: message.target ?? body.target, messageId: message.id, url: part.url!,
     })));
   }

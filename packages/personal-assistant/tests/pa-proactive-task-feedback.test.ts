@@ -296,7 +296,7 @@ it('admits authenticated notices via chat, reviews imitations, and keeps Dreamin
       ownerId: 'owner',
     }) as { pendingTaskContext: unknown[] };
     expect(nextNightRefresh.pendingTaskContext).toEqual([]);
-    expect(inbox.taskReadSignals('pa',[{sessionId:binding.sessionId,callId:'owner'}])).toEqual([
+    expect(inbox.taskReadSignals('pa',[{sessionId:binding.sessionId,callId:'owner'}])).toMatchObject([
       {messageId:'owner-reject-1',human:true}
     ]);
     expect(inbox.taskReadSignals('pa',[{sessionId:'unrelated',callId:'owner'}])).toEqual([]);
