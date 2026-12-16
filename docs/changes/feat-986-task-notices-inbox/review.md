@@ -27,6 +27,17 @@
 | 换拍板人和退回待办 | change-code-review、agent-context-review、product-journey-review，gate_backend，增量 | pass | 复核 b65d74a42..e2458837d。原件 fa4a7231 仅提及新拍板人，旧人仅作变更前事实。17266747 提及原负责人，高优收取一次。亲读 1797396166874-50831 及后续请求，离线派工和退回同批入站，模型查 rev2 后未执行、未发言。独立窄测 83 项通过，最终增量契约 aligned。 |
 | 两项提醒的聊天呈现 | frontend-experience-review，gate_client，增量 | pass | 对照 Web 1440 与 390 像素实测画面及原件，拍板人和原负责人提醒准确，任务链接和换行正常。 |
 
+## 关键场景复核
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | im-chat-http 只扩充系统动态的任务字段。通讯录的按需分页、跨页搜索和选中成员后查看助手仍用既有成员接口，未变更人员检索或名片导航。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 聊天动态按操作者 ID 打开名片，未修改原生同事列表、查找和主页入口。已核对 testTeamSearchCreationAndPreferences 对姓名搜索、选中成员和打开主页的断言。 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | personal-security 只调整系统来源和收件说明。助手编辑页的草稿、能力检查及切页保留规则不变，未修改配置读写。 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | PA 收件说明不改变原生助手设置的配置字段和功能分组。已核对 configurationSeparatesSchedulesAndCountsOnlyVisibleOptions 及配置冲突时保留未编辑字段的断言。 |
+
+gate_client 对照受审差异和四个测试文件独立复核，四行均可沿用。Web 两文件重跑 60 项通过。iOS 本轮仅核对上述测试断言，未重跑这两项原生旅程。
+
 ## Findings 与关闭
 
 | 编号 | 复现与影响 | 修订与独立关闭依据 |
