@@ -310,7 +310,9 @@ struct AgentLifecycleChatNotice: View {
         }.task(id: "\(agent.id)-\(phase == .active)-\(agent.is_deleted == true)") {
             guard phase == .active, agent.is_deleted != true else { return }
             repeat {
-                if let current: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") { state = current }
+                if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                    if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
+                }
                 try? await Task.sleep(for: .seconds(3))
             } while !Task.isCancelled
         }
@@ -321,12 +323,12 @@ struct AgentLifecycleChatNotice: View {
                   data["agent_id"].stringValue == agent.id,
                   data["desired"].stringValue != nil else { return }
             if let snapshot = AgentLifecycleSnapshot.decode(from: data) {
-                if let current = state, snapshot.revision < current.revision { return }
+                if let current = state, snapshot.isOlderThan(current) { return }
                 state = snapshot
             } else {
                 Task {
-                    if let current: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
-                        state = current
+                    if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                        if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
                     }
                 }
             }
@@ -336,7 +338,7 @@ struct AgentLifecycleChatNotice: View {
                   note.object as? IMClient === client,
                   let snapshot = note.agentLifecycleSnapshot,
                   snapshot.agent_id == agent.id else { return }
-            if let current = state, snapshot.revision < current.revision { return }
+            if let current = state, snapshot.isOlderThan(current) { return }
             state = snapshot
         }
     }

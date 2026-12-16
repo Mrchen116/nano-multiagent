@@ -126,9 +126,17 @@ export function applyRealtimeStatusEvent(
     summaryPatch = flags;
     activityPatch = flags;
     if (owner) {
+      const incoming = payload as unknown as AgentLifecycleSnapshot;
       client.setQueryData<AgentLifecycleSnapshot>(
         ["agent-lifecycle", owner, agentId],
-        (prev) => (prev && prev.revision > (payload.revision as number) ? prev : (payload as unknown as AgentLifecycleSnapshot)),
+        (prev) => {
+          if (!prev) return incoming;
+          if (prev.revision !== incoming.revision) return prev.revision > incoming.revision ? prev : incoming;
+          const prevApplied = prev.applied_revision ?? -1;
+          const incApplied = incoming.applied_revision ?? -1;
+          if (prevApplied !== incApplied) return prevApplied > incApplied ? prev : incoming;
+          return Boolean(prev.confirmed_at) && !incoming.confirmed_at ? prev : incoming;
+        },
       );
     }
   }
@@ -161,7 +169,11 @@ export function applyRealtimeStatusEvent(
 
   if (owner) {
     client.setQueryData<Array<Record<string, unknown>>>(["public-agents", owner], (rows) =>
-      rows?.map((row) => (row.agent_id === agentId ? { ...row, ...summaryPatch } : row)),
+      rows?.map((row) => {
+        if (row.agent_id !== agentId) return row;
+        if (summaryPatch.lifecycle_stopping && row.lifecycle_disabled === true) return row;
+        return { ...row, ...summaryPatch };
+      }),
     );
     for (const query of cache.findAll({ queryKey: ["person-profile", owner] })) {
       client.setQueryData<{ person: unknown; agents?: Contact[] }>(query.queryKey, (data) =>
@@ -198,8 +210,10 @@ export function applyRealtimeStatusEvent(
   for (const query of cache.findAll({ queryKey: ["owned-agent-summaries"] })) {
     client.setQueryData<AgentSummary[]>(query.queryKey, patchSummaries);
   }
-  client.setQueryData<WorkActivity>(["chat-work-activity", agentId], (prev) =>
-    prev ? { ...prev, ...activityPatch } : prev,
-  );
+  client.setQueryData<WorkActivity>(["chat-work-activity", agentId], (prev) => {
+    if (!prev) return prev;
+    if (activityPatch.lifecycle_stopping && prev.lifecycle_disabled === true) return prev;
+    return { ...prev, ...activityPatch };
+  });
   return true;
 }
