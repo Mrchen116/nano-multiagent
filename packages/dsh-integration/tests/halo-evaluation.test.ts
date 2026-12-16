@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentConfiguration as ProductConfiguration, RuntimePort } from '@nano/product-contracts';
+import { decodeRelayInput } from '@nano/product-contracts/im-chat-http';
 import { EvaluationChat } from '@nano/im-server/evaluation';
 import {
   GlobalAgent,
   InboxStore,
   NodeStore,
-  ProactiveCoordinator,
+  assemblePersonalAssistantRuntime,
 } from '@nano/personal-assistant';
 
 describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxStore', () => {
@@ -131,17 +132,26 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
           t0 + 180_000,
         );
 
-        const syncedContext = chat.taskContext({ after: 0, limit: 20 }) as {
-          items: Array<{ conversation_id: string; allowed: boolean; input?: { message?: { created_at?: string } } }>;
-        };
-        expect(
-          syncedContext.items.some(
-            item =>
-              item.conversation_id === 'c_owner' &&
-              item.allowed &&
-              item.input?.message?.created_at === new Date(t0 + 180_000).toISOString(),
-          ),
-        ).toBe(true);
+        // Only the owner's decision is delivered. The authority cursor cannot inject a second copy.
+        const relays = frames.filter(frame => frame.type === 'relay.message')
+          .map(frame => decodeRelayInput(frame.payload))
+          .filter(input => input.message.system_notice?.graph_id === createdGraph.graph_id);
+        expect(relays).toHaveLength(1);
+        const dismissal = relays[0]!;
+        const closedAt = new Date(t0 + 180_000).toISOString();
+        expect(dismissal).toMatchObject({
+          conversation_id: 'c_owner', agent_id: 'pa_1',
+          message: { sender_type: 'system', created_at: closedAt, system_notice: {
+            kind: 'task_graph', previous_status: 'proposed', status: 'closed',
+            actor: { type: 'user', id: 'u_owner' }, event_time: closedAt,
+          } },
+        });
+        expect(dismissal.metadata.task_context).not.toBe(true);
+        const syncedContext = chat.taskContext({ after: 0, limit: 20 });
+        expect(syncedContext.items).toMatchObject([{
+          conversation_id: 'c_owner', message_id: dismissal.message.id, allowed: true,
+        }]);
+        expect(syncedContext.items[0]).not.toHaveProperty('input');
 
         const taskContextAck = await chat.executeRelayCall('node.delivery_receipt', {
           relay_task_id: 'task-context:msg_1:pa_eval',
@@ -187,6 +197,7 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
       onNotification: () => () => {},
       request: (async (method: string, params: Record<string, unknown>) => {
         if (method === 'session.work.root') return { durable: true, events: [], more: false };
+        if (method === 'session.work.children') return { children: [] };
         if (method === 'session.lookup') return { accepted: false };
         if (method === 'session.submit') {
           submitted.push(params);
@@ -210,20 +221,8 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
     store.setOwnerTimezone('UTC');
     store.bind({ agentId: 'pa_clock', conversationId: 'global:pa_clock', sessionId: 's_clock_root', ownerId: 'u_clock_owner', revision: '1', cwd: dir });
     const inbox = new InboxStore(join(dir, 'inbox.sqlite'), () => nowMs);
-    const proactive = new ProactiveCoordinator({
-      ownerId: 'u_clock_owner',
-      agents: [agentConfig],
-      store,
-      inbox,
-      runtime: stubRuntime,
-      binding: async config => store.bindingFor(config.agentId, `global:${config.agentId}`)!,
-      available: () => true,
-      syncObservations: async (config, b) => globalAgent.syncProactiveObservations(config, b),
-      onError: err => { throw err; },
-    });
-    proactive.useClock(() => nowMs);
     type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
-    const globalAgent = new GlobalAgent({
+    const runtime = assemblePersonalAssistantRuntime({
       nodeId: 'node_clock',
       ownerId: 'u_clock_owner',
       agents: [agentConfig],
@@ -233,9 +232,12 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
       relay: { ready: true, request: async (type, p) => (await chat.executeRelayCall(type, p)) as unknown as RelayReply },
       image: async url => url,
       onError: err => { throw err; },
-      onProactiveActivity: id => proactive.recordActivity(id),
+      proactive: { available: () => true },
       clockNow: () => nowMs,
     });
+    runtime.useClock(() => nowMs);
+    chat.attachTaskRuntimeHooks(runtime.evaluationGatewayHooks());
+    const { globalAgent, proactive } = runtime;
     try {
       chat.createObservedConversation({
         conversationId: 'c_ext',
@@ -269,9 +271,25 @@ describe('HALO evaluation contracts: EvaluationChat loopback and logical InboxSt
 
       const syncRes = await proactive.syncObservations({ sessionId: 's_clock_root', agentId: 'pa_clock', ownerId: 'u_clock_owner' });
       expect(syncRes).toHaveProperty('unread_conversations');
+
+      // Owner mutations in historical runs must reach the assembled PA through the chat relay.
+      const proposal = await chat.taskGraphAsAgent('create', {
+        conversation_id: 'c_clock_owner', request_key: 'offer', status: 'proposed',
+        title: 'Cargo watch', description: 'Check on arrival',
+      }, nowMs) as { graph_id: string; revision: number; root_node_id: string };
+      expect(inbox.taskNotices('pa_clock')).toEqual([]);
+      nowMs += 60_000;
+      await chat.taskGraphAsOwner('apply', {
+        graph_id: proposal.graph_id, base_revision: proposal.revision, request_key: 'dismiss', change_note: '',
+        operations: [{ op: 'update_task', node_id: proposal.root_node_id, patch: { status: 'closed' } }],
+      }, nowMs);
+      await vi.waitFor(() => expect(inbox.taskNotices('pa_clock')).toMatchObject([{
+        message: { created_at: new Date(nowMs).toISOString(), system_notice: {
+          graph_id: proposal.graph_id, status: 'closed', previous_status: 'proposed',
+        } },
+      }]));
     } finally {
-      proactive.stop();
-      await globalAgent.stop();
+      await runtime.stop();
       inbox.close();
       store.close();
       chat.close();

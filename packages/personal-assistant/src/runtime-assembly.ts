@@ -1,3 +1,4 @@
+import { decodeRelayInput } from '@nano/product-contracts/im-chat-http';
 import type { ProtocolFrame } from '@nano/channels';
 import type { AgentConfiguration, RuntimePort, TaskWaitInspection } from '@nano/product-contracts';
 import type { EventInboxStore } from './event-inbox.js';
@@ -266,6 +267,14 @@ export function assemblePersonalAssistantRuntime(
       const fallbackAgentId = hookOptions?.defaultAgentId ?? options.agents[0]?.agentId;
       return {
         onGatewayFrame(frame: { type: string; payload: unknown }): void {
+          // EvaluationChat loops system notices back through the same chat entry as a live node.
+          if (frame.type === 'relay.message') {
+            const input = decodeRelayInput(frame.payload);
+            if (input.message.sender_type === 'system' && input.message.system_notice?.kind === 'task_graph') {
+              void globalAgent.receive(input).catch(hookOptions?.onError ?? options.onError);
+            }
+            return;
+          }
           if (frame.type !== 'task.execution.changed') return;
           const payload = (frame.payload ?? {}) as { agent_id?: unknown };
           const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id

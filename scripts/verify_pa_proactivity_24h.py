@@ -549,23 +549,39 @@ class ProactivityVerifier:
                         and message.get("graph_id") == graph_id
                         and message.get("node_id") == node_id
                         and message.get("revision") == revision
-                        and message["changes"].get("status") == {"from": "proposed", "to": "doing"}
+                        and message["changes"].get("status")
+                        == {"from": "proposed", "to": "doing"}
                     ):
                         notice_ids.add(message["id"])
                 task = body.get("result")
-                if not (notice_ids and isinstance(task, dict) and task.get("graph_id") == graph_id
-                        and task.get("revision") == revision):
+                if not (
+                    notice_ids
+                    and isinstance(task, dict)
+                    and task.get("graph_id") == graph_id
+                    and task.get("revision") == revision
+                ):
                     continue
-                nodes = task.get("nodes") or [task.get("scope"), *(task.get("children") or [])]
+                nodes = task.get("nodes") or [
+                    task.get("scope"),
+                    *(task.get("children") or []),
+                ]
                 verified |= any(
-                    node and node.get("id") == node_id and node.get("status") == "doing"
+                    node
+                    and node.get("id") == node_id
+                    and node.get("status") == "doing"
                     and (node.get("assignee") or {}).get("id") == self.pa_id
                     for node in nodes
                 )
-        assert len(notice_ids) == 1, "Expected one approved Task notice in the Inbox read"
-        assert verified, "Expected a current Task read confirming the PA assignment after the notice"
+        assert len(notice_ids) == 1, (
+            "Expected one approved Task notice in the Inbox read"
+        )
+        assert verified, (
+            "Expected a current Task read confirming the PA assignment after the notice"
+        )
         banner = "Current Task context:"
-        previous = recs_before_approve[-1][1].count(banner) if recs_before_approve else 0
+        previous = (
+            recs_before_approve[-1][1].count(banner) if recs_before_approve else 0
+        )
         assert all(txt.count(banner) <= previous for _, txt in approve_turn_recs), (
             "Approval must not inject a separate Task snapshot"
         )

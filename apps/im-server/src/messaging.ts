@@ -1028,7 +1028,8 @@ export class Messaging {
   }
   /** Persist a task event inside the caller's graph transaction; never publish early. */
   persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
-    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,...(threadRootId?{thread_root_id:threadRootId}:{})});
+    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,
+      ...(this.ctx.now ? {created_at:new Date(this.ctx.now()).toISOString()} : {}),...(threadRootId?{thread_root_id:threadRootId}:{})});
     this.queueTaskNotice(m,contextOnlyAgentId);
     return m;
   }
