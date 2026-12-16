@@ -360,7 +360,13 @@ export class GlobalAgent {
   private async receiveAdmitted(input: RelayInput): Promise<void> {
     const config = this.options.agents.find(agent=>agent.agentId===input.agent_id && agent.mode==='global');
     if (!config) throw new Error('No global Agent for input');
-    if (input.metadata.task_context || this.outsideScope(input,config)) {
+    if (input.metadata.task_context) {
+      // The authority sync owns this ID. A chat skip would cancel its pending control.
+      this.options.inbox.settleRelay(input,'sent');
+      this.scheduleReceipts();
+      return;
+    }
+    if (this.outsideScope(input,config)) {
       this.options.inbox.skip(input);this.scheduleReceipts();return;
     }
     const command = controlText(input);

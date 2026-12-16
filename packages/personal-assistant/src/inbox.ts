@@ -159,7 +159,11 @@ export class InboxStore {
       const keep=new Map<number,Entry>();
       for(const row of rows) {
         const input=JSON.parse(row.payload) as RelayInput;
-        if(allowed(input)){keep.set(row.seq,row);continue;}
+        // The minimal access-loss control must survive removal of the chat it revokes.
+        const notice=input.message.system_notice;
+        const withdrawal=input.metadata.task_context && input.message.sender_type==='system'
+          && notice?.kind==='task_graph' && Array.isArray(notice.change_kinds) && notice.change_kinds.includes('access_revoked');
+        if(withdrawal || allowed(input)){keep.set(row.seq,row);continue;}
         this.db.prepare('INSERT OR IGNORE INTO scope_cancelled VALUES(?,?)').run(agent,input.message.id);
         this.db.prepare(`UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL,
           review_state=CASE WHEN review_state IN ('pending','reviewing') THEN 'rejected' ELSE review_state END,

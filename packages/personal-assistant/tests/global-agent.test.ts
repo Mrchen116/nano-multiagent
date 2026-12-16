@@ -933,3 +933,32 @@ it.each(['mirrored','delayed','unavailable'])('links a confirmed PA owner reply 
     expect(publication).toHaveBeenCalledTimes(evidence==='mirrored'?0:1);
   } finally {await product.stop();inbox.close();store.close();}
 });
+
+it.each(['relay-first','sync-first'])('keeps only the minimal access-loss control across scope withdrawal (%s)',async order=>{
+  const {store,inbox}=agentSessionStores();
+  const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async()=>({})},relay:{request:async()=>({type:'ack',payload:{}})}});
+  const control:RelayInput={agent_id:'a',conversation_id:'chat',relay_task_id:'r',idempotency_key:'r',
+    metadata:{task_context:true,context_only:true,conversation_type:'group'},
+    message:{id:'withdraw',content:'withdrawal',sender_type:'system',sender_user_id:'actor',attachments:[],
+      system_notice:{kind:'task_graph',change_kinds:['access_revoked']}}};
+  const old:RelayInput={...control,metadata:{conversation_type:'group'},message:{...control.message,id:'old',content:'private title'}};
+  try {
+    inbox.receive(old,false);
+    if(order==='sync-first')inbox.receive(control,false);
+    await product.receive(control);
+    product.revokeConversations('a',['chat']);
+    if(order==='relay-first')inbox.receive(control,false);
+    await product.receive(control);
+    product.revokeConversations('a',['chat']);
+    expect(inbox.skipped(old)).toBe(true);
+    expect(inbox.check('a').sources).toEqual([]);
+    const prepared=inbox.prepareSystemContext('a','main');
+    expect(prepared.map(m=>m.inputId)).toEqual(['withdraw']);
+    expect(prepared[0]!.content[0]!.text).toContain('Task access revoked');
+    expect(JSON.stringify(prepared)).not.toMatch(/private title|withdrawal|actor/);
+    expect(inbox.commitSystemContext('a','main','withdraw',prepared[0]!.content,1)).toBe(true);
+    inbox.receive(control,false);
+    expect(inbox.prepareSystemContext('a','main')).toEqual([]);
+  } finally {await product.stop();inbox.close();store.close();}
+});
