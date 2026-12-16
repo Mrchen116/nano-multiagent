@@ -217,12 +217,11 @@ describe('task graph lightweight thread affinity', () => {
     }
     expect(relays[2].metadata.addressed_to_agent).toBe(false);
 
-    // syncTaskContext (passive task context projection) also carries thread_root_message_id
+    expect(relays.map(r=>r.metadata.addressed_to_agent)).toEqual([true,true,false]);
+    // All deliveries are revalidated by original ID, without repeating the chat body.
     const synced = ctx.messaging.syncTaskContext('a', 0, undefined, 32);
-    expect(synced.items.length).toBeGreaterThanOrEqual(2);
-    for (const item of synced.items) {
-      expect(item.input.metadata.thread_root_message_id).toBe('msg_group_root');
-    }
+    expect(synced.items.map((item:any)=>item.message_id)).toEqual(relays.map(r=>r.message.id));
+    expect(synced.items.every((item:any)=>item.allowed && !item.input)).toBe(true);
   });
 
   it('degrades gracefully to main timeline when associated thread root is deleted', () => {
@@ -347,4 +346,28 @@ describe('task graph lightweight thread affinity', () => {
     ).rejects.toThrow('thread_root_id');
     expect(all(db, "SELECT * FROM task_graphs WHERE conversation_id='peer'")).toHaveLength(1);
   });
+});
+
+it('delivers a Task to an owner-following PA as observer until explicitly mentioned, then treats further changes as background',()=>{
+  const {db,ctx,service,principal,args}=personalFixture();
+  db.prepare("UPDATE conversations SET type='group',creator_id='u2' WHERE id='peer'").run();
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  insertMessage(db,{id:'topic',conversation_id:'peer',sender_user_id:'u2'});
+  const send=(userIds:string[])=>ctx.messaging.persistTaskNotice('peer','u2','<mention type="user" target_id="a1"/>',{
+    kind:'task_graph',actor:{type:'user',id:'u2'},mentioned_user_ids:userIds,attention_actor_ids:['a'],
+  },undefined,'topic');
+  const first=send([]);
+  expect(all(db,'SELECT * FROM relay_tasks WHERE message_id=?',first.id)).toHaveLength(0);
+  expect(all(db,'SELECT * FROM pa_source_events WHERE message_id=?',first.id)).toHaveLength(0);
+  db.prepare("INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following) VALUES('peer','topic','u1',1)").run();
+  const observed=send([]);
+  const admit=(id:string)=>service.admitSource(principal,{...args,conversation_id:'peer',source_message_id:id});
+  expect(admit(observed.id)).toMatchObject({delivery:'observer',trusted_system_notice:true,addressed_to_agent:false});
+  expect(all(db,'SELECT * FROM relay_tasks WHERE message_id=?',observed.id)).toHaveLength(0);
+  const named=send(['a1']);
+  expect(admit(named.id)).toMatchObject({delivery:'participant',addressed_to_agent:true,explicit_mentioned_agent_ids:['a']});
+  const background=send([]);
+  expect(admit(background.id)).toMatchObject({delivery:'participant',addressed_to_agent:false,explicit_mentioned_agent_ids:[]});
+  expect(all(db,'SELECT * FROM task_context_index WHERE message_id=?',background.id)).toHaveLength(1);
+  expect(all(db,'SELECT payload_json FROM relay_tasks').map(row=>JSON.parse(row.payload_json).metadata.addressed_to_agent)).toEqual([true,false]);
 });

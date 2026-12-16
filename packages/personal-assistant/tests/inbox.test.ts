@@ -1,3 +1,5 @@
+import {taskSignal} from '../src/system-notice.js';
+import { validateWireValue } from '@nano/product-contracts/runtime-rpc';
 import { workerRuntimes } from '@nano/product-contracts/worker-runtimes';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -84,12 +86,16 @@ it.each(['revoked','directly consumed'] as const)('does not expose a %s Task on 
     store.receive(input('ordinary','first page'),true);
     const task=input('task','UNCONSUMED_TASK_REQUIREMENTS');
     task.message.system_notice={kind:'task_graph',attention_actor_ids:['alice']};
-    task.metadata.task_context=true;
+    task.message.sender_type='system';
     store.receive(task,true);store.receive(input('later','still eligible'),true);
     const first=store.read('alice','main','page-1',{target:'group-a',limit:1});
     expect(store.commitRead('main','page-1',[{type:'text',text:JSON.stringify(first)}],false)).toBe(true);
     if(state==='revoked')store.revokeSystemContext('alice','task');
-    else {const prepared=store.prepareSystemContext('alice','main')[0]!;store.commitSystemContext('alice','main','task',prepared.content,1);}
+    else {
+      const page=store.read('alice','main','other',{target:'group-a',limit:1});
+      expect(page.messages).toMatchObject([{id:'task',event:'task_graph'}]);
+      expect(store.commitRead('main','other',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    }
     const next=store.read('alice','main','page-2',{target:'group-a',cursor:String(first.next_cursor),limit:1});
     expect(next).toMatchObject({messages:[{id:'later'}]});
     expect(JSON.stringify(next)).not.toContain('UNCONSUMED_TASK_REQUIREMENTS');
@@ -626,4 +632,115 @@ it('hands off consumed conversation text and confirmed replies only from the out
     store.skip(question);
     expect(store.architectureHandoff('alice','root')).toBe('');
   } finally { store.close(); }
+});
+
+it('delivers reassignment as one structured Inbox item, without a second pre-step copy or a sender', () => {
+  const store = new InboxStore(':memory:');
+  try {
+    const change = input('transfer','Display-only notification');
+    change.message.sender_type = 'system';
+    change.message.system_notice = {
+      kind:'task_graph',graph_id:'tg_a',node_id:'n1',title:'Report',revision:3,
+      actor:{type:'user',id:'human'}, actor_display_name:'Jane',
+      change_kinds:['assignment'], attention_actor_ids:['alice'],
+      previous_assignee:{type:'agent',id:'bob'}, assignee:{type:'agent',id:'alice'}
+    };
+    change.metadata.explicit_mentioned_agent_ids=['alice'];
+    store.receive(change,true);
+    store.receive(change,true);
+    expect(store.check('alice').sources).toMatchObject([{unread:1,mentions:1}]);
+    expect(store.prepareSystemContext('alice','main')).toEqual([]);
+    const result=store.read('alice','main','call',{target:'group-a'});
+    expect(result.messages).toMatchObject([{type:'system',id:'transfer',event:'task_graph',graph_id:'tg_a',node_id:'n1',revision:3,actor:{name:'Jane'},changes:{assignee:{from:{id:'bob'},to:{id:'alice'}}}}]);
+    expect(JSON.stringify(result.messages)).not.toMatch(/sender|Display-only/);
+    validateWireValue('stdio','product.call','result',{method:'inbox',args:{action:'read',target:'group-a'}},result);
+    expect(store.imageSources('main','call')).toEqual([]);
+    expect(store.commitRead('main','call',[{type:'text',text:JSON.stringify(result)}],false,1)).toBe(true);
+    expect(store.check('alice').sources).toEqual([]);
+  } finally { store.close(); }
+});
+
+it('withholds unverifiable task fields on a mixed page, then validates the recovered chat and history evidence',()=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const msg=input('m-change','private event');
+    msg.message.sender_type='system';
+    msg.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],previous_status:'proposed',status:'doing',title:'private event'};
+    store.receive(msg,true);
+    store.receive(input('text','ordinary content'),true);
+    const page=store.read('alice','root','mixed',{target:'group-a'},undefined,undefined,false);
+    expect(page.messages).toMatchObject([{id:'text'}]);
+    expect(JSON.stringify(page)).not.toContain('private event');
+    expect(store.commitRead('root','mixed',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    expect(store.check('alice').sources).toMatchObject([{unread:1}]);
+    store.receive(input('more','later'),false);
+    const ready=store.read('alice','root','ready',{target:'group-a'});
+    expect(ready.messages).toMatchObject([{id:'m-change',content:[]},{id:'more'}]);
+    validateWireValue('stdio','product.call','result',{method:'inbox',args:{action:'read',target:'group-a'}},ready);
+    const history={messages:[{message_id:'m-change',complete_message:true}]};
+    store.recordQueryRead('alice','root','hist',history,history);
+    expect(store.commitRead('root','hist',[{type:'text',text:JSON.stringify(history)}],false,2)).toBe(true);
+    expect(store.taskReadSignals('alice',[{sessionId:'root',callId:'hist'}])).toMatchObject([{messageId:'m-change',human:true}]);
+  } finally { store.close(); }
+});
+
+it.each([false,true])('keeps held tasks in the frozen cursor and commits only visible text (saved retry %s)',saved=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const task=input('held','withheld title');
+    task.message.sender_type='system';
+    task.message.system_notice={kind:'task_graph',actor:{type:'user',id:'human'},change_kinds:['status'],title:'withheld title'};
+    store.receive(task,true);
+    store.receive(input('first','visible text'),true);
+    store.receive(input('second','remaining text'),true);
+    const args={target:'group-a',limit:saved?2:1};
+    if(saved) {
+      const initial=store.read('alice','root','page',args);
+      expect(initial.messages).toMatchObject([{id:'held'},{id:'first'}]);
+    }
+    const page=store.read('alice','root','page',args,undefined,undefined,false);
+    expect(page.messages).toMatchObject([{id:'first'}]);
+    expect(JSON.stringify(page)).not.toContain('withheld title');
+    expect(page.task_context_unavailable).toBe(true);
+    expect(page.next_cursor).toBeTruthy();
+    expect(store.commitRead('root','page',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    store.receive(input('later','after the cut'),true);
+    const next=store.read('alice','root','rest',{target:'group-a',cursor:String(page.next_cursor)});
+    expect(next.messages).toMatchObject([{id:'held'},{id:'second'}]);
+    expect(next.next_cursor).toBeUndefined();
+  } finally { store.close(); }
+});
+
+it('only counts a human decision on a proposal toward low-volume consolidation',()=>{
+  const msg=input('signal','event');
+  msg.message.sender_type='system';
+  const signal=(type:string,previous_status:string,status:string|null,kind='status')=>{
+    msg.message.system_notice={kind:'task_graph',actor:{type},change_kinds:[kind],previous_status,status};
+    return taskSignal(msg)[0]?.human;
+  };
+  expect(signal('user','proposed','proposed','title')).toBe(false);
+  expect(signal('user','doing','closed')).toBe(false);
+  expect(signal('agent','proposed','closed')).toBe(false);
+  expect(signal('user','proposed','backlog')).toBe(true);
+  expect(signal('user','proposed',null,'deleted')).toBe(true);
+});
+
+it('keeps the rest of a saved cut when permission failure hides its whole first page',()=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const task=input('only-task','private text');
+    task.message.sender_type='system';
+    task.message.system_notice={kind:'task_graph',change_kinds:['status']};
+    store.receive(task,true);
+    store.receive(input('text','later in cut'),true);
+    const args={target:'group-a',limit:1};
+    expect(store.read('alice','root','first',args).next_cursor).toBeTruthy();
+    store.receive(input('new','outside cut'),true);
+    const retry=store.read('alice','root','first',args,undefined,undefined,false);
+    expect(retry.messages).toEqual([]);
+    expect(retry.next_cursor).toBeTruthy();
+    const text=store.read('alice','root','text',{...args,cursor:String(retry.next_cursor)},undefined,undefined,false);
+    expect(text.messages).toMatchObject([{id:'text'}]);
+    expect(store.read('alice','root','rest',{...args,cursor:String(text.next_cursor)}).messages).toMatchObject([{id:'only-task'}]);
+  }finally{store.close();}
 });

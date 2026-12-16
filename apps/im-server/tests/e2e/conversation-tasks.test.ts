@@ -46,7 +46,10 @@ it('applies public read, member writes and frozen history across HTTP and Agent 
   const agentRead=await g.frames.send('task_graph.command',{node_id:g.node,agent_id:'assistant',request_id:'history-task',action:'get',args:{graph_id:graphId,view:'all'}});
   expect(agentRead.payload).toMatchObject({ok:true,result:{revision:3,updated_by:'alice (alice)',conversation:{can_write:false}}});
   expect(agentRead.payload.result.nodes[2]).toMatchObject({status:'closed',updated_by_actor:{type:'user',id:'alice'},updated_at:history.body.dissolved_at});
-  expect((await call('GET',`/im/v1/conversations/${id}/messages`)).body).toEqual(beforeMessages);
+  const afterMessages=(await call('GET',`/im/v1/conversations/${id}/messages`)).body;
+  // Unmentioned members now receive the Task chat activity and its matching withdrawal.
+  expect(afterMessages.items.at(-1).message.system_notice).toMatchObject({kind:'task_graph',change_kinds:['access_revoked']});
+  expect({...afterMessages,items:afterMessages.items.slice(0,-1)}).toEqual(beforeMessages);
   expect((await call('GET','/im/v1/conversations',undefined,'bob')).body.items).toHaveLength(0);
   expect((await call('POST',`/im/v1/conversations/${id}/participants`,{participants:[{type:'user',id:'outsider'}]})).status).toBe(409);
   expect((await call('POST',`/im/v1/task-graphs/${graphId}/apply`,{base_revision:3,request_key:'late',change_note:'',operations:[{op:'update_task',node_id:'n1',patch:{description:'Late edit'}}]})).body.detail.code).toBe('conversation_dissolved');
@@ -58,7 +61,7 @@ it('stores task notifications offline and cancels delivery when the Agent leaves
   const id=chat.body.id;
   g.socket.close();
   await new Promise<void>(resolve=>g.socket.once('close',()=>resolve()));
-  const args={title:'Assignment',mode:'dag',conversation_id:id,assignee:{type:'agent',id:'assistant'},request_key:'assigned'};
+  const args={title:'Assignment',status:'doing',mode:'dag',conversation_id:id,assignee:{type:'agent',id:'assistant'},request_key:'assigned'};
   const saved=await f.http('POST','/im/v1/task-graphs',args,f.tokens.alice);
   expect(saved.status,saved.body).toBe(200);
   expect((await f.http('POST','/im/v1/task-graphs',args,f.tokens.alice)).body).toEqual(saved.body);

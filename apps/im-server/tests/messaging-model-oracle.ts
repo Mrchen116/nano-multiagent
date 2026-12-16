@@ -321,7 +321,7 @@ class PublishAgentCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> 
   toString() { return `PublishAgent(${this.conversationId},${this.agentId},${this.mode})`; }
 }
 
-class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> {
+export class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> {
   constructor(readonly agentId: "pa" | "ga", readonly nextScope: Scope) {}
   check(model: Readonly<OracleModel>): boolean { return model.scopes[this.agentId] !== this.nextScope; }
   async run(model: OracleModel, sut: RealMessagingSUT): Promise<void> {
@@ -330,12 +330,13 @@ class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagi
     // When tightening PA to owner_only, first persist a task_context notice in c_ext_grp so drain exercises HOL liveness.
     let validOwnerMsgId: string | undefined;
     let revokedTaskMsgId: string | undefined;
+    const queueNotice = sut.ctx.messaging.queueTaskNotice.bind(sut.ctx.messaging);
     if (this.agentId === "pa" && this.nextScope === "owner_only" && !model.removedExtGroupMembers.has("u_pa")) {
       const taskMsg = sut.ctx.messaging.persistTaskNotice("c_ext_grp", "u2", `task-notice-${seq}`, { kind: "task_graph", attention_actor_ids: ["pa"] });
       sut.ctx.messaging.publishMessages([taskMsg], { deferDelivery: true });
       revokedTaskMsgId = taskMsg.id;
       transaction(sut.db, () => {
-        const effects = applyCollaborationScopeTransitionInTx(sut.db, "pa", prev, "owner_only");
+        const effects = applyCollaborationScopeTransitionInTx(sut.db, "pa", prev, "owner_only", "u1", undefined, queueNotice);
         publishCollaborationScopeTransitionEffects(sut.ctx, "pa", `op-scope-${seq}`, effects);
       });
       model.removedExtGroupMembers.add("u_pa");
@@ -352,7 +353,7 @@ class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagi
       });
     } else {
       transaction(sut.db, () => {
-        const effects = applyCollaborationScopeTransitionInTx(sut.db, this.agentId, prev, this.nextScope);
+        const effects = applyCollaborationScopeTransitionInTx(sut.db, this.agentId, prev, this.nextScope, "u1", undefined, queueNotice);
         publishCollaborationScopeTransitionEffects(sut.ctx, this.agentId, `op-scope-${seq}`, effects);
       });
       if (this.nextScope === "owner_only") {

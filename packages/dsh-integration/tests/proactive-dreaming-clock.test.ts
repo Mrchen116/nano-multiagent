@@ -143,7 +143,6 @@ export function apply(ctx) {
       onLog: text => { logs += text; },
     });
     registerNoopTaskHosts(client);
-    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
 
     let syncCalls = 0;
     client.rpc.handle('product.proactive.sync_observations', async () => {

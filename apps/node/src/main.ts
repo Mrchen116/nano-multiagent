@@ -512,7 +512,7 @@ function schedulePartitionRecovery(partition:RuntimePartition,generation:string,
         if(!available())return;
         await scheduleDeletions.recover(scope);
         if(!available())return;
-        await tasks.recover(scope);
+        await tasks.changed(agentId);
       }
       if(!available())return;
       await product.recover(!relay.ready,[agentId]);
@@ -815,7 +815,7 @@ const relay = new WebRelayConnection({
     admissions++;
     try {
     if (command) {await dispatch(command,payload);return;}
-    if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id), { recover: true });return;}
+    if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id));return;}
     if (frame.type === 'trajectory.prepare') {
       const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
       if (authorizeLan) (await authorizeLan()).throwIfAborted();
@@ -1576,7 +1576,6 @@ const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agent
 runtime.handle('product.task_context.prepare',value=>taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]));
 runtime.handle('product.task_context.commit',value=>taskContext.commit(value as Parameters<TaskContext['commit']>[0]));
 runtime.handle('product.task_execution.snapshot', value=>tasks.snapshot(value as Parameters<TaskExecution['snapshot']>[0]));
-runtime.handle('product.task_execution.ack', value=>tasks.ackDoing(value as Parameters<TaskExecution['ackDoing']>[0]));
 runtime.handle('product.proactive.sync_observations', value=>proactiveCoordinator.syncObservations(value as ProactiveSyncObservationsInput));
 runtime.handle('product.call', value=>{
   const call=value as ProductCall;
@@ -1854,7 +1853,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       if (next.personal) await reportPersonalAvailability(runtime.forAgent(next.agentId), true);
       await tasks.recoverStops([next.agentId]);
       await scheduleDeletions.recover([next.agentId]);
-      await tasks.recover([next.agentId]);
+      await tasks.changed(next.agentId);
     }
   },
 });
@@ -2176,9 +2175,6 @@ const signatureWatch = setInterval(() => {
   if (relay.ready && !updateHolding) void signatures.refresh().catch(reportError);
 }, 10_000);
 signatureWatch.unref();
-const taskWatch=setInterval(()=>{
-  if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
-},60_000);taskWatch.unref();
 process.stdout.write(`Node ${config.node.node_id} ready; DSH hosts=${runtime.partitions.size}\n`);
 async function stop() {
   if (stopping) return;
@@ -2186,7 +2182,6 @@ async function stop() {
   workerProbes.abort();
   clearTimeout(relayRecoveryTimer);
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
-  clearInterval(taskWatch);
   clearInterval(signatureWatch);
   clearInterval(cliDreamingWatch);
   trajectory.closeAll();

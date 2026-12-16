@@ -11,12 +11,16 @@ import { taskHttp } from './im-task-http.js';
 const text=z.string(), id=text.min(1), integer=z.int(), flag=z.boolean(), strings=z.array(text);
 const record=z.record(text,z.unknown());
 const page={has_more:flag,next_cursor:text.nullable()};
-const sourceFacts=z.object({is_owner:flag,delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
+const sourceFacts=z.object({is_owner:flag,trusted_system_notice:z.literal(true).optional(),delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
   owner_direct:flag,owner_internal:flag,addressed_to_agent:flag,addressed_to_owner:flag,explicit_mentioned_agent_ids:strings});
 const reviewFor = z.object({assistant:paPrincipal,owner:paPrincipal}).optional();
 const actor=z.object({id:text,name:text,type:text,is_owner:flag,represents:paPrincipal.optional()});
-const compactEvidence=z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag});
-const evidence=z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape);
+const systemEvidence=z.object({id,type:z.literal('system'),created_at:text,system_notice:record.nullish(),needs_decision:z.literal(false).optional()});
+const compactEvidence=z.union([z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag}),systemEvidence]);
+const evidence=z.union([
+  z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape),
+  systemEvidence.extend({...sourceFacts.shape,conversation_id:id,is_owner:z.literal(false),trusted_system_notice:z.literal(true)}),
+]);
 const unavailable=z.union([z.object({message_id:id,reason:z.enum(['history_unavailable','reply_target_unavailable'])}),
   z.object({limit:integer,reason:z.enum(['history_window','timeline_window'])})]);
 const conversationMeta=z.object({id,name:text,conversation_type:text,channel:text});
@@ -72,7 +76,7 @@ const personSummary=z.object({id,name:text,kind:text});
 const roomSummary=z.object({target:id,name:text,kind:text,channel:text,participants:z.array(personSummary)});
 const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_represents:paPrincipal.optional(),root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
 const queryPart=z.object({reply_to:z.object({sender:z.object({represents:paPrincipal.optional()})}).optional(),
-  message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),source_time:text,
+  message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),sender_type:text.optional(),system_notice:record.nullish(),source_time:text,
   source:z.object({channel:text,conversation_id:id,target:id,name:text,url:text}),part_key:text,total_parts:integer,
   content:z.array(z.object({type:text})),complete_message:flag});
 const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),
@@ -87,11 +91,14 @@ const queryResults={
   thread_follow:z.object({target:id,following:flag}),thread_unfollow:z.object({target:id,following:flag,reason:text.optional()}),
   thread_list:z.object({...page,threads:z.array(thread)}),read:readMessages,search:readMessages,
 };
-const taskContext=z.object({through:integer,next:integer,revoked_message_ids:strings,items:z.array(z.discriminatedUnion('allowed',[
-  z.object({allowed:z.literal(false),seq:integer,message_id:id,conversation_id:id,projection_kind:text}),
-  z.object({allowed:z.literal(true),seq:integer,message_id:id,conversation_id:id,projection_kind:text,input:z.custom(value=>{
-    try {decodeRelayInput(value);return true;}catch{return false;}
-  })}),
+const taskContextInput=z.custom(value=>{
+  try {decodeRelayInput(value);return true;}catch{return false;}
+});
+const taskContextRef=z.object({seq:integer,message_id:id,conversation_id:id});
+const taskContext=z.object({through:integer,next:integer,revoked_message_ids:strings,items:z.array(z.union([
+  taskContextRef.extend({allowed:z.literal(false),projection_kind:text}),
+  taskContextRef.extend({allowed:z.literal(true),projection_kind:z.literal('full'),input:taskContextInput.optional()}),
+  taskContextRef.extend({allowed:z.literal(true),projection_kind:z.literal('revoked'),input:taskContextInput}),
 ]))});
 const taskCard=taskHttp.nodes.response.shape.items.element;
 const summary=taskCard.pick({graph_id:true,root_node_id:true,revision:true,title:true,mode:true,status:true,updated_at:true,updated_by:true,relative_url:true});
@@ -116,7 +123,7 @@ const directResults={
   'channel.reconcile.result':z.object({manifest_revision:integer,head_outcome:z.enum(['already_applied','accepted','stale','already_applied_by_head']),
     removal_token_outcomes:z.array(z.object({removal_token:id,outcome:z.enum(['fatal_unknown','already_applied_by_head','already_applied','accepted'])}))}),
   'task.context.sync':taskContext,'task.execution.snapshot':z.object({items:z.array(taskCard.required({node_id:true,conversation:true}).extend({status:z.enum(['doing','waiting'])}))}),
-  'task.execution.scopes':z.object({conversation_ids:strings}),'task.execution.pause':z.object({paused:integer}),
+  'task.execution.pause':z.object({paused:integer}),
   'task.execution.expire_waiting':z.object({expired_count:integer,expired_nodes:z.array(z.object({graph_id:id,node_id:id})),next_expiry_at:text.nullable()}),
   'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
   'credential.request.create':z.object({

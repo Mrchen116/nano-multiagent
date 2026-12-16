@@ -8,12 +8,14 @@ struct ChatCardPreview: Codable, Sendable, Hashable {
 struct ChatPreviewNotice: Codable, Sendable, Hashable {
     let kind: String?
     let graph_id: String?
+    let title: String?
+    let actor_display_name: String?
     let change_kinds: [String]?
     let agent_id: String?
     let agent_display_name: String?
     let failure_category: String?
 
-    func summary(content: String?) -> String? {
+    func summary(content: String?, participants: [ActorRef] = []) -> String? {
         if kind == "agent_processing_failed" {
             let name = (agent_display_name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
                 ?? agent_id ?? "Agent"
@@ -21,6 +23,10 @@ struct ChatPreviewNotice: Codable, Sendable, Hashable {
             return L("\(name) 未能完成处理：\(reason)", "\(name) couldn't process: \(reason)")
         }
         guard kind == "task_graph" else { return nil }
+        if let title {
+            let text = ChatText.plainPreview(content ?? "", participants: participants)
+            return text.isEmpty ? [actor_display_name, title].compactMap { $0 }.joined(separator: " ") : text
+        }
         let changes = change_kinds ?? []
         let action: String
         if changes.contains("created") { action = L("新建任务", "Task created") }
@@ -281,8 +287,17 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var reply_process: [JSONValue]?
     var reply_to: ChatReply?
     var work_record_deleted: Bool?
+    var isSystemMessage: Bool { system_notice != nil || sender.type == "system" || sender_type == "system" }
+
+    func taskNoticeActor(in participants: [ActorRef]) -> ActorRef? {
+        guard system_notice?["kind"].stringValue == "task_graph",
+              let type = system_notice?["actor"]["type"].stringValue,
+              let id = system_notice?["actor"]["id"].stringValue else { return nil }
+        return participants.first { $0.type == type && ($0.id == id || $0.user_id == id) && $0.is_deleted != true }
+    }
+
     var availableReply: ChatReply? {
-        guard ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
+        guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
         return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
     }
     var permission_requests: [ChatPermission]?
@@ -305,7 +320,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     /// Sender-only echo of the client Idempotency-Key for zero-flicker optimistic reconciliation.
     var client_idempotency_key: String? = nil
     var canStartThread: Bool {
-        thread_root_message_id == nil && ["agent", "user"].contains(sender_type) && ["completed", "sent", "pending"].contains(delivery_status)
+        thread_root_message_id == nil && availableReply != nil
     }
 }
 struct ThreadParticipant: Codable, Sendable { var actor: ActorRef?; var id: String; var display_name: String }

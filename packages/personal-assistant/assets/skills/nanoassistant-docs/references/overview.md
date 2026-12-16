@@ -23,7 +23,7 @@ PA 不等同于终端 Coding CLI。本手册只覆盖个人助手产品的 IM �
 | `ROLE.md` | 位于 `~/.nanoassistant/agents/<agentId>/ROLE.md` 的用户确认长期角色约定（最多 2,000 UTF-16 码元），决定主 Agent 长期职责、边界与 Dreaming 整理视角，替代旧版 `custom_prompt`。 |
 | Workspace 与 Agent Home | Workspace 是 Agent 操作的用户代码仓或默认工作台（仅保持标准 `AGENTS.md` 与 `<workspace>/.agents/skills/`，不写入 `.nanoassistant/`）；Agent Home（`~/.nanoassistant/agents/<agentId>/`）保存该 Agent 独占的 `ROLE.md`、`HEARTBEAT.md`、正式文档记忆、私有插件与工作流。多个 Agent 可共用同一 Workspace 而互不干扰。 |
 | Conversation & Channel | 用户、Agent 或群组之间的连续聊天。外部渠道（飞书、个人微信）会在 IM 中镜像为独立 shadow conversation。 |
-| Task Graph | 会话内渐进式任务系统：从单张任务卡（`mode: "none"`）起步，按需原地升级为 `dag` 或 `explore` 目标图，支持聊天内嵌活卡片与事件驱动 `doing` 唤醒。 |
+| Task Graph | 会话内渐进式任务系统：从单张任务卡（`mode: "none"`）起步，按需原地升级为 `dag` 或 `explore` 目标图，支持聊天内嵌活卡片，任务动态随所属聊天投递，需要行动的成员按普通 @ 收到提醒。 |
 | Skill & Tool | Skill 是按需加载的专业说明或工作流；Tool 是 Agent 实际可执行的操作能力，由 `tool_allowlist`、固定工具面与 Feature 依赖共同决定。 |
 | 文档记忆与 Dreaming | 默认以 Markdown 文档仓（`MEMORY.md` + 二级主题页 + Git 版本记录）持久化长期记忆，由后台 Dreaming 整理；前台会话只读正式记忆并可通过 `memory_maintenance` 查询积压或触发整理。 |
 | Workflow | 可选的多 Agent 编排工具。仅在 Agent 启用 `workflow` 且用户明确 opt-in 后运行；详细用法见 [Workflow 手册](workflows.md)。 |

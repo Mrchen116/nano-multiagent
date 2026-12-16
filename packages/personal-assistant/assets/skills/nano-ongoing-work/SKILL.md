@@ -1,6 +1,6 @@
 ---
 name: nano-ongoing-work
-description: Carry accepted multi-turn commitments across turns using progressive task graphs, event-driven doing wakes, flexible waiting, and available execution tools until verified delivery. Use for Global Agents and Personal Assistants; skip for single-turn Q&A.
+description: Carry accepted multi-turn commitments across turns using progressive task graphs, chat notifications, flexible waiting, and available execution tools until verified delivery. Use for Global Agents and Personal Assistants; skip for single-turn Q&A.
 ---
 
 # Follow Through on Ongoing Work
@@ -35,7 +35,8 @@ Confirm the intended outcome, active constraints, and already-completed evidence
 
 ## Event-Driven Execution and Flexible Waiting
 
-- **Single-shot `doing` wakes**: entering `doing` (or being reassigned/resumed into `doing`) wakes the responsible Agent once with the task's root North Star context (`root_title`, `root_goal_summary`, `parent_path`). Make real progress in that turn; when the turn ends and no further step is immediately runnable, the session naturally settles to `idle` without a polling loop.
+- Read task notices in the associated chat through Inbox. A mention affects timing only. Before acting, use `task_graph(action="get")` to check the current node, assignee, root goal (`root_title`, `root_goal_summary`), `parent_path`, discussion and `delivery_target`. Work on assignments still in `doing` and within your authority. If a task was paused, closed or reassigned, stop that work and continue independent tasks.
+- When you take a task yourself, continue from the tool result in this turn. Deliver verified results in the associated chat or existing thread. Do not quote or start a thread from a system notice.
 - **Choose the right recovery mechanism when waiting** (always assign Agent-monitored waiting tasks to yourself via `assignee: { type: "agent", id: <self> }` so they enter execution snapshots and post-compaction recovery; `wait` fields combine orthogonally):
 
 | Waiting On (`wait.kind`) | How to Record & Resume |
@@ -46,7 +47,7 @@ Confirm the intended outcome, active constraints, and already-completed evidence
 | Conditional future cue (`event_cue`) | Record `status="waiting"` with `wait: { kind: "event_cue", reason, condition, expires_at?, source_message_ids? }` (using prefix-less 8-char hex message short IDs from Inbox/`read_messages`, and optional `schedule_id` only if there is also a fallback deadline, e.g. "if X doesn't reply by Wednesday 15:00, follow up"). Capture explicit cross-session or cross-day conditional follow-ups (outside no-intrusion boundaries), but avoid cluttering the task board with brief in-progress pauses you are about to resume within the same chat. Pure `event_cue` cards auto-close silently once `expires_at` passes. |
 | External state change (`external_state`) | Record `status="waiting"` with `wait: { kind: "external_state", reason, condition, expires_at?, source_message_ids?, schedule_id? }` (linking a bounded `schedule_id` or relying on an already-enabled `Heartbeat` when periodic inspection was authorized). |
 
-- **Revisions & post-action retirement**: when the user revises a time, condition, or scope—or confirms an intermediate prerequisite before the agreed action window arrives—update the existing `waiting` node in place (`reason`/`condition`/`expires_at`/`schedule_id`), append the new message ref into `source_message_ids` (keep the original reference chain), and keep `status="waiting"` even if you briefly acknowledged or mentioned it in chat. When a scheduled check, incoming cue, or `<active-task-checklist>` recovery wakes you, read current Task state, latest messages, and cited `source_message_ids` via `read_messages(message_id=...)` first. If resolved or superseded, update/close quietly without sending stale follow-ups; retire an active one-off waiting task to `done` (and delete its linked one-off `schedule_id` if any) in the same turn **only after** the full activation condition (including agreed action timing) is met and `send_message` returns `status: "sent"`.
+- **Revisions & post-action retirement**: when the user revises a time, condition, or scope—or confirms an intermediate prerequisite before the agreed action window arrives—update the existing `waiting` node in place (`reason`/`condition`/`expires_at`/`schedule_id`), append the new message ref into `source_message_ids` (keep the original reference chain), and keep `status="waiting"` even if you briefly acknowledged or mentioned it in chat. When handling a scheduled check, an incoming cue, or a restored `<active-task-checklist>`, read current Task state, latest messages, and cited `source_message_ids` via `read_messages(message_id=...)` first. If resolved or superseded, update/close quietly without sending stale follow-ups; retire an active one-off waiting task to `done` (and delete its linked one-off `schedule_id` if any) in the same turn **only after** the full activation condition (including agreed action timing) is met and `send_message` returns `status: "sent"`.
 
 ## Handling New Inputs, Blockers, Stops, and Completion
 

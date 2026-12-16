@@ -132,9 +132,6 @@ it('projects wait refs in TaskExecution.snapshot and drives expireDueEventCues a
     runtime: { onNotification: () => () => {}, request: async () => ({}) },
     relay: {
       request: async (type, payload) => {
-        if (type === 'task.execution.scopes') {
-          return { type: 'result', payload: { ok: true, result: { conversation_ids: ['chat-1'] } } };
-        }
         if (type === 'task.execution.expire_waiting') {
           expireCalls.push({ agent_id: String(payload.agent_id), now_iso: String(payload.now_iso) });
           const nowMs = Date.parse(String(payload.now_iso));
@@ -150,7 +147,7 @@ it('projects wait refs in TaskExecution.snapshot and drives expireDueEventCues a
   });
 
   try {
-    await service.recover(['g1', 's1']);
+    store.bind({ agentId:'g1',sessionId:'global-session',ownerId:'owner',conversationId:'global:g1',cwd:'/tmp',revision:'1' });
     const gBinding = store.bindingFor('g1', 'global:g1')!;
     expect(gBinding).toBeTruthy();
 

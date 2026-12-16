@@ -435,9 +435,11 @@ struct ThreadView: View {
     }
 
     private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
-        guard message.sender.type != "system",
-              message.sender.avatar_id?.hasPrefix("external:") != true
-        else { return nil }
+        if message.isSystemMessage {
+            guard let actor = message.taskNoticeActor(in: liveConversation.participants) else { return nil }
+            return { card = ChatCardTarget(actor: actor) }
+        }
+        guard message.sender.avatar_id?.hasPrefix("external:") != true else { return nil }
         let actor = liveConversation.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
             ?? ActorRef(
                 avatar_id: message.sender.avatar_id,
@@ -501,7 +503,7 @@ struct ThreadView: View {
         .animation(.easeInOut(duration: 0.25), value: highlightedID == message.id)
         .id(message.id)
         .accessibilityElement(children: .contain)
-        .accessibilityActions { threadMessageActions(message) }
+        .accessibilityActions { if !message.isSystemMessage { threadMessageActions(message) } }
     }
 
     @ViewBuilder
@@ -524,8 +526,7 @@ struct ThreadView: View {
                 forwardingMessage = message
             }
         }
-        if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status),
-           let available = message.availableReply {
+        if writable, let available = message.availableReply {
             Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") {
                 quote = available
                 focusRequest = ComposerFocusRequest(selection: selection)
@@ -905,6 +906,8 @@ struct ThreadView: View {
         if let api = failure as? APIError, api.isThreadUnavailable {
             paging?.cancel()
             denied = true; confirmed = false; window = ThreadReplyWindow(); cached = []
+            error = nil
+            return
         }
         retry = action
         error = failure.localizedDescription

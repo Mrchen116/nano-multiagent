@@ -133,6 +133,7 @@ struct ChatMessageView: View {
     var composerEditing = false
     var onCardFocus: (() -> Void)?
     let refreshed: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
     @State private var pressingAvatar = false
@@ -146,15 +147,20 @@ struct ChatMessageView: View {
             VStack(spacing: 4) {
                 NanoTimestamp(value: message.created_at)
                 Text(taskNoticeText).font(.caption).multilineTextAlignment(.center).tint(NanoTheme.accent)
-            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6).textSelection(.enabled)
-        } else if message.system_notice?["kind"].stringValue == "thread_unfollowed" {
-            Text(ChatText.display(message.content, participants: participants))
-                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { url in
+                        if url == Self.operatorURL { openCard?() }
+                        else { openURL(url) }
+                        return .handled
+                    })
+            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6)
         } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
             AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
+        } else if message.isSystemMessage {
+            Text(ChatText.display(message.content, participants: participants))
+                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -226,20 +232,24 @@ struct ChatMessageView: View {
         }
     }
 
+    private static let operatorURL = URL(string: "nano-action:task-operator")!
+
     private var taskNoticeText: AttributedString {
         let text = ChatText.display(message.content, participants: participants)
         var notice = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace), baseURL: client.baseURL)) ?? AttributedString(text)
-        if let actorID = message.system_notice?["actor"]["id"].stringValue,
-           let colon = notice.characters.firstIndex(of: "：") {
-            let actor = String(notice.characters[..<colon])
+        guard openCard != nil, let actorID = message.system_notice?["actor"]["id"].stringValue else { return notice }
+        let name: String
+        if let snapshot = message.system_notice?["actor_display_name"].stringValue {
+            name = snapshot
+        } else if let colon = notice.characters.firstIndex(of: "：") {
+            // Older notices displayed a raw ID before the colon. Identity comes only from the actor reference.
+            let prefix = String(notice.characters[..<colon])
             let suffix = " (" + actorID + ")"
-            if actor.hasSuffix(suffix) {
-                let name = String(actor.dropLast(suffix.count))
-                if !name.isEmpty, participants.filter({ $0.display_name == name }).count <= 1 {
-                    let start = notice.characters.index(colon, offsetBy: -suffix.count)
-                    notice.removeSubrange(start..<colon)
-                }
-            }
+            name = prefix.hasSuffix(suffix) ? String(prefix.dropLast(suffix.count)) : prefix
+            notice.removeSubrange(notice.characters.index(notice.startIndex, offsetBy: name.count)..<colon)
+        } else { return notice }
+        if !name.isEmpty, let range = notice.range(of: name), range.lowerBound == notice.startIndex {
+            notice[range].link = Self.operatorURL
         }
         return notice
     }

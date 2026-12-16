@@ -298,3 +298,21 @@ it("preserves visible replies while offline and resumes the requested older page
     client.clear();
   }
 });
+
+it.each(["missing", "denied"])("reports a %s thread target without showing unavailable content", async (reason) => {
+  if (reason === "denied") {
+    vi.mocked(authFetchJson).mockRejectedValue(Object.assign(new Error("forbidden"), {status: 403}));
+  } else {
+    vi.mocked(authFetchJson).mockResolvedValue({root, following: false, items: []});
+  }
+  const client = createTestQueryClient();
+  render(withQueryClient(client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false} rootId={root.id} targetId="gone"
+      onSent={() => {}} onClose={() => {}} mentionCandidates={[]} renderAvatar={renderAvatar}
+      renderBody={item => item.content} renderQuote={item => item.content} />
+  ));
+  expect(await screen.findByText(/original message is unavailable|原消息已不可定位/i)).toBeVisible();
+  expect(document.querySelector(".im-work-message-target")).toBeNull();
+  if (reason === "denied") expect(screen.queryByText(root.content)).toBeNull();
+  client.clear();
+});

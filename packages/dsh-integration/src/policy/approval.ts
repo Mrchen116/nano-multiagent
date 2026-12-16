@@ -91,7 +91,7 @@ export function classifyDispatchTurn(agent: Agent): {
   const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
     && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
   const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
-    source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+    source.kind === 'nano-system' && ['inbox', 'task-notice'].includes(source.channel));
   return {
     ...(dispatch?.data.turn !== undefined ? { dispatchTurn: dispatch.data.turn } : {}),
     ...(dispatch?.seq !== undefined ? { dispatchSeq: dispatch.seq } : {}),
@@ -192,7 +192,7 @@ export class NanoApproval extends Service {
     if (config.mode === 'global') return 'return_to_agent';
     return inputs.some(input =>
       isHumanSource(input.source)
-      || input.source?.kind === 'nano-system' && ['task-execution', 'task-change'].includes(String(input.source.channel))
+      || input.source?.kind === 'nano-system' && input.source.channel === 'task-notice'
       || (input.source?.kind === 'nano-system'
         && String(input.source.channel) === 'credential-handoff'
         && (input.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized')

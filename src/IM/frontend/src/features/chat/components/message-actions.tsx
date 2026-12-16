@@ -15,9 +15,14 @@ import {
 
 export { canShareMessage };
 
+/** Keep notice-only actions independent of the persisted sender. */
+export function isSystemMessage(message: Message): boolean {
+  return message.sender.type === "system" || message.sender_type === "system" || Boolean(message.system_notice);
+}
+
 /** Return whether a message supports being quoted/replied to. */
 export function canReplyMessage(message: Message): boolean {
-  return message.sender.type !== "system" && ["completed", "sent", "pending"].includes(message.delivery_status);
+  return !isSystemMessage(message) && ["completed", "sent", "pending"].includes(message.delivery_status);
 }
 
 /** Shared action buttons rendered in both desktop hover toolbars and pane-level context menus. */

@@ -44,7 +44,6 @@ export function isExternalCliMainRuntime(config: Pick<AgentConfiguration, 'mainR
 /** Check whether PA may admit an inbound message without independent input review. */
 export function isTrustedPersonalInput(metadata: Record<string, unknown>): boolean {
   return metadata.personal_is_owner === true
-    || metadata.personal_trusted_task_notice === true
     || metadata.personal_trusted_system_notice === true
     || metadata.personal_delivery !== 'participant'
     || metadata.personal_trusted_owner_only_agent === true;
@@ -100,8 +99,7 @@ export class PersonalAssistant {
     delete input.metadata.personal_trusted_task_notice;
     delete input.metadata.personal_trusted_system_notice;
     input.metadata.personal_is_owner = source.is_owner;
-    if (source.trusted_owner_task_notice === true) input.metadata.personal_trusted_task_notice = true;
-    if (source.trusted_system_failure_notice === true) input.metadata.personal_trusted_system_notice = true;
+    if (input.message.sender_type === 'system' && source.trusted_system_notice === true) input.metadata.personal_trusted_system_notice = true;
     input.metadata.personal_delivery = source.delivery;
     input.metadata.conversation_type = source.conversation_type;
     input.metadata.channel = source.channel;

@@ -638,7 +638,7 @@ export default class NanoRuntime {
       const history = request.agent.session.snapshotEvents();
       const turnStart = history.findLast(event => event.type === 'turn/start')?.seq ?? -1;
       const human = history.some(event => event.seq > turnStart && event.type === 'user/message' && isHumanSource(event.data.source));
-      const taskTurn=history.some(event=>event.seq>turnStart&&event.type==='user/message'&&event.data.source?.kind==='nano-system'&&['task-execution','task-change'].includes(String(event.data.source.channel)));
+      const taskTurn=history.some(event=>event.seq>turnStart&&event.type==='user/message'&&event.data.source?.kind==='nano-system'&&event.data.source.channel==='task-notice');
       const credResumeTurn = history.some(event =>
         event.seq > turnStart
         && event.type === 'user/message'
@@ -1128,7 +1128,7 @@ export default class NanoRuntime {
       }
       await this.configureSchedules(next);
       this.peer.notify('heartbeat.subscription', { agentId: next.agentId, enabled: next.features?.heartbeat === true });
-      if (!metadataOnly) this.tasks.configured(next.agentId);
+      if (!metadataOnly) this.tasks.changed(next.agentId);
       return { effective: true, revision: next.revision };
       } finally { this.capabilities.release(next.agentId, operationId); this.chatScope.release(next.agentId, operationId); }
     });
@@ -1559,7 +1559,7 @@ export default class NanoRuntime {
         if(request.action === 'workflows') return (await workflow).command(await this.agent(request.sessionId),request.id,request.argument??'');
         return (await models).command(await this.agent(request.sessionId), request);
       },
-      'task.execution.changed': value=>{this.tasks.changed(value.agentId,value.reset!==false);return {ok:true};},
+      'task.execution.changed': value=>{this.tasks.changed(value.agentId);return {ok:true};},
       'task.execution.block': value=>{const {sessionId,blocked}=value;this.tasks.block(sessionId,blocked);return {ok:true};},
       'session.cancel': async value => {
         const { sessionId,stoppedAt,settleTaskContext } = value;
@@ -2008,7 +2008,6 @@ export default class NanoRuntime {
     if (config?.mode === 'global') await this.interruptedWork.recover(agent, {agentId:binding.agentId,revision:this.lifecycle.current(binding.agentId).revision});
     await this.flush(agent);
     if(config?.mode==='global')await this.ctx.nanoWorkers.flushReports(agent.id);
-    void this.tasks.poke(agent);
     return { sessionId: agent.id, revision: binding.revision };
   }
 
