@@ -85,6 +85,43 @@ describe('composite event cue expiry', () => {
     expect(read().nodes[0].status).toBe('closed');
   });
 
+  it('accepts an engine rotation attested for the stored wait only', async () => {
+    const { tasks, inspect, due, proof } = await dueComposite();
+    const rotated = { ...proof, valid: false, session_id: 'new', reason_code: 'missing' as const };
+    inspect.mockResolvedValueOnce({ ...rotated, rebound_from_session_id: 'unrelated' });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(0);
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ bound_session_id: 'session-a' }));
+    inspect.mockResolvedValueOnce({ ...rotated, rebound_from_session_id: 'session-a' });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(1);
+  });
+
+  it('rechecks an expired schedule moved while another due card was being inspected', async () => {
+    const { tasks, inspect, due, proof, read } = await dueComposite();
+    const second = tasks.execute(humanActor, 'create', {
+      title: 'Second', mode: 'none', conversation_id: 'chat', request_key: 'create-2',
+      assignee: { type: 'agent', id: 'a' }, status: 'doing',
+    });
+    inspect.mockResolvedValueOnce({ ...proof, valid: true });
+    await tasks.executeChecked(agentActor, 'apply', {
+      graph_id: second.graph_id, base_revision: 1, request_key: 'bind-2', change_note: '',
+      operations: [{ op: 'update_task', node_id: 'n1', patch: {
+        status: 'waiting', wait: { reason: 'Second', kind: 'event_cue', expires_at: due, schedule_id: 'second' },
+      } }],
+    });
+    const future = new Date(Date.parse(due) + 3_600_000).toISOString();
+    let moved = false;
+    inspect.mockImplementation(async ({ schedule_id }) => {
+      if (schedule_id === 'second') {
+        await Promise.resolve();
+        moved = true;
+      }
+      return moved ? { ...proof, valid: true, next_check_at: future }
+        : { ...proof, valid: false, reason_code: 'expired' };
+    });
+    expect(await tasks.expireDueEventCues(agentActor, due)).toMatchObject({ expired_count: 0, next_expiry_at: future });
+    expect(read().nodes[0].status).toBe('waiting');
+  });
+
   it('discards evidence if the graph was edited during inspection and checks the new revision later', async () => {
     const { tasks, inspect, due, proof, graph, read } = await dueComposite();
     inspect.mockImplementationOnce(async () => {

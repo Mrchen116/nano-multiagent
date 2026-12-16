@@ -31,7 +31,11 @@ export async function deliverScheduledReminder(
     inputId: payload.messageId,
     mode: 'followup',
     content: [{ type: 'text', text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}` }],
-    source: { kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId },
+    source: {
+      kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId,
+      lifecycle_revision: store.lifecycle.snapshot(agent.agentId)?.revision ?? 1,
+      schedule: { id: payload.scheduleId, scheduledAt: payload.scheduledAt, trigger: payload.trigger },
+    },
   });
   if (!receipt.accepted) return { accepted: false };
   return { accepted: true, targetSessionId: binding.sessionId };

@@ -587,7 +587,7 @@ const fields: Obj = {
 };
 interface TaskExecutionHooks {
   runtime?(agentId:string): Promise<TaskExecutionState>;
-  inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string}): Promise<TaskWaitInspection>;
+  inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string;bound_session_id?:string}): Promise<TaskWaitInspection>;
   changed(change:TaskExecutionChange): void;
   now?(): number;
 }
@@ -602,12 +602,17 @@ function eventCueExpiry(node: Obj, agentId: string): number | null {
   return node.wait.schedule_id && Number.isFinite(check) ? Math.max(expiry, check) : expiry;
 }
 
-// Unknown evidence must not suppress the next sweep. Only a definitive terminal
-// result from the original owner and session permits closing a composite wait.
+function matchesWaitSession(wait: Obj, proof: TaskWaitInspection): boolean {
+  return !!wait.session_id && !!proof.session_id &&
+    (proof.session_id === wait.session_id || proof.rebound_from_session_id === wait.session_id);
+}
+
+// Unknown evidence must not suppress the next sweep. Require the original
+// session or an explicit migration attestation from the owning node.
 function scheduleExpiry(wait: Obj, proof: TaskWaitInspection | undefined, nowMs: number): number {
   const retry = nowMs + 60_000;
   if (!proof || !proof.owner_agent_id || proof.owner_agent_id !== wait.owner_agent_id ||
-      !proof.session_id || proof.session_id !== wait.session_id || proof.pending_occurrence_id) return retry;
+      !matchesWaitSession(wait, proof) || proof.pending_occurrence_id) return retry;
   if (!proof.valid) {
     return proof.reason_code === 'missing' || proof.reason_code === 'inactive' || proof.reason_code === 'expired'
       ? nowMs : retry;
@@ -816,7 +821,7 @@ export class TaskGraphService {
               conversation_id: next.conversation_id,
               graph_id: before?.graph_id ?? next.graph_id,
               node_id: n.id,
-              schedule_id: n.wait.schedule_id,
+              schedule_id: n.wait.schedule_id, bound_session_id: old.wait.session_id,
             });
             const nextMs = probe.next_check_at ? Date.parse(probe.next_check_at) : Number.NaN;
             if (
@@ -1415,9 +1420,7 @@ export class TaskGraphService {
     const agentUserId = this.messaging.agentUser(actor.id).id;
     const generation = lifecycle(this.db, actor.id);
     if (generation.desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
-    const notices: ChatMessage[] = [];
     const expiredNodes: { graph_id: string; node_id: string }[] = [];
-    const touchedConversations = new Set<string>();
     let nextExpiryMs: number | null = null;
     const candidates = (scheduledOnly = false) => this.rows(
       `SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n
@@ -1432,104 +1435,121 @@ export class TaskGraphService {
       const access = conversationAccess(this.db, doc.conversation_id, agentUserId);
       return access?.can_write && !access.dissolved_at;
     };
-    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, doc.revision, doc.conversation_id, node.id, node.wait.schedule_id]);
-    const proofs = new Map<string, TaskWaitInspection>();
-    const probes: (() => Promise<void>)[] = [];
+    type Target = { doc: Obj; node: Obj };
+    const targets: Target[] = [];
+    const deferred = new Map<string, number>();
+    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, doc.revision, node.id]);
     for (const row of candidates(true)) {
       const doc = JSON.parse(row.document_json);
-      const due = doc.nodes.filter((node: Obj) => {
+      if (!canWrite(doc)) continue;
+      for (const node of doc.nodes) {
         const at = eventCueExpiry(node, actor.id);
-        return at !== null && at <= nowMs && node.wait.schedule_id;
-      });
-      if (!due.length || !canWrite(doc)) continue;
-      for (const node of due) {
-        probes.push(async () => {
-          try {
-            const proof = await this.execution?.inspect({
-              agent_id: actor.id, conversation_id: doc.conversation_id, graph_id: doc.graph_id,
-              node_id: node.id, schedule_id: node.wait.schedule_id,
-            });
-            if (proof) proofs.set(key(doc, node), proof);
-          } catch { /* Missing evidence schedules a retry, even when the node is offline. */ }
-        });
+        if (at !== null && at <= nowMs && node.wait.schedule_id) targets.push({ doc, node });
       }
     }
-    // Keep RPCs outside SQLite transactions and bound concurrent requests to a single node.
-    for (let i = 0; i < probes.length; i += 8) {
-      await Promise.all(probes.slice(i, i + 8).map(inspect => inspect()));
-    }
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      if (probes.length) reauthorize?.();
-      requireLifecycle(this.db, actor.id, generation.revision);
-      // Re-read after inspection. New or edited waits have no proof for this revision.
-      for (const row of candidates()) {
-        const before = JSON.parse(row.document_json);
-        if (!canWrite(before)) continue;
-        const doc = structuredClone(before);
-        let changed = false;
-        for (const node of doc.nodes) {
-          let effectiveAt = eventCueExpiry(node, actor.id);
-          if (effectiveAt === null) continue;
-          if (effectiveAt <= nowMs && node.wait.schedule_id) {
-            const proof = node.wait.owner_agent_id === actor.id ? proofs.get(key(doc, node)) : undefined;
-            effectiveAt = scheduleExpiry(node.wait, proof, nowMs);
-          }
-          if (effectiveAt > nowMs) {
-            if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
-            continue;
-          }
-          node.status = 'closed';
-          delete node.wait;
-          delete node.resume_request;
-          delete node.doing_wake;
-          node.updated_at = nowIso;
-          node.updated_by = actor.id;
-          node.updated_by_actor = { type: 'agent', id: actor.id };
-          node.change_note = EXPIRED_EVENT_CUE_CHANGE_NOTE;
-          expiredNodes.push({ graph_id: doc.graph_id, node_id: node.id });
-          changed = true;
-        }
-        if (changed) {
-          const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
-          this.save(next);
-          touchedConversations.add(doc.conversation_id);
-          const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
-          const liveRoot = this.liveThreadRoot(next) ?? undefined;
-          for (const notice of taskNotices(
-            next,
-            before,
-            actorLabel,
-            ref => this.identity(ref),
-            uid => !!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', doc.conversation_id, uid),
-            { kind: 'agent', id: actor.id },
-          )) {
-            notices.push(
-              this.messaging.persistTaskNotice(
-                doc.conversation_id,
-                agentUserId,
-                notice.content,
-                { ...notice.metadata, actor: { type: 'agent', id: actor.id } },
-                actor.id,
-                liveRoot,
-              ),
-            );
-          }
-        }
-      }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
-    if (notices.length) {
-      try { this.messaging.publishMessages(notices); } catch { /* Durable events and relay are replayed. */ }
-    }
-    if (expiredNodes.length) {
+    const inspect = async ({ doc, node }: Target) => {
       try {
-        this.execution?.changed({ agent_ids: [actor.id], conversation_ids: [...touchedConversations] });
-      } catch { /* Reconnect performs a fresh read. */ }
+        const proof = await this.execution?.inspect({
+          agent_id: actor.id, conversation_id: doc.conversation_id, graph_id: doc.graph_id,
+          node_id: node.id, schedule_id: node.wait.schedule_id, bound_session_id: node.wait.session_id,
+        });
+        return scheduleExpiry(node.wait, node.wait.owner_agent_id === actor.id ? proof : undefined, nowMs);
+      } catch { return nowMs + 60_000; }
+    };
+    // Never wait for an unrelated RPC between a terminal confirmation and its
+    // write. The final pass handles local waits and computes the next wake.
+    const commit = (target?: Target) => {
+      const notices: ChatMessage[] = [];
+      const touchedConversations = new Set<string>();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (targets.length) reauthorize?.();
+        requireLifecycle(this.db, actor.id, generation.revision);
+        const rows = target
+          ? this.rows('SELECT * FROM task_graphs WHERE graph_id=?', target.doc.graph_id)
+          : candidates();
+        for (const row of rows) {
+          const before = JSON.parse(row.document_json);
+          if (!canWrite(before) || (target && before.revision !== target.doc.revision)) continue;
+          const doc = structuredClone(before);
+          let changed = false;
+          for (const node of doc.nodes) {
+            if (target && node.id !== target.node.id) continue;
+            let effectiveAt = eventCueExpiry(node, actor.id);
+            if (effectiveAt === null) continue;
+            if (!target && effectiveAt <= nowMs && node.wait.schedule_id) {
+              effectiveAt = deferred.get(key(doc, node)) ?? nowMs + 60_000;
+            }
+            if (effectiveAt > nowMs) {
+              if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
+              continue;
+            }
+            node.status = 'closed';
+            delete node.wait;
+            delete node.resume_request;
+            delete node.doing_wake;
+            node.updated_at = nowIso;
+            node.updated_by = actor.id;
+            node.updated_by_actor = { type: 'agent', id: actor.id };
+            node.change_note = EXPIRED_EVENT_CUE_CHANGE_NOTE;
+            expiredNodes.push({ graph_id: doc.graph_id, node_id: node.id });
+            changed = true;
+          }
+          if (changed) {
+            const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
+            this.save(next);
+            if (target) target.doc.revision = next.revision;
+            touchedConversations.add(doc.conversation_id);
+            const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
+            const liveRoot = this.liveThreadRoot(next) ?? undefined;
+            for (const notice of taskNotices(
+              next,
+              before,
+              actorLabel,
+              ref => this.identity(ref),
+              uid => !!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', doc.conversation_id, uid),
+              { kind: 'agent', id: actor.id },
+            )) {
+              notices.push(
+                this.messaging.persistTaskNotice(
+                  doc.conversation_id,
+                  agentUserId,
+                  notice.content,
+                  { ...notice.metadata, actor: { type: 'agent', id: actor.id } },
+                  actor.id,
+                  liveRoot,
+                ),
+              );
+            }
+          }
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+      if (notices.length) {
+        try { this.messaging.publishMessages(notices); } catch { /* Durable events and relay are replayed. */ }
+      }
+      if (touchedConversations.size) {
+        try {
+          this.execution?.changed({ agent_ids: [actor.id], conversation_ids: [...touchedConversations] });
+        } catch { /* Reconnect performs a fresh read. */ }
+      }
+    };
+    // Probe in bounded batches. Only terminal results that waited on peers
+    // need another read, since a schedule edit need not change graph revision.
+    for (let i = 0; i < targets.length; i += 8) {
+      const batch = targets.slice(i, i + 8);
+      const times = await Promise.all(batch.map(inspect));
+      for (const [index, target] of batch.entries()) {
+        let at = times[index]!;
+        if (at <= nowMs && batch.length > 1) at = await inspect(target);
+        if (at <= nowMs) commit(target);
+        else deferred.set(key(target.doc, target.node), at);
+      }
     }
+    commit();
     return {
       expired_count: expiredNodes.length,
       expired_nodes: expiredNodes,
@@ -1557,8 +1577,8 @@ export class TaskGraphService {
         check=(async()=>{
           try {
             if(!this.execution)throw Error();
-            const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id});
-            return {state:proof.valid&&proof.owner_agent_id===node.assignee.id&&proof.session_id===node.wait.session_id?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code};
+            const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id,bound_session_id:node.wait.session_id});
+            return {state:proof.valid&&proof.owner_agent_id===node.assignee.id&&matchesWaitSession(node.wait,proof)?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code};
           } catch {return {state:'unknown',checked_at:this.nowIso(),reason_code:'runtime_unavailable'};}
         })(); checks.set(node.id,check);
       }

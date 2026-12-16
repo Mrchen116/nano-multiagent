@@ -227,6 +227,33 @@ describe('HostScheduler delivery races', () => {
     expect(await scheduler.view('agent', 'chat', task.id)).toMatchObject({ status: 'ended' });
   });
 
+  it.each(['busy', 'unknown'])('pins a %s occurrence through restart and a later recurrence', async reason => {
+    const home = makeTempDir('nano-sched-retry-');
+    const attempts: ScheduleTriggerPayload[] = [];
+    function open() {
+      scheduler = new HostScheduler({
+        resolveAgentHome: () => home, listAgentIds: () => ['agent'],
+        deliver: async payload => {
+          attempts.push(payload);
+          if (attempts.length === 1 && reason === 'unknown') throw new Error('connection lost');
+          return { accepted: attempts.length > 1 };
+        },
+      });
+      scheduler.useClock(() => due - hour);
+    }
+    open();
+    const task = await scheduler.create('agent', 'chat', hourly);
+    expect(await scheduler.tickDue(due)).toBe(0);
+    scheduler.stop();
+    open();
+    expect(await scheduler.tickDue(due + hour)).toBe(1);
+    expect(attempts[1].messageId).toBe(attempts[0].messageId);
+    expect(await scheduler.tickDue(due + hour)).toBe(1);
+    expect(attempts[2].scheduledAt).toBe(new Date(due + hour).toISOString());
+    expect(await scheduler.tickDue(due + hour)).toBe(0);
+    expect(scheduler.evidence('agent', 'chat')).toHaveLength(2);
+  });
+
   it.each(['timed', 'manual'])('never restores a schedule deleted during %s delivery', async trigger => {
     const delivery = Promise.withResolvers<{ accepted: boolean }>();
     setup(() => delivery.promise);

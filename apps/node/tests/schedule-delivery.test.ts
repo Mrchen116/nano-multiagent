@@ -53,6 +53,19 @@ it.each([false, true])('delivers to the creating group instead of the canonical 
   expect(store.canonical('a')?.sessionId).toBe('dm');
 });
 
+it('routes CLI system schedule events to the original chat without treating them as human input', async () => {
+  const { create, store, scheduler, submit } = setup();
+  await create();
+  expect(await scheduler.tickDue(due)).toBe(1);
+  const input = submit.mock.calls[0]![0] as { inputId: string; source: object; content: unknown[] };
+  store.recordEvents('group', [{ type: 'user/message', seq: 1, time: due,
+    data: { id: input.inputId, source: input.source, content: input.content } }]);
+  expect(store.inputs('group')).toMatchObject([{ input: {
+    conversation_id: 'project-chat', metadata: { origin: 'schedule' }, message: { sender_type: 'system' },
+  } }]);
+  expect(store.inputs('dm')).toEqual([]);
+});
+
 it('retains a rejected occurrence and retries the same input once admitted', async () => {
   const { create, submit, scheduler } = setup();
   const task = await create('dm');

@@ -38,7 +38,8 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
             valid,
             checked_at: new Date(chat.getLogicalNow()).toISOString(),
             owner_agent_id: String(input.agent_id ?? id.agentId),
-            session_id: id.rootSessionId,
+            session_id: input.bound_session_id ? 'rotated' : id.rootSessionId,
+            ...(input.bound_session_id && { rebound_from_session_id: input.bound_session_id }),
             next_check_at: new Date(next).toISOString(),
             ...(!valid && { reason_code: 'expired' }),
           };

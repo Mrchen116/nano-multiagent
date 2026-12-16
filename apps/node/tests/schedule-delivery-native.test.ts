@@ -44,15 +44,23 @@ it('keeps a host schedule created through the DSH tool in the originating conver
     store.markCanonical(bindings[0]!);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
     const { rpc } = client;
-    const runtime: RuntimePort = { request: (method, params) => rpc.request(method, params), onNotification: () => () => {} };
+    const deltas: Record<string, unknown>[] = [];
+    const errors: unknown[] = [];
+    const runtime: RuntimePort = { request: (method, params) => rpc.request(method, params), onNotification: listener => rpc.onNotification(listener) };
     const single = new SingleThread({ agents: [agent], store, runtime, nodeId: 'n', ownerId: 'owner',
-      relay: { request: async () => { throw Error('unexpected relay'); } }, image: async () => '', onError: e => { throw e; } });
+      relay: { request: async (type, payload) => {
+        if (type !== 'node.streaming_delta') throw Error('unexpected relay');
+        deltas.push(payload);
+        return { type: 'result', payload: { message_id: 'reply' } };
+      } }, image: async () => '', onError: e => { errors.push(e); } });
     scheduler = new HostScheduler({ resolveAgentHome: () => home, listAgentIds: () => ['a'],
       deliver: payload => deliverScheduledReminder(payload, { agent, store, single, runtime, available: () => true,
         global: { heartbeatBinding: async () => { throw Error('unexpected global lookup'); } } }) });
     const start = Date.parse('2026-07-01T08:00:00Z');
     scheduler.useClock(() => start);
     rpc.handle('host.schedule.command', p => scheduler!.command(p as Parameters<HostScheduler['command']>[0]));
+    // Do not let host receipts mask missing native schedule provenance.
+    rpc.handle('host.schedule.evidence', () => []);
     rpc.handle('product.task_context.prepare', () => ({ messages: [], revoked: [] }));
     rpc.handle('product.task_context.commit', () => ({ confirmed: [] }));
     rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [] }));
@@ -73,6 +81,18 @@ it('keeps a host schedule created through the DSH tool in the originating conver
     expect(last.session).toBe('group');
     expect(JSON.stringify(last.messages)).toContain('Project Orion');
     expect(JSON.stringify(last.messages)).not.toContain('DM-only context');
+    const [receipt] = scheduler.evidence('a', 'group');
+    await expect.poll(() => deltas.find(d => d.kind === 'message_completed'), { timeout: 8000 })
+      .toMatchObject({ message_id: 'reply', final_content: 'Acknowledged', delivery_status: 'completed' });
+    expect(deltas.filter(d => d.kind === 'turn_start')).toEqual([
+      expect.objectContaining({ conversation_id: 'group', source_message_id: receipt!.messageId }),
+    ]);
+    expect(store.inputs('group').find(row => row.input.message.id === receipt!.messageId)?.input.metadata.origin).toBe('schedule');
+    expect(await rpc.request('schedule.evidence', { sessionId: 'group' })).toMatchObject([{
+      accepted: true, messageId: receipt!.messageId, scheduleId: receipt!.scheduleId,
+      scheduledAt: new Date(start + 3_600_000).toISOString(), trigger: 'timed',
+    }]);
+    expect(errors).toEqual([]);
   } finally {
     await client?.shutdown();
     scheduler?.stop();
@@ -80,4 +100,4 @@ it('keeps a host schedule created through the DSH tool in the originating conver
     server.close();
     await rm(home, { recursive: true, force: true });
   }
-}, 40000);
+}, 60000);

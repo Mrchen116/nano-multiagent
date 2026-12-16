@@ -48,6 +48,8 @@ export interface HostScheduleTaskRow {
   status: ScheduleStatus;
   createdAt: string;
   updatedAt: string;
+  /** A timed delivery has started but admission has not been confirmed. */
+  attemptedAt?: string;
   lastDelivery?: ScheduleDeliveryReceipt;
   deliveryHistory: HostScheduleDeliveryHistory;
 }
@@ -526,6 +528,7 @@ export class HostScheduler {
         status: nextStatus,
         updatedAt: nextUpdatedAt(current.updatedAt, nowMs),
       };
+      if (changedRule || nextStatus !== 'active') delete updated.attemptedAt;
       this.updateRow(updated);
       return toModelTask(updated);
     } catch (error) {
@@ -767,8 +770,14 @@ export class HostScheduler {
         if (this.delivering.has(key)) continue;
         const row = this.loadRowRaw(db, id);
         if (!row || row.status !== 'active') continue;
-        const due = resolveDueOccurrence(row.record, nowMs);
+        // Coalesce only occurrences we have never submitted. Keep the first
+        // attempt's identity even if a retry crosses a recurrence or restart.
+        const due = resolveDueOccurrence(row.record, row.attemptedAt ? Date.parse(row.attemptedAt) : nowMs);
         if (!due) continue;
+        if (!row.attemptedAt) {
+          row.attemptedAt = due.dueScheduledAt;
+          this.updateRow(row);
+        }
         this.delivering.add(key);
         try {
           if ((await this.deliver(row, nowMs, due)).accepted) delivered++;
@@ -809,7 +818,9 @@ export class HostScheduler {
     if (due) {
       if (current.sessionId === sessionId) current.sessionId = receipt.targetSessionId;
       // Edits can change the next occurrence even when the accepted occurrence is unchanged.
-      const liveDue = current.updatedAt === row.updatedAt ? due : resolveDueOccurrence(current.record, nowMs);
+      const liveDue = current.updatedAt === row.updatedAt ? due :
+        resolveDueOccurrence(current.record, current.attemptedAt ? Date.parse(current.attemptedAt) : nowMs);
+      if (current.attemptedAt === scheduledAt) delete current.attemptedAt;
       if (current.status === 'active' && liveDue?.dueScheduledAt === scheduledAt) {
         if (liveDue.nextScheduledAt) current.record.scheduledAt = liveDue.nextScheduledAt;
         else current.status = 'ended';
