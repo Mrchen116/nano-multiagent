@@ -403,3 +403,17 @@ it.each(['user:person', 'agent:helper'])('returns the delivered chat as a reusab
     expect(refs.resolveTarget('alice', receipt.target)).toBe('c_actual_direct_conversation');
   } finally { store.close(); }
 });
+
+it('projects both proposal decision makers consistently for Inbox and history',()=>{
+  const store=new NodeStore(':memory:','owner');
+  try {
+    const refs=store.toolReferences;
+    const before={type:'user',id:'human-alice-long',name:'Alice'};
+    const after={type:'user',id:'human-bob-long',name:'Bob'};
+    const expected={from:{...before,id:refs.userRef('a',before.id)},to:{...after,id:refs.userRef('a',after.id)}};
+    for(const raw of [
+      {sender_type:'system',system_notice:{kind:'task_graph',change_kinds:['proposed_for'],previous_proposed_for:before,proposed_for:after}},
+      {type:'system',event:'task_graph',changes:{proposed_for:{from:before,to:after}}},
+    ]) expect(refs.projectMessageRecord('a',raw)).toMatchObject({changes:{proposed_for:expected}});
+  } finally { store.close(); }
+});

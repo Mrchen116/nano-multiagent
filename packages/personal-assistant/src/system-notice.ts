@@ -18,6 +18,8 @@ export function taskNoticeFields(notice: Fields): Fields {
     if (typeof kind !== 'string') continue;
     if (kind === 'assignment') {
       changes.assignee = { from: notice.previous_assignee, to: notice.assignee };
+    } else if (kind === 'proposed_for') {
+      changes.proposed_for = { from: notice.previous_proposed_for, to: notice.proposed_for };
     } else if (kind === 'status' || kind === 'deleted') {
       changes.status = { from: notice.previous_status, to: notice.status };
       if (kind === 'deleted') changes.deleted = true;

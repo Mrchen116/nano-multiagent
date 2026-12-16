@@ -37,7 +37,12 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
     };
     const assignmentChanged = !same(old?.assignee ?? null, n?.assignee ?? null);
     const statusChanged = old?.status !== n?.status;
-    if (!old && n.status === 'proposed' && n.proposed_for_user_id) add({type:'user',id:n.proposed_for_user_id});
+    const returningToTodo = old?.status === 'doing' && n?.status === 'todo';
+    const previousDecider = old?.status === 'proposed' && old.proposed_for_user_id ? {type:'user',id:old.proposed_for_user_id} : null;
+    const decider = n?.status === 'proposed' && n.proposed_for_user_id ? {type:'user',id:n.proposed_for_user_id} : null;
+    const deciderChanged = n?.status === 'proposed' && !same(previousDecider,decider);
+    if (deciderChanged) add(decider);
+    if (returningToTodo) add(old.assignee);
     if (n?.status === 'doing') {
       if (old?.status === 'doing' && assignmentChanged) add(old.assignee);
       if (statusChanged || assignmentChanged || old.description !== n.description) add(n.assignee);
@@ -105,24 +110,28 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       if(old?.status !== n.status) {
         const label = TASK_NOTICE_STATUS_LABELS[n.status as TaskStatus];
         kinds.push('status');
-        if (expiredEventCueAutoClose) {
+        if (returningToTodo) {
+          if (action) changes.push('已退回待办');
+          else action = '把'+title+'退回待办';
+          if (old.assignee && !assignmentChanged && remaining.size) changes.push(person(old.assignee)+' 请先停下这项任务');
+        } else if (expiredEventCueAutoClose) {
           if (action) changes.push('等待时间已到，已关闭');
           else action = '关闭了'+title+'，等待时间已到';
         } else if (old?.status === 'proposed') {
           // On a simultaneous reassignment the first clause already names the task and both people.
-          const decision = (verb:string, suffix='') => {
+          const describeDecision = (verb:string, suffix='') => {
             if (action) changes.push(verb+'该提议'+suffix);
             else action = verb+title+suffix;
           };
           if (creatorSelfAction && n.status === 'closed') {
             if (action) changes.push('收起了过期提议');
             else action = '收起了过期提议'+title;
-          } else if (actor?.kind === 'user' && n.status === 'closed') decision('未采纳','，已关闭');
-          else if (actor?.kind === 'user' && n.status === 'backlog') decision('决定把','先存着');
+          } else if (actor?.kind === 'user' && n.status === 'closed') describeDecision('未采纳','，已关闭');
+          else if (actor?.kind === 'user' && n.status === 'backlog') describeDecision('决定把','先存着');
           else if (approved) {
-            if (n.status === 'todo') decision('批准了','，列入待办');
+            if (n.status === 'todo') describeDecision('批准了','，列入待办');
             else if (!assignmentChanged || !n.assignee) {
-              decision('批准了');
+              describeDecision('批准了');
               changes.push(n.assignee && !self ? '让 '+person(n.assignee)+' 开始处理' : '开始处理');
             }
           } else changes.push('从待拍板转为'+label);
@@ -133,6 +142,21 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
           action = '把'+title+'设为「'+label+'」';
         } else if (old || !['todo','proposed'].includes(n.status)) {
           changes.push(n.status === 'doing' ? '现在开始处理' : '状态为「'+label+'」');
+        }
+      }
+      if (old && deciderChanged) {
+        kinds.push('proposed_for');
+        if (previousDecider && decider) {
+          const handoff = '拍板人从 '+person(previousDecider)+' 改为 '+person(decider);
+          if (action) changes.push(handoff);
+          else action = '把'+title+'的'+handoff;
+        } else if (decider) {
+          const who = person(decider);
+          if (action) changes.push('请 '+who+' 拍板');
+          else action = '请 '+who+' 为'+title+'拍板';
+        } else if (previousDecider) {
+          if (action) changes.push('不再指定拍板人');
+          else action = '取消了'+title+'的指定拍板人 '+person(previousDecider);
         }
       }
       if (edits.length) {
@@ -162,6 +186,7 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
     messages.push({content:escape(actorName)+' '+sentence+(labels.length?'。'+labels.join(' '):''),
       metadata:{kind:'task_graph',graph_id:doc.graph_id,node_id:id,scope_id:node.container_id??doc.root_node_id,
         title:node.title,actor_display_name:actorName,mentioned_user_ids:[...attention.keys()],
+        ...(old && deciderChanged ? {previous_proposed_for:snapshot(previousDecider),proposed_for:snapshot(decider)} : {}),
         ...(old && (!n || assignmentChanged) ? {previous_assignee:snapshot(old.assignee)} : {}),
         ...(n && (!old || assignmentChanged) ? {assignee:snapshot(n.assignee)} : {}),
         revision:doc.revision,event_time:doc.updated_at,previous_status:old?.status??null,status:n?.status??null,

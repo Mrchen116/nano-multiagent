@@ -29,6 +29,7 @@ const notice = z.object({
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
   title:string.optional(),actor_display_name:string.optional(),revision:number.optional(),event_time:string.optional(),
   previous_status:text,status:text,previous_assignee:taskActor.nullish(),assignee:taskActor.nullish(),
+  previous_proposed_for:taskActor.nullish(),proposed_for:taskActor.nullish(),
   mentioned_user_ids:z.array(string).optional(),attention_actor_ids:z.array(string).optional(),change_kinds:z.array(string).optional(),
   task_refs:z.array(z.object({graph_id:string,node_id:string})).optional(),
   human_control:record.optional(),authorized_by:string.optional(),

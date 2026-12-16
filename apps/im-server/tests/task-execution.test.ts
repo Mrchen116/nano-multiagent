@@ -346,3 +346,25 @@ it('notifies former and current assignees after human and Agent edits, reassignm
   tasks.execute(human,'delete',{graph_id:graph.graph_id,base_revision:revision,request_key:'delete'});
   expect(observations.at(-1)).toMatchObject({hint:{agent_ids:['a']},a:[],b:[]});
 });
+
+it('routes a new decision maker and a returned assignment once through the original group',()=>{
+  const {db,ctx,tasks,graph}=setup();
+  db.exec("UPDATE conversations SET type='group' WHERE id='chat'; INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')");
+  const proposal=tasks.execute(human,'create',{conversation_id:'chat',title:'提议',description:'待决定',request_key:'proposal',status:'proposed',proposed_for_user_id:'u1'});
+  const update=(graphId:string,key:string,patch:Record<string,string>)=>{
+    const params={graph_id:graphId,base_revision:1,request_key:key,change_note:'',operations:[{op:'update_task',node_id:'n1',patch}]};
+    tasks.execute(human,'apply',params);
+    tasks.execute(human,'apply',params);
+    const rows=db.prepare("SELECT id FROM messages WHERE json_extract(system_notice_json,'$.graph_id')=? AND json_extract(system_notice_json,'$.revision')=2").all(graphId);
+    expect(rows).toHaveLength(1);
+    return ctx.messaging.message(String(rows[0]!.id));
+  };
+  const changed=update(proposal.graph_id,'decision',{proposed_for_user_id:'u2'});
+  expect(changed.system_notice).toMatchObject({mentioned_user_ids:['u2'],previous_proposed_for:{id:'u1'},proposed_for:{id:'u2'}});
+  const returned=update(graph.graph_id,'return',{status:'todo'});
+  expect(returned.system_notice).toMatchObject({mentioned_user_ids:['a1'],previous_status:'doing',status:'todo'});
+  expect(returned.system_notice).not.toHaveProperty('human_control');
+  const relays=db.prepare('SELECT payload_json FROM relay_tasks WHERE message_id=?').all(returned.id);
+  expect(relays).toHaveLength(1);
+  expect(JSON.parse(String(relays[0]!.payload_json)).metadata).toMatchObject({addressed_to_agent:true,explicit_mentioned_agent_ids:['a']});
+});

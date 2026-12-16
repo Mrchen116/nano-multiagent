@@ -506,10 +506,12 @@ export class ToolReferences {
       }
       if (out.actor) out.actor=this.projectTaskActor(agent,out.actor);
       if (typeof out.conversation_id === 'string') out.conversation_id=this.conversationRef(agent,out.conversation_id);
-      const assignment=(out.changes as ObjectValue | undefined)?.assignee as ObjectValue | undefined;
-      if (assignment) out.changes={...out.changes as ObjectValue,assignee:{
-        from:this.projectTaskActor(agent,assignment.from), to:this.projectTaskActor(agent,assignment.to),
-      }};
+      for (const key of ['assignee','proposed_for']) {
+        const change=(out.changes as ObjectValue | undefined)?.[key] as ObjectValue | undefined;
+        if (change) out.changes={...out.changes as ObjectValue,[key]:{
+          from:this.projectTaskActor(agent,change.from), to:this.projectTaskActor(agent,change.to),
+        }};
+      }
     }
     if (typeof out.message_id === 'string') out.message_id = this.messageRef(agent, out.message_id);
     if (typeof out.id === 'string') out.id = this.messageRef(agent, out.id);

@@ -192,3 +192,38 @@ it('does not ask the operator to start their own work or lose a simultaneous han
   expect(approved!.content).toBe('Owner 批准了'+title+'，由 <mention type="user" target_id="worker"/> 接替 pa 处理');
   expect(approved!.metadata.mentioned_user_ids).toEqual(['worker']);
 });
+
+it('records proposal decision changes even when no other field changes',()=>{
+  const proposal={...node('a','worker'),status:'proposed'};
+  const first={...proposal,proposed_for_user_id:'one'};
+  const second={...proposal,proposed_for_user_id:'two'};
+  const changed=notice(graph([second]),graph([first]));
+  expect(changed).toHaveLength(1);
+  expect(changed[0]!.content).toBe('Operator 把「[Task a](/tasks/g?scope=root&node=a)」的拍板人从 Person one 改为 <mention type="user" target_id="two"/>');
+  expect(changed[0]!.metadata).toMatchObject({change_kinds:['proposed_for'],mentioned_user_ids:['two'],
+    previous_proposed_for:{type:'user',id:'one'},proposed_for:{type:'user',id:'two'}});
+  expect(notice(graph([first]),graph([proposal]))[0]!.metadata.mentioned_user_ids).toEqual(['one']);
+  const cleared=notice(graph([proposal]),graph([first]))[0]!;
+  expect(cleared.metadata).toMatchObject({proposed_for:null,mentioned_user_ids:[]});
+  expect(cleared.content).not.toContain('<mention');
+  expect(notice(graph([first]),graph([first]))).toEqual([]);
+  const [combined]=notice(graph([{...second,title:'changed'}]),graph([first]));
+  expect(combined!.metadata.change_kinds).toEqual(expect.arrayContaining(['title','proposed_for']));
+  expect(combined!.content.match(/<mention /g)).toHaveLength(1);
+});
+
+it('mentions only the previous worker on doing to todo, including a simultaneous reassignment',()=>{
+  const active=node('a','old');
+  const todo={...active,status:'todo'};
+  const [msg]=notice(graph([todo]),graph([active]));
+  expect(msg!.content).toContain('退回待办');
+  expect(msg!.metadata).toMatchObject({change_kinds:['status'],previous_status:'doing',status:'todo',mentioned_user_ids:['old']});
+  const [both]=notice(graph([{...todo,assignee:actor('new')}]),graph([active]));
+  expect(both!.metadata.mentioned_user_ids).toEqual(['old']);
+  expect(both!.content).toContain('退回待办');
+  expect(both!.content.match(/<mention /g)).toHaveLength(1);
+  expect(both!.content).not.toContain('开始处理');
+  const [self]=taskNotices(graph([todo]),graph([active]),'Worker',r=>({user_id:r!.id}),()=>true,{kind:'agent',id:'old'});
+  expect(self!.metadata.mentioned_user_ids).toEqual([]);
+  expect(notice(graph([todo]),graph([{...active,status:'proposed'}]))[0]!.metadata.mentioned_user_ids).toEqual([]);
+});
