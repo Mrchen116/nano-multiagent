@@ -93,7 +93,7 @@ final class AgentLifecycleStore {
     func applyBroadcast(_ snapshot: AgentLifecycleSnapshot, expectedAgentID: String) {
         guard snapshot.agent_id == expectedAgentID else { return }
         if agentID != expectedAgentID { bind(agentID: expectedAgentID) }
-        if let current = state, snapshot.revision < current.revision { return }
+        if let current = state, snapshot.isOlderThan(current) { return }
         requestGeneration += 1
         state = snapshot
         readFailed = false
@@ -112,7 +112,7 @@ final class AgentLifecycleStore {
         do {
             let value: AgentLifecycleSnapshot = try await client.get(path)
             guard !Task.isCancelled, generation == requestGeneration, self.agentID == agentID else { return }
-            if let current = state, value.revision < current.revision { return }
+            if let current = state, value.isOlderThan(current) { return }
             if let current = state, value.revision > current.revision { actionError = nil }
             state = value
             readFailed = false
@@ -155,14 +155,15 @@ final class AgentLifecycleStore {
                 }
             }
             guard !Task.isCancelled, self.agentID == agentID else { return }
-            self.state = result
+            let winning = (self.state.map { result.isOlderThan($0) ? $0 : result }) ?? result
+            self.state = winning
             self.readFailed = false
             self.error = nil
-            if result.action != .disable { confirmDisable = false }
+            if winning.action != .disable { confirmDisable = false }
             NotificationCenter.default.post(
                 name: .crewdenAgentLifecycleChanged,
                 object: client,
-                userInfo: [AgentLifecycleNotificationKey.snapshot: result]
+                userInfo: [AgentLifecycleNotificationKey.snapshot: winning]
             )
         } catch {
             if !Task.isCancelled, self.agentID == agentID {
@@ -200,6 +201,12 @@ struct AgentLifecycleSnapshot: Decodable, Sendable {
             revision: revision,
             appliedRevision: applied_revision
         )
+    }
+
+    func isOlderThan(_ current: AgentLifecycleSnapshot) -> Bool {
+        if revision != current.revision { return revision < current.revision }
+        if applied_revision != current.applied_revision { return applied_revision < current.applied_revision }
+        return !lifecycleFlags.disabled && current.lifecycleFlags.disabled
     }
 
     static func decode(from value: JSONValue) -> AgentLifecycleSnapshot? {

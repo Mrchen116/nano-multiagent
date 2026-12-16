@@ -395,6 +395,29 @@ final class AgentStatusParityTests: XCTestCase {
         XCTAssertEqual(store.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.offline)
         XCTAssertEqual(directory.items.first?.displayStatus, .offline)
     }
+
+    func testLifecycleSnapshotIsOlderThanPreventsSameRevisionStoppingDowngrade() {
+        let confirmed = AgentLifecycleSnapshot(
+            agent_id: "e2e-global",
+            desired: "disabled",
+            revision: 4,
+            applied_revision: 4,
+            observed: "disabled",
+            error_code: nil,
+            error_detail: nil
+        )
+        let httpStoppingReceipt = AgentLifecycleSnapshot(
+            agent_id: "e2e-global",
+            desired: "disabled",
+            revision: 4,
+            applied_revision: 3,
+            observed: "stopping",
+            error_code: nil,
+            error_detail: nil
+        )
+        XCTAssertTrue(httpStoppingReceipt.isOlderThan(confirmed))
+        XCTAssertFalse(confirmed.isOlderThan(httpStoppingReceipt))
+    }
 }
 
 private actor StatusFixtureTransport: HTTPTransport {

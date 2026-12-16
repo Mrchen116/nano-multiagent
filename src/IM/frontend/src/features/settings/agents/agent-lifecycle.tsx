@@ -15,6 +15,18 @@ import { AgentRow, type AgentRowProps } from './agent-row';
 
 const read = (id: string, signal?: AbortSignal) => sendImJson(settingsHttp.lifecycle.request({params:{agent_id:id}}),signal,'Agent lifecycle');
 
+function isNewerLifecycleSnapshot(
+  current: AgentLifecycleSnapshot | undefined,
+  incoming: AgentLifecycleSnapshot,
+): boolean {
+  if (!current) return false;
+  if (current.revision !== incoming.revision) return current.revision > incoming.revision;
+  const curApplied = current.applied_revision ?? -1;
+  const incApplied = incoming.applied_revision ?? -1;
+  if (curApplied !== incApplied) return curApplied > incApplied;
+  return Boolean(current.confirmed_at) && !incoming.confirmed_at;
+}
+
 /** Keep immediate lifecycle intent separate from editable configuration and device presence. */
 export function useAgentLifecycle(agentId: string) {
   const self = useAuthStore(s => s.user?.id);
@@ -54,7 +66,9 @@ export function useAgentLifecycle(agentId: string) {
     },
     onSuccess: async value => {
       await client.cancelQueries({queryKey: key});
-      const state = client.setQueryData<AgentLifecycleSnapshot>(key, current => current && current.revision > value.revision ? current : value);
+      const state = client.setQueryData<AgentLifecycleSnapshot>(key, current =>
+        isNewerLifecycleSnapshot(current, value) ? current! : value
+      );
       // Immediately patch all known contact/directory/work caches so lists, headers, and cards extinguish/restore dots without waiting.
       if (state) {
         updateLifecycleCaches(client, self, agentId, lifecycleFlagsFromSnapshot(state));
@@ -262,8 +276,11 @@ function updateLifecycleCaches(
   }
   client.setQueryData<LifecycleRow[]>(['settings', 'agents'], patchList);
   client.setQueryData<LifecycleRow[]>(['chat', 'agents'], patchList);
-  client.setQueryData<Record<string, unknown>>(['chat-work-activity', agentId], prev =>
-    prev ? { ...prev, ...flags } : prev);
+  client.setQueryData<Record<string, unknown>>(['chat-work-activity', agentId], prev => {
+    if (!prev) return prev;
+    if (flags.lifecycle_stopping && prev.lifecycle_disabled === true) return prev;
+    return { ...prev, ...flags };
+  });
 }
 
 /** Apply live state to known rows; recovery reloads the full authorized directory. */

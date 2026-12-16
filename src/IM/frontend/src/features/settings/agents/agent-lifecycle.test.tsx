@@ -155,6 +155,24 @@ it('keeps a confirmed directory badge when the same stop request returns its ear
   expect(client.getQueryData(key)).toEqual([{agent_id:'a',lifecycle_disabled:true}]);
 });
 
+it('keeps confirmed lifecycle snapshot and work activity when an earlier same-revision stopping HTTP receipt resolves after WS confirmation', async () => {
+  let finishStop!: (response:Response) => void;
+  vi.stubGlobal('fetch',vi.fn(async (_url, init) => init?.method === 'PUT'
+    ? new Promise<Response>(resolve => { finishStop=resolve; })
+    : Response.json(snapshot())));
+  const client=mount(true);
+  const workKey=['chat-work-activity','a'];
+  client.setQueryData(workKey,{agent_id:'a',lifecycle_disabled:false,lifecycle_stopping:false});
+  await userEvent.click(await screen.findByRole('button',{name:'Disable Agent'}));
+  await userEvent.click(screen.getByRole('button',{name:'Confirm disable'}));
+  // Gateway confirmation arrives via WS refetch before PUT response resolves.
+  client.setQueryData(['agent-lifecycle','u','a'],{...snapshot('disabled','disabled',2),applied_revision:2,confirmed_at:'2026-04-20T00:00:02Z'});
+  client.setQueryData(workKey,{agent_id:'a',lifecycle_disabled:true,lifecycle_stopping:false});
+  finishStop(Response.json({...snapshot('disabled','stopping',2),applied_revision:1,confirmed_at:null}));
+  await waitFor(() => expect(screen.getByRole('button',{name:'Enable Agent'})).toBeEnabled());
+  expect(client.getQueryData(workKey)).toEqual({agent_id:'a',lifecycle_disabled:true,lifecycle_stopping:false});
+});
+
 it('stops background lifecycle polling when the agent returns 404', async () => {
   vi.useFakeTimers();
   try {
