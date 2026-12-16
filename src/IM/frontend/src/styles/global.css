@@ -2019,7 +2019,7 @@ body {
   padding: 0.5rem 0.75rem;
   font: inherit;
   font-size: 0.9rem;
-  line-height: inherit;
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow: hidden;
   overflow-y: auto;
@@ -2032,6 +2032,20 @@ body {
   background: transparent;
   font-style: normal;
   text-decoration: none;
+}
+
+.chat-composer-task-link {
+  color: oklch(0.50 0.18 255);
+  background: transparent;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, oklch(0.50 0.18 255) 48%, transparent);
+}
+
+.chat-composer-task-link--hovered {
+  color: oklch(0.42 0.18 255);
+  text-decoration-color: currentColor;
 }
 
 /* bugfix-358: 已发送消息里的 mention chip 与 composer 高亮同色,
@@ -2077,6 +2091,10 @@ body {
   background: transparent;
   caret-color: var(--im-text);
   color: transparent;
+}
+
+.chat-composer-highlight-input--link-hover {
+  cursor: pointer;
 }
 
 .chat-composer-highlight-input::placeholder {

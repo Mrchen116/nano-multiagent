@@ -62,9 +62,9 @@ struct TaskEmbeddedCardsView: View {
                     client: client,
                     graphID: target.graph_id,
                     nodeID: target.node_id,
-                    onReference: { chatID, text, threadRootID in
+                    onReference: { chatID, payload, threadRootID in
                         inspectedRef = nil
-                        chat.prepareTaskReference(conversationID: chatID, text: text, threadRootID: threadRootID)
+                        chat.prepareTaskReference(conversationID: chatID, taskReference: payload, threadRootID: threadRootID)
                         var url = client.baseURL.appending(path: "chat").appending(component: chatID)
                         if let rootID = threadRootID, !rootID.isEmpty {
                             var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)

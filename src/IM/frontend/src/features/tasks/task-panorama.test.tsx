@@ -75,9 +75,13 @@ describe("panorama, focus pagination, and chat return context", () => {
     await screen.findByRole("button", { name: "Discuss this task in chat" });
     await userEvent.click(screen.getByRole("button", { name: "Discuss this task in chat" }));
     expect(router.state.location.pathname).toBe("/chat/home");
-    expect(screen.getByRole("textbox")).toHaveValue("@Nano Please check\n\n[Task: Z Hybrid](/tasks/tg-1?scope=A&node=Z)\n");
+    expect(screen.getByRole("textbox")).toHaveValue("@Nano Please check\n\nZ Hybrid");
     expect(screen.getByText("design.pdf")).toBeInTheDocument();
-    expect(composerStoreFor("user-1").get("home")?.draftMentions).toEqual([{ label: "@Nano", type: "agent", target_id: "nano" }]);
+    expect(composerStoreFor("user-1").get("home")?.draftMentions).toEqual([{ label: "@Nano", type: "agent", target_id: "nano", start: 0, end: 5 }]);
+    expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
+      { label: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 20, end: 28 },
+    ]);
+    expect(document.querySelector(".chat-composer-task-link")).toHaveTextContent("Z Hybrid");
     expect(onSend).not.toHaveBeenCalled();
   });
 
@@ -95,7 +99,10 @@ describe("panorama, focus pagination, and chat return context", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Discuss this task in chat" }));
     await act(async () => { confirm(); });
     await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
-    expect(screen.getByRole("textbox")).toHaveValue("[Task: Z Hybrid](/tasks/tg-1?scope=A&node=Z)\n");
+    expect(screen.getByRole("textbox")).toHaveValue("Z Hybrid");
+    expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
+      { label: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 0, end: 8 },
+    ]);
   });
 
   it("restores a mobile nested deep link, closes detail without moving canvas, and rejects invalid scopes", async () => {

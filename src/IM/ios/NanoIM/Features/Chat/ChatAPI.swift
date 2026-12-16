@@ -32,7 +32,7 @@ extension IMClient {
         if frozen.requestBody == nil {
             let isThreadWithoutAttachments = interaction == nil && draft.threadRootMessageID != nil && draft.attachments.isEmpty
             frozen.requestBody = try JSONEncoder().encode(Body(sender: ActorRef(type: "user", id: userID),
-                content: ChatText.wire(draft.content, participants: participants),
+                content: draft.wireContent ?? ChatText.wire(draft.content, participants: participants),
                 attachments: isThreadWithoutAttachments ? nil : draft.attachments,
                 timezone: TimeZone.autoupdatingCurrent.identifier, interaction_reply: interaction,
                 reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil,

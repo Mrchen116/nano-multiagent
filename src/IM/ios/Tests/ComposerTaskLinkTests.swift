@@ -1,0 +1,229 @@
+import Foundation
+import Testing
+import UIKit
+@testable import NanoIM
+
+@Suite("Composer Task Links")
+struct ComposerTaskLinkTests {
+    private let origin = URL(string: "https://im.nanoim.win")!
+
+    @Test("Appends clean title without raw Markdown and preserves existing draft")
+    func appendsCleanTitleWithoutRawMarkdown() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_0d957d3f?node=n1")!
+        let payload = TaskReferencePayload(title: "让 PA 私聊里更新后的结果容易找对", url: url)
+
+        let first = ComposerTaskLink.append(to: "", existingLinks: [], payload: payload)
+        #expect(first.text == "让 PA 私聊里更新后的结果容易找对")
+        #expect(first.links == [
+            DraftTaskLink(label: "让 PA 私聊里更新后的结果容易找对", url: url, start: 0, end: (first.text as NSString).length)
+        ])
+        #expect(first.selection == NSRange(location: (first.text as NSString).length, length: 0))
+
+        let url2 = URL(string: "https://im.nanoim.win/tasks/tg_2?node=n2")!
+        let second = ComposerTaskLink.append(
+            to: "先看这个",
+            existingLinks: [],
+            payload: TaskReferencePayload(title: "验证任务", url: url2)
+        )
+        #expect(second.text == "先看这个\n\n验证任务")
+        #expect(second.links.count == 1)
+        #expect(second.links[0].start == 6)
+        #expect(second.links[0].end == 10)
+    }
+
+    @Test("Atomic Backspace deletes entire task link without touching adjacent plain text")
+    func atomicBackspacePreservesAdjacentProse() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_1?node=n1")!
+        let text = "先看 重构同步链 这啥意思"
+        let link = DraftTaskLink(label: "重构同步链", url: url, start: 3, end: 8)
+
+        // Single Backspace at span.end passes range [7, 8) to shouldChangeTextIn.
+        let deleted = ComposerTaskLink.tryAtomicDelete(in: text, links: [link], range: NSRange(location: 7, length: 1))
+        #expect(deleted?.text == "先看  这啥意思")
+        #expect(deleted?.links.isEmpty == true)
+        #expect(deleted?.selection == NSRange(location: 3, length: 0))
+
+        // Deleting adjacent plain text outside the link returns nil (normal editing).
+        let plainDelete = ComposerTaskLink.tryAtomicDelete(in: text, links: [link], range: NSRange(location: 8, length: 1))
+        #expect(plainDelete == nil)
+    }
+
+    @Test("Reconciles settled IME text changes before and after a task link")
+    func reconcilesSettledIMEText() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_1?node=n1")!
+        let initial = "任务标题"
+        let initialLinks = [DraftTaskLink(label: "任务标题", url: url, start: 0, end: 4)]
+
+        // Typing Chinese before link after IME commit.
+        let afterPrefix = ComposerTaskLink.reconcile(previousText: initial, nextText: "请问任务标题", links: initialLinks)
+        #expect(afterPrefix == [DraftTaskLink(label: "任务标题", url: url, start: 2, end: 6)])
+
+        // Typing after link.
+        let afterSuffix = ComposerTaskLink.reconcile(previousText: "请问任务标题", nextText: "请问任务标题 这啥意思", links: afterPrefix)
+        #expect(afterSuffix == [DraftTaskLink(label: "任务标题", url: url, start: 2, end: 6)])
+    }
+
+    @Test("Single-pass wire serialization escapes brackets and never converts @ inside task titles")
+    func singlePassWireSerializationProtectsAtInsideTitle() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_9?node=n3")!
+        let title = "[紧急] 评审 @Alice 方案"
+        let text = "@Alice \(title) 请看"
+        let link = DraftTaskLink(label: title, url: url, start: 7, end: 7 + (title as NSString).length)
+        let alice = ActorRef(type: "user", id: "u_alice", display_name: "Alice", user_id: "u_alice")
+
+        let wire = ComposerTaskLink.wireContent(text, links: [link], participants: [alice])
+        #expect(wire == "<mention type=\"user\" target_id=\"u_alice\"/> [\\[紧急\\] 评审 @Alice 方案](https://im.nanoim.win/tasks/tg_9?node=n3) 请看")
+    }
+
+    @Test("Decode stored draft unescapes brackets and only restores current-origin task routes")
+    func decodeStoredDraftHandlesEscapesAndOriginFiltering() {
+        let raw = "前面 [\\[紧急\\] 审批](https://im.nanoim.win/tasks/tg_1?node=n2) 中间 [外链](https://example.com/tasks/tg_1) 还有 [聊天](https://im.nanoim.win/chat/c1)"
+        let decoded = ComposerTaskLink.decodeStoredDraft(raw, origin: origin)
+
+        #expect(decoded.text == "前面 [紧急] 审批 中间 [外链](https://example.com/tasks/tg_1) 还有 [聊天](https://im.nanoim.win/chat/c1)")
+        #expect(decoded.links.count == 1)
+        #expect(decoded.links[0].label == "[紧急] 审批")
+        #expect(decoded.links[0].url.absoluteString == "https://im.nanoim.win/tasks/tg_1?node=n2")
+        #expect(decoded.links[0].start == 3)
+        #expect(decoded.links[0].end == 10)
+    }
+
+    @Test("ChatText.completion suppresses mention and slash pickers inside or at end of task links")
+    func completionSuppressedOnTaskLinks() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_at?node=n1")!
+        let mentionTitle = "评审 @Alice"
+        let mentionLink = DraftTaskLink(label: mentionTitle, url: url, start: 0, end: (mentionTitle as NSString).length)
+        #expect(ChatText.completion(mentionTitle, selection: NSRange(location: mentionLink.end, length: 0), mentions: true, participants: [], taskLinks: [mentionLink]) == nil)
+
+        let slashTitle = "/new 任务"
+        let slashLink = DraftTaskLink(label: slashTitle, url: url, start: 0, end: (slashTitle as NSString).length)
+        #expect(ChatText.completion(slashTitle, selection: NSRange(location: slashLink.end, length: 0), mentions: true, participants: [], taskLinks: [slashLink]) == nil)
+    }
+
+    @Test("Attributed string styles task link with accent color and never attaches NSAttributedString.Key.link")
+    func attributedStringAvoidsUIKitLinkAttribute() {
+        let url = URL(string: "https://im.nanoim.win/tasks/tg_1?node=n1")!
+        let link = DraftTaskLink(label: "任务A", url: url, start: 3, end: 6)
+        let attr = ComposerTaskLink.attributedString(
+            for: "先看 任务A 吧",
+            links: [link],
+            font: .preferredFont(forTextStyle: .body),
+            inkColor: .label,
+            linkColor: .systemBlue
+        )
+        #expect(attr.attribute(.link, at: 3, effectiveRange: nil) == nil)
+        #expect((attr.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? UIColor) == .systemBlue)
+        #expect((attr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor) == .label)
+    }
+
+    @MainActor
+    @Test("ChatStore structured prepareTaskReference migrates task link cleanly on stale-thread fallback and preserves wireContent")
+    func storeStructuredReferenceAndStaleThreadFallback() async {
+        let client = IMClient(baseURL: origin)
+        let user = AuthUser(
+            id: "u_me",
+            username: "me",
+            display_name: "Me",
+            owner_id: "u_me",
+            locale: "zh-CN",
+            membership_status: "active",
+            is_company_admin: false,
+            owned_node_ids: [],
+            created_at: "2026-12-16T00:00:00Z"
+        )
+        let store = ChatStore(client: client, user: user)
+        let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_fb?node=n9")!
+        let payload = TaskReferencePayload(title: "回退任务", url: taskURL)
+
+        store.prepareTaskReference(conversationID: "c1", taskReference: payload, threadRootID: "missing_root")
+        #expect(store.threadDraft(conversationID: "c1", rootMessageID: "missing_root") == "回退任务")
+        #expect(store.threadTaskLinks(conversationID: "c1", rootMessageID: "missing_root").count == 1)
+        #expect(store.pendingThreadTarget?.fallbackTaskReference == payload)
+
+        // Main draft serialized storage roundtrip & list summary stay clean.
+        store.prepareTaskReference(conversationID: "c2", taskReference: payload, threadRootID: nil)
+        #expect(store.drafts["c2"] == "回退任务")
+        #expect(store.draftTaskLinks["c2"]?.count == 1)
+        #expect(store.serializedDraftForStorage("c2") == "[回退任务](https://im.nanoim.win/tasks/tg_fb?node=n9)")
+        #expect(ChatListView.draftSummary(text: store.drafts["c2"], photoCount: 0, fileCount: 0) == "回退任务")
+
+        // prepareMessage prefers frozen wireContent without double-running ChatText.wire on title @mentions.
+        let alice = ActorRef(type: "user", id: "u_alice", display_name: "Alice", user_id: "u_alice")
+        let title = "评审 @Alice"
+        let rawWire = ComposerTaskLink.wireContent("@Alice \(title)", links: [
+            DraftTaskLink(label: title, url: taskURL, start: 7, end: 7 + (title as NSString).length)
+        ], participants: [alice])
+        let prepared = try? client.prepareMessage(
+            PendingSend(content: "@Alice [评审 @Alice](https://im.nanoim.win/tasks/tg_fb?node=n9)", wireContent: rawWire, attachments: []),
+            userID: user.id,
+            participants: [alice]
+        )
+        let bodyString = prepared?.requestBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        #expect(bodyString.contains("[评审 @Alice](https:\\/\\/im.nanoim.win\\/tasks\\/tg_fb?node=n9)") || bodyString.contains("[评审 @Alice](https://im.nanoim.win/tasks/tg_fb?node=n9)"))
+        #expect(bodyString.contains("target_id=\\\"u_alice\\\""))
+    }
+
+    @MainActor
+    @Test("PasteTextView hit-tests task link rects, opens on tap, and Coordinator atomically backspaces link")
+    func nativeTextViewHitTestAndAtomicBackspace() {
+        let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_ui?node=n1")!
+        let title = "点击验证任务"
+        let fullText = "先看 \(title) 再说"
+        let link = DraftTaskLink(label: title, url: taskURL, start: 3, end: 3 + (title as NSString).length)
+
+        var liveText = fullText
+        var liveLinks = [link]
+        var selection = NSRange(location: link.end, length: 0)
+        var editing = true
+        var composing = false
+        var openedURLs: [URL] = []
+
+        let composer = ComposerTextView(
+            text: .init(get: { liveText }, set: { liveText = $0 }),
+            taskLinks: .init(get: { liveLinks }, set: { liveLinks = $0 }),
+            selection: .init(get: { selection }, set: { selection = $0 }),
+            editing: .init(get: { editing }, set: { editing = $0 }),
+            composing: .init(get: { composing }, set: { composing = $0 }),
+            enabled: true,
+            onUpdateDraft: { text, links in
+                liveText = text
+                liveLinks = links
+            },
+            onOpenTaskLink: { url in openedURLs.append(url) }
+        )
+        let coordinator = composer.makeCoordinator()
+        let textView = ComposerTextView.PasteTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        textView.delegate = coordinator
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
+        textView.onOpenTaskLink = { url in openedURLs.append(url) }
+        coordinator.syncFromSwiftUI(textView, text: liveText, links: liveLinks, force: true)
+        textView.layoutIfNeeded()
+
+        // Hit-test inside the rendered task title rect succeeds, while far-right empty area returns nil.
+        let startPos = textView.position(from: textView.beginningOfDocument, offset: link.start)!
+        let endPos = textView.position(from: textView.beginningOfDocument, offset: link.end)!
+        let textRange = textView.textRange(from: startPos, to: endPos)!
+        let firstRect = textView.selectionRects(for: textRange).first { !$0.rect.isEmpty }!.rect
+        let hitCenter = CGPoint(x: firstRect.midX, y: firstRect.midY)
+        #expect(textView.taskLink(at: hitCenter)?.url == taskURL)
+        #expect(textView.taskLink(at: CGPoint(x: 310, y: 65)) == nil)
+
+        // VoiceOver custom action opens the task link.
+        #expect(textView.accessibilityCustomActions?.count == 1)
+        _ = textView.accessibilityCustomActions?.first?.actionHandler?(textView.accessibilityCustomActions!.first!)
+        #expect(openedURLs == [taskURL])
+
+        // Backspace at span.end (range [end-1, end)) deletes ONLY the whole link, preserving adjacent prose.
+        let allowDefault = coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: link.end - 1, length: 1),
+            replacementText: ""
+        )
+        #expect(allowDefault == false)
+        #expect(liveText == "先看  再说")
+        #expect(liveLinks.isEmpty)
+        #expect(textView.text == "先看  再说")
+        #expect(textView.selectedRange == NSRange(location: 3, length: 0))
+    }
+}

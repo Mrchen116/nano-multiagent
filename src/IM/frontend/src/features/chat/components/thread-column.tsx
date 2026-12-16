@@ -24,7 +24,7 @@ import {
   type ComposerUpload,
 } from "./composer-draft-store";
 import type { InteractionReplyInput } from "../interactive/types";
-import { reconstructWireContent, trimDraftWithMentions } from "./mention-parser";
+import { reconstructWireContent, trimDraftWithEntities } from "./mention-parser";
 import {
   deleteOptimisticSend,
   enqueueOptimisticSend,
@@ -371,7 +371,7 @@ export function ThreadColumn({
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
-  const { draft, draftMentions: mentions, replyTo, slashDismissed = false } = snapshot;
+  const { draft, draftMentions: mentions, draftTaskLinks = [], replyTo, slashDismissed = false } = snapshot;
   const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
@@ -653,8 +653,8 @@ export function ThreadColumn({
     if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
       return;
     }
-    const trimmed = trimDraftWithMentions(submitted.draft, submitted.draftMentions);
-    const text = reconstructWireContent(trimmed.draft, trimmed.mentions);
+    const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? []);
+    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -668,6 +668,7 @@ export function ThreadColumn({
       text,
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
+      draftTaskLinks: trimmed.taskLinks,
       attachments: submittedAttachments,
       replyTo: submitted.replyTo,
       draftSnapshot: submitted,
@@ -681,6 +682,7 @@ export function ThreadColumn({
         replyTo: undefined,
         draft: "",
         draftMentions: [],
+        draftTaskLinks: [],
         slashDismissed: false,
         revision: randomUuid(),
         pending: submitted.pending.filter((item) => !submittedUrls.has(item.url)),
@@ -1002,6 +1004,7 @@ export function ThreadColumn({
             inputRef={inputRef}
             draft={draft}
             draftMentions={mentions}
+            draftTaskLinks={draftTaskLinks}
             replyTo={replyTo}
             pending={pending}
             uploads={uploads}

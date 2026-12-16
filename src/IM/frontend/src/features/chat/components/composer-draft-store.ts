@@ -28,6 +28,13 @@ export type ComposerDraftMention = {
   end?: number;
 };
 
+export type ComposerDraftTaskLink = {
+  label: string;
+  url: string;
+  start: number;
+  end: number;
+};
+
 export type ComposerUpload = {
   id: string;
   file: File;
@@ -42,6 +49,7 @@ export type ComposerSnapshot = {
   replyTo?: import("../chat-types").ReplyReference;
   draft: string;
   draftMentions: ComposerDraftMention[];
+  draftTaskLinks?: ComposerDraftTaskLink[];
   pending: Attachment[];
   uploads?: ComposerUpload[];
   slashDismissed: boolean;
@@ -50,6 +58,7 @@ export type ComposerSnapshot = {
 export const EMPTY_COMPOSER_SNAPSHOT: ComposerSnapshot = {
   draft: "",
   draftMentions: [],
+  draftTaskLinks: [],
   pending: [],
   uploads: [],
   slashDismissed: false
@@ -61,6 +70,7 @@ export function cloneComposerSnapshot(live: ComposerSnapshot): ComposerSnapshot 
     replyTo: live.replyTo,
     draft: live.draft,
     draftMentions: [...live.draftMentions],
+    draftTaskLinks: [...(live.draftTaskLinks ?? [])],
     pending: [...live.pending],
     uploads: [...(live.uploads ?? [])],
     slashDismissed: live.slashDismissed
@@ -170,6 +180,7 @@ function hydrateStoreFromStorage(
         replyTo: entry.replyTo,
         draft: entry.draft,
         draftMentions: Array.isArray(entry.draftMentions) ? entry.draftMentions : [],
+        draftTaskLinks: Array.isArray(entry.draftTaskLinks) ? entry.draftTaskLinks : [],
         pending: Array.isArray(entry.pending) ? entry.pending : [],
         uploads: [],
         slashDismissed: Boolean(entry.slashDismissed),
@@ -192,6 +203,7 @@ function persistStoreToStorage(
       const hasContent =
         snap.draft.length > 0 ||
         snap.draftMentions.length > 0 ||
+        (snap.draftTaskLinks?.length ?? 0) > 0 ||
         Boolean(snap.replyTo) ||
         snap.pending.length > 0;
       if (!hasContent) continue;
@@ -200,6 +212,7 @@ function persistStoreToStorage(
         replyTo: snap.replyTo,
         draft: snap.draft,
         draftMentions: snap.draftMentions,
+        draftTaskLinks: snap.draftTaskLinks ?? [],
         pending: snap.pending,
         slashDismissed: snap.slashDismissed,
       };
@@ -289,6 +302,7 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const uploads = current.uploads ?? [];
   const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
+    || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))
     || (patch.uploads && (patch.uploads.length !== uploads.length || patch.uploads.some((item, i) => item.id !== uploads[i]?.id)));
   if (changed) next.revision = randomUuid();

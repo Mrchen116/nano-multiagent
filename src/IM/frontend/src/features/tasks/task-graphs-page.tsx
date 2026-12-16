@@ -12,6 +12,7 @@ import {
   editComposerDraft,
   threadDraftKey,
 } from "../chat/components/composer-draft-store";
+import { appendTaskLinkToDraft } from "../chat/components/composer-task-links";
 import { TaskDetailDrawer } from "./task-detail-drawer";
 import { TaskEditor, type TaskEditTarget } from "./task-editor";
 import { TaskFocusDesk } from "./task-focus-desk";
@@ -388,17 +389,21 @@ export function TaskGraphsPage() {
     const threadRoot = node.last_chat_id === graph.conversation?.id ? (graph.thread_root_id ?? null) : null;
     const draftKey = threadRoot ? threadDraftKey(node.last_chat_id, threadRoot) : node.last_chat_id;
     const current = store.get(draftKey) ?? EMPTY_COMPOSER_SNAPSHOT;
-    const title = node.title.replace(/([\\[\]])/g, "\\$1");
-    const reference = `[${t("tasks.taskReference")}: ${title}](${taskGraphUrl(
-      graph.graph_id,
-      node.container_id ?? node.id,
-      node.id,
-    )})`;
+    const label = node.title.trim() || t("tasks.taskReference");
+    const url = taskGraphUrl(graph.graph_id, node.container_id ?? node.id, node.id);
+    const next = appendTaskLinkToDraft(
+      current.draft,
+      current.draftMentions,
+      current.draftTaskLinks ?? [],
+      { label, url },
+    );
     editComposerDraft(
       store,
       draftKey,
       {
-        draft: `${current.draft}${current.draft ? "\n\n" : ""}${reference}\n`,
+        draft: next.draft,
+        draftMentions: next.mentions,
+        draftTaskLinks: next.taskLinks,
       },
       node.last_chat_id,
     );

@@ -4,6 +4,7 @@ import type {
 } from "../../settings/agents/im-agent-config-api";
 import type { MentionCandidate } from "../chat-types";
 import { resolveMentionSpans, type DraftMention } from "./composer-mentions";
+import { isOffsetBlockedByTaskLinks, type DraftTaskLink } from "./composer-task-links";
 
 /**
  * feat-430: slash picker candidate model + pure assembly helpers.
@@ -158,6 +159,7 @@ export function matchSlashTrigger(
   selectionEnd: number = cursor,
   mentions: readonly DraftMention[] = [],
   mentionCandidates: readonly MentionCandidate[] = [],
+  taskLinks: readonly DraftTaskLink[] = [],
 ): SlashMatch | null {
   if (selectionEnd !== cursor) return null;
   const safeCursor = Math.max(0, Math.min(cursor, text.length));
@@ -165,6 +167,9 @@ export function matchSlashTrigger(
 
   const lineStart = LINE_START_SLASH_RE.exec(before);
   if (lineStart) {
+    if (isOffsetBlockedByTaskLinks(text, safeCursor, 0, safeCursor, taskLinks)) {
+      return null;
+    }
     return {
       start: 0,
       end: safeCursor,
@@ -178,6 +183,9 @@ export function matchSlashTrigger(
   const tail = TRAILING_SLASH_RE.exec(before);
   if (!tail || !tail[1]) return null;
   const slashStart = tail.index + tail[1].length;
+  if (isOffsetBlockedByTaskLinks(text, safeCursor, slashStart, safeCursor, taskLinks)) {
+    return null;
+  }
   const leading = before.slice(0, slashStart);
 
   // Prefer resolved bound mentions so multi-word names like `@Plan Two ` match accurately.

@@ -231,12 +231,19 @@ describe("ConversationTasksPanel", () => {
     await waitFor(() => expect(applyBodies.length).toBe(1));
     expect(applyBodies[0].conversation_id).toBe("c-dm");
 
-    // Clicking Discuss appends reference into associated thread draft without overwriting existing draft and opens thread.
+    // Clicking Discuss appends a structured clickable task link into associated thread draft without raw Markdown.
     const discussBtn = within(dialog).getByRole("button", { name: /Discuss|去聊天讨论/i });
     await userEvent.click(discussBtn);
     expect(openThreadSpy).toHaveBeenCalledWith("msg-thread-1");
-    expect(store.get(tKey)?.draft).toContain("Existing thread draft");
-    expect(store.get(tKey)?.draft).toContain("/tasks/g-1");
+    expect(store.get(tKey)?.draft).toBe("Existing thread draft\n\nApprove launch email");
+    expect(store.get(tKey)?.draftTaskLinks).toEqual([
+      {
+        label: "Approve launch email",
+        url: "/tasks/g-1?scope=n-root&node=n-prop",
+        start: 23,
+        end: 43,
+      },
+    ]);
 
     // Re-open root goal, verify back button returns to list cleanly, then open and enter panorama with return_chat=c-dm.
     await userEvent.click(screen.getByText("Ship Q4 launch"));
