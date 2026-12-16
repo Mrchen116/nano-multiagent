@@ -6574,9 +6574,26 @@ a.im-md-link--in-app:hover {
   .chat-composer-attachment-spinner { animation: none; }
 }
 
-/* Reply previews stay single-line and surface-adapted so the new message leads. */
+/* Reply previews stay single-line and surface-adapted so the new message leads.
+   User bubbles shrink-to-fit by default; give quoted user rows (both persisted
+   and optimistic) a definite column width so min(100%, 15rem) applies
+   symmetrically with agent bubbles without widening ordinary short replies. */
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote),
+.chat-bubble--user:has(> .chat-bubble-column > .chat-optimistic-bubble-row > .chat-bubble-card > .chat-message-quote) {
+  width: 100%;
+}
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote) > .chat-bubble-column,
+.chat-bubble--user:has(> .chat-bubble-column > .chat-optimistic-bubble-row > .chat-bubble-card > .chat-message-quote) > .chat-bubble-column {
+  flex: 1;
+}
+.chat-optimistic-bubble-row:has(> .chat-bubble-card > .chat-message-quote) {
+  width: 100%;
+}
 .chat-bubble-card:has(> .chat-message-quote) {
   min-width: min(100%, 15rem);
+}
+.chat-optimistic-bubble-row > .chat-bubble-card:has(> .chat-message-quote) {
+  min-width: min(calc(100% - 28px), 15rem);
 }
 .chat-composer-reply {
   display: flex;
