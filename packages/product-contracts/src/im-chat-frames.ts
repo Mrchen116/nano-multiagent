@@ -246,7 +246,7 @@ export const userPing = {op:'ping'} as const;
 export const userPong = {op:'pong'} as const;
 export const userResync = {
   schema:z.object({op:z.literal('resync_required'),reason:text.optional()}),
-  frame(reason:'gap_too_large'|'replay_window_expired'|'invalid_event') { return {op:'resync_required' as const,reason}; },
+  frame(reason:'gap_too_large'|'replay_window_expired'|'invalid_event'|'cursor_ahead_of_event_store') { return {op:'resync_required' as const,reason}; },
 };
 
 /** Apply the existing zero-cursor fallback and leave unrelated control ops unhandled. */

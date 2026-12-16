@@ -215,7 +215,8 @@ it('keeps preferences private and still broadcasts a combined title and preferen
   expect(broadcast.mock.calls).toMatchObject([[['u1'],{event_type:'conversation.preference_updated',data:{is_muted:true,is_pinned:true}}]]);
   broadcast.mockClear();
   expect((await patch({title:'New title',is_muted:false})).statusCode).toBe(200);
-  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.membership_changed','conversation.preference_updated']));
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.updated','conversation.preference_updated']));
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).not.toContain('conversation.membership_changed');
 });
 
 it('keeps ownership and shared-project visibility separate without querying once per reader', () => {

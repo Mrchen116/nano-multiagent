@@ -1704,6 +1704,21 @@ final class ChatStore {
             NotificationCenter.default.post(name: UserProfileUpdate.notification, object: client, userInfo: ["update": update])
             return
         }
+        if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
+            if let index = conversations.firstIndex(where: { $0.id == chat }) {
+                conversations[index].title = nextTitle
+                let updated = conversations[index]
+                Task {
+                    if let request = try? await readRequest() {
+                        _ = try? await persistConversation(updated, request: request)
+                    }
+                }
+            }
+            if inspectedConversation?.id == chat {
+                inspectedConversation?.title = nextTitle
+            }
+            return
+        }
         if event.event_type == "conversation.read" || event.event_type == "conversation.preference_updated" {
             if let chat, let index = conversations.firstIndex(where: { $0.id == chat }) {
                 if let unread = data["unread_count"].intValue { conversations[index].unread_count = max(0, unread) }

@@ -20,6 +20,7 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'node.update_changed':z.object({node_id:id}),
   'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),
   'conversation.membership_changed':conversation,
+  'conversation.updated':conversation.extend({title:id}),
   'conversation.execution_cleanup':conversation.extend({execution_cleanup_revision:z.int().nonnegative()}),
   'conversation.preference_updated':preference,
   'conversation.read':z.union([
@@ -199,7 +200,10 @@ export function validateCanonicalUserStreamEvent(
       ) malformed(eventType);
       return;
     case "message.delta":
-      if (typeof payload.delta_text !== "string") malformed(eventType);
+      if (
+        typeof payload.delta_text !== "string"
+        || (payload.offset !== undefined && (typeof payload.offset !== "number" || !Number.isInteger(payload.offset) || payload.offset < 0))
+      ) malformed(eventType);
       return;
     case "message.completed":
       if (

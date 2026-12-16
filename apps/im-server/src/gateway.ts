@@ -467,8 +467,13 @@ export class Gateway {
     // Check the bounded visible cut before loading or ordering any event bodies.
     const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
     const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
-    if (heads.length > 2000 || expired) {
-      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
+    if (cursor > top || heads.length > 2000 || expired) {
+      this.write(
+        b.socket,
+        userResync.frame(
+          cursor > top ? 'cursor_ahead_of_event_store' : heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired',
+        ),
+      );
     } else if (heads.length) {
       const replayFrames: Row[] = [];
       for (const e of all(
