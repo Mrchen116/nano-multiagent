@@ -10,6 +10,7 @@ import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { sendImJson } from '../../auth/auth-fetch';
 import { useAuthStore } from '../../auth/auth-store';
 import { bindAnchoredPopover } from '../../chat/components/bind-anchored-popover';
+import { lifecycleFlagsFromSnapshot } from '../../chat/agent-presence';
 import { AgentRow, type AgentRowProps } from './agent-row';
 
 const read = (id: string, signal?: AbortSignal) => sendImJson(settingsHttp.lifecycle.request({params:{agent_id:id}}),signal,'Agent lifecycle');
@@ -54,9 +55,9 @@ export function useAgentLifecycle(agentId: string) {
     onSuccess: async value => {
       await client.cancelQueries({queryKey: key});
       const state = client.setQueryData<AgentLifecycleSnapshot>(key, current => current && current.revision > value.revision ? current : value);
-      // The node can confirm a stop over WS before the HTTP "stopping" receipt arrives.
-      if (state && (state.desired==='enabled' || confirmedDisabled(state))) {
-        updateDirectoryBadge(client,self,agentId,confirmedDisabled(state));
+      // Immediately patch all known contact/directory/work caches so lists, headers, and cards extinguish/restore dots without waiting.
+      if (state) {
+        updateLifecycleCaches(client, self, agentId, lifecycleFlagsFromSnapshot(state));
       }
     },
     onError: () => { void client.invalidateQueries({queryKey: key}); }
@@ -69,15 +70,19 @@ export function AgentLifecycleChatNotice({agentId, name, deleted = false}: {agen
   const lifecycle = useAgentLifecycle(deleted ? "" : agentId);
   const l = useLabels();
   if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('Agent 已删除', 'Agent deleted')}</strong></div>;
-  if (lifecycle.query.data?.desired !== 'disabled') return null;
-  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('已停用','Disabled')}</strong><span>{l('新消息会保留，但该 Agent 不会处理。','New messages are kept, but this Agent will not process them.')}</span></div>;
+  const state = lifecycle.query.data;
+  if (state?.desired !== 'disabled') return null;
+  if (confirmedDisabled(state)) {
+    return <div className="chat-observer-notice" role="status"><strong>{name} · {l('已停用','Disabled')}</strong><span>{l('新消息会保留，但该 Agent 不会处理。','New messages are kept, but this Agent will not process them.')}</span></div>;
+  }
+  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('正在停用','Disabling')}</strong><span>{l('新消息会保留，但该 Agent 暂不处理。','New messages are kept, and this Agent is not processing them while stopping.')}</span></div>;
 }
 function useLabels() {
   const { i18n } = useTranslation();
   return (zh: string, en: string) => i18n.language.startsWith('zh') ? zh : en;
 }
-export function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown}) {
-  return state.desired === 'disabled' && state.observed === 'disabled' && typeof state.revision === 'number' && state.applied_revision === state.revision;
+export function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown} | null | undefined) {
+  return lifecycleFlagsFromSnapshot(state).lifecycle_disabled;
 }
 export function AgentLifecycleAction({lifecycle, canManage, online, name}: {lifecycle:Lifecycle; canManage:boolean; online:boolean; name?:string}) {
   const l = useLabels();
@@ -232,17 +237,33 @@ export function AgentLifecycleStatus({lifecycle, online, compact = false}: {life
     {lifecycle.query.isError && <button type="button" className="im-settings-action" onClick={() => void lifecycle.query.refetch()}>{l('刷新状态','Refresh state')}</button>}
   </div>;
 }
-type DirectoryBadge = {agent_id?:string; lifecycle_disabled?:boolean};
+type LifecycleRow = {agent_id?:string; lifecycle_disabled?:boolean; lifecycle_stopping?:boolean};
 
-function updateDirectoryBadge(client:QueryClient,self:string | undefined,agentId:string,disabled:boolean) {
-  for (const key of [['contacts',self,'agents'], ['public-agents',self]]) {
-    const rows=client.getQueryData<DirectoryBadge[]>(key);
-    const row=rows?.find(agent=>agent.agent_id===agentId);
-    if (!rows || row?.lifecycle_disabled===undefined || row.lifecycle_disabled===disabled) continue;
-    // A pending page read may predate this event. Keep its response from restoring the old badge.
-    void client.cancelQueries({queryKey:key,exact:true});
-    client.setQueryData(key,rows.map(agent=>agent===row ? {...agent,lifecycle_disabled:disabled} : agent));
+function updateLifecycleCaches(
+  client: QueryClient,
+  self: string | undefined,
+  agentId: string,
+  flags: { lifecycle_disabled: boolean; lifecycle_stopping: boolean },
+) {
+  const patchList = (rows?: LifecycleRow[]) =>
+    rows?.map(agent => {
+      if (agent.agent_id !== agentId) return agent;
+      // Never let a slower HTTP "stopping" receipt downgrade an already-confirmed disabled row.
+      if (flags.lifecycle_stopping && agent.lifecycle_disabled === true) return agent;
+      return { ...agent, ...flags };
+    });
+  if (self) {
+    for (const query of client.getQueryCache().findAll({ queryKey: ['contacts', self] })) {
+      void client.cancelQueries({ queryKey: query.queryKey, exact: true });
+      client.setQueryData<LifecycleRow[]>(query.queryKey, patchList);
+    }
+    void client.cancelQueries({ queryKey: ['public-agents', self], exact: true });
+    client.setQueryData<LifecycleRow[]>(['public-agents', self], patchList);
   }
+  client.setQueryData<LifecycleRow[]>(['settings', 'agents'], patchList);
+  client.setQueryData<LifecycleRow[]>(['chat', 'agents'], patchList);
+  client.setQueryData<Record<string, unknown>>(['chat-work-activity', agentId], prev =>
+    prev ? { ...prev, ...flags } : prev);
 }
 
 /** Apply live state to known rows; recovery reloads the full authorized directory. */
@@ -252,7 +273,7 @@ export function useDirectoryLifecycleRefresh(refetch: () => Promise<unknown>) {
   useEffect(() => subscribeUserStream({
     onEvent: ({eventType,payload}) => {
       if (eventType==='agent.lifecycle.changed' && typeof payload.agent_id==='string' && typeof payload.revision==='number')
-        updateDirectoryBadge(client,self,payload.agent_id,confirmedDisabled(payload));
+        updateLifecycleCaches(client, self, payload.agent_id, lifecycleFlagsFromSnapshot(payload));
     },
     onRecovery: async () => { await refetch(); }
   }), [client,self,refetch]);

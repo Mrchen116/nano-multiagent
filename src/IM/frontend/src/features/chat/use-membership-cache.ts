@@ -1,5 +1,4 @@
-import type { AgentHealthSummary } from "@nano/product-contracts";
-import type { Contact } from "./contacts-api";
+import { applyRealtimeStatusEvent } from "./agent-status-cache";
 import { contactUpdates } from "./contact-updates";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -86,25 +85,7 @@ export function useMembershipCache() {
         void refresh(true).catch(() => {});
         return;
       }
-      if (event.eventType === "agent.status_changed") {
-        const owner = useAuthStore.getState().user?.id;
-        const { agent_id, status, health } = event.payload;
-        if (!owner || typeof agent_id !== "string" || (status !== "online" && status !== "offline")) return;
-        const patch = health === null || (health && typeof health === "object" && "state" in health)
-          ? { health: health as AgentHealthSummary | null } : {};
-        // The directory is also used outside Chat. Presence never grants access to a new row.
-        const cache = client.getQueryCache();
-        for (const query of cache.findAll({ queryKey: ["contacts", owner] })) {
-          const applyStatus = () => client.setQueryData<Contact[]>(query.queryKey, rows => rows?.map(row =>
-            row.agent_id === agent_id ? { ...row, status, ...patch } : row));
-          const pending = query.state.fetchStatus !== "idle" ? query.promise : undefined;
-          applyStatus();
-          // An older directory snapshot can land after the live event, including on first load.
-          if (pending) void pending.then(() => {
-            if (!disposed && query.promise === pending && cache.get(query.queryHash) === query
-              && useAuthStore.getState().user?.id === owner) applyStatus();
-          }, () => {}); // A cancelled or failed read cannot overwrite the patch.
-        }
+      if (applyRealtimeStatusEvent(client, event, { isDisposed: () => disposed })) {
         return;
       }
       if (event.eventType === "conversation.preference_updated") {

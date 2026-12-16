@@ -264,7 +264,8 @@ export interface MentionCandidate {
   username?: string | null;
   subtitle?: string | null;
   initials: string;
-  status: "online" | "offline";
+  status: "online" | "offline" | "degraded";
+  displayStatus?: import("@nano/product-contracts/agent-health").AgentDisplayStatus;
 }
 
 // ─── Permission request types (auto_mode_gate ask flow) ──────────────────────

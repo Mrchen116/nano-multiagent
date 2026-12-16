@@ -8,17 +8,19 @@ import { conversationPreview, formatConversationDate } from './conversation-prev
 import { FailedSendRowIndicator } from './optimistic-send-bubble';
 
 /** Keep the owner's assistant pinned while showing the same live summary as other chats. */
-export function PersonalAgentEntry({ name, agentId, status, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
+export function PersonalAgentEntry({ name, agentId, status, disabled = false, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
   name?: string;
   agentId?: string;
   status?: AvatarStatus | null;
+  disabled?: boolean;
   pending?: boolean;
   conversation?: Conversation;
   active: boolean;
   hasFailedSend?: boolean;
   onSelect(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const directory = useMentionDirectory();
   const title = (!pending ? conversation?.title : undefined) || name || t('pa.create');
   const preview = !pending && conversation ? conversationPreview(conversation, t, directory) : '';
@@ -29,6 +31,7 @@ export function PersonalAgentEntry({ name, agentId, status, pending = false, con
       <span className="chat-sidebar-row-body">
         <span className="chat-sidebar-row-title-line">
           <span className="chat-sidebar-row-title">{title}</span>
+          {disabled && !pending && <span className="im-agent-lifecycle-badge">{zh ? "已停用" : "Disabled"}</span>}
           <Pin className="pa-entry-pin" aria-hidden="true" />
           {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
           {time && <span className="chat-sidebar-row-time">{time}</span>}

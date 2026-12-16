@@ -71,7 +71,7 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar, agentAvatarDot, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName, resolveMentionSpans, trimDraftWithMentions } from "./mention-parser";
@@ -174,8 +174,9 @@ export interface MessagePaneProps {
   /** feat-517: authoritative dynamic commands supplied by the active Agent runtime. */
   slashCommands?: SlashCommandCandidate[];
   nodeName?: string | null;
-  nodeStatus?: "online" | "offline";
+  nodeStatus?: "online" | "offline" | "degraded";
   headerAgentHealth?: import("../chat-types").AgentHealthSummary | null;
+  headerAgentDisplayStatus?: import("../agent-presence").AgentDisplayStatus | null;
   onRetryProcessing?(noticeMessageId: string): Promise<void>;
   nodeId?: string | null;
   nodeUpdate?: NodeUpdateView;
@@ -291,6 +292,7 @@ export function MessagePane({
   nodeName,
   nodeStatus = "offline",
   headerAgentHealth,
+  headerAgentDisplayStatus,
   onRetryProcessing,
   nodeId,
   nodeUpdate,
@@ -1263,20 +1265,43 @@ export function MessagePane({
   const hasHeaderAvatar = conversation.type === "group"
     || Boolean(pairAvatarIds(conversation, selfUserId))
     || Boolean(directAvatarId(conversation, selfUserId));
+  const headerContact = useMemo(() => {
+    if (kind !== "direct-agent") return undefined;
+    const peer = conversation.participants.find(p => p.type === "agent");
+    if (!peer) return undefined;
+    return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id);
+  }, [kind, conversation.participants, contacts]);
+
   const headerHealth = useMemo(() => {
     if (headerAgentHealth !== undefined) return headerAgentHealth;
+    return headerContact?.health ?? null;
+  }, [headerAgentHealth, headerContact]);
+
+  const headerDotStatus = useMemo(() => {
     if (kind !== "direct-agent") return null;
+    if (headerAgentDisplayStatus) {
+      return headerAgentDisplayStatus === "online" || headerAgentDisplayStatus === "degraded" || headerAgentDisplayStatus === "offline"
+        ? headerAgentDisplayStatus
+        : null;
+    }
     const peer = conversation.participants.find(p => p.type === "agent");
-    if (!peer) return null;
-    return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id)?.health ?? null;
-  }, [headerAgentHealth, kind, conversation.participants, contacts]);
+    if (peer?.is_deleted) return null;
+    return agentAvatarDot({
+      node_status: nodeStatus,
+      health: headerHealth,
+      lifecycle_disabled: headerContact?.lifecycle_disabled,
+      lifecycle_stopping: headerContact?.lifecycle_stopping,
+      runtime_unavailable: headerContact?.runtime_unavailable,
+      is_deleted: peer?.is_deleted,
+    });
+  }, [kind, headerAgentDisplayStatus, conversation.participants, nodeStatus, headerHealth, headerContact]);
 
   const headerAvatar = hasHeaderAvatar ? (
     <ConversationAvatar
       chat={conversation}
       selfUserId={selfUserId}
       size={34}
-      status={kind === "direct-agent" ? agentPresenceStatus(nodeStatus, headerHealth) : null}
+      status={headerDotStatus}
       groupLabel={t("chat.list.filters.group")}
     />
   ) : null;
@@ -1396,7 +1421,19 @@ export function MessagePane({
                 data-identity-anchor="header-title"
                 onClick={event => openIdentityCard(directAgent, event.currentTarget, { inDirectWithPeer: true, placement: "below-start" })}
               >
+                {isMobile && headerDotStatus && (
+                  <span
+                    className={`chat-avatar-status chat-avatar-status--${headerDotStatus}`}
+                    style={{ position: "static", display: "inline-block", marginRight: 6, verticalAlign: "middle", border: "none", width: 8, height: 8 }}
+                    aria-hidden="true"
+                  />
+                )}
                 {conversation.title}
+                {headerAgentDisplayStatus === "disabled" && (
+                  <span className="im-agent-lifecycle-badge" style={{ marginLeft: 6, verticalAlign: "middle" }}>
+                    {t("chat.identityCard.disabledBadge")}
+                  </span>
+                )}
               </button>
             ) : (
               conversation.title

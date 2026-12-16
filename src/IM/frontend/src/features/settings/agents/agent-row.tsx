@@ -1,22 +1,31 @@
 import type { ReactNode } from "react";
-import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
-import type { AgentPresence } from "../../chat/agent-presence";
+import { Avatar, agentAvatarId, type AvatarStatus } from "../../chat/components/avatar";
+import { avatarDotForStatus, resolveAgentStatus, type AgentPresence } from "../../chat/agent-presence";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
 type AgentListItem = AgentPresence &
   Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name"> &
-  { signature?: string; owner_id?: string; role?: string; lifecycle_disabled?: boolean };
+  { signature?: string; owner_id?: string; role?: string };
 
-/** Online when the agent's owning node reports online, degraded when online with latest turn degraded. */
-export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "degraded" | "offline" {
-  let nodeStatus: "online" | "offline" = "offline";
-  if (agent.node_status === "online") nodeStatus = "online";
-  else if (agent.node_status === "offline") nodeStatus = "offline";
-  else if (agent.node_id) {
+/** Derive canonical avatar dot from node status, health, lifecycle, and PA availability (no green dot when disabled/stopping). */
+export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): AvatarStatus | null {
+  let nodeStatus: string | null = null;
+  if (agent.node_status === "online" || agent.node_status === "offline" || agent.node_status === "degraded") {
+    nodeStatus = agent.node_status;
+  } else if (agent.node_id) {
     const node = nodes.find((n) => n.node_id === agent.node_id);
-    nodeStatus = node?.status === "online" ? "online" : "offline";
+    nodeStatus = node?.status ?? "offline";
   }
-  return agentPresenceStatus(nodeStatus, agent.health);
+  return avatarDotForStatus(
+    resolveAgentStatus({
+      node_status: nodeStatus,
+      health: agent.health,
+      lifecycle_disabled: agent.lifecycle_disabled,
+      lifecycle_stopping: agent.lifecycle_stopping,
+      runtime_unavailable: agent.runtime_unavailable,
+      is_deleted: agent.is_deleted,
+    }),
+  );
 }
 
 /** Device label shown at the row's trailing edge. Same precedence as the

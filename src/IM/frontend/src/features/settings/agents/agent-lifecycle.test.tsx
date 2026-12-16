@@ -31,8 +31,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('explains that chat retains messages without processing them while stopping',async()=>{
   setLanguage('en');vi.stubGlobal('fetch',vi.fn(async()=>Response.json(snapshot('disabled','stopping',2))));
   render(withQueryClient(new QueryClient(), <AgentLifecycleChatNotice agentId="a" name="Assistant" />));
-  await screen.findByText('Assistant · Disabled');
-  await screen.findByText('New messages are kept, but this Agent will not process them.');
+  await screen.findByText('Assistant · Disabling');
+  await screen.findByText('New messages are kept, and this Agent is not processing them while stopping.');
   expect(screen.queryByRole('button')).toBeNull();
 });
 it('requires lightweight confirmation before stopping, supports cancel/Escape focus return, and stops while offline without saving a draft', async () => {
@@ -135,7 +135,7 @@ it('updates the directory immediately after a successful enable without a socket
   const key = ['contacts','u','agents'];
   client.setQueryData(key,[{agent_id:'a',display_name:'Assistant',lifecycle_disabled:true}]);
   await userEvent.click(await screen.findByRole('button',{name:'Enable Agent'}));
-  await waitFor(() => expect(client.getQueryData(key)).toEqual([{agent_id:'a',display_name:'Assistant',lifecycle_disabled:false}]));
+  await waitFor(() => expect(client.getQueryData(key)).toEqual([{agent_id:'a',display_name:'Assistant',lifecycle_disabled:false,lifecycle_stopping:false}]));
 });
 
 it('keeps a confirmed directory badge when the same stop request returns its earlier stopping receipt', async () => {
