@@ -13,7 +13,7 @@ IM 过期检查目前使用写入时缓存。已到期的组合等待先在事�
 | Web | shared | IM 返回任务状态 |
 | Desktop (macOS) | shared | 使用相同 IM 等待状态 |
 | Desktop (Windows) | shared | 使用相同 IM 等待状态 |
-| iOS | platform-exempt | IM 在服务端纠正关闭时机，状态枚举、字段与原生交互均不变 |
+| iOS | native-sync | 重生成 NativeHTTPValidation.js，同步两项可选内部会话字段。使用 pnpm check:client-contracts 验证，原生交互不变 |
 | Node (macOS / Windows / Linux) | shared | 三系统共用同一定时器和投递入口 |
 
 ## 本次审查安排
