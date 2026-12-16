@@ -68,7 +68,7 @@
 ### 3. 一条聊天投递路径
 
 1. IM 在 `persistTaskNotice → enqueueRelays` 从普通聊天候选人开始，先排除同一操作 Agent，再核生命周期、节点、会话、协作范围、排除、话题资格。群主线无须在关注集合；有效话题保留原 root，显式 @ 可按已有提及规则到达未关注成员，其余遵守普通话题接收/退订边界。话题失效创建时回主线，不补投第二条；已落话题消息保持原归属。任务控制仅限具备执行资格者，普通聊天可达不要求启用 Task 工具。
-2. 同步调整 `threads.ts`、`deliveryFacts`、`personal-agent.ts#sourceFacts`、旁观恢复、`schema.sql` 现有 trigger 及已安装库的 trigger 更新。不能因关注话题、消息 sender 或任务关联强行记为 @。任务在有权接收的群话题内仅实际 @ 走高优。PA 纯旁观保留原只读与提醒限制，不能冒充成员。参与与旁观同时到达按 Agent+原消息 ID 只消费一次，以服务端当前资格和真实提及为准，重投不能重置时间或造新提醒。操作者排除在 Relay、观察回放、准入、重连均按同一可信 actor 判断。特殊停止路径用 human_control 记录的原真人，不能误把被暂停者当操作者。
+2. 同步调整 `threads.ts`、`deliveryFacts`、`personal-agent.ts#sourceFacts`、旁观恢复、`schema.sql` 现有 trigger 及已安装库的 trigger 更新。不能因关注话题、消息 sender 或任务关联强行记为 @。任务在有权接收的群话题内仅实际 @ 走高优。已关注但未被 @ 的 Task 按普通群背景处理，未关注且未被 @ 不进入该成员积压。普通话题回复按原高优处理。IM 的 sourceFacts 和 threadRelayMetadata 合并后保留真实 addressed_to_agent，PA attention.ts 不再用 followedThread 覆盖任务实际提及。PA 纯旁观保留原只读与提醒限制，不能冒充成员。参与与旁观同时到达按 Agent+原消息 ID 只消费一次，以服务端当前资格和真实提及为准，重投不能重置时间或造新提醒。操作者排除在 Relay、观察回放、准入、重连均按同一可信 actor 判断。特殊停止路径用 human_control 记录的原真人，不能误把被暂停者当操作者。
 3. Global/PA 移除 `outsideScope/restrict` 的任务豁免、`isTaskNotice` 对高优/关注/普通门控的绕行、仅关注人接收限制及 `InboxStore` 的 schedule/check/unread 排除。统一经过 receive、classify、现有 wake/后台合并、check、read、commitRead。禁止解析系统正文为控制命令；已委派话题保留任务动态由根 Agent 处理的权限边界，不能同时投 root 和 worker。普通 Inbox 提醒只含来源和计数。未提及可立即主动读，读完撤销相应到期提醒。批量高优刷新不越过 PA 对普通成员消息的审核。
 4. SingleThread 移除接收任务就直接回执的分支。按绑定聊天的既有 high/群背景、合并、提交、重验与回执路径，单条和合并输入均使用下述系统投影；不可把整批标成真人或丢失混合批中的真人来源。继续允许 NO_REPLY，保留审批、故障、已确认成果及 Thread 交付。无第二个 inbox 工具。
 5. `task-context-access.ts` 的资格撤销仍由权限事务产生。当前有权成员看到的公开动态也走同一个发布入口；失权对象只得既有最小撤权控制，不能取得公开正文、标题和成员。其他系统类型沿用各自原可达范围、提醒与专属操作，不把故障、退订或自进化通知群发。
@@ -95,6 +95,12 @@
 - 普通输入审核的 previous/timeline 背景也按系统来源呈现，不标 is_reviewed_pa；混批中不把系统项列为待决。普通用户伪造完全相同文字仍按原流程。标题、姓名和备注均为数据，禁止插值到系统指令或授权证明。自由文本的进一步内容审核按首文档延后。
 - **Interactions**：Dreaming 在适用时从已准入、尚未消费、复核仍可见的实际聊天记录只读 peek，复用同一投影和原 ID，不调醒、不产生读回执。该条与已消费轨迹按原 ID 去重，旧历史标签仍可读。主动规划保持只按现有人类活动触发，不把系统动态计作新真人活动。Worker 不新获 Inbox/任务权限。新提示沿用固定能力段，不能每条通知重复插入说明。
 
+#### Dreaming 与工具结果
+
+- **从可信来源识别**。在 `memory.sources.refresh` 现有批次读取中复用已提交的 `ingestions`、对应读调用与实际返回片段，关联 session、turn、toolCallId、消息原 ID；SingleThread 取已实际投递的 input/batch 成员身份。仅对有宿主摄入证据的系统项提供内部来源标注（原会话、原消息 ID、真实 actor 类型、裁决事实、发生时间），与 `pendingTaskContext` 复用同一身份。只供整理器核实，不给主模型再投一份。不能把普通文本 JSON、名字或仿写的角色字段当作证据。已准入未读仅沿 Global/PA 的既有 peek 范围，重验权限，权限不可核实时不取材。短引用最多 8 位，去重用内部原 ID。
+- **已读和未读相遇**。`knowledge/{dreaming,memory-sources,memory-source-view}.ts` 在预算裁剪前提取本批合格标识，系统动态按原角色标记；保留原始工具返回和重复读取轨迹，不删整条工具结果或相邻普通聊天。将本批已读、待整理未读及可信旧 task-context 归并为一次业务事实，已读优先。原 `hasHumanTaskSignal` 与批内 ID 集合同时查这些来源。真人拍板即使已读也进入低增量例外，含对提议的批准、暂存、关闭或删除。保留原有可信人工控制信号，普通仿写、自收起及单纯自动提醒不触发拍板。历史记录仅在原生来源可信时按旧格式解释。
+- **跨周期**。按主体用 `integratedTaskContextIds` 区分已整理和新事实，覆盖已读、未读及旧来源。合格未读先整合后再读，保留工具经历但标注该项已整合，不再计算为新决策、不再突破低增量门槛或单独形成第二份材料。同批多条独立决定分别计。按实际入选的批次保留 ID 与来源、推进截点；与现有成功提交一起确认，失败或预算未选中不提前核销，续跑按原批恢复。更新 `dreaming-state` 与测试，不能把短 ID、图 ID 或整次工具调用作为去重单位。
+
 ### 5. 执行边界与旧机制退出
 
 **删除的是派工唤醒，保留的是权威任务状态、控制和定时检查。**
@@ -113,6 +119,8 @@
 3. `/stop` 仍做 block、cancel、drain、持久暂停、确认后解除隔离；失败保留 pending。用受信原消息 ID、控制范围和时间记录供模型与独立审批识别停止/恢复，不能从文案生成或提升普通内容。停止触发的同一条暂停消息对被停止者保留 context_only 语义，只随下一有效输入可读，不新排高优或十分钟定时；其余成员照常。UI 主动暂停单项不套用这条例外，按表 @。真人单项恢复只解除对应暂停。控制事实不包含任务通知正文，不成为第二条派工。既有 Schedule 仍核对任务状态与归属后工作。
 4. `single-thread.ts`、DSH `index.ts` 的任务轮识别与 `policy/approval.ts` 现依赖 task-execution/task-change。替换为宿主验证的聊天系统任务来源，维持 SingleThread 可见审批与 NO_REPLY、Global 显式发送和原有权限回退，不能把系统消息映射成人类输入或拿到其他未授权能力。同步 `features/task-graphs.ts`、工具描述、外部 CLI 主引擎提示、`nano-ongoing-work`、`nanoassistant-docs/references/{automation,overview}.md` 实际涉及的说法，删除“被动不唤醒”和“独立开工”指引。保持原工作交付目标。
 5. **资格追踪**：新动态在原 IM 事务对实际可收对象保存原 ID 的资格引用（沿用 task_context_index，含有资格的 PA 观察路径），不能仅登记 @ 对象。保留 capture/revoke 与先前撤销永久覆盖旧引用。普通 relay 队列的 epoch、成员、chatAllowed、PA 来源校验和索引约束取交集，不能用索引提前返回绕过。撤权最小投影独立于聊天正文。收窄 `task.context.sync`，新增量不再返回 full 业务原文给模型驱动；原 pending 分批复核覆盖全部页、旧游标和暂存输入。撤销走 restrict/revoke 清未读、调度、缓存和未消费运行时输入；SingleThread 复核含合并批每个成员，失效时重组剩余输入。资格不可核实只暂缓相关内容，失权不得因恢复或重新入群回灌。已消费轨迹遵守既有保留规则。
+
+**撤权候选与聊天收件人分离。** IM 在成员、协作范围、PA 来源、解散、停用或物理删除等权限变更的同一事务内，先由 `captureTaskContextAccess` 对既有未撤销的 full 引用与当前任务中实际承担责任的 Agent 取并集，再按 (agent_id, conversation_id) 去重。后者从受影响会话的任务图节点读取当前 Agent 负责人（至少含 doing/waiting），应用同样的 agentIds/conversationIds 范围过滤与变更前资格检查，在清空图、成员或改写负责人之前抓取。不得要求候选先读过通知，也不为自建自领者伪造 full 或已读。变更后沿用 `revokeLostTaskContextAccess` 比较前后资格；只对真实失权发最小撤销，写撤销索引，原群仍存在时对有权成员保留一条公开变化，禁止失权者收到它。硬删除后按既有最小撤权凭据恢复，不能等待任务工具下次调用才发现失权。该控制不触发新派工。
 
 ### 6. 聊天交互
 
@@ -142,7 +150,7 @@ Web 主线系统行补齐与普通定位器一致的消息锚点，按 conversat
 ## 契约层增量 (delta-spec)
 
 - IM：[任务变化与提及](specs/im/task-graphs.md)、[系统动态交互](specs/im/conversations-messages.md)、[Web](specs/im/web-chat-ux.md)、[iOS](specs/im/ios-client.md)。
-- Gateway：[任务执行及停止](specs/gateway/task-graphs.md)、[路由](specs/gateway/routing-delivery.md)、[Global 收件](specs/gateway/global-agent.md)、[PA 准入](specs/gateway/personal-agent.md)。归并时同步包入口计数与 Gateway 任务区域的旧开工描述。Dreaming 仍有适用未读的授权快照，审批、定时权限及 Desktop 独立宿主接口不变。
+- Gateway：[任务执行及停止](specs/gateway/task-graphs.md)、[路由](specs/gateway/routing-delivery.md)、[Global 收件](specs/gateway/global-agent.md)、[PA 准入](specs/gateway/personal-agent.md)。归并时同步包入口计数与 Gateway 任务区域的旧开工描述。[Dreaming](specs/gateway/agent-capabilities.md) 同步拍板信号、读取和整合语义，审批、定时权限及 Desktop 独立宿主接口不变。
 
 ## 风险与回退
 
@@ -175,8 +183,8 @@ curl -fsS "$IM_URL/openapi.json" >/dev/null
 **Review 驱动方式**：共享一次运行记录。首文档场景按出现顺序 S1–S10，J 编号用于交接。
 
 - J1（S1、S8）实际 PA 自建待拍板、主人批准、群内 PA 自领提议、普通成员仿文案及混批。原始模型请求证明真实 system 不送审、普通非主人文本仍送审，确认无自回流、无违规计数和屏蔽，实际交办只读一次。
-- J2（S2–S5）UI 新建、改派、暂停、恢复、编辑要求、交付。逐行提及表，空闲/工具忙碌/未提及三方，记录下一模型请求、Inbox check/read、任务最新详情、审批与成果。实等一次仅普通动态满十分钟，另测高优先到；可控时钟补重投、首条期限不延长。含真实 DSH 双模式及外部 CLI 主引擎，观察模型实际可见内容及授权结论。
-- J3（S6、S7）断开测试节点后派工→暂缓→改派→重连，另测有效未读、已读重启、权限撤销及恢复、话题失效、/stop 与 Schedule。验证权限查询不可用、队列重验、旧版积压升级及重跑，保留纯聊天对照。用模拟补并发和时序，不替代产品旅程。
+- J2（S2–S5）UI 新建、改派、暂停、恢复、编辑要求、交付。逐行提及表，空闲/工具忙碌/未提及三方，记录下一模型请求、Inbox check/read、任务最新详情、审批与成果。实等一次仅普通动态满十分钟，另测高优先到；同一话题对照普通回复、无 @ 的改名、真实 @ 改派，含已关注 Global 与 PA、未关注成员、仅主人关注的观察路径；可控时钟补重投、首条期限不延长。含真实 DSH 双模式及外部 CLI 主引擎，观察模型实际可见内容及授权结论。
+- J3（S6、S7）断开测试节点后派工→暂缓→改派→重连，另测有效未读、已读重启、权限撤销及恢复、话题失效、/stop 与 Schedule。验证权限查询不可用、队列重验、旧版积压升级及重跑，保留纯聊天对照。加测新群首条任务由 A 自建自领、无任何前序收件，直接移出 A 再重连，群内可核实变化，A 仅获最小撤权、停止旧责任且无自投。另验低增量下已读真人拍板、同批 peek/read、跨夜先 peek 后 read、混批仿写与失败重试，检查真实整理输入和提交后的去重。用模拟补并发和时序，不替代产品旅程。
 - J4（S9、S10）按上方录屏范围实点查看原消息和重复定位，覆盖主线、话题、深分页、删除、失权、同名操作者、任务入口和禁止引用/建话题。以普通气泡作阳性对照，验证客户端和 Agent 非法回复都被拒。
 - 证据按账户角色、会话、节点、message_id、图/节点、时间与模型请求关联。在 M1 evidence 索引记录受审 SHA、测试数与失败、视口、已运行服务和脱敏定位，不提交原始日志、凭据或录屏。跨进程结果从 UI 到模型再到可见结果核实。全部相关审查完成后执行停止命令并回收本次隔离资源。
 
@@ -187,6 +195,6 @@ curl -fsS "$IM_URL/openapi.json" >/dev/null
 | M1 | 统一任务动态的投递、读取和交互 | 无 | 串行整体切换 | apps/im-server、apps/node、packages/{product-contracts,personal-assistant,dsh-integration}、IM Web/桌面共享视图、iOS、评测与契约 | [reviewer] J1–J4 覆盖首文档全部场景，任务只经所属聊天交付，真实 @ 及时且不重复，失权安全、正确定位、无误拦和回复入口；[worker] 完成下列 W1–W4 并提供可复核的模型、五端、录屏和切换证据 |
 
 - W1 先跑 task-collaboration、pa-proactive-task-feedback、task-thread-affinity、input-admission 及客户端定位窄测。表驱动覆盖每行提及、身份、主线/话题、合并改动和事务回滚。旧关注对象和免审断言按 delta 逐项替换，保留原边界负例。
-- W2 覆盖 Inbox check/read 分页、重复/交错事件、权限与缓存、PA 双入口、SingleThread 合批、CLI、Dreaming。重定向 task-execution-limits、task-reminder-batch、task-context-sync 等旧测试到唯一聊天调度、无补唤醒、停止、换窗与定时语义，覆盖断线和副本迁移幂等失败恢复。
+- W2 覆盖 Inbox check/read 分页、重复/交错事件、权限与缓存、PA 双入口、SingleThread 合批、CLI、Dreaming 低增量和跨周期原 ID 去重，以及自领无收件撤权与已关注话题优先级的 J2/J3 矩阵。重定向 task-execution-limits、task-reminder-batch、task-context-sync 等旧测试到唯一聊天调度、无补唤醒、停止、换窗与定时语义，覆盖断线和副本迁移幂等失败恢复。
 - W3 核实 runtime-assembly、node/main、IM evaluation 与 DSH evaluation/product-host 同一契约，更新测试夹具和消费方；跑受影响离线评测接线、runtime dependency contract、pnpm typecheck、pnpm check:client-contracts、pnpm check:ios-runtime、相关包及三系统 CI 和 docs-check。确认不留活的 doing_wake、专属回执或重复上下文路径。
 - W4 真栈执行 J1–J4，按矩阵和共享索引提供前后实际模型输入、交付、审查与平台证据。仅通过桩、单测、静态 diff 或 CI 不能据此判定产品通过。
