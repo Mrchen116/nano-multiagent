@@ -1,6 +1,6 @@
 # gateway/task-graphs Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/gateway/task-graphs.md)
+> Target: [当前契约](../../../../../specs/gateway/task-graphs.md)
 
 ## ADDED Requirements
 

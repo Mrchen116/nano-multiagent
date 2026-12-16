@@ -1,6 +1,6 @@
 # im/conversations-messages Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/im/conversations-messages.md)
+> Target: [当前契约](../../../../../specs/im/conversations-messages.md)
 
 ## ADDED Requirements
 

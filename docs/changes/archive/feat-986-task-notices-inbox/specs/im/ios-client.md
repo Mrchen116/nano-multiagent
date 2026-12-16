@@ -1,6 +1,6 @@
 # im/ios-client Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/im/ios-client.md)
+> Target: [当前契约](../../../../../specs/im/ios-client.md)
 
 ## ADDED Requirements
 

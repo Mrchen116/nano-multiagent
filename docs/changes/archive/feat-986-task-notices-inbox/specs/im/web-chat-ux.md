@@ -1,6 +1,6 @@
 # im/web-chat-ux Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/im/web-chat-ux.md)
+> Target: [当前契约](../../../../../specs/im/web-chat-ux.md)
 
 ## ADDED Requirements
 

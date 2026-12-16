@@ -1,6 +1,6 @@
 # gateway/global-agent Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/gateway/global-agent.md)
+> Target: [当前契约](../../../../../specs/gateway/global-agent.md)
 
 ## ADDED Requirements
 

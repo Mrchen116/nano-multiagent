@@ -1,6 +1,6 @@
 # im/task-graphs Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/im/task-graphs.md)
+> Target: [当前契约](../../../../../specs/im/task-graphs.md)
 
 ## MODIFIED Requirements
 

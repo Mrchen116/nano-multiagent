@@ -1,6 +1,6 @@
 # gateway/agent-capabilities Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/gateway/agent-capabilities.md)
+> Target: [当前契约](../../../../../specs/gateway/agent-capabilities.md)
 
 ## MODIFIED Requirements
 

@@ -30,7 +30,7 @@
 
 ### 既有约束
 
-遵循 [SPEC](../../../SPEC.md) 和仓库依赖契约。跨端形状在 product-contracts 定义，IM 不依赖 PA；DSH 仅经 integration 公开入口，Node 沿现有 stdio/client 接线。保留会话、团队、协作范围、排除、话题、生命周期、主人的授权与审批约束。任务历史和成员可改文字不能替代当前执行资格。
+遵循 [SPEC](../../../../SPEC.md) 和仓库依赖契约。跨端形状在 product-contracts 定义，IM 不依赖 PA；DSH 仅经 integration 公开入口，Node 沿现有 stdio/client 接线。保留会话、团队、协作范围、排除、话题、生命周期、主人的授权与审批约束。任务历史和成员可改文字不能替代当前执行资格。
 
 ### 可复用能力
 
@@ -38,7 +38,7 @@
 
 ### 相关历史
 
-[feat-635](../archive/feat-635-task-driven-execution/design.md) 的独立开工触发退役；[bugfix-693](../archive/bugfix-693-inbox-notice-coalescing/design.md) 的忙时合并语义、[bugfix-878](../archive/bugfix-878-task-thread-affinity/design.md) 的固定聊天和关联话题、[feat-885](../archive/feat-885-prospective-waiting-and-proactive-memory/design.md) 的等待复查及记忆来源约束保留。
+[feat-635](../feat-635-task-driven-execution/design.md) 的独立开工触发退役；[bugfix-693](../bugfix-693-inbox-notice-coalescing/design.md) 的忙时合并语义、[bugfix-878](../bugfix-878-task-thread-affinity/design.md) 的固定聊天和关联话题、[feat-885](../feat-885-prospective-waiting-and-proactive-memory/design.md) 的等待复查及记忆来源约束保留。
 
 ## 关键决策
 
@@ -145,7 +145,7 @@ Web 主线系统行补齐与普通定位器一致的消息锚点，按 conversat
 | 投递与执行 | 两种模式是否只收到一条真实动态，审核、消费、控制与恢复是否独立正确 | 设计与交付 agent-context-review、product-journey-review，实施后 change-code-review | 同一隔离真栈用真人 UI 操作，真实模型、原始出站请求、工具读结果与工作轨迹对照，关联下方 J1–J4 |
 | 客户端 | 发送者、主体、定位和交互限制是否在各端一致 | 设计与交付 frontend-experience-review、product-journey-review | 复用同一隔离 IM 与 J1/J2/J4 数据，真浏览器、实际桌面客户端和 iOS 运行产物，记录视口、前后截图及连续录屏 |
 
-**关键旅程录屏**：同版本对照数据录修前/修后 macOS Desktop 1280×840 卡片→原动态→任务，Web 1440×900 群改派及话题、390×844 长标题，iOS 小屏模拟器同源动态和现有定位入口。操作前先保留基线相同状态；原问题无法重现时记录差异，不伪作复现。录制使用合成内容，记录按 [Evidence](../../development/evidence.md) 在仓外保留。
+**关键旅程录屏**：同版本对照数据录修前/修后 macOS Desktop 1280×840 卡片→原动态→任务，Web 1440×900 群改派及话题、390×844 长标题，iOS 小屏模拟器同源动态和现有定位入口。操作前先保留基线相同状态；原问题无法重现时记录差异，不伪作复现。录制使用合成内容，记录按 [Evidence](../../../development/evidence.md) 在仓外保留。
 
 ## 契约层增量 (delta-spec)
 
@@ -164,7 +164,7 @@ Web 主线系统行补齐与普通定位器一致的消息锚点，按 conversat
 
 ## Runbook for Reviewer
 
-仅实施阶段用受审版本，按 [隔离指引](../../development/worktree-runtime.md) 启停。先核验实际 commit、进程工作目录、构建和 node_id，优先接手同版本现场。
+仅实施阶段用受审版本，按 [隔离指引](../../../development/worktree-runtime.md) 启停。先核验实际 commit、进程工作目录、构建和 node_id，优先接手同版本现场。
 
 ```bash
 export WT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/feat986.XXXXXX")"

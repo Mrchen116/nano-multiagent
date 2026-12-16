@@ -1,6 +1,6 @@
 # gateway/routing-delivery Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/gateway/routing-delivery.md)
+> Target: [当前契约](../../../../../specs/gateway/routing-delivery.md)
 
 ## MODIFIED Requirements
 

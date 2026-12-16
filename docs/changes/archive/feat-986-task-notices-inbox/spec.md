@@ -35,7 +35,7 @@
 
 生产现场 2026-12-16 04:00（日本时间），PA 在主人私聊创建待拍板任务，负责人也是自己。系统通知沿用 PA 身份并 @ 了 PA。入站审核将通知判为伪造，04:01 主人收到 PA 的文字提醒和隐私保护卡片，PA 自己被记一次违规。任务事实上已创建。原消息存在，用户反馈无法从卡片定位，未做实机点击复现。
 
-基线 `303b7ace4` 的 [任务通知](../../../apps/im-server/src/task-notifications.ts) 同时组织操作者文案与相关人提及，[PA 准入](../../../apps/im-server/src/personal-agent.ts) 对主人私聊中由主人触发的任务通知有专门判断。[当前 IM 任务契约](../../specs/im/task-graphs.md) 与 [当前 Gateway 任务契约](../../specs/gateway/task-graphs.md) 规定任务动态被动注入、执行责任单独唤醒，共享群任务通知仍需审核。本 unit 有意改变这些行为，统一采用[聊天投递规则](../../specs/gateway/routing-delivery.md)和 [Inbox 读取体验](../../specs/gateway/global-agent.md)。
+基线 `303b7ace4` 的 [任务通知](../../../../apps/im-server/src/task-notifications.ts) 同时组织操作者文案与相关人提及，[PA 准入](../../../../apps/im-server/src/personal-agent.ts) 对主人私聊中由主人触发的任务通知有专门判断。[当前 IM 任务契约](../../../specs/im/task-graphs.md) 与 [当前 Gateway 任务契约](../../../specs/gateway/task-graphs.md) 规定任务动态被动注入、执行责任单独唤醒，共享群任务通知仍需审核。本 unit 有意改变这些行为，统一采用[聊天投递规则](../../../specs/gateway/routing-delivery.md)和 [Inbox 读取体验](../../../specs/gateway/global-agent.md)。
 
 ## 用户场景
 

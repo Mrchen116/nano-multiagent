@@ -1,6 +1,6 @@
 # gateway/personal-agent Specification (delta for feat-986)
 
-> Target: [当前契约](../../../../specs/gateway/personal-agent.md)
+> Target: [当前契约](../../../../../specs/gateway/personal-agent.md)
 
 ## MODIFIED Requirements
 
