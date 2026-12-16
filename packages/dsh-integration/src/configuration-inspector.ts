@@ -4,7 +4,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {lstat, mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
-import {isAbsolute, join} from 'node:path';
+import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {load as loadYaml} from 'js-yaml';
@@ -147,13 +147,35 @@ async function hasNoCustomAgentPlugins(config: AgentConfiguration, cwd: string):
         if (depMap && Object.keys(depMap).some(name => name !== AGENT_CONTEXT_BUNDLE)) return false;
       }
       const profile = pkg.dsh?.profile;
-      if (Array.isArray(profile?.bundles) && profile.bundles.some(b => b !== AGENT_CONTEXT_BUNDLE)) return false;
-      if (Array.isArray(profile?.localPackages) && profile.localPackages.length > 0) return false;
-      if (Array.isArray(profile?.linkedRoots) && profile.linkedRoots.length > 0) return false;
-      if (Array.isArray(profile?.overlays) && profile.overlays.length > 0) return false;
+      if (profile !== undefined) {
+        if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) return false;
+        if (profile.bundles !== undefined && (!Array.isArray(profile.bundles) || profile.bundles.some(b => b !== AGENT_CONTEXT_BUNDLE))) return false;
+        if (profile.localPackages !== undefined && (!Array.isArray(profile.localPackages) || profile.localPackages.length > 0)) return false;
+        if (profile.linkedRoots !== undefined && (!Array.isArray(profile.linkedRoots) || profile.linkedRoots.length > 0)) return false;
+        if (profile.overlays !== undefined && (!Array.isArray(profile.overlays) || profile.overlays.length > 0)) return false;
+      }
     } catch { return false; }
   }
   return true;
+}
+
+/** Collect directories from cwd up to workspace (inclusive) for layered .env* scanning. */
+function envScanDirectories(cwd: string, workspace?: string): string[] {
+  const dirs = new Set<string>([resolve(cwd)]);
+  if (!workspace) return [...dirs];
+  const root = resolve(workspace);
+  dirs.add(root);
+  const rel = relative(root, resolve(cwd));
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+    let current = resolve(cwd);
+    while (current !== root) {
+      dirs.add(current);
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return [...dirs];
 }
 
 /** Check whether a workspace can safely reuse a prewarmed macOS spare worker.
@@ -163,8 +185,10 @@ async function hasNoCustomAgentPlugins(config: AgentConfiguration, cwd: string):
 async function canUsePrewarmedSpare(input: ConfigurationInspection): Promise<boolean> {
   if (process.platform !== 'darwin' || input.method !== 'catalog' || !installedProfile(input)) return false;
   try {
-    const dirEntries = await readdir(input.cwd);
-    if (dirEntries.some(name => /^\.env(?:\.|$)/.test(name))) return false;
+    for (const dir of envScanDirectories(input.cwd, input.config.workspace)) {
+      const dirEntries = await readdir(dir);
+      if (dirEntries.some(name => /^\.env(?:\.|$)/.test(name))) return false;
+    }
     if (!await hasNoConfiguredExtensions(input.config.extensions)) return false;
     if (!await hasNoCustomAgentPlugins(input.config, input.cwd)) return false;
     return true;

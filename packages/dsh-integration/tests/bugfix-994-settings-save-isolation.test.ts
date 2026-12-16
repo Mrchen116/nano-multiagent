@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definitionsForRole } from '@nano/product-contracts/capabilities';
 import {
   CAPABILITY_SENSITIVE_FIELDS,
@@ -9,6 +9,7 @@ import {
   LIGHTWEIGHT_CONFIGURATION_FIELDS,
   requiresCapabilityPreparation,
 } from '../src/capability-state.js';
+import { KnowledgeRuntime } from '../src/knowledge/runtime.js';
 import { ConfigurationInspector, InspectionError, prepareProfile, RuntimeClient } from '../lib/client.js';
 import type { AgentConfiguration } from '../src/index.js';
 
@@ -206,12 +207,39 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
         config: baseConfig({ agentId: 'plugin-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: customPluginHome }),
       });
 
+      // 5) Subdirectory cwd whose parent workspace contains .env must NOT use spare (prewarmed: false).
+      const nestedCwd = join(envWs, 'nested');
+      await mkdir(nestedCwd, { recursive: true });
+      await inspector.inspect({
+        method: 'catalog',
+        cwd: nestedCwd,
+        providers,
+        config: baseConfig({ agentId: 'nested-env-agent', provider: 'fixture', model: 'test', workspace: envWs, agentHome: cleanHome }),
+      });
+
+      // 6) Malformed non-array dsh.profile.bundles must fail closed (prewarmed: false).
+      const malformedHome = await mkdtemp(join(tmpdir(), 'nano-994-bad-profile-'));
+      temps.push(malformedHome);
+      await mkdir(join(malformedHome, 'plugins'), { recursive: true });
+      await writeFile(join(malformedHome, 'plugins', 'package.json'), JSON.stringify({
+        name: 'bad-profile',
+        dsh: { profile: { bundles: 'dsh-agent-context' } },
+      }));
+      await inspector.inspect({
+        method: 'catalog',
+        cwd: cleanWs,
+        providers,
+        config: baseConfig({ agentId: 'bad-profile-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: malformedHome }),
+      }).catch(() => {});
+
       const starts = events.filter(e => e.event === 'inspection.start');
       expect(starts.map(e => [e.agent_id, e.prewarmed])).toEqual([
         ['clean-agent', true],
         ['clean-agent', true],
         ['env-agent', false],
         ['plugin-agent', false],
+        ['nested-env-agent', false],
+        ['bad-profile-agent', false],
       ]);
     } finally {
       await inspector.close();
@@ -313,4 +341,52 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
       await runtime.exited;
     }
   }, 30_000);
+
+  it('invokes onSkillsChanged for project and global skill writes while keeping memory writes silent', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-994-knowledge-'));
+    const ws = join(dir, 'ws');
+    const globalSkillRoot = join(dir, 'global-skills');
+    await mkdir(ws, { recursive: true });
+    await mkdir(globalSkillRoot, { recursive: true });
+    temps.push(dir);
+
+    const onSkillsChanged = vi.fn();
+    const notify = vi.fn();
+    const config = baseConfig({
+      agentId: 'knowledge-agent',
+      workspace: ws,
+      agentHome: join(dir, 'home'),
+      knowledge: { enabled: true, memoryMode: 'legacy', globalSkillRoot },
+    });
+    const fakeAgent = { id: 'sess-1', session: { header: { id: 'sess-1', cwd: ws } } } as never;
+    const runtimeStub = Object.create(KnowledgeRuntime.prototype) as KnowledgeRuntime & Record<string, unknown>;
+    Object.assign(runtimeStub, {
+      children: new WeakMap(),
+      options: { onSkillsChanged, notify },
+      isWorkWorker: () => false,
+      config: () => config,
+      checkReview: () => {},
+      changed: vi.fn().mockResolvedValue(undefined),
+      files: () => ({
+        memory: async () => ({ action: 'append', path: join(ws, 'MEMORY.md') }),
+        skill: async (change: { scope?: string; name: string }) => ({
+          action: 'create',
+          name: change.name,
+          scope: change.scope === 'global' ? 'global' : 'project',
+          path: join(change.scope === 'global' ? globalSkillRoot : ws, change.name, 'SKILL.md'),
+        }),
+      }),
+    });
+
+    const exec = { agent: fakeAgent, callId: 'call-1', signal: new AbortController().signal } as never;
+    await runtimeStub.memory(exec, { action: 'append', target: 'memory', content: 'remembered fact' } as never);
+    expect(onSkillsChanged).not.toHaveBeenCalled();
+
+    await runtimeStub.skill(exec, { action: 'create', name: 'local-skill', scope: 'project', content: '---\nname: local-skill\n---\n' } as never);
+    expect(onSkillsChanged).toHaveBeenLastCalledWith({ agentId: 'knowledge-agent', scope: 'project' });
+
+    await runtimeStub.skill(exec, { action: 'create', name: 'shared-skill', scope: 'global', content: '---\nname: shared-skill\n---\n' } as never);
+    expect(onSkillsChanged).toHaveBeenLastCalledWith({ scope: 'global' });
+    expect(onSkillsChanged).toHaveBeenCalledTimes(2);
+  });
 });

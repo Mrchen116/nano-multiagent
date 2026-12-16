@@ -137,14 +137,16 @@ export function useAgentSettingsState(agentId: string) {
       return;
     }
     if (!isCatalogTimeout || query.isFetching || timeoutRetryCount >= TIMEOUT_RETRY_DELAYS_MS.length) {
-      if (!isCatalogTimeout) setTimeoutRetryScheduled(false);
+      if (!isCatalogTimeout || timeoutRetryCount >= TIMEOUT_RETRY_DELAYS_MS.length) {
+        setTimeoutRetryScheduled(false);
+      }
       return;
     }
     const delayMs = TIMEOUT_RETRY_DELAYS_MS[timeoutRetryCount]!;
     setTimeoutRetryScheduled(true);
     const timer = window.setTimeout(() => {
+      setTimeoutRetryScheduled(false);
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        setTimeoutRetryScheduled(false);
         return;
       }
       setTimeoutRetryCount(count => count + 1);
@@ -178,10 +180,12 @@ export function useAgentSettingsState(agentId: string) {
           ? "timeout_exhausted"
           : "failed";
   // Top page banner only reports full-page blockers (offline, unknown, pending, denied, or full read failure when models are also unavailable).
+  const allLiveReadsFailed = !query.isFetching && !models.isFetching && !mergedData?.ready && !liveModelsReady;
   const reason = nodeState === "offline" ? "offline"
     : nodeState !== "online" ? "unknown"
     : mergedData?.pendingOperation ? "pending"
     : denied ? "failed"
+    : allLiveReadsFailed ? "failed"
     : (!mergedData?.ready && !liveModelsReady && !savedDraftCurrent)
       ? (query.isFetching || models.isFetching ? "refreshing" : "failed")
     : null;

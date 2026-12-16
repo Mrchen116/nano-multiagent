@@ -217,6 +217,91 @@ it("keeps lightweight fields saveable without a top banner on capability timeout
   expect(await screen.findByTestId("capabilities-availability-notice")).toHaveTextContent(/retrying automatically/i);
 });
 
+it("keeps unprobed live_models reasoning non-blocking after node restart and disables main-runtime while capabilities are unavailable", async () => {
+  config.default_model = "codex_oauth:gpt-6.2-sol";
+  config.reasoning_effort = "high";
+  const unprobedModels = {
+    platform_default_model: "codex_oauth:gpt-6.2-sol",
+    models: [
+      {name: "codex_oauth:gpt-6.2-sol", provider: "codex_oauth", display_name: "GPT 6.2 Sol"},
+      {name: "codex_oauth:gpt-6.3", provider: "codex_oauth", display_name: "GPT 6.3"},
+    ],
+    worker_runtimes: [
+      {runtime: "dsh", display_name: "DSH", enabled: true, available: true, resolved_path: null, detail: "", model_probe_status: "ready", default_model: null, models: [], checked_at: null, ready_for_main: true},
+      {runtime: "codex", display_name: "Codex CLI", enabled: true, available: true, resolved_path: "/usr/local/bin/codex", detail: "", model_probe_status: "ready", default_model: "gpt-5", models: [], checked_at: null, ready_for_main: true},
+    ],
+  };
+  const degraded = () => json({
+    ...settings(),
+    ready: false,
+    live_capabilities: null,
+    live_models: unprobedModels,
+    display: {source: "last_known", captured_at: "2026-04-08T10:00:00Z", data: null, error: {code: "timeout", message: "Timed out"}},
+  });
+  savedRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: unprobedModels});
+  modelsRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: unprobedModels});
+  settingsRead = async () => degraded();
+
+  open();
+  const input = await screen.findByLabelText("Display Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  // G1-F1: unprobed reasoning must NOT render unsupported warning or block lightweight save.
+  expect(screen.queryByText(/no longer accepts|does not support/i)).toBeNull();
+  // G1-F2: main-runtime selector must stay disabled while capabilities are unconfirmed.
+  expect(screen.getByTestId("main-runtime-select")).toBeDisabled();
+  fireEvent.change(input, {target: {value: "Renamed After Restart"}});
+  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Renamed After Restart", reasoning_effort: "high"});
+});
+
+it("transitions capability timeout notice from retrying to exhausted after 2 automatic retries", async () => {
+  vi.useFakeTimers({shouldAdvanceTime: true});
+  try {
+    const liveModels = {
+      platform_default_model: "codex_oauth:gpt-5.4",
+      models: capabilities.models,
+    };
+    let fullCalls = 0;
+    savedRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: liveModels});
+    modelsRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: liveModels});
+    settingsRead = async () => {
+      fullCalls += 1;
+      return json({
+        ...settings(),
+        ready: false,
+        live_capabilities: null,
+        live_models: liveModels,
+        display: {source: "last_known", captured_at: "2026-04-08T10:00:00Z", data: null, error: {code: "timeout", message: "Timed out"}},
+      });
+    };
+
+    open();
+    await screen.findByLabelText("Display Name");
+    fireEvent.click(screen.getByRole("button", {name: "Capabilities"}));
+    const notice = await screen.findByTestId("capabilities-availability-notice");
+    expect(notice).toHaveTextContent(/retrying automatically/i);
+    const initialCalls = fullCalls;
+
+    // Attempt 1 after 3s
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await waitFor(() => expect(fullCalls).toBe(initialCalls + 1));
+    expect(screen.getByTestId("capabilities-availability-notice")).toHaveTextContent(/retrying automatically/i);
+
+    // Attempt 2 after 8s -> exhausted state, no further automatic retries
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_100); });
+    await waitFor(() => expect(fullCalls).toBe(initialCalls + 2));
+    await waitFor(() => {
+      expect(screen.getByTestId("capabilities-availability-notice")).toHaveTextContent(/Node is busy; capability refresh timed out/i);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fullCalls).toBe(initialCalls + 2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([403,404])('locks a saved draft when confirmation reports access loss (%s)',async status=>{
   let finish!: (value:Response)=>void;
   settingsRead=()=>new Promise(resolve=>{finish=resolve;});

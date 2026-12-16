@@ -507,7 +507,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (connection && pendingOperation) recoverSettings(profile);
     let live: Row | null = null;
     let liveModels: import('@nano/product-contracts/im-control-http').WireLiveModels | null =
-      connection && profile.node_id ? catalogs.peekModels(profile.node_id, connection) ?? null : null;
+      connection && !pendingOperation && profile.node_id ? catalogs.peekModels(profile.node_id, connection) ?? null : null;
     let display = readSettingsSnapshot(ctx,profile,'configuration');
     const view = query(req, controlHttp.settings.route).view;
     // A saved read never waits for any node RPC; a models read hits only the
@@ -519,7 +519,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         profile = settingsProfile(req);
         if (models && settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
           liveModels = models;
-        } else if (!settingsReadCurrent(ctx, before, profile, connection)) {
+        } else if (!settingsReadCurrent(ctx, before, profile, connection) || activeOperation(profile)) {
           liveModels = null;
         }
       }
@@ -545,6 +545,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         display = readSettingsSnapshot(ctx,profile,'configuration');
         if (settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
           liveModels = await readNodeModels(profile, connection) ?? liveModels;
+        } else {
+          liveModels = null;
         }
       }
     }

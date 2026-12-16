@@ -197,9 +197,9 @@ struct AgentConfigView: View {
     private var runtimeNode: String { config?.node_id ?? capabilities?.node_id ?? "" }
     private var candidate: RuntimeCandidate { .init(node: runtimeNode, draft: draft) }
     private var currentEngine: String {
-        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(catalog.external, defaultModel: capabilities?.platform_default_model)
+        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(catalog.external, defaultModel: modelCapabilities?.platform_default_model)
     }
-    private var targetEngine: String { candidate.label(catalog.external, defaultModel: capabilities?.platform_default_model) }
+    private var targetEngine: String { candidate.label(catalog.external, defaultModel: modelCapabilities?.platform_default_model) }
 
     @State private var preview: AgentPrompt?
     @State private var saved = false
@@ -1271,8 +1271,13 @@ struct AgentConfigView: View {
 
     private func scheduleTimeoutRetryIfNeeded(isTimeout: Bool) {
         timeoutRetryTask?.cancel()
-        guard isTimeout, nodeOnline, !pending, !ready, scenePhase == .active, timeoutRetryCount < 2 else {
+        guard isTimeout, nodeOnline, !pending, !ready, timeoutRetryCount < 2 else {
             timeoutRetrying = false
+            return
+        }
+        guard scenePhase == .active else {
+            timeoutRetrying = false
+            capabilityError = L("节点较忙，能力目录刷新超时（当前展示上次确认结果），请稍后点击刷新", "Node is busy; capability refresh timed out (showing last confirmed snapshot). Click refresh shortly.")
             return
         }
         let delaySeconds: UInt64 = timeoutRetryCount == 0 ? 3 : 8
@@ -1340,21 +1345,23 @@ struct AgentConfigView: View {
 
     private func load() async {
         timeoutRetryTask?.cancel()
-        // Run saved, lightweight models, and full settings concurrently so Basic Info & Models appear immediately.
-        let savedTask = Task { () -> AgentConfigSnapshot? in
-            try? await client.get(agentPath(agentID) + "/settings?view=saved")
+        // Run saved, lightweight models, and full settings concurrently in a structured task group
+        // so view dismissal cancels every in-flight request while fast snapshots render immediately.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                if let savedSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings?view=saved"), !Task.isCancelled {
+                    await MainActor.run { applyFastSnapshot(savedSnap) }
+                }
+            }
+            group.addTask {
+                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings?view=models"), !Task.isCancelled {
+                    await MainActor.run { applyFastSnapshot(modelsSnap) }
+                }
+            }
+            group.addTask {
+                await loadFullSettings()
+            }
         }
-        let modelsTask = Task { () -> AgentConfigSnapshot? in
-            try? await client.get(agentPath(agentID) + "/settings?view=models")
-        }
-        let fullTask = Task { await loadFullSettings() }
-        if let savedSnap = await savedTask.value {
-            applyFastSnapshot(savedSnap)
-        }
-        if let modelsSnap = await modelsTask.value {
-            applyFastSnapshot(modelsSnap)
-        }
-        await fullTask.value
     }
 
     @discardableResult

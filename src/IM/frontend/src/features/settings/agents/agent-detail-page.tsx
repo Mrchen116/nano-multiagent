@@ -1233,11 +1233,13 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const isExternalCli = (draft?.main_runtime ?? "dsh") !== "dsh";
   const mainRuntimes = capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? [];
-  const modelsReady = Boolean(detailQuery.data?.liveCapabilities || settings.liveModelsReady);
+  const liveCapabilitiesConfirmed = detailQuery.data?.liveCapabilities === true;
+  const modelsReady = Boolean(liveCapabilitiesConfirmed || settings.liveModelsReady);
   const hasStaleReasoning = !isExternalCli && modelsReady && !basicReadOnly && isStaleReasoningEffort(
     modelOptions,
     effectiveReasoningModel(draft?.default_model ?? null, platformDefaultModel),
     draft?.reasoning_effort ?? null,
+    !liveCapabilitiesConfirmed,
   );
   const catalog = useMemo(
     () => capabilityCatalog(capabilities, draft?.work_mode, personal, draft),
@@ -1784,7 +1786,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     && !settingsReason
     && settings.capabilityStatus !== "current";
   const capabilityInPlaceNotice = showCapabilityInPlaceNotice ? (
-    <div className="im-settings-availability" role="status" data-testid="capabilities-availability-notice">
+    <div className="im-settings-availability mb-3" role="status" data-testid="capabilities-availability-notice">
       <p className="text-sm text-slate-600">
         {settings.capabilityStatus === "timeout_retrying"
           ? t("agents.settings.capabilityTimeoutRetrying")
@@ -1937,8 +1939,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal, capabilities));
             }}
             disabled={basicReadOnly}
+            mainRuntimeDisabled={capabilitiesReadOnly}
             reasoning={{
               idPrefix: "detail-agent", applyPending, capabilitiesKnown: modelsReady && !basicReadOnly,
+              reasoningProbed: liveCapabilitiesConfirmed,
               lastKnownValue: detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null,
             }}
             catalogNotice={modelCatalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
