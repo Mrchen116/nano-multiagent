@@ -53,9 +53,9 @@ test('registration gates business sends and blocked inbound handlers do not bloc
   expect(received).toEqual(['relay.message', 'agent.work.cancel', 'agent.work.permission']);
 });
 
-test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.scopes','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
+test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
   const expected = type==='task.context.sync' ? {through:0,next:0,items:[],revoked_message_ids:[]}
-    : type==='task.execution.snapshot' ? {items:[]} : type==='task.execution.scopes' ? {conversation_ids:[]}
+    : type==='task.execution.snapshot' ? {items:[]}
     : type==='task.execution.pause' ? {paused:0} : type==='pa.action.commit' ? {state:'confirmed',conversation_id:'room',message_id:'m'}
     : type==='pa.runtime.status' ? {recorded:true} : {conversations:[]};
   const s = await server((socket, frame) => {

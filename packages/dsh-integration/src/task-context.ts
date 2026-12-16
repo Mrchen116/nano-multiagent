@@ -30,7 +30,7 @@ interface EvidenceCut {
 const taskOriginal = (message: {source:{kind:string;channel?:string}}) =>
   message.source.kind === 'nano-system' && message.source.channel === 'task-context';
 const independent = (message: {source:{kind:string;channel?:string}}) =>
-  message.source.kind !== 'nano-system' || !message.source.channel?.startsWith('task-');
+  message.source.kind !== 'nano-system' || message.source.channel === 'task-notice' || !message.source.channel?.startsWith('task-');
 
 function observeEvent(cut: EvidenceCut, event: SessionEvent) {
   if (event.seq <= cut.cursor) return;

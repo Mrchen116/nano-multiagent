@@ -22,11 +22,18 @@ const actor = z.object({
   avatar_variant: number.nullish(), avatar_version: text,
 });
 const attachment = z.object({url:string, content_type:text, file_name:text});
+const taskActor = z.object({type:z.enum(['user','agent']),id:string,name:string.optional()});
 const notice = z.object({
   kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
   agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
   source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
+  title:string.optional(),actor_display_name:string.optional(),revision:number.optional(),event_time:string.optional(),
+  previous_status:text,status:text,previous_assignee:taskActor.nullish(),assignee:taskActor.nullish(),
+  previous_proposed_for:taskActor.nullish(),proposed_for:taskActor.nullish(),
+  mentioned_user_ids:z.array(string).optional(),attention_actor_ids:z.array(string).optional(),change_kinds:z.array(string).optional(),
+  task_refs:z.array(z.object({graph_id:string,node_id:string})).optional(),
+  human_control:record.optional(),authorized_by:string.optional(),
   source_message_id:string.optional(),relay_task_id:string.optional(),
   failure_category:agentFailureCategorySchema.optional(),
   failed_model:text,turn_id:text,failed_at:string.optional(),

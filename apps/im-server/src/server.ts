@@ -323,7 +323,7 @@ export async function createServer(options: ServerOptions = {}) {
       db,
       secret,
       messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); },
-      { soloMode },
+      { soloMode, queueTaskNotice: message => ctx.messaging.queueTaskNotice(message) },
     ),
   } as ImContext;
   const usageOptions: UsageOptions = options.usage ?? {

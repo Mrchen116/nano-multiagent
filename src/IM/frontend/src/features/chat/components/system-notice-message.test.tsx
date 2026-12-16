@@ -1,11 +1,13 @@
 import { testConversation } from "../../../test/chat-records";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { i18n } from "../../../i18n";
 import type { Conversation, Message } from "../chat-types";
+import { conversationPreview } from "./conversation-preview";
+import { canReplyMessage } from "./message-actions";
 import { pane } from "./message-pane-test-fixture";
 
 const conversation: Conversation = testConversation("group-1", "SpecLab", "user-1", {
@@ -143,6 +145,33 @@ describe("structured system notice", () => {
     );
 
     expect(screen.getByText("legacy fallback")).toBeTruthy();
+  });
+
+  it("uses the stored operator name, the current participant ID and a main-line locator without bubble actions", async () => {
+    await changeLanguage("zh");
+    const item = notice({
+      sender: conversation.participants[1]!,
+      sender_type: "agent",
+      content: "林 新建了[清单](/tasks/g?scope=n&node=n)",
+      system_notice: { kind: "task_graph", actor: { type: "agent", id: "product" }, actor_display_name: "林", title: "清单" },
+    });
+    const {container} = renderNotice(item);
+    const row = container.querySelector("#chat-message-notice-1.chat-bubble-system");
+    expect(row).toHaveAttribute("data-message-id", item.id);
+    expect(row?.textContent).toContain("林 新建了清单");
+    expect(canReplyMessage(item)).toBe(false);
+    fireEvent.contextMenu(row!);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await userEvent.click(screen.getByRole("button", {name: "查看林的名片"}));
+    expect(await screen.findByRole("dialog", {name: /Renamed Product/})).toBeVisible();
+  });
+
+  it("does not infer an operator from a legacy name or add a sender prefix in the sidebar", () => {
+    const item = notice({system_notice:{kind:"task_graph"}, content:"Renamed Product：[清单](/tasks/g?scope=n&node=n)"});
+    renderNotice(item);
+    expect(document.querySelector(".chat-system-actor-chip")).toBeNull();
+    expect(conversationPreview({...conversation, last_message_preview: item.content, last_message_sender_name:"PA",
+      last_message_system_notice:item.system_notice}, i18n.t)).toBe("Renamed Product：清单");
   });
 
   it("hides raw actor IDs in task_graph notices and opens a profile card on actor or mention click", async () => {

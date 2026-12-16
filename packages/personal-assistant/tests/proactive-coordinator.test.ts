@@ -236,14 +236,7 @@ describe('ProactiveCoordinator', () => {
                 through: 1, next: 1, revoked_message_ids: [],
                 items: [{
                   message_id: 'msg-click-1', conversation_id: rawConv, allowed: true,
-                  input: {
-                    agent_id: 'q', conversation_id: rawConv, relay_task_id: 'rt-1', idempotency_key: 'rt-1',
-                    metadata: { conversation_type: 'direct', task_context: true },
-                    message: {
-                      id: 'msg-click-1', content: 'Bob rejected card', sender_type: 'system', created_at: '2027-03-15T18:00:00Z', attachments: [],
-                      system_notice: { kind: 'task_graph', conversation_id: rawConv, previous_status: 'proposed', status: 'closed', actor: { type: 'user', id: rawBob } },
-                    },
-                  },
+
                 }],
               },
             },
@@ -272,6 +265,14 @@ describe('ProactiveCoordinator', () => {
       });
       expect(store.proactiveState('q').lastActivitySeq).toBe(1);
 
+      inbox.receive({
+                    agent_id: 'q', conversation_id: rawConv, relay_task_id: 'rt-1', idempotency_key: 'rt-1',
+                    metadata: { conversation_type: 'direct',  },
+                    message: {
+                      id: 'msg-click-1', sender_user_id:rawBob, content: 'Bob rejected card', sender_type: 'system', created_at: '2027-03-15T18:00:00Z', attachments: [],
+                      system_notice: { kind: 'task_graph', conversation_id: rawConv, previous_status: 'proposed', status: 'closed', actor: { type: 'user', id: rawBob } },
+                    },
+                  },false);
       const refreshed = await product.call({
         method: 'memory.sources.refresh', args: { includePendingTaskContext: true },
         agentId: 'q', ownerId: 'owner', sessionId: 'q-root', rootSessionId: 'q-root', callId: 'ref-1', operationId: 'q-root:ref-1',
@@ -341,14 +342,7 @@ describe('ProactiveCoordinator', () => {
                 through: 1, next: 1, revoked_message_ids: [],
                 items: [{
                   message_id: 'pa-click-1', conversation_id: rawOwnerDm, allowed: true,
-                  input: {
-                    agent_id: 'pa', conversation_id: rawOwnerDm, relay_task_id: 'rt-pa-1', idempotency_key: 'rt-pa-1',
-                    metadata: { conversation_type: 'direct', task_context: true },
-                    message: {
-                      id: 'pa-click-1', content: 'Owner closed proposed card', sender_type: 'system', created_at: '2027-03-15T19:00:00Z', attachments: [],
-                      system_notice: { kind: 'task_graph', conversation_id: rawOwnerDm, previous_status: 'proposed', status: 'closed', actor: { type: 'user', id: 'owner' } },
-                    },
-                  },
+
                 }],
               },
             },
@@ -368,6 +362,14 @@ describe('ProactiveCoordinator', () => {
     }));
 
     try {
+      inbox.receive({
+                    agent_id: 'pa', conversation_id: rawOwnerDm, relay_task_id: 'rt-pa-1', idempotency_key: 'rt-pa-1',
+                    metadata: { conversation_type: 'direct',  },
+                    message: {
+                      id: 'pa-click-1', sender_user_id:'owner', content: 'Owner closed proposed card', sender_type: 'system', created_at: '2027-03-15T19:00:00Z', attachments: [],
+                      system_notice: { kind: 'task_graph', conversation_id: rawOwnerDm, previous_status: 'proposed', status: 'closed', actor: { type: 'user', id: 'owner' } },
+                    },
+                  },false);
       const res = await product.call({
         method: 'memory.sources.refresh', args: { includePendingTaskContext: true },
         agentId: 'pa', ownerId: 'owner', sessionId: 'pa-root', rootSessionId: 'pa-root', callId: 'ref-pa', operationId: 'pa-root:ref-pa',

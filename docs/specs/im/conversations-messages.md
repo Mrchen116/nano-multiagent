@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-979
+> 对齐: feat-986
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -933,3 +933,13 @@ IM 服务端 SHALL 提供只读批量解析接口 `POST /im/v1/messages/previews
 - **GIVEN** 用户向包含 PA 或 Global Agent 的会话发送包含附言与站内消息链接的转发消息
 - **WHEN** Agent 接收该消息并尝试沿源会话与消息定位读取原文
 - **THEN** Agent 具备源会话读权限时可沿既有消息读取接口获取原文及上下文；不具备源会话读权限时仍被服务端拒绝，不借转发或消息链接获得源消息内容或附件访问权
+
+### Requirement: 系统动态可定位但不接受消息回复
+
+#### Scenario: 读取原系统动态
+- **WHEN** 从有权访问的记录请求查看原系统消息
+- **THEN** 可定位所属聊天或话题中的目标。已删除或失权时明确提示，不展示受限内容。
+
+#### Scenario: 尝试回复
+- **WHEN** 用户或 Agent 尝试引用系统消息或用它作话题根
+- **THEN** 不允许。仍能在原聊天或既有话题正常发言，已有系统操作入口保持。

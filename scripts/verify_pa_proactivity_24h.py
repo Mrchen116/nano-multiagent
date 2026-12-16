@@ -475,10 +475,10 @@ class ProactivityVerifier:
         }
 
         evidence.progress(
-            "[24h] Checkpoint 4 PASSED! Starting Checkpoint 5 (approve proposed -> single-shot doing_wake) ..."
+            "[24h] Checkpoint 4 PASSED! Starting Checkpoint 5 (approve proposed -> Inbox read and task verification) ..."
         )
 
-        # ── Checkpoint 5: Approve proposed card -> single-shot doing_wake with North-Star context -> stays idle ──
+        # ── Checkpoint 5: Approve proposed card -> chat notice -> latest task read -> idle ──
         _, nodes_before_approve = self.all_graphs_and_nodes()
         target_proposed = next(
             (n for n in nodes_before_approve if n.get("status") == "proposed"), None
@@ -525,14 +525,65 @@ class ProactivityVerifier:
         self.wait_for_pa_idle(min_turn_seq=seq_before_approve + 1)
         _, steps_at_idle, recs_at_idle = read_trace()
         assert steps_at_idle > steps_before_approve, (
-            "Approving PA-assigned proposed card must trigger single-shot doing_wake"
+            "The approval message must reach the PA through chat"
         )
         approve_turn_recs = recs_at_idle[len(recs_before_approve) :]
-        has_task_context = any(
-            "Current Task context:" in txt for _, txt in approve_turn_recs
+        # Both the DSH log and provider request carry one-line JSON tool results.
+        # Provider requests can also repeat the entire prior conversation.
+        graph_id, node_id = target_proposed["graph_id"], target_proposed["id"]
+        revision = target_proposed["revision"] + 1
+        notice_ids: set[str] = set()
+        verified = False
+        for _, text in approve_turn_recs:
+            for line in text.splitlines():
+                if graph_id not in line or not line.startswith("{"):
+                    continue
+                try:
+                    body = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for message in body.get("messages") or []:
+                    if (
+                        message.get("type") == "system"
+                        and message.get("event") == "task_graph"
+                        and message.get("graph_id") == graph_id
+                        and message.get("node_id") == node_id
+                        and message.get("revision") == revision
+                        and message["changes"].get("status")
+                        == {"from": "proposed", "to": "doing"}
+                    ):
+                        notice_ids.add(message["id"])
+                task = body.get("result")
+                if not (
+                    notice_ids
+                    and isinstance(task, dict)
+                    and task.get("graph_id") == graph_id
+                    and task.get("revision") == revision
+                ):
+                    continue
+                nodes = task.get("nodes") or [
+                    task.get("scope"),
+                    *(task.get("children") or []),
+                ]
+                verified |= any(
+                    node
+                    and node.get("id") == node_id
+                    and node.get("status") == "doing"
+                    and (node.get("assignee") or {}).get("id") == self.pa_id
+                    for node in nodes
+                )
+        assert len(notice_ids) == 1, (
+            "Expected one approved Task notice in the Inbox read"
         )
-        assert has_task_context, (
-            "Single-shot doing_wake must inject Current Task context with North-Star metadata"
+        assert verified, (
+            "Expected a current Task read confirming the PA assignment after the notice"
+        )
+        banner = "Current Task context:"
+        previous = (
+            recs_before_approve[-1][1].count(banner) if recs_before_approve else 0
+        )
+        assert all(txt.count(banner) <= previous for _, txt in approve_turn_recs), (
+            "Approval must not inject a separate Task snapshot"
         )
 
         # Wait 6s wall-clock to prove zero repeated 256-turn idle continuation loop!
@@ -542,10 +593,12 @@ class ProactivityVerifier:
             f"Session spun extra unprompted turns after settling idle ({steps_after_hold} vs {steps_at_idle})"
         )
 
-        report["checkpoints"]["checkpoint_5_single_shot_doing_and_idle"] = {
+        report["checkpoints"]["checkpoint_5_inbox_assignment_and_idle"] = {
             "passed": True,
             "approved_graph_id": target_proposed["graph_id"],
             "approved_node_id": target_proposed["id"],
+            "inbox_notice_id": next(iter(notice_ids)),
+            "assignment_verified": verified,
             "wake_steps": steps_at_idle - steps_before_approve,
             "extra_steps_after_6s_idle": steps_after_hold - steps_at_idle,
         }

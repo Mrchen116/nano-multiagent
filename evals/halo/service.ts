@@ -1180,6 +1180,8 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
 
     for (const dayOffset of [1, 2]) {
       const cardMs = rig.getLogicalNow() + 60_000;
+      // The owner action immediately enters the PA chat. Advance all clocks before either mutation.
+      await rig.advanceLogicalClock(cardMs, false);
       const cardCreated = (await rig.im.taskGraphAsAgent(
         'create',
         {
@@ -1194,6 +1196,7 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       )) as { graph_id: string; root_node_id?: string; nodes?: Array<{ id: string }>; revision?: number };
       const nodeId = cardCreated.root_node_id ?? cardCreated.nodes?.[0]?.id;
       if (nodeId) {
+        await rig.advanceLogicalClock(cardMs + 60_000, false);
         await rig.im.taskGraphAsOwner(
           'apply',
           {
@@ -1205,6 +1208,7 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
           },
           cardMs + 60_000,
         );
+        await rig.sandbox.idle();
       }
       const dDream = nextLocalTimeAfter(cardMs + 60_000, 3, 5, timezone);
       await rig.advanceLogicalClock(dDream, false);

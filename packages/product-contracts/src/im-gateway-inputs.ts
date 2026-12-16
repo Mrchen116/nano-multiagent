@@ -96,7 +96,6 @@ export const gatewayInputs = {
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
   'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
-  'task.execution.scopes':agent,
   'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
   'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),
   'task.execution.frozen_schedules':agent,

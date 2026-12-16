@@ -7,7 +7,7 @@ import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ChatComposer } from "./chat-composer";
-import { canReplyMessage, canShareMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
 import { MessageReferenceCards } from "./message-reference-cards";
 import {
@@ -156,6 +156,7 @@ export interface MessagePaneProps {
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;
+  threadVisitKey?: string;
   unreadThreads?: import("../chat-types").UnreadThreadSummary[];
   onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
   onOpenThread?(id: string): void;
@@ -278,6 +279,7 @@ export function MessagePane({
   initialThreadId,
   directReadThroughId,
   threadMessageId,
+  threadVisitKey,
   unreadThreads,
   onJumpToUnreadThread,
   onOpenThread,
@@ -338,6 +340,8 @@ export function MessagePane({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const hasFocusedMessage = Boolean(focusMessageId);
+  // A link can target the live timeline. Only a separate history window has an exit action.
+  const isHistoryContext = Boolean(onExitContext);
   const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
     .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
   const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
@@ -1044,7 +1048,7 @@ export function MessagePane({
       return;
     }
     // Historical context view never counts context loads as newly arrived messages.
-    if (hasFocusedMessage) {
+    if (isHistoryContext) {
       for (const m of messages) tracker.knownIds.add(m.id);
       tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
       tracker.hydrated = messages.length > 0;
@@ -1073,7 +1077,7 @@ export function MessagePane({
     let incomingCount = 0;
     for (const m of appendedSlice) {
       if (tracker.knownIds.has(m.id)) continue;
-      if (m.system_notice || m.sender.type === "system" || m.sender_type === "system") continue;
+      if (isSystemMessage(m)) continue;
       const isSelf =
         Boolean(selfUserId) &&
         (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
@@ -1086,7 +1090,7 @@ export function MessagePane({
     if (incomingCount > 0 && !nearBottomRef.current) {
       setUnseenWhileScrolledUp((prev) => prev + incomingCount);
     }
-  }, [conversation.id, hasFocusedMessage, messages, selfUserId]);
+  }, [conversation.id, hasFocusedMessage, isHistoryContext, messages, selfUserId]);
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
@@ -1144,7 +1148,7 @@ export function MessagePane({
         returnPosition.current = undefined;
       }
     }
-    if (hasFocusedMessage && !forceScrollToBottomRef.current) {
+    if (isHistoryContext && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
       nearBottomRef.current = false;
       return;
@@ -1175,12 +1179,12 @@ export function MessagePane({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, isHistoryContext, latestAt, hasMoreHistory, isLoadingHistory]);
 
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
 
     // Cards and media can grow after the message data has already rendered.
     const observer = new ResizeObserver(() => {
@@ -1191,7 +1195,7 @@ export function MessagePane({
     observer.observe(list);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [hasFocusedMessage, messages.length === 0 && tailOptimistic.length === 0]);
+  }, [isHistoryContext, messages.length === 0 && tailOptimistic.length === 0]);
 
   useEffect(() => {
     reportReadBoundary();
@@ -1968,6 +1972,7 @@ export function MessagePane({
       </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
+          visitKey={threadVisitKey}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
@@ -2404,7 +2409,7 @@ function MessageBubble({
 }) {
   const { t } = useTranslation();
   const directory = useMentionDirectory();
-  const isSystem = message.sender.type === "system";
+  const isSystem = isSystemMessage(message);
   const isHuman = message.sender.type === "user";
   const isUser = isHuman && (message.sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = message.sender.type === "agent";
@@ -2448,7 +2453,7 @@ function MessageBubble({
 
   if (isSystem) {
     return (
-      <div className="chat-bubble-system">
+      <div className="chat-bubble-system" id={`chat-message-${message.id}`} data-message-id={message.id}>
         <SystemNoticeBody
           message={message}
           isDirectChat={isDirectChat}
@@ -2615,7 +2620,7 @@ function SystemNoticeBody({
   const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
   const parsedOperator =
     !noticeText && message.system_notice?.kind === "task_graph"
-      ? parseTaskNoticeOperator(message.content, message.system_notice.actor, participants)
+      ? parseTaskNoticeOperator(message.content, message.system_notice, participants)
       : null;
   return (
     <>
@@ -2641,7 +2646,7 @@ function SystemNoticeBody({
           ) : (
             <span>{parsedOperator.displayName}</span>
           )}
-          <span>：</span>
+          {parsedOperator.separator}
           <MarkdownContent
             content={parsedOperator.restMarkdown}
             participants={participants}
@@ -2657,49 +2662,28 @@ function SystemNoticeBody({
 
 function parseTaskNoticeOperator(
   content: string,
-  noticeActor: { type: "user" | "agent"; id: string } | undefined,
+  notice: NonNullable<Message["system_notice"]>,
   participants: Actor[] | undefined,
-): { actor: Actor; displayName: string; restMarkdown: string } | null {
+) {
+  const ref = notice.actor;
+  if (!ref) return null;
+  const actor = participants?.find(p => p.type === ref.type && (p.id === ref.id || p.user_id === ref.id));
+  if (!actor || actor.is_deleted) return null;
+
+  const displayName = notice.actor_display_name;
+  if (displayName) {
+    // The server escapes Markdown in the snapshot. Never derive identity from the text.
+    const prefix = displayName.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replace(/[\[\]()*_`]/g, "\\$&") + " ";
+    if (!content.startsWith(prefix)) return null;
+    return { actor, displayName, separator: " ", restMarkdown: content.slice(prefix.length) };
+  }
+
   const match = /^((?:\\.|[^：\n\[])+?)\s*(?:：|:\s+)\s*([\s\S]+)$/.exec(content);
   if (!match) return null;
-  const unescapedPrefix = match[1]!.replace(/\\([\[\]()*_`])/g, "$1").trim();
-  const idMatch = /^(.+?)\s*(?:\(([a-zA-Z0-9_:-]{2,})\))?$/.exec(unescapedPrefix);
-  const rawName = (idMatch?.[1] ?? unescapedPrefix).trim();
-  const legacyId = idMatch?.[2];
-  if (!rawName) return null;
-
-  const byNotice = noticeActor
-    ? participants?.find(
-        p => p.type === noticeActor.type && (p.id === noticeActor.id || p.user_id === noticeActor.id),
-      )
-    : undefined;
-  const byLegacy =
-    !byNotice && legacyId
-      ? participants?.find(p => p.id === legacyId || p.user_id === legacyId)
-      : undefined;
-  const byName =
-    !byNotice && !byLegacy
-      ? participants?.find(p => p.display_name === rawName || p.id === rawName)
-      : undefined;
-  const matched = byNotice ?? byLegacy ?? byName;
-  const inferredType: "user" | "agent" =
-    matched?.type === "agent" ||
-    noticeActor?.type === "agent" ||
-    Boolean(legacyId && (legacyId.startsWith("pa_") || legacyId.startsWith("agent_")))
-      ? "agent"
-      : "user";
-  const inferredId = matched?.id ?? noticeActor?.id ?? legacyId ?? rawName;
-  const displayName = matched?.display_name || rawName;
-  return {
-    actor: matched ?? {
-      type: inferredType,
-      id: inferredId,
-      display_name: displayName,
-      role: inferredId.startsWith("pa_") ? "personal" : undefined,
-    },
-    displayName,
-    restMarkdown: match[2]!,
-  };
+  const name = match[1]!.replace(/\\([\[\]()*_`])/g, "$1").trim();
+  const suffix = ` (${ref.id})`;
+  return { actor, displayName: name.endsWith(suffix) ? name.slice(0, -suffix.length) : name, separator: "：", restMarkdown: match[2]! };
 }
 
 function resolveMentionActor(

@@ -6,7 +6,7 @@ import {prepareProfile, RuntimeClient} from '@nano/dsh-integration/client';
 import {NodeStore, SingleThread} from '@nano/personal-assistant';
 import type {AgentConfiguration, RuntimeEvent, SessionBinding, TaskExecutionSnapshot} from '@nano/product-contracts';
 
-it.each(['schedule', 'task'] as const)('discovers a durable native %s admission after SIGKILL before Node observes it', async (source) => {
+it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SIGKILL before Node observes it', async (source) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-single-recovery-'));
   const store = new NodeStore(join(home, 'node.sqlite3'), 'owner');
   const agent: AgentConfiguration = {agentId: 'a', mode: 'single_thread', revision: '1', workspace: home,
@@ -15,10 +15,9 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
   const root = bind('native-root'), idle = bind('idle-root'), absent = bind('missing-root');
   const forRuntime = ({conversationId: _, ...binding}: SessionBinding) => binding;
   const fault = join(home, 'fixture.mjs');
-  const match = source === 'schedule' ? "message.source?.kind==='schedule'" : "message.source?.channel==='task-execution'";
-  const taskSnapshot: TaskExecutionSnapshot = {kind: 'continue', tasks: [{graph_id: 'g', node_id: 't', title: 'Native Task fixture',
-    status: 'doing', revision: 1, updated_at: '2026-10-23T15:00:00Z', unwoken_doing: true,
-    doing_wake: {revision: 1, at: '2026-10-23T15:00:00Z', actor: {type: 'user', id: 'owner'}, assignee_id: 'a'},
+  const match = source === 'schedule' ? "message.source?.kind==='schedule'" : "message.source?.channel==='task-notice'";
+  const taskSnapshot: TaskExecutionSnapshot = {kind: 'quiescent', tasks: [{graph_id: 'g', node_id: 't', title: 'Native Task fixture',
+    status: 'doing', revision: 1, updated_at: '2026-10-23T15:00:00Z',
     conversation: {id: root.conversationId}, relative_url: '/tasks/g'}]};
   const calls: Array<{method: string; sessionId?: string}> = [];
   const marks: Array<{sessionId: string; boot: string}> = [];
@@ -73,7 +72,6 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
     });
     client.rpc.handle('product.task_context.prepare', () => ({messages: [], revoked: []}));
     client.rpc.handle('product.task_context.commit', () => ({confirmed:[]}));
-    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.task_execution.snapshot', () => taskActive ? taskSnapshot : {kind: 'quiescent', tasks: []});
     client.rpc.handle('model.check', () => ({published: false}));
     await client.rpc.request('initialize', {protocol: 1, recoveryMarkers: true, agents: [agent],
@@ -102,7 +100,13 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
     } else {
       await request('session.ensure', forRuntime(root));
       taskActive = true;
-      await request('task.execution.changed', {agentId: 'a'});
+      const inputId = store.receive(root.sessionId, {agent_id:'a',conversation_id:root.conversationId,
+        relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},
+        message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
+      // The relay input is durable before submit. Simulate loss of its native acceptance receipt.
+      await request('session.submit', {sessionId: root.sessionId, inputId, mode:'followup',
+        content:[{type:'text',text:'Task assignment'}], source:{kind:'system',channel:'task-notice',actorId:'a',messageId:'task-notice'}})
+        .catch(() => client!.exited);
     }
     expect((await client!.exited).signal).toBe('SIGKILL');
     client = undefined;
@@ -110,7 +114,7 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
     taskActive = false;
     const original = await readFile(join(home, 'original-admission'), 'utf8');
     expect(marks).toContainEqual({sessionId: root.sessionId, boot: crashBoot});
-    expect(store.inputs(root.sessionId)).toEqual([]);
+    expect(store.inputs(root.sessionId).map(row=>row.id)).toEqual(source==='task'?[original]:[]);
     const boot = await start(false);
     product = new SingleThread({nodeId: 'node', ownerId: 'owner', agents: [agent], store,
       runtime: {onNotification: listener => client!.rpc.onNotification(listener), async request(method, params) {

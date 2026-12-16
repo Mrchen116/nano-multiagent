@@ -43,6 +43,7 @@ export function chatDelivery(input: RelayInput, config: AgentConfiguration, owne
 export function controlText(input:RelayInput):string {
   // A represented message is conversation input, never a fresh human control command.
   if(input.message.pa_agent_id)return '';
+  if (input.message.sender_type === 'system') return '';
   const text=input.message.content.trim();
   const selfUserId=input.participants?.find(member=>member.type==='agent'&&member.id===input.agent_id)?.user_id
     ?? (typeof input.metadata.agent_user_id==='string'&&input.metadata.agent_user_id ? input.metadata.agent_user_id : undefined);

@@ -247,6 +247,7 @@ it('maps task_graph short user references bidirectionally and projects task-cont
     }) as any;
 
     expect(projectedResult.conversation_id).toBe(convShort);
+    expect(projectedResult.nodes[0]).not.toHaveProperty('doing_wake');
     expect(projectedResult.nodes[0]).toMatchObject({
       conversation_id: convShort,
       proposed_for_user_id: aliceShort,
@@ -255,7 +256,6 @@ it('maps task_graph short user references bidirectionally and projects task-cont
       assignee: { type: 'user', id: bobShort },
       wait: { asked_user_id: aliceShort },
       resume_request: { actor_id: bobShort },
-      doing_wake: { actor: { type: 'user', id: aliceShort } },
     });
     expect(projectedResult.needs_you[0]).toMatchObject({ conversation_id: convShort, proposed_for_user_id: aliceShort });
 
@@ -292,7 +292,7 @@ it('maps task_graph short user references bidirectionally and projects task-cont
     expect(projectedEntry.conversationRef).toBe(convShort);
     const text = projectedEntry.content[0]!.text;
     expect(text).toContain(convShort);
-    expect(text).toContain(bobShort);
+    expect(text).not.toContain(bobShort); // no redundant business actor on the control channel
     expect(text).toContain(aliceShort);
     expect(text).not.toContain(bobUuid);
     expect(text).not.toContain(aliceUuid);
@@ -401,5 +401,19 @@ it.each(['user:person', 'agent:helper'])('returns the delivered chat as a reusab
     }) as {target: string};
     expect(receipt).toMatchObject({ conversation_id: receipt.target });
     expect(refs.resolveTarget('alice', receipt.target)).toBe('c_actual_direct_conversation');
+  } finally { store.close(); }
+});
+
+it('projects both proposal decision makers consistently for Inbox and history',()=>{
+  const store=new NodeStore(':memory:','owner');
+  try {
+    const refs=store.toolReferences;
+    const before={type:'user',id:'human-alice-long',name:'Alice'};
+    const after={type:'user',id:'human-bob-long',name:'Bob'};
+    const expected={from:{...before,id:refs.userRef('a',before.id)},to:{...after,id:refs.userRef('a',after.id)}};
+    for(const raw of [
+      {sender_type:'system',system_notice:{kind:'task_graph',change_kinds:['proposed_for'],previous_proposed_for:before,proposed_for:after}},
+      {type:'system',event:'task_graph',changes:{proposed_for:{from:before,to:after}}},
+    ]) expect(refs.projectMessageRecord('a',raw)).toMatchObject({changes:{proposed_for:expected}});
   } finally { store.close(); }
 });

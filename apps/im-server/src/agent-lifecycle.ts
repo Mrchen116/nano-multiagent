@@ -100,7 +100,7 @@ export class AgentLifecycles {
           interrupted=this.ctx.messaging.interruptRetries(agentId);
           this.ctx.db.prepare("UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'").run(now(),agentId);
         }
-        withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId);
+        withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId,m=>this.ctx.messaging.queueTaskNotice(m));
       }
       if(retry&&current.observed==='stop_unconfirmed'&&current.error_code!=='node_upgrade_required') {
         this.ctx.db.prepare("UPDATE agent_lifecycle SET observed='stopping',error_code=NULL,error_detail=NULL WHERE agent_id=?").run(agentId);

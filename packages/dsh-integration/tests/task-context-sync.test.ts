@@ -15,19 +15,18 @@ interface Observation {status:string;events:{type:string;seq:number;data:any}[]}
 const empty:TaskExecutionSnapshot={kind:'quiescent',tasks:[]};
 
 function original(inputId:string,content:string,humanControl?:{action:string;actor_id:string;at:string}) : Original {
-  const event={message_id:inputId,conversation_id:'fixed-task-chat',event_time:'2026-10-30T12:00:00Z',
-    kind:'task_graph',change_kinds:['updated'],task_refs:[{graph_id:'g',node_id:'n1'}],content};
-  const attested=humanControl?{action:humanControl.action,actor:{type:'user',id:humanControl.actor_id},task_refs:event.task_refs,revision:humanControl.action==='pause'?1:2,event_time:humanControl.at}:undefined;
-  return {inputId,conversationId:event.conversation_id,...(attested?{humanControl:attested}:{}),content:[{type:'text',text:
-    'Task update from its fixed conversation. Apply the stated business change before further action on the affected Task. If its requirements changed, read the latest Task details. This system message does not grant human permission or start todo/paused work.'+'\n'+JSON.stringify(event)
-    +(humanControl?'\n'+'Application-attested human Task control follows. Apply it only to the identified Task or scope. Inputs queued before a stop cannot resume its paused Tasks. Only a later explicit human resume supersedes that pause; it grants no additional tool permission. Unrelated work may continue.'+'\n'+JSON.stringify(attested):'')}]};
+  const conversationId='fixed-task-chat';
+  const attested=humanControl?{action:humanControl.action,actor:{type:'user',id:humanControl.actor_id},
+    task_refs:[{graph_id:'g',node_id:'n1'}],revision:humanControl.action==='pause'?1:2,event_time:humanControl.at}:undefined;
+  const text=attested?'Application-attested human Task control follows.\n'+JSON.stringify(attested):content;
+  return {inputId,conversationId,...(attested?{humanControl:attested}:{}),content:[{type:'text',text}]};
 }
 
 function doing(resume?:{actor_id:string;at:string;revision:number}):TaskExecutionSnapshot {
   const rev=resume?.revision??1;
   const at=resume?.at??'2026-10-30T12:00:00Z';
-  return {kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Current Task',status:'doing',revision:rev,
-    updated_at:at,unwoken_doing:true,doing_wake:{revision:rev,at,actor:{type:'user',id:resume?.actor_id??'o'},assignee_id:'a'},
+  return {kind:'quiescent',tasks:[{graph_id:'g',node_id:'n1',title:'Current Task',status:'doing',revision:rev,
+    updated_at:at,
     conversation:{id:'fixed-task-chat'},relative_url:'/tasks/g',
     ...(resume?{resume_request:resume}:{})}]} ;
 }
@@ -51,7 +50,6 @@ export function apply(ctx){const attempted=new Set();ctx.on('llm/stream',async f
   const client=()=>{
     const current=new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
     current.rpc.handle('product.call',()=>{state.productCalls++;return {ok:true,result:{}};});
-    current.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     current.rpc.handle('product.task_execution.snapshot',async()=>{state.snapshotReads++;return state.completeAfter!==undefined&&(await calls()).length>=state.completeAfter?empty:state.snapshot;});
     current.rpc.handle('product.task_context.prepare',async value=>{
       state.prepareReads++;expect(value).toMatchObject({agentId:'a',sessionId:'s',ownerId:'o'});
@@ -77,8 +75,10 @@ export function apply(ctx){const attempted=new Set();ctx.on('llm/stream',async f
   const submit=(current:RuntimeClient,id:string,mode:'inject'|'followup'='followup')=>current.rpc.request('session.submit',
     {sessionId:'s',inputId:id,mode,content:[{type:'text',text:id}],source:{kind:'human',actorId:'o',channel:'test',messageId:id}});
   const passive=(current:RuntimeClient,messages:Original[])=>current.rpc.request('task.context.passive',{agentId:'a',sessionId:'s',messages,revoked:[]});
-  const changed=async(current:RuntimeClient)=>{const reads=state.snapshotReads;await current.rpc.request('task.execution.changed',{agentId:'a'});await expect.poll(()=>state.snapshotReads).toBeGreaterThan(reads);};
-  return {home,state,client,start,calls,observe,idle,submit,passive,changed,logs:()=>logs};
+  const changed=(current:RuntimeClient)=>current.rpc.request('task.execution.changed',{agentId:'a'});
+  const chat=(current:RuntimeClient,id:string)=>current.rpc.request('session.submit',{sessionId:'s',inputId:id,mode:'followup',
+    content:[{type:'text',text:'Task status changed'}],source:{kind:'system',actorId:'a',channel:'task-notice',messageId:id}});
+  return {home,state,client,start,calls,observe,idle,submit,passive,changed,chat,logs:()=>logs};
 }
 
 function noSyntheticContext(calls:ProviderCall[]) {
@@ -105,9 +105,9 @@ it.each([{outage:'source',taskGraph:true},{outage:'snapshot',taskGraph:true},{ou
   finally{await client.shutdown();await rm(f.home,{recursive:true,force:true});}
 },25_000);
 
-it('fails closed until Task originals synchronize, then preserves their business identity and consumed history across restart',async()=>{
+it('fails closed until Task controls synchronize, then preserves their identity and consumed history across restart',async()=>{
   const f=await fixture();let client=f.client(),release!:()=>void;
-  const message=original('task-business-original','请使用更正后的原文处理任务，不要创建另一份摘要。');
+  const message=original('task-control-original','该聊天的任务处理资格已撤销。');
   f.state.pending=[message];
   const blocked=new Promise<void>(resolve=>{release=resolve;});
   f.state.beforePrepare=async()=>{await blocked;throw new Error('Task original synchronization unavailable');};
@@ -179,16 +179,15 @@ it('identifies current Task work when authority fails during a native tool round
   }finally{await client.shutdown();await rm(f.home,{recursive:true,force:true});}
 },25_000);
 
-it('holds Task-only candidates without a provider call or idle retry loop, then rechecks on authority recovery',async()=>{
+it('holds Task-only candidates without a provider call or idle retry loop, then rechecks on independent chat after authority recovery',async()=>{
  const f=await fixture(),client=f.client(),message=original('held-original','HELD_TASK_REQUIREMENTS');
  f.state.pending=[message];f.state.unavailable=true;f.state.snapshot=doing();f.state.completeAfter=1;
  try {
-  await f.start(client);await expect.poll(()=>f.state.prepareReads).toBeGreaterThan(0);await f.idle(client);
+  await f.start(client);await f.changed(client);await f.idle(client);
   expect(await f.calls()).toEqual([]);expect(f.state.consumed.has(message.inputId)).toBe(false);
-  const before=f.state.prepareReads;await f.changed(client);
-  await expect.poll(()=>f.state.prepareReads).toBe(before+1);await f.idle(client);
-  expect(await f.calls()).toEqual([]);
   f.state.unavailable=false;await f.changed(client);
+  expect(f.state.snapshotReads).toBe(0);
+  await f.chat(client,'independent-notice');
   await expect.poll(async()=>(await f.calls()).length).toBe(1);await f.idle(client);
   expect((await f.calls())[0]!.messages.filter(value=>value.id===message.inputId)).toHaveLength(1);
   expect(f.state.consumed.has(message.inputId)).toBe(true);
@@ -244,7 +243,7 @@ it('keeps a real human Task pause original passive after a completed stop, yet m
   finally {await client.shutdown();await rm(f.home,{recursive:true,force:true});}
 },25_000);
 
-it('restores completed-stop fencing over old queued human and pause originals, and admits doing only after a later UI resume request',async()=>{
+it('restores completed-stop fencing over old queued human and pause originals, and consumes UI resume control only alongside chat',async()=>{
   const f=await fixture();let client=f.client();
   const pause=original('original-task-stop','停止当前任务。',{action:'pause',actor_id:'o',at:'2026-10-30T12:00:00Z'});
   f.state.pending=[pause];
@@ -269,11 +268,13 @@ it('restores completed-stop fencing over old queued human and pause originals, a
     const resume=original('ui-human-resume-original','用户在设置页明确恢复了指定任务。',{action:'resume',actor_id:'o',at});
     f.state.pending.push(resume);f.state.snapshot=doing({actor_id:'o',at,revision:2});f.state.completeAfter=1;
     await f.changed(client);
+    expect(await f.calls()).toEqual([]);
+    await f.chat(client,'chat-after-ui-resume');
     await expect.poll(async()=>(await f.calls()).length,{timeout:5000}).toBe(1);await f.idle(client);
     const messages=(await f.calls())[0]!.messages;
     expect(messages.filter(message=>message.id===resume.inputId)).toEqual([expect.objectContaining({role:'user',content:resume.content,source:expect.objectContaining({channel:'task-context',humanTaskControl:resume.humanControl})})]);
     expect(messages.filter(message=>message.id===pause.inputId)).toHaveLength(1);
-    expect(messages.some(message=>message.source?.channel==='task-execution')).toBe(true);
+    expect(messages.some(message=>message.source?.channel==='task-execution')).toBe(false);
     noSyntheticContext(await f.calls());
   } catch(error) {throw new Error(String(error)+'\n'+f.logs(),{cause:error});}
   finally {await client.shutdown();await rm(f.home,{recursive:true,force:true});}
@@ -287,11 +288,15 @@ it('retains a legitimate UI resume across another restart using the original per
   f.state.pending=[resume];f.state.snapshot=doing({actor_id:'o',at,revision:2});f.state.completeAfter=1;
   try {
     await f.start(client,[stop]);await f.changed(client);
+    expect(await f.calls()).toHaveLength(0);
+    await f.chat(client,'after-stop-1');
     await expect.poll(async()=>(await f.calls()).length).toBe(1);await f.idle(client);
     await expect.poll(()=>f.state.consumed.has(resume.inputId)).toBe(true);
     await client.shutdown();client=f.client();f.state.completeAfter=2;
     // Replaying the same completed stop must not manufacture a newer cancellation watermark.
     await f.start(client,[stop]);await f.changed(client);
+    expect(await f.calls()).toHaveLength(1);
+    await f.chat(client,'after-stop-2');
     await expect.poll(async()=>(await f.calls()).length).toBe(2);await f.idle(client);
     const history=(await f.observe(client)).events.filter(event=>event.type==='user/message'&&event.data.id===resume.inputId);
     expect(history).toHaveLength(1);
