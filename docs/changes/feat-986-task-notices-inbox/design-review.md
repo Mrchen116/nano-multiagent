@@ -48,3 +48,34 @@ completed_at 为 `2026-12-16T12:03:16+09:00`，duration 为 `214s`。
 - R1-C1 accepted。核实 `task-context-access.ts#captureTaskContextAccess` 的候选只来自 full 索引，操作者排除确实会漏掉自领者。设计 §5「撤权候选与聊天收件人分离」在变更前合并当前任务负责人，复用撤权事务且无自投；IM Task delta、J3/W2 补自领后直接移出与重连。
 - R1-W1 accepted。`dreaming.ts#hasHumanTaskSignal` 和 `memory-sources.ts` 未覆盖新工具结果内的拍板。设计 §4「Dreaming 与工具结果」、gateway/agent-capabilities delta 及 J3/W2 明确按宿主摄入依据关联，区分原始经历和业务信号，跨周期去重且不提前消费。
 - R1-W2 accepted。已核实 `sourceFacts` 把关注映射成已指向。设计 §3、gateway/routing-delivery 与 gateway/personal-agent 话题条款及 J2/W2 区分普通话题回复和 Task 提及，保留观察边界。
+
+## Round 2
+
+- reviewer target 为原独立 reviewer `/root/design_gate`，受审 detached HEAD `8cb8c33ca`，对照 `2c47e1ed5` 和 Round 1 Author Resolutions。
+- review_mode 为 `delta`。mode_reason 为撤权候选、Dreaming 取材和群话题提醒均有界变更，新增 Memory 契约需要核对相邻场景。首文档、产品架构、切换顺序和单一 M1 未变。
+- started_at 为 `2026-12-16T12:05:13+09:00`。
+
+### Verdict
+
+**Approved — 0 CRITICAL / 0 WARNING**。三项历史问题均已在设计层关闭。
+
+### Coverage 与历史问题闭环
+
+- **R1-C1 — closed**。Author Resolution 接受并合并当前负责人。核实 `apps/im-server/src/collaboration.ts:415–432` 在变更前抓取、变更后比较，`task-context-access.ts:87–98,128–160` 可沿该事务扩展候选。`design.md:123` 明确按权限变更范围先取既有有效索引与任务实际负责人并集，再按变更前后资格判断。首次自领即使无 full 记录也在候选内，不会为补撤权制造聊天自投。IM Task delta 增加自建自领后失权，J3/W2 明确移出、最小撤权、停止、公开变化和重连不重发。
+- **R1-W1 — closed**。Author Resolution 接受并补齐已读来源、低增量例外及跨周期去重。核实 `packages/personal-assistant/src/inbox.ts:1353–1389` 通过 session 与 call 核验读取内容，按片段 seq 记录摄入及轮次，`global-agent.ts:2297` 传入实际调用 ID。`design.md:98–102` 以宿主读取证据及绑定输入成员核实原 ID，区分工具经历和业务决定，明确旧来源、裁剪、失败与成功提交边界。覆盖 `knowledge/dreaming.ts:138–155,534–548,612–618,864–866` 和 `memory-sources.ts:103–119` 的来源选择、门槛和核销。新增 `specs/gateway/agent-capabilities.md` 保留两条现行 Requirement 的全部 Scenario，补已读拍板与先整理后读取，不扩大未读权限。J3/W2 将核对真实整理输入、仿写、混批、跨夜与重试。
+- **R1-W2 — closed**。Author Resolution 接受并分开普通话题与 Task 动态。对照 `apps/im-server/src/personal-agent.ts:195–196,363,426`、`messaging.ts:1134–1136` 和 `packages/personal-assistant/src/attention.ts:22–39`，`design.md:70–72` 明确关注不等于被提及，来源事实与话题元数据合并保留真实寻址。路由和 PA 两份 delta 均保留普通话题及时送达，Task 参与者已关注未提及时进背景，未关注未提及时不投递，仅主人关注按原观察限制。J2/W2 覆盖同一话题三类输入及不同参与身份。
+- **retained_from: Round 1**。核对提交差异，设计其余部分、另五份 delta、首文档、部署提示词及 M1 目录未变，沿用首轮的跨包职责、模型输入、客户端定位与交互、录屏和隔离迁移判断。复核四份变化契约的目标、标题与原 Scenario，未发现新增遗漏。`git diff --check 2c47e1ed5 HEAD` 通过。本轮仅判断设计与验收安排，未运行产品、模型或部署。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+completed_at 为 `2026-12-16T12:06:07+09:00`，duration 为 `54s`。
+
+### Author Resolutions
+
+复核 Round 2 的三项关闭依据，均与受审版本一致。无新增 issue 或建议。保留 8cb8c33ca 全部受审产物，此后只追加本报告。产品验收留待 M1。
