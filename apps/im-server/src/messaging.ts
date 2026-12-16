@@ -1938,7 +1938,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         access: conversation.is_member ? 'member' : conversation.is_observer ? 'observer' : 'visitor',
         dissolved_at: conversation.dissolved_at ?? null,
         execution_cleanup_revision: executionCleanupRevision(ctx, id),
-        items: readHistoryItems(db, id, input.data.message_ids),
+        items: readHistoryItems(db, id, input.data.message_ids, req.headers['x-crewden-history-author'] === '1'),
       };
     }, 'read');
   } });

@@ -4238,6 +4238,7 @@ async fn handle_im_http_proxy(
             "accept-language",
             "idempotency-key",
             "x-crewden-usage-installation",
+            "x-crewden-history-author",
             "if-none-match",
         ]
     };
@@ -5103,6 +5104,9 @@ mod tests {
         });
         let active_user = Arc::new(Mutex::new(default_user.clone()));
         let app = Router::new()
+            .route("/im/v1/conversations/room/read-history/reconcile", post(|headers: HeaderMap| async move {
+                Json(headers.get("x-crewden-history-author").is_some_and(|v| v == "1"))
+            }))
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer acc-1");
                 Json(json!({"id": "u-1", "owner_id": "u-1", "team": {
@@ -5270,6 +5274,24 @@ mod tests {
         let sessions = host.state.sessions.read().unwrap();
         assert!(!sessions.by_origin.contains_key(&origin_a));
         assert_eq!(sessions.by_origin[&origin_b].refresh_token, "ref-2");
+    }
+
+    #[tokio::test]
+    async fn read_history_proxy_preserves_explicit_author_opt_in() {
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let url = format!("http://127.0.0.1:{}/im/v1/conversations/room/read-history/reconcile", host.port);
+        let client = reqwest::Client::new();
+        let request = || client.post(&url)
+            .header("cookie", format!("{CAP_COOKIE_NAME}={}", host.state.cap_token))
+            .json(&json!({"message_ids":["1"]}));
+        assert!(!request().send().await.unwrap().json::<bool>().await.unwrap());
+        assert!(request().header("x-crewden-history-author", "1").send().await.unwrap().json::<bool>().await.unwrap());
     }
 
     #[tokio::test]

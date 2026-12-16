@@ -1,3 +1,4 @@
+import { readHistoryText as historyEntry } from './read-history.js';
 import {validateHttpQuery, type HttpQueryFields} from './im-http-query.js';
 import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
@@ -114,10 +115,6 @@ const trajectory = z.discriminatedUnion('mode', [
 ]);
 
 const historyRole = z.enum(['member','visitor','observer']);
-const historyEntry = z.object({
-  id:z.string(), root_id:z.string().nullable(), author:z.string(), text:z.string(),
-  created_at:z.string(), position:z.number().int(),
-});
 const historyTopic = z.object({root_id:z.string(), preview:z.string(), created_at:z.string()});
 const historyConversation = z.object({
   conversation_id:z.string(), title:z.string(), role:historyRole, revision:z.number().int(), suspended:z.boolean(),

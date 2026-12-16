@@ -77,3 +77,33 @@ it('reconciles stable text in the authorized conversation without exposing media
     expect((await reconcile([], 'chat')).statusCode).toBe(403);
   } finally { await app.close(); }
 });
+
+it('only identifies visible IM authors on explicit opt-in, never an external sender’s shadow account', async () => {
+  const { ctx, db } = personalFixture();
+  db.prepare("UPDATE users SET password_hash='test-fixture', display_name='Same' WHERE id IN ('u1','u2')").run();
+  const app = Fastify();
+  registerMessagingRoutes(app, ctx);
+  try {
+    const mine = ctx.messaging.insertMessage('peer', 'u1', 'user', 'Mine');
+    const other = ctx.messaging.insertMessage('peer', 'u2', 'user', 'Other');
+    const reply = ctx.messaging.insertMessage('peer', 'a1', 'agent', 'Reply', [], null, 'completed', {thread_root_id:mine.id});
+    const mirror = ctx.messaging.insertMessage('peer', 'u1', 'user', 'External', [], null, 'completed',
+      {sender_source_id:'private-source',sender_display_name:'Same'});
+    const elsewhere = ctx.messaging.insertMessage('chat', 'u1', 'user', 'Elsewhere');
+    const reconcile = async (version: string) => (await app.inject({
+      method:'POST', url:'/im/v1/conversations/peer/read-history/reconcile',
+      headers:{'x-user':'u1','x-crewden-history-author':version},
+      payload:{message_ids:[mine.id,other.id,reply.id,mirror.id,elsewhere.id]},
+    })).json().items;
+    const legacy = await reconcile('0');
+    expect(legacy[0].message).not.toHaveProperty('sender_user_id');
+    const items = await reconcile('1');
+    expect(items).toEqual([
+      {id:mine.id,message:{...legacy[0].message,author:'Same',sender_user_id:'u1',sender_type:'user'}},
+      {id:other.id,message:{...legacy[1].message,author:'Same',sender_user_id:'u2',sender_type:'user'}},
+      {id:reply.id,message:{...legacy[2].message,sender_user_id:'a1',sender_type:'agent'}},
+      {id:mirror.id,message:{id:mirror.id,author:'Same',text:'External',root_id:null,created_at:mirror.created_at,position:expect.any(Number)}},
+      {id:elsewhere.id,message:null},
+    ]);
+  } finally { await app.close(); }
+});
