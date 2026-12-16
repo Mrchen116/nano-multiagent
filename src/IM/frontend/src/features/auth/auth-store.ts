@@ -4,6 +4,28 @@ import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identi
 import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
 import { clearCachedProfile, peekCachedProfileUserId, saveCachedProfile } from "./cached-profile";
 
+const COMPOSER_DRAFT_STORAGE_PREFIX = "crewden:composer-drafts::";
+
+/** Clear persisted composer draft keys directly to avoid coupling auth-store to chat composer modules. */
+function clearPersistedComposerDraftKeys(userId?: string): void {
+  if (typeof window === "undefined") return;
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (!key || !key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) continue;
+        if (!userId || key.endsWith(`::${userId}`)) {
+          toRemove.push(key);
+        }
+      }
+      toRemove.forEach((key) => storage.removeItem(key));
+    } catch {
+      // Ignore storage access errors in restricted browser sandboxes.
+    }
+  }
+}
+
 export type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 
 export type AuthSessionMode = "unknown" | "offline_cached" | "online" | "signed_out";
@@ -116,8 +138,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       clearCachedProfile();
       if (previousUserId) {
         void forgetChatListCache(previousUserId);
+        clearPersistedComposerDraftKeys(previousUserId);
       } else {
         void forgetAllOriginChatListCaches();
+        clearPersistedComposerDraftKeys();
       }
     }
     set({

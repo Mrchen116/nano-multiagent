@@ -1075,12 +1075,15 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("hides skill distillation in both menus and leaves the native context menu alone", async () => {
+  it("hides skill distillation in both menus while exposing regular sidebar quick actions", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
     const row = await screen.findByRole("button", { name: /Planner/ });
-    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(fireEvent.contextMenu(row)).toBe(false);
+    expect(screen.getByRole("menuitem", { name: /Pin|置顶/ })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: /Mute|静音/ })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "Distill to skill" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
     const trigger = screen.getByRole("button", { name: "New conversation" });
     expect(trigger.title).not.toContain("Generate skill");
     await user.click(trigger);
@@ -2755,5 +2758,18 @@ describe("ChatWorkspacePage — integration", () => {
     // Return to c2 while messagesQuery.data is already warm in React Query cache.
     await user.click(screen.getByRole("button", { name: /Research Squad/i }));
     expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
+  });
+
+  it("bugfix-987: group @ mention picker excludes selfUserId and matches agent_id / substring", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    const composer = await screen.findByRole("textbox");
+    await user.type(composer, "@");
+    const options = await screen.findAllByRole("option");
+    const names = options.map((el) => el.querySelector(".chat-mention-picker-name")?.textContent);
+    expect(names).toContain("Planner");
+    expect(names).not.toContain("You");
+    await user.type(composer, "a-planner");
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Planner"]);
   });
 });

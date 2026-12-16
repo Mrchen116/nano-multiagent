@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
+import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
@@ -22,7 +23,7 @@ import {
 } from "./composer-draft-store";
 import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
-import { reconstructWireContent } from "./mention-parser";
+import { reconstructWireContent, trimDraftWithMentions } from "./mention-parser";
 import {
   deleteOptimisticSend,
   enqueueOptimisticSend,
@@ -657,7 +658,8 @@ export function ThreadColumn({
     if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
       return;
     }
-    const text = reconstructWireContent(submitted.draft.trim(), submitted.draftMentions);
+    const trimmed = trimDraftWithMentions(submitted.draft, submitted.draftMentions);
+    const text = reconstructWireContent(trimmed.draft, trimmed.mentions);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -669,8 +671,8 @@ export function ThreadColumn({
       threadRootMessageId: rootId,
       isDirectChat: conversation.type === "direct",
       text,
-      displayDraft: submitted.draft.trim(),
-      draftMentions: submitted.draftMentions,
+      displayDraft: trimmed.draft,
+      draftMentions: trimmed.mentions,
       attachments: submittedAttachments,
       replyTo: submitted.replyTo,
       draftSnapshot: submitted,
@@ -882,7 +884,15 @@ export function ThreadColumn({
 
   return (
     <AvatarIdentities actors={actors}>
-      <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
+      <AttachmentDropzone
+        as="aside"
+        className="chat-thread-column"
+        ariaLabel={t("chat.messagePane.threadTitle")}
+        scopeKey={draftKey}
+        onAdd={addFiles}
+        disabled={!canWrite || !composerVisible}
+        overlayLabel={i18n.language.startsWith("zh") ? "松开以上传文件到当前话题" : "Drop files to upload to this thread"}
+      >
         <header className="chat-pane-header">
           {isMobile && (
             <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
@@ -1008,6 +1018,7 @@ export function ThreadColumn({
         {!canWrite && Boolean(data) && !denied && readOnlyNotice}
         {composerVisible && (
           <ChatComposer
+            draftScopeKey={draftKey}
             isGroup={isGroup}
             isMobile={isMobile}
             visible={composerVisible}
@@ -1053,7 +1064,7 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
-      </aside>
+      </AttachmentDropzone>
     </AvatarIdentities>
   );
 }

@@ -1,17 +1,37 @@
 import { ArrowUp } from "lucide-react";
-import React, { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
 
 import { useTranslation } from "../../../i18n";
 import { AttachmentChip } from "../attachments/attachment-chip";
-import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
-import { pasteComposerImages } from "../attachments/use-attachment-upload";
+import { pasteComposerFiles } from "../attachments/use-attachment-upload";
 import type { Attachment, MentionCandidate, ReplyReference } from "../chat-types";
 import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
-import { MENTION_RE, type DraftMention } from "./mention-parser";
+import {
+  applyMentionSelection,
+  filterMentionCandidates,
+  matchMentionTrigger,
+  reconcileDraftMentions,
+  resolveMentionSpans,
+  tryAtomicMentionBackspace,
+  type DraftMention,
+} from "./composer-mentions";
 import { MentionPicker } from "./mention-picker";
 import {
+  filterSlashCandidates,
   matchSlashTrigger,
   type SlashCandidate,
   type SlashCommandCandidate,
@@ -19,28 +39,40 @@ import {
 } from "./slash-candidates";
 import { SlashPicker } from "./slash-picker";
 
-/** Build the overlay mirror nodes highlighting visible `@mention` tokens in the composer textarea. */
-export function buildMirrorNodes(text: string): ReactNode[] {
+/**
+ * Build the overlay mirror nodes highlighting only resolved, bound `@mention` spans
+ * inside a group composer textarea so visual highlighting matches outgoing wire mentions.
+ */
+export function buildMirrorNodes(
+  text: string,
+  mentions: readonly DraftMention[] = [],
+  isGroup = true,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const MENTION_HIGHLIGHT_RE = /@[\w一-龥][^\s@]*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = MENTION_HIGHLIGHT_RE.exec(text)) !== null) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    nodes.push(
-      <mark key={m.index} className="chat-composer-mention-highlight">
-        {m[0]}
-      </mark>,
-    );
-    last = m.index + m[0].length;
+  if (isGroup && mentions.length > 0) {
+    const spans = resolveMentionSpans(text, mentions);
+    let last = 0;
+    for (const span of spans) {
+      if (span.start > last) nodes.push(text.slice(last, span.start));
+      nodes.push(
+        <mark key={`${span.start}:${span.target_id}`} className="chat-composer-mention-highlight">
+          {text.slice(span.start, span.end)}
+        </mark>,
+      );
+      last = span.end;
+    }
+    if (last < text.length) nodes.push(text.slice(last));
+  } else if (text.length > 0) {
+    nodes.push(text);
   }
-  if (last < text.length) nodes.push(text.slice(last));
   // Mirror needs a trailing zero-width space so the last line has correct height.
   nodes.push("\u200B");
   return nodes;
 }
 
 export interface ChatComposerProps {
+  /** Conversation or thread draft identifier used to isolate local caret and dismiss state. */
+  draftScopeKey?: string;
   isGroup: boolean;
   isMobile: boolean;
   /** Controls `useComposerHeight` measurement when the composer becomes visible (e.g. closing mobile thread). */
@@ -75,6 +107,7 @@ export interface ChatComposerProps {
 
 /** Shared controlled chat composer for both the main conversation pane and the thread column. */
 export function ChatComposer({
+  draftScopeKey,
   isGroup,
   isMobile,
   visible,
@@ -105,26 +138,97 @@ export function ChatComposer({
   onSubmit,
   onPickerOpenChange,
 }: ChatComposerProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
-  const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
+  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
+  const [selectionState, setSelectionState] = useState(() => ({
+    scopeKey: draftScopeKey,
+    draft,
+    start: draft.length,
+    end: draft.length,
+  }));
 
-  const mentionMatch = isGroup ? MENTION_RE.exec(draft) : null;
-  const mentionQuery = mentionMatch?.[1] ?? null;
-  const mentionDismissed = dismissedMentionDraft === draft;
+  // On mount, scope switch, or external draft mutation (insertMention / re-edit / draftSeed / clear),
+  // default the caret to the end of `draft` so restored `@mention` drafts reopen cleanly.
+  const currentSelection =
+    selectionState.scopeKey === draftScopeKey && selectionState.draft === draft
+      ? {
+          start: Math.max(0, Math.min(selectionState.start, draft.length)),
+          end: Math.max(0, Math.min(selectionState.end, draft.length)),
+        }
+      : { start: draft.length, end: draft.length };
+
+  useEffect(() => {
+    setDismissedMentionKey(null);
+  }, [draftScopeKey]);
+
+  const mentionMatch = useMemo(
+    () =>
+      isGroup
+        ? matchMentionTrigger(draft, currentSelection.start, currentSelection.end, draftMentions)
+        : null,
+    [isGroup, draft, currentSelection.start, currentSelection.end, draftMentions],
+  );
+  const mentionQuery = mentionMatch?.query ?? null;
+  const filteredMentionCandidates = useMemo(
+    () => (mentionQuery !== null ? filterMentionCandidates(mentionCandidates, mentionQuery) : []),
+    [mentionCandidates, mentionQuery],
+  );
+  const currentDismissKey =
+    mentionMatch !== null ? `${draftScopeKey ?? ""}::${draft}::${mentionMatch.start}` : null;
+  const mentionDismissed =
+    currentDismissKey !== null && dismissedMentionKey === currentDismissKey;
   const mentionVisible =
     isGroup &&
-    mentionQuery !== null &&
+    mentionMatch !== null &&
     !mentionDismissed &&
-    (mentionCandidates.length === 0 ||
-      mentionCandidates.some((c) => c.display_name.toLowerCase().startsWith(mentionQuery.toLowerCase())));
+    (mentionCandidates.length === 0 || filteredMentionCandidates.length > 0);
+  const hasSelectableMention = mentionVisible && filteredMentionCandidates.length > 0;
   const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
-  const slashMatch =
-    !mentionVisible && !slashDismissed && !directControlCommand
-      ? matchSlashTrigger(draft)
-      : null;
+  const slashMatch = useMemo(
+    () =>
+      !mentionVisible && !slashDismissed && !directControlCommand
+        ? matchSlashTrigger(
+            draft,
+            currentSelection.start,
+            currentSelection.end,
+            draftMentions,
+            mentionCandidates,
+          )
+        : null,
+    [
+      mentionVisible,
+      slashDismissed,
+      directControlCommand,
+      draft,
+      currentSelection.start,
+      currentSelection.end,
+      draftMentions,
+      mentionCandidates,
+    ],
+  );
+  const filteredSlashCandidates = useMemo(
+    () =>
+      slashMatch !== null
+        ? filterSlashCandidates({
+            skills: slashSkills,
+            commands: slashCommands,
+            query: slashMatch.prefix,
+            skillMode: slashMatch.skillMode,
+            isGroup,
+            builtInDescriptions: {
+              stop: t("chat.slash.stopDesc"),
+              new: t(isGroup ? "chat.slash.newGroupDesc" : "chat.slash.newDesc"),
+              compact: t("chat.slash.compactDesc"),
+            },
+            leadingAgentId: slashMatch.leadingAgentId,
+          })
+        : [],
+    [slashMatch, slashSkills, slashCommands, isGroup, t],
+  );
+  const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
   const pickerOpen = mentionVisible || slashMatch !== null;
   useEffect(() => {
@@ -151,6 +255,33 @@ export function ChatComposer({
 
   useComposerHeight(inputRef, draft, visible);
 
+  const syncMirrorScroll = useCallback(() => {
+    if (mirrorRef.current && inputRef.current) {
+      mirrorRef.current.scrollTop = inputRef.current.scrollTop;
+    }
+  }, [inputRef]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    syncMirrorScroll();
+  }, [draft, visible, draftScopeKey, syncMirrorScroll]);
+
+  const syncSelectionFromElement = useCallback(
+    (el: HTMLTextAreaElement) => {
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? start;
+      setSelectionState((prev) =>
+        prev.scopeKey === draftScopeKey &&
+        prev.draft === draft &&
+        prev.start === start &&
+        prev.end === end
+          ? prev
+          : { scopeKey: draftScopeKey, draft, start, end },
+      );
+    },
+    [draftScopeKey, draft],
+  );
+
   const uploadingCount = uploads.filter((item) => item.status === "queued" || item.status === "uploading").length;
   const failedUploads = uploads.filter((item) => item.status === "failed");
   const standalonePending = pending.filter((att) => !uploads.some((item) => item.attachment?.url === att.url));
@@ -158,59 +289,171 @@ export function ChatComposer({
   const composerRows = Math.min(maxRows, draft.split("\n").length);
 
   function handleSlashSelect(c: SlashCandidate) {
-    let insert = c.kind === "command" ? `/${c.name} ` : `/skill:${c.name} `;
+    const match = slashMatch ?? {
+      start: 0,
+      end: draft.length,
+      skillMode: false,
+      prefix: "",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+    };
+    const baseToken = c.kind === "command" ? `/${c.name}` : `/skill:${c.name}`;
+    const after = draft.slice(match.end);
+    const hasTrailingSpace = after.startsWith(" ");
     const target =
       isGroup && c.kind === "command" && c.targetAgentId
         ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
         : undefined;
-    const nextMentions = target
-      ? [{ label: `@${target.display_name}`, type: "user" as const, target_id: target.user_id }]
-      : [];
-    if (target) insert = `@${target.display_name} ${insert}`;
-    onDraftPatch({ draft: insert, draftMentions: nextMentions, slashDismissed: false });
+
+    // When a group Agent-scoped command (like `/effort`) is chosen:
+    // - If a single leading mention already targets that exact Agent, keep the leading mention and insert only `/<cmd>`.
+    // - Otherwise replace from index 0 with `@Target /<cmd>` so the command never silently targets the wrong Agent.
+    const reuseLeadingTarget = Boolean(
+      target && match.hasLeadingMention && match.leadingAgentId === target.agent_id,
+    );
+    const replaceStart = target && !reuseLeadingTarget ? 0 : match.start;
+    const prefixBefore = draft.slice(0, replaceStart);
+    const label = target && !reuseLeadingTarget ? `@${target.display_name}` : "";
+    const insertionCore = label ? `${label} ${baseToken}` : baseToken;
+    const insertion = hasTrailingSpace ? insertionCore : `${insertionCore} `;
+    const nextDraft = `${prefixBefore}${insertion}${after}`;
+    const nextCursor = prefixBefore.length + insertionCore.length + 1;
+    const delta = insertion.length - (match.end - replaceStart);
+
+    const resolvedMentions = resolveMentionSpans(draft, draftMentions);
+    const preservedBefore = resolvedMentions.filter((span) => span.end <= replaceStart);
+    const shiftedAfter = resolvedMentions
+      .filter((span) => span.start >= match.end)
+      .map((span) => ({
+        ...span,
+        start: span.start + delta,
+        end: span.end + delta,
+      }));
+    const injectedMention: DraftMention[] =
+      target && !reuseLeadingTarget
+        ? [
+            {
+              label,
+              type: "user",
+              target_id: target.user_id,
+              start: replaceStart,
+              end: replaceStart + label.length,
+            },
+          ]
+        : [];
+    const nextMentions: DraftMention[] = [...preservedBefore, ...injectedMention, ...shiftedAfter];
+
+    setDismissedMentionKey(null);
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: nextDraft,
+      start: nextCursor,
+      end: nextCursor,
+    });
+    onDraftPatch({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
     const el = inputRef.current;
     if (el) {
       el.focus();
       requestAnimationFrame(() => {
-        el.setSelectionRange(insert.length, insert.length);
+        el.setSelectionRange(nextCursor, nextCursor);
+        syncMirrorScroll();
       });
     }
   }
 
   function handleMentionSelect(c: MentionCandidate) {
     if (!mentionMatch) return;
-    const label = `@${c.display_name}`;
-    const before = draft.slice(0, mentionMatch.index);
-    const nextDraft = `${before}${label} `;
+    const next = applyMentionSelection(draft, draftMentions, mentionMatch, c);
+    setDismissedMentionKey(null);
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: next.draft,
+      start: next.cursor,
+      end: next.cursor,
+    });
     onDraftPatch({
-      draft: nextDraft,
-      draftMentions: [...draftMentions, { label, type: "user", target_id: c.user_id }],
+      draft: next.draft,
+      draftMentions: next.mentions,
       slashDismissed: false,
     });
     const el = inputRef.current;
     if (el) {
       el.focus();
       requestAnimationFrame(() => {
-        el.setSelectionRange(nextDraft.length, nextDraft.length);
+        el.setSelectionRange(next.cursor, next.cursor);
+        syncMirrorScroll();
       });
     }
   }
 
+  function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    const nextDraft = e.target.value;
+    const selStart = e.target.selectionStart ?? nextDraft.length;
+    const selEnd = e.target.selectionEnd ?? selStart;
+    const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
+    setDismissedMentionKey(null);
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: nextDraft,
+      start: selStart,
+      end: selEnd,
+    });
+    onDraftPatch({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
+  }
+
+  function handleSelectionSync(e: SyntheticEvent<HTMLTextAreaElement>) {
+    syncSelectionFromElement(e.currentTarget);
+  }
+
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (handleNativeComposerEnter(e, isMobile)) return;
+    if (
+      e.key === "Backspace" &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.nativeEvent.isComposing &&
+      e.nativeEvent.keyCode !== 229
+    ) {
+      const selStart = e.currentTarget.selectionStart ?? currentSelection.start;
+      const selEnd = e.currentTarget.selectionEnd ?? currentSelection.end;
+      const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
+      if (removed) {
+        e.preventDefault();
+        setDismissedMentionKey(null);
+        setSelectionState({
+          scopeKey: draftScopeKey,
+          draft: removed.draft,
+          start: removed.cursor,
+          end: removed.cursor,
+        });
+        onDraftPatch({
+          draft: removed.draft,
+          draftMentions: removed.mentions,
+          slashDismissed: false,
+        });
+        const el = inputRef.current;
+        if (el) {
+          requestAnimationFrame(() => {
+            el.setSelectionRange(removed.cursor, removed.cursor);
+            syncMirrorScroll();
+          });
+        }
+        return;
+      }
+    }
     if (mentionVisible && e.key === "Escape") {
       e.preventDefault();
-      setDismissedMentionDraft(draft);
+      setDismissedMentionKey(currentDismissKey);
       return;
     }
-    if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-      }
+    if (hasSelectableSlash && e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
-      if (mentionVisible) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (hasSelectableMention) return;
       e.preventDefault();
       onSubmit(false);
     }
@@ -246,7 +489,7 @@ export function ChatComposer({
           </button>
         </div>
       )}
-      <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={onAddFiles} disabled={disabled}>
+      <div className="chat-pane-composer-dropzone">
         <div className="chat-composer-input">
           {(standalonePending.length > 0 || uploads.length > 0) && (
             <div className="chat-pane-composer-chips">
@@ -287,9 +530,10 @@ export function ChatComposer({
               <MentionPicker
                 candidates={mentionCandidates}
                 query={mentionQuery}
+                isMobile={isMobile}
                 ownerInputRef={inputRef}
                 onSelect={handleMentionSelect}
-                onClose={() => setDismissedMentionDraft(draft)}
+                onClose={() => setDismissedMentionKey(currentDismissKey)}
               />
             )}
             {slashMatch !== null && (
@@ -300,6 +544,8 @@ export function ChatComposer({
                   query={slashMatch.prefix}
                   skillMode={slashMatch.skillMode}
                   isGroup={isGroup}
+                  isMobile={isMobile}
+                  leadingAgentId={slashMatch.leadingAgentId}
                   ownerInputRef={inputRef}
                   onSelect={handleSlashSelect}
                   onClose={() => onDraftPatch({ slashDismissed: true })}
@@ -308,23 +554,22 @@ export function ChatComposer({
             )}
             <div className="chat-composer-highlight-wrapper">
               <div ref={mirrorRef} className="chat-composer-highlight-mirror" aria-hidden="true">
-                {buildMirrorNodes(draft)}
+                {buildMirrorNodes(draft, draftMentions, isGroup)}
               </div>
               <textarea
                 ref={inputRef}
                 value={draft}
-                onChange={(e) => onDraftPatch({ draft: e.target.value, slashDismissed: false })}
+                onChange={handleChange}
+                onSelect={handleSelectionSync}
+                onClick={handleSelectionSync}
+                onKeyUp={handleSelectionSync}
                 onKeyDown={handleKeyDown}
                 enterKeyHint={isMobile ? "enter" : undefined}
                 onPaste={(event) => {
-                  if (!disabled) pasteComposerImages(event, onAddFiles);
+                  if (!disabled) pasteComposerFiles(event, onAddFiles);
                 }}
                 disabled={disabled}
-                onScroll={() => {
-                  if (mirrorRef.current && inputRef.current) {
-                    mirrorRef.current.scrollTop = inputRef.current.scrollTop;
-                  }
-                }}
+                onScroll={syncMirrorScroll}
                 placeholder={placeholder}
                 aria-label={inputAriaLabel}
                 title={title}
@@ -347,7 +592,7 @@ export function ChatComposer({
             </button>
           </div>
         </div>
-      </AttachmentDropzone>
+      </div>
     </form>
   );
 }

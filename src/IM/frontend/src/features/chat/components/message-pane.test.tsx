@@ -1618,16 +1618,31 @@ describe("MessagePane", () => {
       expect(uploadAttachment).toHaveBeenCalledWith(fallbackImage);
     });
 
+    it("uploads regular pasted files like PDFs into the pending queue once", async () => {
+      const pdf = new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" });
+      const uploadAttachment = vi.fn().mockResolvedValue({
+        url: "http://im.local/im/uploads/notes.pdf",
+        content_type: "application/pdf",
+        file_name: "notes.pdf",
+      });
+      render(pane(DIRECT_CONV, { uploadAttachment }));
+      const composer = screen.getByRole("textbox");
+
+      const event = dispatchPaste(composer, {
+        items: [fileItem(pdf)],
+        files: [pdf],
+      });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(uploadAttachment).toHaveBeenCalledTimes(1);
+      expect(uploadAttachment).toHaveBeenCalledWith(pdf);
+    });
+
     it.each([
       {
         label: "plain text",
         items: [{ kind: "string", type: "text/plain", getAsString: vi.fn() } as unknown as DataTransferItem],
         files: [] as File[]
-      },
-      {
-        label: "a non-image file",
-        items: [fileItem(new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" }))],
-        files: [new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" })]
       },
       {
         label: "an unusable image item without a files fallback",
@@ -1744,8 +1759,8 @@ describe("MessagePane", () => {
     const user = userEvent.setup();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "hey @P");
-    expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Coder/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Planner/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Coder/ })).not.toBeInTheDocument();
   });
 
   it("does not show mention picker in direct-agent conversations", async () => {
@@ -1764,7 +1779,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // textarea 应该装可见形式 `@Planner`,不应含 wire XML 字符
     expect(composer.value).toContain("@Planner");
     expect(composer.value).not.toContain("<mention");
@@ -1777,7 +1792,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     await user.type(composer, "hi");
     await user.keyboard("{Enter}");
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -1792,7 +1807,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "@P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // User regrets, removes whole `@Planner ` and types plain text instead
     await user.clear(composer);
     await user.type(composer, "never mind");
