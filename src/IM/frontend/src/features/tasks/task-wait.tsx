@@ -17,6 +17,7 @@ import {
   AvatarIdentities,
   actorAvatarId,
 } from "../chat/components/avatar";
+import { avatarDotForStatus, resolveAgentStatus, resolveContactStatus } from "../chat/agent-presence";
 import {
   getTaskRuntime,
   isTaskWaitKind,
@@ -350,16 +351,25 @@ export function TaskAssigneePill({
   }
 
   const actor = toIdentityActor(assignee, name);
-  const avatarStatus =
-    isAgent
-      ? runtimeState === "running"
-        ? "running"
-        : runtimeState === "idle"
-          ? "online"
-          : runtimeState === "offline"
-            ? "offline"
-            : null
-      : null;
+  const agentContact = isAgent
+    ? contactsQuery.data?.find(c => c.kind === "agent" && c.agent_id === assignee.id)
+    : undefined;
+  const agentDisplayStatus = isAgent
+    ? agentContact
+      ? resolveContactStatus(agentContact)
+      : runtimeState === "offline"
+        ? resolveAgentStatus({ node_status: "offline", health: null })
+        : runtimeState === "running" || runtimeState === "idle"
+          ? resolveAgentStatus({ node_status: "online", health: null })
+          : null
+    : null;
+  const avatarStatus = agentDisplayStatus ? avatarDotForStatus(agentDisplayStatus) : null;
+  const showRunningTag =
+    isAgent &&
+    runtimeState === "running" &&
+    agentDisplayStatus !== "disabled" &&
+    agentDisplayStatus !== "stopping" &&
+    agentDisplayStatus !== "deleted";
 
   const fallbackSubject = !inRouter && anchor
     ? resolveIdentitySubject({
@@ -395,7 +405,10 @@ export function TaskAssigneePill({
       >
         <Avatar id={actorAvatarId(actor)} size={20} status={avatarStatus} />
         <span>{name}</span>
-        {isAgent && runtimeState === "running" && (
+        {agentDisplayStatus === "disabled" && (
+          <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>
+        )}
+        {showRunningTag && (
           <span className="tasks-assignee-live-tag">{t("tasks.runtime.running")}</span>
         )}
       </button>

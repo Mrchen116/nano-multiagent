@@ -12,7 +12,8 @@ import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import { listContacts, contactActor, type Contact } from "../../chat/contacts-api";
 import { createConversation } from "../../chat/chat-api";
-import { Avatar, contactPresenceStatus } from "../../chat/components/avatar";
+import { Avatar } from "../../chat/components/avatar";
+import { avatarDotForStatus, lifecycleFlagsFromSnapshot, resolveContactStatus } from "../../chat/agent-presence";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
@@ -108,6 +109,10 @@ export function AgentProfilePage() {
   const signature = agent.role !== "personal" && agent.signature?.trim();
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
+  const profileDisplayStatus = resolveContactStatus(
+    agent,
+    lifecycle.query.data ? lifecycleFlagsFromSnapshot(lifecycle.query.data) : undefined,
+  );
   return <>
     {isOwner && !work && <AgentDetailPage key={agentId} personal={agent.role === "personal"} />}
     {(!isOwner || work) && <div className="agents-overview">
@@ -117,9 +122,10 @@ export function AgentProfilePage() {
     <section className="im-agent-panel im-agent-settings agent-home min-w-0">
       <header className="im-agent-panel-header">
         <AgentIdentity
-          avatar={<Avatar id={agent.user_id} size={46} status={contactPresenceStatus(agent)} />}
+          avatar={<Avatar id={agent.user_id} size={46} status={avatarDotForStatus(profileDisplayStatus)} />}
           name={agent.display_name}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} compact />}
+          agentStatus={profileDisplayStatus}
           device={agent.node_name} status={agent.status} onBack={()=>navigate("/settings/agents")}>
           {isOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
             <button
@@ -141,7 +147,7 @@ export function AgentProfilePage() {
           trailing={isOwner ? <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} name={agent.display_name || agentId} /> : undefined} />
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
-        {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} /> : (
+        {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} agentStatus={profileDisplayStatus} /> : (
           <section className="im-settings-overview agent-overview agent-public" aria-label={t("agents.publicProfile")}>
             {(ownerContact || agent.owner_display_name) && (
               <div className="agent-manager-row">

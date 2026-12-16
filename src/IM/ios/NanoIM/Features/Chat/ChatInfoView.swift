@@ -224,6 +224,14 @@ struct ChatInfoView: View {
             }
         }
             .contactDirectory(directory, client: store.client, search: "")
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard note.object as? IMClient === store.client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      let agentID = data["agent_id"].stringValue else { return }
+                if personal?.agent_id == agentID, data["runtime_unavailable"] != .null {
+                    Task { await load() }
+                }
+            }
             .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: chat, openChat: openChat))
             .modifier(ConversationContacts(store: store, conversation: chat, openChat: openChat, card: $card, peer: $peer))
             .task { await load() }
@@ -279,7 +287,14 @@ struct ChatInfoView: View {
             } message: { Text(L("未完成任务会关闭，已完成结果与聊天历史保留，只读查看。", "Unfinished tasks close. Completed results and conversation history remain read-only.")) }
     }
     private func portrait(_ actor: ActorRef, size: CGFloat) -> some View {
-        AvatarView(id: .actor(actor), size: size)
+        let presence: AgentPresenceDot? = {
+            guard actor.type == "agent", actor.is_deleted != true else { return nil }
+            if let contact = resolvedContact(for: actor) {
+                return contact.avatarDotStatus
+            }
+            return store.agentAvatarDot(for: actor.id)
+        }()
+        return AvatarView(id: .actor(actor), size: size, presence: presence)
     }
 
     private func identityHeader(_ chat: Conversation) -> some View {
@@ -336,15 +351,21 @@ struct ChatInfoView: View {
         let id = actor.user_id ?? actor.id
         let contact = resolvedContact(for: actor)
         if actor.type == "agent" {
-            if let contact {
-                let owner = contact.agentOwnershipSubtitle(for: store.user)
-                if contact.lifecycle_disabled == true {
-                    return "\(L("已停用", "Disabled")) · \(owner)"
-                }
-                return owner
+            if actor.is_deleted == true {
+                return agentDisplayStatusLabel(.deleted)
             }
-            if personal?.agent_id == actor.id { return L("我的个人助手", "My personal assistant") }
-            return actor.role == "personal" ? L("个人助手", "Personal assistant") : L("数字员工", "Agent")
+            if let contact {
+                let status = agentDisplayStatusLabel(contact.displayStatus)
+                let owner = contact.agentOwnershipSubtitle(for: store.user)
+                return "\(status) · \(owner)"
+            }
+            let roleFallback = personal?.agent_id == actor.id
+                ? L("我的个人助手", "My personal assistant")
+                : (actor.role == "personal" ? L("个人助手", "Personal assistant") : L("数字员工", "Agent"))
+            if let status = store.agentDisplayStatus(for: actor.id) {
+                return "\(agentDisplayStatusLabel(status)) · \(roleFallback)"
+            }
+            return roleFallback
         }
         let handle = contact?.username.flatMap { $0.isEmpty ? nil : "@\($0)" }
         if chat.type == "group", id == chat.creator_id {

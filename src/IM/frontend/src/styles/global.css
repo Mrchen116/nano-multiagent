@@ -2956,10 +2956,6 @@ a.im-md-link--in-app:hover {
   background: #94a3b8;
 }
 
-.chat-avatar-status--running {
-  background: oklch(0.70 0.18 60);
-}
-
 /* Diagonal pair avatar for 1v1 AI collaborations and read-only observer chats */
 .chat-pair-avatar {
   position: relative;

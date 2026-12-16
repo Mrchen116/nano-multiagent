@@ -315,8 +315,8 @@ final class AvatarTests: XCTestCase {
         }
         store.installForTesting(photoImage, for: photoRef)
 
-        func renderPNG(_ identity: AvatarIdentity, size: CGFloat = 42, online: Bool = false) throws -> Data {
-            let view = AvatarView(id: identity, size: size, online: online)
+        func renderPNG(_ identity: AvatarIdentity, size: CGFloat = 42, presence: AgentPresenceDot? = nil) throws -> Data {
+            let view = AvatarView(id: identity, size: size, presence: presence)
                 .environment(\.avatarImageStore, store)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
@@ -331,7 +331,7 @@ final class AvatarTests: XCTestCase {
 
         let singlePaPixels = try renderPNG(.actor(pa))
         let aaPixels = try renderPNG(pairAA)
-        let aaOnlinePixels = try renderPNG(pairAA, online: true)
+        let aaOnlinePixels = try renderPNG(pairAA, presence: .online)
         let aaReversedPixels = try renderPNG(pairAAReversed)
         let humanPaPixels = try renderPNG(pairHumanPa)
         let paHumanPhotoPixels = try renderPNG(pairPaHumanPhoto)

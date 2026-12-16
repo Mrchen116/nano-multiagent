@@ -120,6 +120,10 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var profile_version: Int
     var features: [String: Bool]
     var heartbeat_json: String?
+    var health: AgentHealthSummary? = nil
+    var lifecycle_disabled: Bool? = nil
+    var lifecycle_stopping: Bool? = nil
+    var runtime_unavailable: Bool? = nil
 
     func matchesSignature(of draft: AgentDraft) -> Bool {
         switch draft.signatureIntent {

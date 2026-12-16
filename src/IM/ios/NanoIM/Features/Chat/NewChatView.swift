@@ -207,10 +207,15 @@ struct ChatContactRow: View {
                 AvatarView(
                     id: .contact(contact),
                     size: 40,
-                    presence: contact.kind == "agent" ? contact.presenceStatus : (contact.status == "online" ? .online : nil)
+                    presence: contact.kind == "agent" ? contact.avatarDotStatus : (contact.status == "online" ? .online : nil)
                 )
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(contact.display_name).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink)
+                    HStack(spacing: 6) {
+                        Text(contact.display_name).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink)
+                        if contact.kind == "agent", contact.displayStatus == .disabled {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        }
+                    }
                     if let disabledReason { Text(disabledReason).font(.caption).foregroundStyle(NanoTheme.muted) }
                     else if contact.kind == "agent" { Text(assistantRole).font(.caption).foregroundStyle(NanoTheme.muted) }
                 }

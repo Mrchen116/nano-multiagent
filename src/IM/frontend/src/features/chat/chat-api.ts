@@ -442,6 +442,11 @@ export interface AgentRow {
   description?: string;
   /** IM user UUID for ``agent:<agent_id>`` — used to map WS sender_user_id → display_name. */
   user_id?: string | null;
+  node_status?: string | null;
+  health?: import("@nano/product-contracts/agent-health").AgentHealthSummary | null;
+  lifecycle_disabled?: boolean;
+  lifecycle_stopping?: boolean;
+  runtime_unavailable?: boolean;
 }
 
 /** Advance this person's read boundary only through a message actually displayed. */

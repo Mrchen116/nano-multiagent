@@ -22,6 +22,7 @@ const summary = z.looseObject({
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
   health:agentHealthSummarySchema.nullish(),
+  lifecycle_disabled:flag.optional(),lifecycle_stopping:flag.optional(),runtime_unavailable:flag.optional(),
 });
 export const profile = summary.extend({
   signature:text.optional(), signature_source:z.enum(['manual','auto','legacy']).optional(),

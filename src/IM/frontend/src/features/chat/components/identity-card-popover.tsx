@@ -15,7 +15,8 @@ import {
 } from "../../settings/agents/agent-work-api";
 import type { Actor } from "../chat-types";
 import type { Contact } from "../contacts-api";
-import { Avatar, AvatarIdentities, actorAvatarId, contactPresenceStatus, type AvatarStatus } from "./avatar";
+import { Avatar, AvatarIdentities, actorAvatarId, type AvatarStatus } from "./avatar";
+import { agentStatusLabel, avatarDotForStatus, resolveAgentStatus, resolveContactStatus } from "../agent-presence";
 import { bindAnchoredPopover } from "./bind-anchored-popover";
 import "./identity-card-popover.css";
 
@@ -207,8 +208,8 @@ export function resolveIdentitySubject(params: {
         : {}),
   };
 
-  const presenceStatus: AvatarStatus | null =
-    isAgent && contact && !lifecycleDisabled && !isDeleted ? contactPresenceStatus(contact) : null;
+  const displayStatus = isAgent && contact ? resolveContactStatus(contact, { is_deleted: isDeleted }) : null;
+  const presenceStatus: AvatarStatus | null = displayStatus ? avatarDotForStatus(displayStatus) : null;
 
   return {
     kind: isAgent ? "agent" : "human",
@@ -379,7 +380,8 @@ function IdentityCardWorkSection({
   fallbackRuntimeState?: "running" | "idle" | "offline" | "unknown";
   onReadyState?(hasData: boolean): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
   const [expanded, setExpanded] = useState(true);
   const activity = useQuery({
@@ -445,11 +447,31 @@ function IdentityCardWorkSection({
 
   const data = activity.data;
   const online = data?.node_connection_state === "online";
+  const activityDisplayStatus = data
+    ? resolveAgentStatus({
+        node_status: data.node_connection_state,
+        health: data.health ?? null,
+        lifecycle_disabled: data.lifecycle_disabled,
+        lifecycle_stopping: data.lifecycle_stopping,
+      })
+    : null;
   const syncing = activity.isPending || (online && data?.record_sync_state === "catching_up");
   const confirmed = online && data?.record_sync_state === "current";
   const countsKnown = confirmed && data.running_count !== null;
   const mainStatus = !online ? "offline" : data.main_execution;
-  const mainSyncing = syncing && (!online || mainStatus === "unknown");
+  const label = (key: string) => t(`chat.agentActivity.${key}`);
+  const mainSyncing =
+    activityDisplayStatus !== "disabled" &&
+    activityDisplayStatus !== "stopping" &&
+    activityDisplayStatus !== "degraded" &&
+    syncing &&
+    (!online || mainStatus === "unknown");
+  const mainHeadline =
+    activityDisplayStatus === "disabled" || activityDisplayStatus === "stopping"
+      ? agentStatusLabel(activityDisplayStatus, zh)
+      : activityDisplayStatus === "degraded"
+        ? (zh ? "运行异常" : "Degraded")
+        : label(mainStatus);
   const active = countsKnown && data.running_count! > 0;
   const rows = expanded
     ? [
@@ -462,7 +484,6 @@ function IdentityCardWorkSection({
       ]
     : [];
   const profile = `/settings/agents/${encodeURIComponent(agentId)}`;
-  const label = (key: string) => t(`chat.agentActivity.${key}`);
   const spinner = (
     <LoaderCircle className="chat-identity-card-spinner" size={15} role="status" aria-label={label("loading")} />
   );
@@ -504,7 +525,7 @@ function IdentityCardWorkSection({
           <div className="chat-identity-card-work-section">
             <div className="chat-identity-card-work-row">
               <span>{label("main")}</span>
-              {mainSyncing ? spinner : <strong>{label(mainStatus)}</strong>}
+              {mainSyncing ? spinner : <strong>{mainHeadline}</strong>}
             </div>
             {online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
               <p className="chat-identity-card-tool">
@@ -593,7 +614,8 @@ export interface IdentityCardPopoverProps {
 
 /** Unified lightweight identity card for humans, personal assistants, ordinary Agents, and global Agents. */
 export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: IdentityCardPopoverProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
   const cardRef = useRef<HTMLDivElement>(null);
   const [dmBusy, setDmBusy] = useState(false);
