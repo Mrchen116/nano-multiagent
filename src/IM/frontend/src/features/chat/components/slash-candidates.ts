@@ -2,6 +2,8 @@ import type {
   AgentAllowlistOption,
   AgentCommandOption,
 } from "../../settings/agents/im-agent-config-api";
+import type { MentionCandidate } from "../chat-types";
+import { resolveMentionSpans, type DraftMention } from "./composer-mentions";
 
 /**
  * feat-430: slash picker candidate model + pure assembly helpers.
@@ -123,25 +125,174 @@ export function buildSlashSkills(perAgent: AgentEnabledSkills[]): SlashSkillCand
   return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Parsed slash trigger: bare `/<prefix>` (commands+skills) vs `/skill:<prefix>`. */
+/** Parsed slash trigger: bare `/<prefix>` (commands+skills) vs `/skill:<prefix>`, at start or after leading `@mentions`. */
 export interface SlashMatch {
+  /** UTF-16 start offset of the `/` trigger in the draft. */
+  start: number;
+  /** UTF-16 end offset (collapsed caret position) of the trigger in the draft. */
+  end: number;
   /** True when already in the `/skill:` namespace → filter skills only. */
   skillMode: boolean;
   /** The prefix after `/` or `/skill:`. */
   prefix: string;
+  /** True when one or more leading `@mentions` precede the `/` trigger. */
+  hasLeadingMention: boolean;
+  /** Unique Agent ID when leading bound mentions target a single Agent participant. */
+  leadingAgentId: string | null;
 }
 
-const SLASH_TRIGGER_RE = /^\/(skill:)?([^\s/]*)$/;
+const LINE_START_SLASH_RE = /^\/(skill:)?([^\s/]*)$/;
+const TRAILING_SLASH_RE = /(^|\s)\/(skill:)?([^\s/]*)$/;
+const UNBOUND_LEADING_MENTIONS_RE = /^(?:\s*@[^\s@]+)+\s+$/;
 
 /**
- * Detect a slash trigger at the START of the composer (决策 6 / 原型).
+ * Detect a slash trigger at the START of the composer or immediately after
+ * one or more leading `@mentions` followed by whitespace.
  *
- * Only fires when `/` is the first character (no preceding non-empty text), so a
- * `/` in the middle of a message does not trigger. `/skill:<prefix>` enters
- * skill-only filtering and supports editing already-inserted `/skill:doc` → `/skill:d`.
+ * Only fires for a collapsed selection (`selectionEnd === cursor`) so range
+ * selections and `/` in the middle of prose do not trigger the picker.
  */
-export function matchSlashTrigger(text: string): SlashMatch | null {
-  const m = SLASH_TRIGGER_RE.exec(text);
-  if (!m) return null;
-  return { skillMode: Boolean(m[1]), prefix: m[2] ?? "" };
+export function matchSlashTrigger(
+  text: string,
+  cursor: number = text.length,
+  selectionEnd: number = cursor,
+  mentions: readonly DraftMention[] = [],
+  mentionCandidates: readonly MentionCandidate[] = [],
+): SlashMatch | null {
+  if (selectionEnd !== cursor) return null;
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const before = text.slice(0, safeCursor);
+
+  const lineStart = LINE_START_SLASH_RE.exec(before);
+  if (lineStart) {
+    return {
+      start: 0,
+      end: safeCursor,
+      skillMode: Boolean(lineStart[1]),
+      prefix: lineStart[2] ?? "",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+    };
+  }
+
+  const tail = TRAILING_SLASH_RE.exec(before);
+  if (!tail || !tail[1]) return null;
+  const slashStart = tail.index + tail[1].length;
+  const leading = before.slice(0, slashStart);
+
+  // Prefer resolved bound mentions so multi-word names like `@Plan Two ` match accurately.
+  if (mentions.length > 0) {
+    const spans = resolveMentionSpans(before, mentions).filter((span) => span.end <= slashStart);
+    let pos = 0;
+    const leadingTargetIds = new Set<string>();
+    let matchedCount = 0;
+    let valid = true;
+    for (const span of spans) {
+      const gap = leading.slice(pos, span.start);
+      if (gap.trim().length > 0) {
+        valid = false;
+        break;
+      }
+      leadingTargetIds.add(span.target_id);
+      matchedCount += 1;
+      pos = span.end;
+    }
+    const tailGap = leading.slice(pos);
+    if (valid && matchedCount > 0 && tailGap.length > 0 && tailGap.trim().length === 0) {
+      let leadingAgentId: string | null = null;
+      if (leadingTargetIds.size === 1) {
+        const onlyTargetId = [...leadingTargetIds][0];
+        const matchedCandidate = mentionCandidates.find(
+          (candidate) => candidate.user_id === onlyTargetId && candidate.agent_id,
+        );
+        leadingAgentId = matchedCandidate?.agent_id ?? null;
+      }
+      return {
+        start: slashStart,
+        end: safeCursor,
+        skillMode: Boolean(tail[2]),
+        prefix: tail[3] ?? "",
+        hasLeadingMention: true,
+        leadingAgentId,
+      };
+    }
+  }
+
+  // Fallback for unbound/typed leading `@token ` (e.g. pasted `@coder /` or unit callers without mention metadata).
+  if (mentions.length === 0 && UNBOUND_LEADING_MENTIONS_RE.test(leading)) {
+    return {
+      start: slashStart,
+      end: safeCursor,
+      skillMode: Boolean(tail[2]),
+      prefix: tail[3] ?? "",
+      hasLeadingMention: true,
+      leadingAgentId: null,
+    };
+  }
+
+  return null;
+}
+
+export interface FilterSlashCandidatesOptions {
+  skills: readonly SlashSkillCandidate[];
+  commands?: readonly SlashCommandCandidate[];
+  query: string;
+  skillMode: boolean;
+  isGroup: boolean;
+  builtInDescriptions: {
+    stop: string;
+    new: string;
+    compact: string;
+  };
+  leadingAgentId?: string | null;
+}
+
+function rankByNameMatch<T extends { name: string }>(items: readonly T[], query: string): T[] {
+  const q = query.toLowerCase();
+  if (!q) return [...items];
+  const prefixMatches: T[] = [];
+  const substringMatches: T[] = [];
+  for (const item of items) {
+    const lower = item.name.toLowerCase();
+    if (lower.startsWith(q)) {
+      prefixMatches.push(item);
+    } else if (lower.includes(q)) {
+      substringMatches.push(item);
+    }
+  }
+  return [...prefixMatches, ...substringMatches];
+}
+
+/**
+ * Shared command + skill filter for both `ChatComposer` (empty-match Enter check)
+ * and `SlashPicker` (rendering). Matches by command/skill name only with prefix > substring ranking,
+ * and scopes group Agent-targeted commands (such as `/effort`) to `leadingAgentId` when present.
+ */
+export function filterSlashCandidates({
+  skills,
+  commands: dynamicCommands = [],
+  query,
+  skillMode,
+  isGroup,
+  builtInDescriptions,
+  leadingAgentId = null,
+}: FilterSlashCandidatesOptions): SlashCandidate[] {
+  const matchedSkills = rankByNameMatch(skills, query);
+  if (skillMode) return matchedSkills;
+
+  const scopedDynamic =
+    isGroup && leadingAgentId
+      ? dynamicCommands.filter(
+          (command) => !command.targetAgentId || command.targetAgentId === leadingAgentId,
+        )
+      : dynamicCommands;
+
+  const allCommands: SlashCommandCandidate[] = [
+    { kind: "command", name: "stop", description: builtInDescriptions.stop },
+    { kind: "command", name: "new", description: builtInDescriptions.new },
+    { kind: "command", name: "compact", description: builtInDescriptions.compact },
+    ...scopedDynamic,
+  ];
+  const matchedCommands = rankByNameMatch(allCommands, query);
+  return [...matchedCommands, ...matchedSkills];
 }

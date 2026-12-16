@@ -568,38 +568,21 @@ struct ThreadView: View {
 
     private var completion: ChatText.Completion? {
         guard editing, !composing, !dismissedCompletion else { return nil }
-        return ChatText.completion(draft, selection: selection, mentions: liveConversation.type == "group")
+        return ChatText.completion(
+            draft,
+            selection: selection,
+            mentions: liveConversation.type == "group",
+            participants: liveConversation.participants
+        )
     }
 
-    private struct ThreadCommandChoice: Identifiable {
-        let id: String
-        let label: String
-        let source: String
-        let description: String
-        let insertion: String
-    }
-
-    private func commandChoices(_ query: String) -> [ThreadCommandChoice] {
-        let deletedAgents = Set(liveConversation.participants.filter { $0.is_deleted == true }.map(\.id))
-        return commands.filter { !deletedAgents.contains($0.agent_id) }.flatMap { group in
-            group.commands.map { command in
-                ThreadCommandChoice(
-                    id: "\(group.agent_id)/\(command.name)",
-                    label: "/" + command.name,
-                    source: group.display_name,
-                    description: command.description,
-                    insertion: ChatText.command(command.name, agentID: liveConversation.type == "group" ? group.agent_id : nil).trimmingCharacters(in: .whitespaces)
-                )
-            } + group.skills.map { skill in
-                ThreadCommandChoice(
-                    id: "\(group.agent_id)/skill:\(skill.skill_key)",
-                    label: "/skill:" + skill.name,
-                    source: group.display_name,
-                    description: skill.description,
-                    insertion: ChatText.skill(skill.name).trimmingCharacters(in: .whitespaces)
-                )
-            }
-        }.filter { query.isEmpty || $0.label.dropFirst().lowercased().hasPrefix(query.lowercased()) }
+    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
+        ChatText.filterCommandChoices(
+            commands,
+            participants: liveConversation.participants,
+            isGroup: liveConversation.type == "group",
+            completion: completion
+        )
     }
 
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
@@ -610,11 +593,13 @@ struct ThreadView: View {
     }
 
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
-        let members = liveConversation.participants.filter {
-            $0.is_deleted != true && ($0.user_id ?? $0.id) != store.user.id
-                && (completion.query.isEmpty || ($0.display_name ?? $0.id).localizedCaseInsensitiveContains(completion.query) || $0.id.localizedCaseInsensitiveContains(completion.query))
-        }
-        let choices = commandChoices(completion.query)
+        let members = ChatText.filterMentionParticipants(
+            liveConversation.participants,
+            selfID: store.user.id,
+            query: completion.query,
+            usernameFor: { contactForMention($0)?.username }
+        )
+        let choices = commandChoices(completion)
         let height = min(200, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
         return VStack(alignment: .leading, spacing: 0) {
             HStack {

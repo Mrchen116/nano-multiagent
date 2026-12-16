@@ -75,8 +75,10 @@ type DraftStore = Map<string, ComposerSnapshot>;
 const sendingIds = new WeakMap<DraftStore, Set<string>>();
 const revokedConversations = new WeakMap<Map<string, ComposerSnapshot>, Set<string>>();
 const listeners = new WeakMap<Map<string, ComposerSnapshot>, Set<(conversationId: string) => void>>();
+const storeVersions = new WeakMap<Map<string, ComposerSnapshot>, number>();
 const owners = new WeakMap<Map<string, ComposerSnapshot>, string>();
 const sessionStorageKeys = new WeakMap<Map<string, ComposerSnapshot>, string>();
+const localStorageKeys = new WeakMap<Map<string, ComposerSnapshot>, string>();
 
 type PersistedComposerEntry = Omit<ComposerSnapshot, "uploads">;
 
@@ -84,6 +86,15 @@ function desktopSessionStorageKeyFor(rawOwner: string): string | null {
   const boot = getDesktopBootContext();
   if (!boot || typeof window === "undefined") return null;
   return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.imOrigin}::${boot.contextEpoch}::${rawOwner}`;
+}
+
+function webLocalStorageKeyFor(userId: string | null): string | null {
+  if (!userId || getDesktopBootContext() || typeof window === "undefined") return null;
+  return `${DESKTOP_DRAFT_STORAGE_PREFIX}${window.location.origin}::${userId}`;
+}
+
+function bumpStoreVersion(store: DraftStore): void {
+  storeVersions.set(store, (storeVersions.get(store) ?? 0) + 1);
 }
 
 function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): void {
@@ -121,13 +132,31 @@ export function clearDesktopComposerDraftStorage(userId?: string): void {
   }
 }
 
-function hydrateStoreFromSessionStorage(
+/** Clear persisted Web browser composer drafts from `localStorage` on sign-out, account switch, or revocation. */
+export function clearWebComposerDraftStorage(userId?: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
+      if (!userId || k.endsWith(`::${userId}`)) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore storage access errors in restricted sandboxes.
+  }
+}
+
+function hydrateStoreFromStorage(
+  storage: Storage,
   storageKey: string,
   store: Map<string, ComposerSnapshot>,
 ): void {
-  if (typeof window === "undefined") return;
   try {
-    const raw = window.sessionStorage.getItem(storageKey);
+    const raw = storage.getItem(storageKey);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Record<string, PersistedComposerEntry>;
     if (!parsed || typeof parsed !== "object") return;
@@ -148,10 +177,11 @@ function hydrateStoreFromSessionStorage(
   }
 }
 
-/** Flush the current Desktop draft store before its WebView reloads. */
-export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot>): void {
-  const storageKey = sessionStorageKeys.get(store);
-  if (!storageKey || typeof window === "undefined") return;
+function persistStoreToStorage(
+  storage: Storage,
+  storageKey: string,
+  store: Map<string, ComposerSnapshot>,
+): void {
   try {
     const serialized: Record<string, PersistedComposerEntry> = {};
     let count = 0;
@@ -173,12 +203,25 @@ export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot
       count += 1;
     }
     if (count === 0) {
-      window.sessionStorage.removeItem(storageKey);
+      storage.removeItem(storageKey);
     } else {
-      window.sessionStorage.setItem(storageKey, JSON.stringify(serialized));
+      storage.setItem(storageKey, JSON.stringify(serialized));
     }
   } catch {
     // Ignore quota errors.
+  }
+}
+
+/** Flush the current Desktop (`sessionStorage`) or Web (`localStorage`) draft store. */
+export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot>): void {
+  if (typeof window === "undefined") return;
+  const sessionKey = sessionStorageKeys.get(store);
+  if (sessionKey) {
+    persistStoreToStorage(window.sessionStorage, sessionKey, store);
+  }
+  const localKey = localStorageKeys.get(store);
+  if (localKey) {
+    persistStoreToStorage(window.localStorage, localKey, store);
   }
 }
 
@@ -208,9 +251,16 @@ export function composerStoreFor(userId: string | null): Map<string, ComposerSna
       const storageKey = desktopSessionStorageKeyFor(rawOwner);
       if (storageKey) {
         sessionStorageKeys.set(store, storageKey);
-        hydrateStoreFromSessionStorage(storageKey, store);
+        hydrateStoreFromStorage(window.sessionStorage, storageKey, store);
+      }
+    } else {
+      const localKey = webLocalStorageKeyFor(userId);
+      if (localKey) {
+        localStorageKeys.set(store, localKey);
+        hydrateStoreFromStorage(window.localStorage, localKey, store);
       }
     }
+    storeVersions.set(store, 0);
   }
   return store;
 }
@@ -224,6 +274,7 @@ export function writeComposerSnapshot(
   const revoked = revokedConversations.get(store);
   if (revoked?.has(membershipId) || revoked?.has(conversationId)) return;
   store.set(conversationId, cloneComposerSnapshot(snapshot));
+  bumpStoreVersion(store);
   persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach((listener) => listener(conversationId));
 }
@@ -274,11 +325,43 @@ export function useComposerDraft(store: DraftStore, id: string, membershipId = i
   return { snapshot, readDraft, sending, isSending, setSending };
 }
 
+/**
+ * Subscribe to main-conversation draft previews (`Map<conversationId, preview>`) for sidebar rows.
+ * Excludes `thread/` scoped drafts, trims whitespace, and falls back to image/file labels for
+ * attachment-only drafts.
+ */
+export function useComposerDraftPreviews(
+  store: DraftStore,
+  labels: { image: string; file: string } = { image: "[图片]", file: "[文件]" },
+): ReadonlyMap<string, string> {
+  const subscribe = useCallback(
+    (notify: () => void) => subscribeComposerStore(store, () => notify()),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, () => storeVersions.get(store) ?? 0);
+  const map = new Map<string, string>();
+  void version;
+  for (const [key, snap] of store.entries()) {
+    if (key.startsWith("thread/")) continue;
+    const trimmed = snap.draft.trim();
+    if (trimmed.length > 0) {
+      map.set(key, trimmed.replace(/\s+/g, " "));
+      continue;
+    }
+    if (snap.pending.length > 0) {
+      const hasImage = snap.pending.some((att) => att.content_type?.startsWith("image/"));
+      map.set(key, hasImage ? labels.image : labels.file);
+    }
+  }
+  return map;
+}
+
 /** 测试之间清掉会话草稿，避免固定 conversation id 把上一例的输入框带过来。 */
 export function resetComposerStores(): void {
   stores.clear();
   readingStores.clear();
   clearDesktopComposerDraftStorage();
+  clearWebComposerDraftStorage();
   cleanupHooks.forEach(hooks => hooks.onReset?.());
 }
 
@@ -296,6 +379,7 @@ export function forgetComposerConversation(store: Map<string, ComposerSnapshot>,
   store.delete(conversationId);
   const threadPrefix = threadDraftKey(conversationId, "");
   for (const key of store.keys()) if (key.startsWith(threadPrefix)) store.delete(key);
+  bumpStoreVersion(store);
   persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach(listener => listener(conversationId));
 }
@@ -310,6 +394,7 @@ export function forgetComposerUser(userId: string): void {
   void forgetSendAttempts(userId).catch(() => {});
   readingStores.delete(userId);
   clearDesktopComposerDraftStorage(userId);
+  clearWebComposerDraftStorage(userId);
   const prefix = desktopScopedKey(userId);
   for (const [k, store] of [...stores.entries()]) {
     if (k === prefix || k.startsWith(`${prefix}::`)) {
