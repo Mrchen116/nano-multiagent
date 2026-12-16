@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { MentionCandidate } from "../chat-types";
 import { Avatar } from "./avatar";
+import { filterMentionCandidates } from "./composer-mentions";
 
 export interface MentionPickerProps {
   candidates: MentionCandidate[];
   query: string;
+  /** Keep mobile keyboard Enter as newline; selection happens via tap on mobile. */
+  isMobile?: boolean;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
   ownerInputRef?: RefObject<HTMLElement | null>;
   onSelect(candidate: MentionCandidate): void;
@@ -14,43 +17,57 @@ export interface MentionPickerProps {
 }
 
 /**
- * Dropdown shown above the composer when the user types `@` in a group chat.
- * Filter is a prefix match (case-insensitive) on display_name — matches the
- * prototype's `name.toLowerCase().startsWith(query.toLowerCase())` behaviour.
- * Keyboard navigation (ArrowUp/ArrowDown/Enter) is supported so the user can
- * select without leaving the keyboard.
+ * Dropdown shown above the composer when the user types `@` / `＠` in a group chat.
  *
- * feat-982: secondary handle column shows readable identity metadata
- * (human `@username`, Agent role/owner subtitle) when supplied by the
- * workspace, falling back to `@user_id` for minimal fixtures.
+ * Ranks display-name prefix/substring matches ahead of human `@username` and Agent ID
+ * matches. Desktop keyboard supports ArrowUp/ArrowDown (with scroll-into-view),
+ * Enter/Tab confirmation (excluding Shift and other modifiers), Escape dismissal, and
+ * WebKit IME composition guards.
  */
-export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onClose }: MentionPickerProps) {
+export function MentionPicker({
+  candidates,
+  query,
+  isMobile = false,
+  ownerInputRef,
+  onSelect,
+  onClose,
+}: MentionPickerProps) {
   const { t } = useTranslation();
   const pickerRef = useRef<HTMLDivElement | null>(null);
-  const q = query.toLowerCase();
-  const filtered = q
-    ? candidates.filter((c) => c.display_name.toLowerCase().startsWith(q))
-    : candidates;
+  const filtered = useMemo(() => filterMentionCandidates(candidates, query), [candidates, query]);
   const [highlighted, setHighlighted] = useState(0);
+  const baseId = useId();
+  const optionId = (idx: number) => `${baseId}-mention-opt-${idx}`;
 
-  // Reset highlight when filtered list changes
+  const candidatesKey = filtered.map((c) => `${c.user_id}:${c.display_name}`).join("|");
   useEffect(() => {
     setHighlighted(0);
-  }, [filtered.length, q]);
+  }, [candidatesKey]);
+
+  useEffect(() => {
+    if (filtered.length === 0) return;
+    document.getElementById(optionId(highlighted))?.scrollIntoView?.({ block: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlighted, baseId, filtered.length]);
 
   const isVisible = candidates.length === 0 || filtered.length > 0;
 
-  // Global keydown for arrow navigation, Enter selection, and Escape dismissal scoped to owner input.
+  // Global keydown for arrow navigation, Enter/Tab selection, and Escape dismissal scoped to owner input.
   useEffect(() => {
     if (!isVisible) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       const owner = ownerInputRef?.current;
       if (owner) {
         const target = e.target;
         const active = document.activeElement;
-        const targetIsGlobal = target === e.currentTarget || !(target instanceof Element) || target === document.body || target === document.documentElement;
-        const activeIsGlobal = !active || active === document.body || active === document.documentElement;
+        const targetIsGlobal =
+          target === e.currentTarget ||
+          !(target instanceof Element) ||
+          target === document.body ||
+          target === document.documentElement;
+        const activeIsGlobal =
+          !active || active === document.body || active === document.documentElement;
         const ownedBySelf = target === owner || active === owner;
         if (!ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
           return;
@@ -68,7 +85,14 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setHighlighted((i) => (i - 1 + filtered.length) % filtered.length);
-      } else if (e.key === "Enter") {
+      } else if (
+        !isMobile &&
+        (e.key === "Enter" || e.key === "Tab") &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
         e.preventDefault();
         const choice = filtered[highlighted];
         if (choice) onSelect(choice);
@@ -76,7 +100,7 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isVisible, filtered, highlighted, onSelect, onClose, ownerInputRef]);
+  }, [isVisible, isMobile, filtered, highlighted, onSelect, onClose, ownerInputRef]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -107,12 +131,21 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
   }
 
   return (
-    <div ref={pickerRef} className="chat-mention-picker" aria-label={t("chat.mention.header")}>
+    <div
+      ref={pickerRef}
+      className="chat-mention-picker"
+      role="listbox"
+      aria-label={t("chat.mention.header")}
+      aria-activedescendant={optionId(highlighted)}
+    >
       <div className="chat-mention-picker-header">{t("chat.mention.header")}</div>
       {filtered.map((c, idx) => (
         <button
           key={c.user_id}
+          id={optionId(idx)}
           type="button"
+          role="option"
+          aria-selected={idx === highlighted}
           className="chat-mention-picker-row"
           style={idx === highlighted ? { background: "var(--im-surface-2)" } : undefined}
           onMouseDown={(e) => {

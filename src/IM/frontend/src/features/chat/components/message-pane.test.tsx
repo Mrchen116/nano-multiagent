@@ -1744,8 +1744,8 @@ describe("MessagePane", () => {
     const user = userEvent.setup();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "hey @P");
-    expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Coder/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Planner/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Coder/ })).not.toBeInTheDocument();
   });
 
   it("does not show mention picker in direct-agent conversations", async () => {
@@ -1764,7 +1764,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // textarea 应该装可见形式 `@Planner`,不应含 wire XML 字符
     expect(composer.value).toContain("@Planner");
     expect(composer.value).not.toContain("<mention");
@@ -1777,7 +1777,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     await user.type(composer, "hi");
     await user.keyboard("{Enter}");
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -1792,7 +1792,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "@P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // User regrets, removes whole `@Planner ` and types plain text instead
     await user.clear(composer);
     await user.type(composer, "never mind");

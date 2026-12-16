@@ -22,7 +22,7 @@ import {
 } from "./composer-draft-store";
 import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
-import { reconstructWireContent } from "./mention-parser";
+import { reconstructWireContent, trimDraftWithMentions } from "./mention-parser";
 import {
   deleteOptimisticSend,
   enqueueOptimisticSend,
@@ -657,7 +657,8 @@ export function ThreadColumn({
     if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
       return;
     }
-    const text = reconstructWireContent(submitted.draft.trim(), submitted.draftMentions);
+    const trimmed = trimDraftWithMentions(submitted.draft, submitted.draftMentions);
+    const text = reconstructWireContent(trimmed.draft, trimmed.mentions);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -669,8 +670,8 @@ export function ThreadColumn({
       threadRootMessageId: rootId,
       isDirectChat: conversation.type === "direct",
       text,
-      displayDraft: submitted.draft.trim(),
-      draftMentions: submitted.draftMentions,
+      displayDraft: trimmed.draft,
+      draftMentions: trimmed.mentions,
       attachments: submittedAttachments,
       replyTo: submitted.replyTo,
       draftSnapshot: submitted,
@@ -1008,6 +1009,7 @@ export function ThreadColumn({
         {!canWrite && Boolean(data) && !denied && readOnlyNotice}
         {composerVisible && (
           <ChatComposer
+            draftScopeKey={draftKey}
             isGroup={isGroup}
             isMobile={isMobile}
             visible={composerVisible}
