@@ -634,13 +634,14 @@ export function ConversationSidebar({
                     onContextMenu={(event) => {
                       if (
                         !hasSidebarContextActions(c, {
-                          allowPin: true,
+                          allowPin: c.id !== personalConversationId,
                           hasPin: Boolean(onTogglePin),
                           hasMute: Boolean(onToggleMute),
                           hasMarkRead: Boolean(onMarkRead),
                           hasDistill: Boolean(onEnterDistillMode),
                         })
                       ) {
+                        setContextMenu(null);
                         return;
                       }
                       event.preventDefault();

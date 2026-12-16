@@ -1,11 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import "../../../i18n";
-import type { MentionCandidate } from "../chat-types";
+import type { Conversation, MentionCandidate, Message } from "../chat-types";
 import { ChatComposer } from "./chat-composer";
+import { ConversationSidebar } from "./conversation-sidebar";
+import { MentionDirectory } from "./mention-directory";
+import { MessagePane } from "./message-pane";
 import {
   buildSlashCommands,
   buildSlashSkills,
@@ -22,29 +26,9 @@ import {
 const BUILT_IN_DESC = { stop: "Stop", new: "New", compact: "Compact" };
 
 const MENTION_CANDIDATES: MentionCandidate[] = [
-  {
-    user_id: "u_xm",
-    display_name: "张小明",
-    subtitle: "@xiaoming",
-    initials: "张",
-    status: "online",
-  },
-  {
-    user_id: "u_coder",
-    agent_id: "agent_coder",
-    display_name: "Coder",
-    subtitle: "Agent",
-    initials: "CO",
-    status: "online",
-  },
-  {
-    user_id: "u_plan",
-    agent_id: "agent_plan",
-    display_name: "Plan Two",
-    subtitle: "Agent",
-    initials: "PT",
-    status: "online",
-  },
+  { user_id: "u_xm", display_name: "张小明", subtitle: "@xiaoming", initials: "张", status: "online" },
+  { user_id: "u_coder", agent_id: "agent_coder", display_name: "Coder", subtitle: "Agent", initials: "CO", status: "online" },
+  { user_id: "u_plan", agent_id: "agent_plan", display_name: "Plan Two", subtitle: "Agent", initials: "PT", status: "online" },
 ];
 
 describe("bugfix-992 slash, composer & re-edit fixes", () => {
@@ -264,21 +248,6 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
       },
     });
     const writeSnapshot = vi.fn();
-    let hookResult!: ReturnType<typeof useOptimisticReedit>;
-
-    function Harness() {
-      hookResult = useOptimisticReedit({
-        optimisticOwner: "u_me",
-        readDraft,
-        writeSnapshot,
-        focusInput: vi.fn(),
-      });
-      return <span data-testid="pending">{hookResult.pendingReeditKey ?? "none"}</span>;
-    }
-
-    render(<Harness />);
-    fireEvent.click(screen.getByTestId("pending"));
-    // Trigger handleReedit through a button to stay inside React act.
     function TriggerHarness() {
       const api = useOptimisticReedit({
         optimisticOwner: "u_me",
@@ -349,5 +318,71 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
     } finally {
       globalThis.ResizeObserver = prevRO;
     }
+  });
+
+  it("keeps composer focus after rAF when choosing Reply or Open Thread from message context menu", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const conv = {
+      id: "c_focus", type: "group", direct_kind: null, title: "Focus Group",
+      participants: [{ type: "user", id: "u_me", display_name: "Me" }, { type: "user", id: "u_a", display_name: "Alice" }],
+      participant_ids: ["u_me", "u_a"], owner_id: "u_me", creator_id: "u_me",
+      created_at: "2026-12-16T01:00:00Z", last_message_at: "2026-12-16T01:00:00Z",
+      last_message_preview: "hi", unread_count: 0, is_pinned: false, is_muted: false, can_write: true,
+    } as Conversation;
+    const msg = {
+      id: "m_focus", conversation_id: "c_focus", sender_user_id: "u_a", sender_type: "user",
+      delivery_status: "completed", permission_requests: [],
+      sender: { type: "user", id: "u_a", display_name: "Alice" },
+      content: "Focus target", attachments: [], created_at: "2026-12-16T01:00:00Z",
+    } as Message;
+    const onOpenThread = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <MessagePane conversation={conv} messages={[msg]} mentionCandidates={[]} selfUserId="u_me"
+            isSending={false} onSend={vi.fn().mockResolvedValue(undefined)} onOpenThread={onOpenThread} />
+        </QueryClientProvider>,
+      );
+      const bubble = screen.getByTestId("message-bubble-m_focus");
+      const composer = screen.getByRole("textbox");
+      bubble.focus();
+      fireEvent.keyDown(bubble, { key: "F10", shiftKey: true });
+      fireEvent.click(screen.getByRole("menuitem", { name: /^(回复|Reply)$/ }));
+      act(() => { while (rafQueue.length) rafQueue.shift()!(0); });
+      expect(document.activeElement).toBe(composer);
+
+      bubble.focus();
+      fireEvent.keyDown(bubble, { key: "F10", shiftKey: true });
+      fireEvent.click(screen.getByRole("menuitem", { name: /线程|Thread/i }));
+      act(() => { while (rafQueue.length) rafQueue.shift()!(0); });
+      expect(onOpenThread).toHaveBeenCalledWith("m_focus");
+      expect(document.activeElement).not.toBe(bubble);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it("preserves open sidebar search results when MentionDirectory re-renders with identical contacts", async () => {
+    const hit = { message_id: "m1", conversation_id: "c1", conversation_name: "Team", sender_name: "Eve", created_at: "2026-12-16T01:00:00Z", snippet: "plan @Eve" };
+    const searchMessages = vi.fn().mockResolvedValue({ messages: [hit], next_cursor: null });
+    const draw = (contacts: Array<{ user_id: string; display_name: string }>) => (
+      <MentionDirectory viewer={{ id: "u_me", display_name: "Me" }} contacts={contacts}>
+        <ConversationSidebar conversations={[]} activeConversationId={null} onSelect={vi.fn()} onNewGroup={vi.fn()} searchMessages={searchMessages} />
+      </MentionDirectory>
+    );
+    const { rerender } = render(draw([{ user_id: "eve", display_name: "Eve" }]));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "plan" } });
+    await waitFor(() => expect(searchMessages).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/plan/)).toBeInTheDocument();
+
+    rerender(draw([{ user_id: "eve", display_name: "Eve" }]));
+    await new Promise((r) => setTimeout(r, 320));
+    expect(searchMessages).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/plan/)).toBeInTheDocument();
   });
 });

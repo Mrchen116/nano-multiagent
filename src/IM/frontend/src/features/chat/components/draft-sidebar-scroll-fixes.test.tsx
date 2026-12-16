@@ -185,11 +185,12 @@ describe("bugfix-992 draft store, sidebar, date & jump pill fixes", () => {
     fireEvent.contextMenu(screen.getByText("Bob PA").closest("button")!);
     expect(screen.getByRole("menuitem", { name: /置顶|Pin/ })).toBeInTheDocument();
 
-    // Search for My PA -> right-click own PA -> Pin is NOT shown.
+    // Search for My PA -> right-click own PA -> Pin is NOT shown and no empty menu opens.
     const searchInput = screen.getByRole("searchbox");
     fireEvent.focus(searchInput);
     fireEvent.change(searchInput, { target: { value: "My PA" } });
     fireEvent.contextMenu(screen.getByText("My PA").closest("button")!);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /置顶|Pin/ })).not.toBeInTheDocument();
 
     // Clicking clear `×` restores focus to searchInput.
@@ -361,10 +362,27 @@ describe("bugfix-992 draft store, sidebar, date & jump pill fixes", () => {
     fireEvent.scroll(scroller);
     expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
 
-    // Click again and reach bottom -> scrollend settles and reports read boundary for `m_scroll_2`.
+    // Click again, receive a newer message mid-smooth-scroll, then reach bottom -> scrollend settles with latest boundary `m_scroll_3`.
+    const msg3: Message = {
+      ...msg2,
+      id: "m_scroll_3",
+      content: "Arrived mid-smooth-scroll",
+      created_at: "2026-12-16T01:06:00Z",
+    };
     fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+    rerender(
+      <MessagePane
+        conversation={conv}
+        messages={[msg, msg2, msg3]}
+        mentionCandidates={[]}
+        selfUserId="u_me"
+        isSending={false}
+        onSend={vi.fn().mockResolvedValue(undefined)}
+        onReadMessage={onReadMessage}
+      />,
+    );
     scrollTop = 1500;
     fireEvent(scroller, new Event("scrollend"));
-    expect(onReadMessage).toHaveBeenCalledWith("m_scroll_2");
+    expect(onReadMessage).toHaveBeenCalledWith("m_scroll_3");
   });
 });

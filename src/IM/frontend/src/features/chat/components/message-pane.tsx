@@ -643,7 +643,7 @@ export function MessagePane({
 
   const openForwardModal = useCallback((message: Message) => {
     if (!canShareMessage(message)) return;
-    closeActionSurface("dismiss");
+    closeActionSurface("branch");
     setForwardingMessage(message);
   }, [closeActionSurface]);
 
@@ -938,26 +938,28 @@ export function MessagePane({
     return () => cancelScrollToBottomTracking();
   }, [conversation.id, cancelScrollToBottomTracking]);
 
+  const settleScrollToBottomRef = useRef<() => void>(() => {});
+  settleScrollToBottomRef.current = () => {
+    if (!scrollingToBottomRef.current.active) return;
+    cancelScrollToBottomTracking();
+    updateNearBottom();
+    reportReadBoundary();
+  };
+
   function scheduleScrollToBottomSettle(el: HTMLDivElement) {
     const tracker = scrollingToBottomRef.current;
     if (tracker.timer !== null) {
       clearTimeout(tracker.timer);
       tracker.timer = null;
     }
-    const settle = () => {
-      if (!scrollingToBottomRef.current.active) return;
-      cancelScrollToBottomTracking();
-      updateNearBottom();
-      reportReadBoundary();
-    };
     if (!tracker.cleanupScrollEnd) {
-      const onScrollEnd = () => settle();
+      const onScrollEnd = () => settleScrollToBottomRef.current();
       el.addEventListener("scrollend", onScrollEnd, { once: true });
       tracker.cleanupScrollEnd = () => {
         el.removeEventListener("scrollend", onScrollEnd);
       };
     }
-    tracker.timer = setTimeout(settle, 700);
+    tracker.timer = setTimeout(() => settleScrollToBottomRef.current(), 700);
   }
 
   const seenTailRef = useRef<{
