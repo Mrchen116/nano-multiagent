@@ -21,6 +21,30 @@ describe('Solo migration, LAN host guard, and solo-access-policy dynamic Origin/
     }
   });
 
+  it('publishes a stable identity only on explicitly shared LAN hosts', async () => {
+    const dbPath = join(makeDir(), 'identity.sqlite3');
+    const host = '192.168.1.50:18011';
+    const url = '/im/v1/lan/identity';
+    let saved: string | undefined;
+    for (const soloAllowLan of [true, true, false]) {
+      const app = await createServer({ dbPath, publicUrl: 'http://127.0.0.1:18011', soloAllowLan, soloMode:true, soloBootstrapSecret:VALID_SECRET });
+      try {
+        const policy = await app.inject({method:'PUT',url:'/im/v1/auth/solo-access-policy',remoteAddress:'127.0.0.1',
+          headers:{'x-crewden-solo-bootstrap': VALID_SECRET}, payload:{allowed_origins:['http://' + host]}});
+        expect(policy.statusCode).toBe(200);
+        for (const other of ['127.0.0.1:18011','192.168.1.51:18011']) {
+          expect((await app.inject({method:'GET',url,headers:{host:other}})).statusCode).not.toBe(200);
+        }
+        const res = await app.inject({method:'GET',url,headers:{host}});
+        if (!soloAllowLan) { expect(res.statusCode).not.toBe(200); continue; }
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.json()).toEqual({lan_im_id:saved ?? expect.stringMatching(/^[a-f0-9-]{36}$/)});
+        saved=res.json().lan_im_id;
+      } finally { await app.close(); }
+    }
+  });
+
   it('applies idempotent solo-multidevice-v1 SQLite migration and serves /pair SPA fallback', async () => {
     const dir = makeDir();
     const dbFile = join(dir, 'mig.sqlite3');

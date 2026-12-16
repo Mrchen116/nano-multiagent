@@ -18,6 +18,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
+import {applyLanRoute} from './lan-identity.js';
 import { setGlobalProxyFromEnv } from "node:http";
 import lockfile from "proper-lockfile";
 import { windowsHost } from "./windows-platform.js";
@@ -568,7 +569,8 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   }
   // launchd starts Node before this config is read; assigning the flag alone
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
-  if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();
+  if (config.im_service?.lan_im_id) applyLanRoute(config.im_service.url);
+  else if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();
 }
 /** Stop a verified Desktop gateway without waiting on, stealing or writing another CLI's lease. */
 export async function stopForDesktopExit(configPath: string, deadline: number) {

@@ -64,7 +64,7 @@ final class ChatStorageController {
             publish(.opening)
             return
         }
-        let target = ChatPartition(origin: client.baseURL, userID: user.id)
+        let target = ChatPartition(origin: client.storageOrigin, userID: user.id)
         if user.accountEnabled { await activate(target) }
         else { await purge(reason: .deactivated, partition: target) }
     }

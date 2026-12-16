@@ -100,7 +100,7 @@ export function isStaticAssetWithinDir(
   return normFile.startsWith(prefix);
 }
 
-function isRfc1918Ipv4(hostname: string): boolean {
+export function isRfc1918Ipv4(hostname: string): boolean {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return false;
   const parts = hostname.split(".");
   if (parts.length !== 4) return false;
@@ -360,6 +360,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
   }
   const publicIdentity = new Set<string>([
+    identityHttp.lanIdentity.route.url,
     identityHttp.config.route.url,
     identityHttp.invitePreview.route.url,
     identityHttp.sendEmailCode.route.url,

@@ -702,6 +702,14 @@ final class ChatStore {
         await task.value
     }
 
+    var lanAddressDraft = ""
+    private(set) var connectionRevision = 0
+
+    func restartConnection() {
+        stop()
+        connectionRevision += 1
+    }
+
     func stop() {
         cancelThreadRefresh()
         invalidateMessagePreviews()

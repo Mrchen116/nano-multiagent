@@ -181,6 +181,7 @@ function appendFallbackExtension(name: string, contentType: string): string {
 export async function downloadAttachment(config: {
   baseUrl: string;
   token: () => string;
+  authorize?: () => Promise<AbortSignal>;
   nodeHome: string;
   resolveExternalAttachment?: (url: string, agentId: string) => { data: Buffer; mediaType: string; fileName?: string };
 }, input: {
@@ -261,9 +262,10 @@ export async function downloadAttachment(config: {
   }
   setMediaDownloadAgent(target, input.agentId);
 
-  const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal]);
+  const generation = await config.authorize?.();
+  const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal, ...(generation ? [generation] : [])]);
   const response = await fetchImHttp(target, {
-    signal,
+    signal, ...(generation ? {redirect:'error'} : {}),
     headers: { Authorization: `Bearer ${config.token()}` },
   });
   if (!response.ok || !response.body) {

@@ -1,6 +1,7 @@
 import { renameWithRetry } from './platform-io.js';
 import { identityRequests } from '@nano/product-contracts/im-identity-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
+import { verifyLanIdentity } from './lan-identity.js';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { readFile, rm, mkdir, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -77,10 +78,11 @@ export async function bindDevice(
           ? config.im_service.token
           : undefined;
     for (;;) {
+    await verifyLanIdentity(config.im_service, options.signal);
     const headers = new Headers(request.init.headers);
     if (bearerToken) headers.set("Authorization", "Bearer " + bearerToken);
     const response = await fetchImHttp(new URL(request.path, base), {
-      ...request.init, headers, signal: AbortSignal.any([options.signal, AbortSignal.timeout(15000)]),
+      ...request.init, headers, ...(config.im_service.lan_im_id ? {redirect:'error'} : {}), signal: AbortSignal.any([options.signal, AbortSignal.timeout(15000)]),
     });
     // A person may take minutes to approve; polling shares the browser's source quota.
     if (request.path === deviceHttp.prepare.route.url && response.status === 429) {
@@ -98,7 +100,9 @@ export async function bindDevice(
   };
   if(options.auto&&!config.im_service.token&&config.im_service.username&&config.im_service.password){
     const login = identityRequests.programLogin({username:config.im_service.username, password:config.im_service.password});
+    await verifyLanIdentity(config.im_service, options.signal);
     const response = await fetchImHttp(new URL(login.path,base), {
+      ...(config.im_service.lan_im_id ? {redirect:'error'} : {}),
       ...login.init, signal:AbortSignal.any([options.signal, AbortSignal.timeout(15000)]),
     });
     if(!response.ok)throw new Error(`Device binding login: HTTP ${response.status}`);

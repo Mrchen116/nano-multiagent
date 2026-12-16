@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: feat-932
+> 对齐: feat-985
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -492,3 +492,10 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - **WHEN** 管理者通过永久删除流程删除该已停止的 Agent
 - **THEN** 节点优雅停止其残留外部 CLI 子进程（若有），仅将明确属于 DSH 的历史会话 ID 交由 DSH 清理链路处理（绝不将任何外部 CLI 会话 ID 误作 DSH 原生会话删除），并清理该 Agent 在节点侧的全部 CLI 账本、下载媒体、热交接记录、宿主 Cron、凭据槽、动态 MCP 挂载与事件源
 - **AND** 用户本机外部 CLI 的全局安装、登录态、配置与其他 Agent 的外部 CLI 会话均保持完整不受影响
+
+### Requirement: 受管节点跟随已确认的局域网团队换址
+
+#### Scenario: 桌面成员更改已绑定的内网地址
+- **WHEN** Desktop 已核对原团队编号，准备切换地址
+- **THEN** 运行中的节点须确认空闲才允许停机切换。保留原配置目录、节点身份、工作区与凭据。手动停止的节点不因此启动。
+- **AND** 冷启动或重连遇到不同编号时不向错误目标发送登录凭据，不按凭据失效清理原会话。

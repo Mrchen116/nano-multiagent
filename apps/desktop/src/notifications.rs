@@ -1209,8 +1209,9 @@ async fn stream_credentials(
     active: &ActiveDaemonSession,
     retry_token: Option<String>,
 ) -> Option<(String, Value)> {
+    crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.ok()?;
     if let Some(token) = retry_token {
-        if let Ok(response) = desktop_http::IM_ME.request(&host.http_client, &active.im_origin)
+        if let Ok(response) = desktop_http::IM_ME.request(host.im_client(&active.storage_key), &active.im_origin)
             .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
         {
             if response.status().is_success() {
@@ -1233,12 +1234,13 @@ async fn stream_read(
     active: &ActiveDaemonSession,
     token: &mut String,
     request: impl Fn() -> reqwest::RequestBuilder,
-) -> Result<reqwest::Response, reqwest::Error> {
-    let response = request().bearer_auth(&*token).send().await?;
+) -> Result<reqwest::Response, String> {
+    crate::host_server::lan::check(&active.storage_key,&active.im_origin).await?;
+    let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         if let Some((fresh, _)) = stream_credentials(host, active, None).await {
             *token = fresh;
-            return request().bearer_auth(&*token).send().await;
+            return request().bearer_auth(&*token).send().await.map_err(|e|e.to_string());
         }
     }
     Ok(response)
@@ -1253,7 +1255,7 @@ async fn pending_join_requests(
     let mut cursor = String::new();
     loop {
         let response = stream_read(host, active, token, || {
-            desktop_http::TEAM_MEMBERS.request(&host.http_client, &active.im_origin)
+            desktop_http::TEAM_MEMBERS.request(host.im_client(&active.storage_key), &active.im_origin)
                 .query(&[("status", "pending"), ("cursor", cursor.as_str())])
                 .timeout(Duration::from_secs(8))
         }).await.ok()?;
@@ -1354,7 +1356,7 @@ async fn sync_conversations_and_cursor(
 ) -> Option<u64> {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
-    let http_client = &host.http_client;
+    let http_client = host.im_client(&active.storage_key);
     let im_origin = &active.im_origin;
     if let Ok(res) = stream_read(host, active, access_token, || {
         desktop_http::SYNC.request(http_client, im_origin)
@@ -1408,7 +1410,7 @@ async fn run_single_session_stream(
     tracker: &mut SessionCursorTracker,
     retry: &mut StreamRetry,
 ) {
-    let http_client = &host_state.http_client;
+    let http_client = host_state.im_client(&active.storage_key);
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
@@ -1447,6 +1449,7 @@ async fn run_single_session_stream(
         return;
     }
     retry.ticket_after = None;
+    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() { return; }
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()

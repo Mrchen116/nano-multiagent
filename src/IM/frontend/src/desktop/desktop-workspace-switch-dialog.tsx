@@ -1,3 +1,4 @@
+import { LanEntry } from "./desktop-lan";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Ellipsis, Laptop, Plus, Trash2, X } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -356,6 +357,7 @@ export function DesktopWorkspaceSwitchDialog({
           </div>
         )}
 
+        {!selected && !adding && <LanEntry mode="workspace" onOpen={onClose} />}
         {!selected && (!adding || !hasSavedRemotes) && items.length > 0 && (
           <div className="desktop-workspace-list" data-testid="desktop-workspace-list">
             {items.map(item => {
