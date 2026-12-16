@@ -338,6 +338,8 @@ export function MessagePane({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const hasFocusedMessage = Boolean(focusMessageId);
+  // A link can target the live timeline. Only a separate history window has an exit action.
+  const isHistoryContext = Boolean(onExitContext);
   const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
     .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
   const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
@@ -1040,7 +1042,7 @@ export function MessagePane({
       return;
     }
     // Historical context view never counts context loads as newly arrived messages.
-    if (hasFocusedMessage) {
+    if (isHistoryContext) {
       for (const m of messages) tracker.knownIds.add(m.id);
       tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
       tracker.hydrated = messages.length > 0;
@@ -1069,7 +1071,7 @@ export function MessagePane({
     let incomingCount = 0;
     for (const m of appendedSlice) {
       if (tracker.knownIds.has(m.id)) continue;
-      if (m.system_notice || m.sender.type === "system" || m.sender_type === "system") continue;
+      if (isSystemMessage(m)) continue;
       const isSelf =
         Boolean(selfUserId) &&
         (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));
@@ -1082,7 +1084,7 @@ export function MessagePane({
     if (incomingCount > 0 && !nearBottomRef.current) {
       setUnseenWhileScrolledUp((prev) => prev + incomingCount);
     }
-  }, [conversation.id, hasFocusedMessage, messages, selfUserId]);
+  }, [conversation.id, hasFocusedMessage, isHistoryContext, messages, selfUserId]);
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
@@ -1140,7 +1142,7 @@ export function MessagePane({
         returnPosition.current = undefined;
       }
     }
-    if (hasFocusedMessage && !forceScrollToBottomRef.current) {
+    if (isHistoryContext && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
       nearBottomRef.current = false;
       return;
@@ -1171,12 +1173,12 @@ export function MessagePane({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, isHistoryContext, latestAt, hasMoreHistory, isLoadingHistory]);
 
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
 
     // Cards and media can grow after the message data has already rendered.
     const observer = new ResizeObserver(() => {
@@ -1187,7 +1189,7 @@ export function MessagePane({
     observer.observe(list);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [hasFocusedMessage, messages.length === 0 && tailOptimistic.length === 0]);
+  }, [isHistoryContext, messages.length === 0 && tailOptimistic.length === 0]);
 
   useEffect(() => {
     reportReadBoundary();
