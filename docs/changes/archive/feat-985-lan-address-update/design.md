@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-16 按用户确认改为单 Mac 双实例模拟，跳过本轮 iOS 追加测试。集成 feat-988 后，登录失败或退出清理草稿时保留其他已绑定团队的数据。
+
 ## 现状分析
 
 - 用户截图及 conversation-sidebar.tsx 中搜索下方依次是 joinRequestsEntry、personalAgentEntry 和会话筛选。join-requests-entry.tsx 的审批权限与待处理数只决定原行。remote-access-page.tsx 已有「多设备与团队邀请」。
