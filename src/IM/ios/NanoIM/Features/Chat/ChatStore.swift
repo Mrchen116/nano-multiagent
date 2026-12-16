@@ -3319,6 +3319,7 @@ final class ChatStore {
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
         cancelAllPhotoUploads(for: id)
         localMediaImages.remove(conversationID: id)
+        ProtectedMediaCleanup.notifyRevoked(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
         timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil

@@ -62,6 +62,7 @@ import {
 import { AttachmentLink } from "../attachments/attachment-link";
 import { protectedResourceUrl } from "./message-image";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
@@ -2144,7 +2145,13 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
   const text=plainQuoteText(reply.content,participants,zh,directory);
   return text ? text.slice(0,180)
-    : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
+    : reply.attachments.map(attachment=>attachment.file_name || (
+      isRasterImageMime(attachment.content_type)
+        ? (zh ? '[图片]' : '[Image]')
+        : isVideoAttachment(attachment.file_name ?? '', attachment.content_type)
+          ? (zh ? '[视频]' : '[Video]')
+          : (zh ? '[文件]' : '[File]')
+    )).join(' · ') || (zh?'[消息]':'[Message]');
 }
 
 function ConfigurationBoundaryDivider() {
@@ -3081,12 +3088,22 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
     </details>}
     {!!fallbackAttachments?.length && (() => {
       const imageItems = fallbackAttachments.filter(({ attachment }) => isRasterImageMime(attachment.content_type));
-      const fileItems = fallbackAttachments.filter(({ attachment }) => !isRasterImageMime(attachment.content_type));
+      const videoItems = fallbackAttachments.filter(({ attachment }) =>
+        !isRasterImageMime(attachment.content_type) && isVideoAttachment(attachment.file_name ?? attachment.url, attachment.content_type));
+      const fileItems = fallbackAttachments.filter(({ attachment }) =>
+        !isRasterImageMime(attachment.content_type) && !isVideoAttachment(attachment.file_name ?? attachment.url, attachment.content_type));
       return (
         <div className="chat-bubble-attachments">
           {imageItems.length > 0 && (
             <div className="chat-bubble-attachment-images">
               {imageItems.map(({ attachment, index }) => (
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+              ))}
+            </div>
+          )}
+          {videoItems.length > 0 && (
+            <div className="chat-bubble-attachment-videos">
+              {videoItems.map(({ attachment, index }) => (
                 <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
               ))}
             </div>

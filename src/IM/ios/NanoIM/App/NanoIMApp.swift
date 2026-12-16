@@ -78,6 +78,9 @@ struct PendingServerSwitch: Identifiable, Equatable, Sendable {
 struct NanoIMApp: App {
     @State private var model = AppModel()
     @AppStorage("nano.locale") private var locale = "zh"
+    init() {
+        ProtectedMediaCleanup.purgeAllTemporaryFiles()
+    }
     var body: some Scene {
         WindowGroup {
             Group {

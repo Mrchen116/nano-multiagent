@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification
 
-> 对齐: refactor-991
+> 对齐: feat-999
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -148,6 +148,7 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **THEN** 下载完成后才保存文件；若读取途中连接中断，界面提示失败，可重新下载
 - **AND** 文本预览收到足够的前缀后即可显示截断提示并取消剩余传输，无需等待整份附件
 - **AND** 桌面本地 IM 代理透传附件与 HTML 预览的安全响应头（`Content-Security-Policy`、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`），对严格原始路径白名单且携带单一非空 `preview_token` 的只读 HTML 预览请求允许沙箱 iframe 正常加载且不向上游转发认证头与桌面 Cookie；HTML 预览内点击合法外部链接通过系统默认浏览器打开且不携带 IM 凭据
+- **AND** 桌面本地 IM 代理同时转发 `Range`/`If-Range` 并透传 `Accept-Ranges`/`Content-Range`/`Last-Modified`（对 `HEAD` 显式返回空响应体），并对严格原始路径白名单且查询串仅有单一非空 `media_token` 的 `GET`/`HEAD` `video-stream` 请求提供免桌面能力 Cookie 代理分支（拒绝跨源及 `Origin: null`，且禁止向上游转发 `Authorization`、`Idempotency-Key`、请求体与桌面 Cookie），确保 macOS WKWebView 与 Windows WebView2 原生 `<video>` 流式播放与进度拖拽稳定可用
 
 ### Requirement: Desktop 对本机节点所属 Agent 提供原生轨迹与工作区文件本地直读，并兼容远端节点与多端同步
 

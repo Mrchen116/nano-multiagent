@@ -547,10 +547,10 @@ struct ConversationView: View {
         }
         .onChange(of: pickedPhotos) { _, selected in
             guard !selected.isEmpty else { return }
-            Task { await addPickedPhotos(selected) }
+            Task { await addPickedMedia(selected) }
         }
         .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
-        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: max(1, remainingPhotoSlots), matching: .images)
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
@@ -585,6 +585,7 @@ struct ConversationView: View {
                 ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
                     HStack {
                         if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
+                        else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
                         else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
                         Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
                             Image(systemName: "xmark.circle.fill")
@@ -608,9 +609,8 @@ struct ConversationView: View {
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
                     Menu {
-                        Button(L("照片", "Photos"), systemImage: "photo") {
-                            if remainingPhotoSlots > 0 { pickingPhoto = true }
-                            else { operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.") }
+                        Button(L("照片与视频", "Photos & Videos"), systemImage: "photo.on.rectangle.angled") {
+                            pickingPhoto = true
                         }
                         Button(L("文件", "Files"), systemImage: "doc") { importing = true }
                     } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
@@ -767,7 +767,7 @@ struct ConversationView: View {
     private func fileUploadRow(_ item: AttachmentUpload) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Image(systemName: "doc")
+                Image(systemName: ChatAttachment.canonicalVideoMime(fileName: item.fileName, contentType: item.contentType) != nil ? "film" : "doc")
                     .foregroundStyle(NanoTheme.muted)
                 Text(item.fileName).lineLimit(1)
                 Spacer()
@@ -927,13 +927,28 @@ struct ConversationView: View {
         }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
     }
-    private func addPickedPhotos(_ selected: [PhotosPickerItem]) async {
+    private func addPickedMedia(_ selected: [PhotosPickerItem]) async {
         pickedPhotos = []
         operationError = nil
         for item in selected {
+            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+            if isVideo {
+                do {
+                    guard let picked = try await item.loadTransferable(type: PickedVideoTransferable.self) else {
+                        throw PickedVideoError.unreadable
+                    }
+                    defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
+                    let data = try Data(contentsOf: picked.tempURL)
+                    guard !Task.isCancelled else { break }
+                    await upload(data, name: picked.fileName, type: picked.contentType)
+                } catch {
+                    operationError = error.localizedDescription
+                }
+                continue
+            }
             guard remainingPhotoSlots > 0 else {
                 operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
-                break
+                continue
             }
             do {
                 if let rawData = try await item.loadTransferable(type: Data.self) {
@@ -979,7 +994,20 @@ struct ConversationView: View {
         do {
             for url in try result.get() {
                 let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.preferredMIMEType ?? "application/octet-stream"
+                let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
+                let type = values?.contentType?.preferredMIMEType
+                    ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
+                    ?? "application/octet-stream"
+                if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
+                    await store.addUpload(
+                        conversationID,
+                        data: nil,
+                        name: url.lastPathComponent,
+                        type: type,
+                        error: L("文件超过 25 MB 单文件上限。", "File exceeds the 25 MB size limit.")
+                    )
+                    continue
+                }
                 do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
                 catch { await store.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
             }

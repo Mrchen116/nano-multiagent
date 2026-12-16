@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: refactor-991
+> 对齐: feat-999
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -558,6 +558,12 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 - **THEN** `html-preview-url` 仅接受有效真人会话（拒绝 Gateway 机器凭据、未登录或无会话读取资格者），校验格式（非 HTML 返回 `415`）与 10 MiB 预览上限（超出返回 `413`），签发绑定 `(conversation_id, resource_id, sub, sid, epoch)` 且 120 秒有效的短时单附件预览令牌（不暴露用户登录 access token）
 - **AND** `html-preview` 验签失败、过期或路径不匹配时统一返回 `401` 并带 `Cache-Control: private, no-store`；验签通过后仍实时核验当前登录会话有效性与会话读取资格（登出、改密、撤销会话、停用账号或失去会话资格后立即失效），返回 `Content-Disposition: inline`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN` 与独立沙箱策略 `Content-Security-Policy`（含 `default-src 'none'`、`sandbox allow-scripts`、允许内联与 HTTPS 静态脚本/样式/字体/图片/媒体、禁止 `connect-src`/`object-src`/`base-uri`/`form-action`/`worker-src`、`frame-ancestors 'self'`，且不附带通配 CORS 头）
 - **AND** 原有附件下载端点继续返回未修改原字节、`Content-Disposition: attachment` 与 `Content-Security-Policy: default-src 'none'; sandbox`
+
+#### Scenario: 受保护视频附件短时令牌签发与 HTTP Range 流式播放
+- **GIVEN** 会话中存在受支持的可播放视频附件（`.mp4`、`.m4v`、`.mov`、`.webm`、`.ogv`、`.3gp` 或对应白名单 `video/*` MIME，排除 `.html`/`.htm`/`.svg`/`.svgz`/`.xhtml`/`.mhtml` 及仅下载容器如 `.mkv`/`.avi`）
+- **WHEN** 具备当前会话读取资格的有效真人登录成员请求 `GET /im/v1/conversations/:id/attachments/:resource_id/video-stream-url`，再使用返回的短时单附件地址发起 `GET` 或 `HEAD` 请求（含 HTTP `Range` / `If-Range`）
+- **THEN** `video-stream-url` 仅接受有效真人会话（拒绝 Gateway 凭据、未登录或无会话读取资格者），校验格式（非受支持视频返回 `415`），签发与 HTML 预览域隔离的 HMAC-SHA256 `media_token`（绑定 `(conversation_id, resource_id, sub, sid, epoch)`，15 分钟有效）
+- **AND** `video-stream` 对缺失、无效、过期或路径不匹配的令牌返回 `401`，验签通过后实时核验当前登录会话有效性与会话读权限（登出、改密、停用账号或失去会话资格后立即失效），支持 `GET`/`HEAD`、`Accept-Ranges: bytes`、`ETag`/`If-Range`、`206 Partial Content` 与 `416 Range Not Satisfiable`，全响应携带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Content-Security-Policy: default-src 'none'; sandbox`（正常流式响应额外带 `Content-Disposition: inline` 及白名单 `video/*` 类型），原有附件下载端点继续保持 `Content-Disposition: attachment` 与未修改原字节
 
 #### Scenario: 支持的图片编码与声明不一致
 - **GIVEN** 上传请求声明为现有支持的光栅图片类型（PNG/JPEG/GIF/WebP），内容具有受支持的图片签名
