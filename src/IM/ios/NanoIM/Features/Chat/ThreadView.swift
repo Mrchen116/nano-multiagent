@@ -1047,6 +1047,7 @@ struct ThreadView: View {
         let selectedQuote = quote
         guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
+        voice.clearNotice()
         draft = ""
         if !textOnly {
             store.threadDraftPhotos[threadScopeKey] = nil
@@ -1062,6 +1063,7 @@ struct ThreadView: View {
         draft = payload.content
         store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
         store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
+        store.threadUploadDrafts[threadScopeKey] = nil
         store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
         quote = payload.reply
         let end = (draft as NSString).length

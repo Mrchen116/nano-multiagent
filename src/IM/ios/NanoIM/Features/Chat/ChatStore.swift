@@ -1456,6 +1456,9 @@ final class ChatStore {
         if let index = updated.firstIndex(where: { $0.id == projection.id }) { updated[index] = projection }
         updated = normalizingDeletedActors(updated, including: [projection])
         if updated != conversations { conversations = updated }
+        if projection.can_write == false || projection.dissolved_at != nil {
+            clearReadOnlyDrafts(for: projection.id)
+        }
         return projection
     }
 

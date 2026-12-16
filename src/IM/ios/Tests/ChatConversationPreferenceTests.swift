@@ -186,4 +186,29 @@ extension ChatLocalFirstTests {
         XCTAssertTrue(store.threadDraftPhotos.isEmpty)
         try await store.repository?.close()
     }
+
+    func testRealtimeDissolutionViaVerifyAccessClearsReadOnlyDraftsAndSQLite() async throws {
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
+        store.setDraft("a", "draft before dissolve")
+        store.setThreadDraft(conversationID: "a", rootMessageID: "r1", text: "thread before dissolve")
+        await store.flushDrafts()
+        let draftBefore = try await store.repository?.bootstrapSeed().drafts["a"]
+        XCTAssertEqual(draftBefore, "draft before dissolve")
+
+        var dissolved = try conversation("a")
+        dissolved.can_write = false
+        dissolved.dissolved_at = "2026-12-16T02:00:00Z"
+        await stub.setDetail(try wireFixture(dissolved))
+
+        let eventJSON = #"{"op":"event","event_type":"conversation.deleted","data":{"conversation_id":"a"}}"#
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(eventJSON.utf8)))
+        await store.flushDrafts()
+
+        XCTAssertEqual(store.drafts["a"], "")
+        XCTAssertEqual(store.threadDraft(conversationID: "a", rootMessageID: "r1"), "")
+        let draftAfter = try await store.repository?.bootstrapSeed().drafts["a"]
+        XCTAssertNil(draftAfter)
+        store.resetProjection()
+        try await store.repository?.close()
+    }
 }

@@ -494,7 +494,10 @@ struct ConversationView: View {
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
                     .zIndex(hasSendable && voice.isHolding ? 20 : 0)
                     if hasSendable {
-                        Button { _ = store.enqueueSend(conversationID) } label: {
+                        Button {
+                            voice.clearNotice()
+                            _ = store.enqueueSend(conversationID)
+                        } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.system(size: 34))
                                 .frame(width: 40, height: 40)
@@ -620,6 +623,7 @@ struct ConversationView: View {
         let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
             Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
+                voice.clearNotice()
                 _ = store.enqueueSend(conversationID, textOnly: true)
             }.buttonStyle(.crewdenOutline)
         }
