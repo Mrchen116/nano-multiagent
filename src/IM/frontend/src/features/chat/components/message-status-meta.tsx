@@ -2,7 +2,8 @@ import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity
 import { useEffect, useState } from "react";
 
 import { useTranslation } from "../../../i18n";
-import type { Message, TimelineItem } from "../chat-types";
+import type { ReadingItem } from "../reading-timeline";
+import type { Message } from "../chat-types";
 import { formatDuration } from "./tool-calls-panel";
 
 /** Notice shown when a message is waiting for a node update or recovery. */
@@ -106,7 +107,7 @@ export function buildReplacedInteractiveIds(messages: readonly Message[]): Set<s
 
 /** Compute localized date/time divider labels using the cross-client parity divider rule. */
 export function timelineTimeDividers(
-  items: TimelineItem[],
+  items: ReadingItem[],
   locale: string,
   timeZone?: string,
 ): Map<string, string> {
@@ -114,12 +115,12 @@ export function timelineTimeDividers(
   const dividerIds = new Set(
     timelineDividerMessageIds(
       items.map((item) =>
-        item.type === "message"
+        item.type !== "agent_config_changed"
           ? {
               type: "message",
               id: item.message.id,
               created_at: item.message.created_at,
-              has_system_notice: Boolean(item.message.system_notice),
+              has_system_notice: item.type === "message" && Boolean(item.message.system_notice),
             }
           : { type: item.type, id: item.id },
       ),
@@ -149,7 +150,7 @@ export function timelineTimeDividers(
     day: "numeric",
   });
   for (const item of items) {
-    if (item.type !== "message" || !dividerIds.has(item.message.id)) continue;
+    if (item.type === "agent_config_changed" || !dividerIds.has(item.message.id)) continue;
     const date = new Date(item.message.created_at);
     if (Number.isNaN(date.getTime())) continue;
     labels.set(

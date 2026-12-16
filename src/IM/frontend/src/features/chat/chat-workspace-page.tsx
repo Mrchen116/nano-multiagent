@@ -1,5 +1,5 @@
 import { JoinRequestsEntry } from "./components/join-requests-entry";
-import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
+import { useDesktopHistoryPage, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
@@ -2036,6 +2036,9 @@ export function ChatWorkspacePage() {
     }
   }
 
+  const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
+  const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
+  const savedPage = useDesktopHistoryPage(conversationId ?? "", null, showSavedHistory && !locatorMessageId);
   const isOffline = isOfflineCached || browserOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
   const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
   const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
@@ -2280,11 +2283,8 @@ export function ChatWorkspacePage() {
       {isMobile && conversationId && !threadLocator && <button className="chat-pane-back chat-workspace-back" type="button"
         aria-label={t("common.back")} onClick={() => navigate("/chat")}><ArrowLeft size={20} /></button>}
       {!showFirstUseWelcome && showDetail && (() => {
-        const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
-        const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
         const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
         const pendingEmpty = historyStatus ?? offlineMissing;
-        const hasConversationMetadata = Boolean(activeConversation || pendingConversation);
         if (displayConversation) {
           return (
           <MessagePane
@@ -2292,22 +2292,10 @@ export function ChatWorkspacePage() {
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
             remoteEnabled={Boolean(isOnlineAuth && activeConversation)}
             allowSavedHistory={showSavedHistory}
+            saved={savedPage}
             isOffline={isOffline}
             initialHistoryStatus={!activeConversation || showContext || !historyReady || historyError
-              ? showSavedHistory && savedChat
-                ? <DesktopHistoryRows
-                    id={savedChat.conversation_id}
-                    participants={displayConversation.participants}
-                    selfUserId={selfUserId}
-                    isGroup={hasConversationMetadata ? displayConversation.type === "group" : undefined}
-                    showSender={hasConversationMetadata ? displayConversation.type === "group" || Boolean(displayConversation.is_observer) : true}
-                    empty={pendingEmpty}
-                  />
-                : <>{historyStatus}</>
-              : undefined}
-            savedTopicLinks={showSavedHistory && savedChat ? <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
-              !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
-              onOpen={openThread}/> : undefined}
+              ? <>{showSavedHistory ? pendingEmpty : historyStatus}</> : undefined}
             lifecycleNotice={activeConversation && isOnlineAuth
               ? activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
                 ? undefined
