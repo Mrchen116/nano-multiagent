@@ -58,13 +58,13 @@
 
 ### 既有约束与可复用能力
 
-- **架构边界（[SPEC.md](../../../SPEC.md)、[AGENTS.md](../../../AGENTS.md)）**：`packages/personal-assistant` 与 `apps/im-server` 不 import DSH；节点控制通过既有 Gateway WS RPC 完成；跨包协议走 `@nano/product-contracts`。
+- **架构边界（[SPEC.md](../../../../SPEC.md)、[AGENTS.md](../../../../AGENTS.md)）**：`packages/personal-assistant` 与 `apps/im-server` 不 import DSH；节点控制通过既有 Gateway WS RPC 完成；跨包协议走 `@nano/product-contracts`。
 - **既有后端能力直接复用**：
   - `nodes` 表与 `ctx.updates.view(node)`（只读更新状态）、`ctx.updates.gate(nodeId)`（升级中写门禁）、`settingsConnection`（实时连接态）；
   - `node.capabilities.resolve`（经 `readNodeCapabilitiesRaw` / `CatalogReads`）、`node.workers.refresh`、`node.runtime_settings.update`、`node.acp_workers.upsert`、`node.acp_workers.delete`（Node 端已完整实现且自带 `acp_worker_in_use_by_main_agent`、`cannot_delete_last_enabled_runtime`、`unregistered_approval_model` 防护，且 `customAcpWorkerMetadataSchema` 返回结构天然只含 `env_keys` 不回显环境变量值）；
   - `AgentLifecycles.change()`（`apps/im-server/src/agent-lifecycle.ts`，已有 `expected_revision` 乐观锁、`request_id` 幂等、停用冻结任务/中断消息、异步确认状态机 `stopping`/`disabled`/`stop_unconfirmed` 与 `retry`）；
   - `node.runtime.verify` + `agent.runtime.reconnect`（`apps/node/src/runtime-verification.ts` + `apps/node/src/main.ts`，已有一套 90 秒一次性试答验证与 `agent_busy` 非中断保护）。
-- **无冗余启动迁移（[docs/changes/README.md](../README.md#一次性部署提示词)）**：老 PA 存量 `tool_allowlist` 补齐沿用 `feat-925` 的停服双端原子迁移 `deployment-prompt.md`，不写产品启动期兼容代码。
+- **无冗余启动迁移（[docs/changes/README.md](../../README.md#一次性部署提示词)）**：老 PA 存量 `tool_allowlist` 补齐沿用 `feat-925` 的停服双端原子迁移 `deployment-prompt.md`，不写产品启动期兼容代码。
 
 ## 工具规划与架构总览
 
@@ -320,7 +320,7 @@ flowchart LR
 
 ### 4. Agent Context 影响分析
 
-按 [Nano Agent Context Engineering](../../development/agent-context-engineering.md) 逐项核对：
+按 [Nano Agent Context Engineering](../../../development/agent-context-engineering.md) 逐项核对：
 
 - **Consumer**：仅绑定主 PA 的根会话（DSH 主引擎与外部 CLI 主引擎一致）。普通 Global/SingleThread Agent、内部子 Agent 与所有 Worker 均完全不可见 `node_management`、扩展后的 `agent_management` 与 `nano-node-management`/`nano-agent-management` Skill。
 - **常驻面与 Prompt Cache**：

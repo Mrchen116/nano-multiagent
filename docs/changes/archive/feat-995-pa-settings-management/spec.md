@@ -37,13 +37,13 @@
 
 1. **主 PA 已有管理能力**：
    - `agent_creation`：在主人明确要求下代建独立 Agent（`options`/`create`/`status`）。
-   - `agent_management`（参见 [IM PA 契约](../../specs/im/personal-agent.md) 与内置 Skill [`nano-agent-management`](../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md)）：查询和修改主人名下其他独立 Agent 的运行电脑、与界面一致的 `presence`（在线/离线/运行异常）、工作目录、常规配置与 `ROLE.md`；**不支持启用/停用助手，也不支持重新连接主引擎**。
+   - `agent_management`（参见 [IM PA 契约](../../../specs/im/personal-agent.md) 与内置 Skill [`nano-agent-management`](../../../../packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md)）：查询和修改主人名下其他独立 Agent 的运行电脑、与界面一致的 `presence`（在线/离线/运行异常）、工作目录、常规配置与 `ROLE.md`；**不支持启用/停用助手，也不支持重新连接主引擎**。
    - `personal_sources`：管理 PA 聊天来源排除；`propose_event_source`：仅提议事件源。
 2. **电脑（节点）管理现状（`/settings/nodes`）**：
    - Web/Desktop/iOS 界面已支持查看名下电脑的在线/离线/异常状态、版本、最近心跳/错误、所载助手列表、可用后台执行引擎目录、工具审批模型、自定义 ACP 执行引擎与只读升级状态；并支持改电脑别名、刷新引擎目录、调整允许的后台执行引擎与审批模型、增删改自定义 ACP 引擎，以及高影响的触发/取消节点在线升级。
    - **主 PA 当前完全没有独立节点管理能力**，无法回答“我哪台电脑离线/有报错/有更新/装了哪些后台引擎”，也无法代主人执行节点常规配置修改。
 3. **既有安全与授权基线（本 unit 完整沿用，不因常驻而放宽）**：
-   - 仅主 PA 根会话可用，严禁下放给普通 Agent、子 Agent 或话题直交 Worker（参见 [Gateway PA 契约](../../specs/gateway/personal-agent.md)）；
+   - 仅主 PA 根会话可用，严禁下放给普通 Agent、子 Agent 或话题直交 Worker（参见 [Gateway PA 契约](../../../specs/gateway/personal-agent.md)）；
    - 所有配置写操作必须来源于主人直接发给 PA 的可信原始消息，经服务端校验主人身份、PA 有效代际、目标归属权、在线/升级门禁与版本乐观锁；旁观消息、非主人请求、外部事件唤醒轮次（`external_event`）与 PA 自发消息均严禁触发写入；
    - 主人可在 PA 设置页独立开关管理类工具；支持 DSH 与外部 CLI 主运行引擎。
 
