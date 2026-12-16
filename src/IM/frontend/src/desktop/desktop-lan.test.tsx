@@ -42,6 +42,9 @@ it("keeps the draft across address and epoch changes only for the same bound wor
   // Changing the epoch creates a fresh store and exercises sessionStorage hydration.
   setDesktopBootContextForTest({...boot,storageKey:"lan://two"});
   expect(composerStoreFor("me").get("chat")).toBeUndefined();
+  // Refresh failed before another workspace could identify the user.
+  useAuthStore.getState().clear();
+  expect(sessionStorage.getItem("crewden:composer-drafts::lan://one::me")).toContain("hello");
   setDesktopBootContextForTest({...boot,imOrigin:"http://10.0.0.9:8000",contextEpoch:3});
   expect(composerStoreFor("someone").get("chat")).toBeUndefined();
   expect(composerStoreFor("me").get("chat")?.draft).toBe("hello");
