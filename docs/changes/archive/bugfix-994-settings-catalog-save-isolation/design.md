@@ -284,8 +284,8 @@ sequenceDiagram
 
 ## 契约层增量 (delta-spec)
 
-- **Gateway**：[docs/specs/gateway/agent-capabilities.md](../../specs/gateway/agent-capabilities.md) — 详见 [specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md)：在保留 `临时能力检查不污染或阻塞持久执行` 既有全部 6 个 Scenario 的基础上，修订现有助手启动预算与轻量保存边界，并新增轻量短路、`catalog_timeout`/`catalog_busy` 错误区分、标准工作区 `spare` 复用及记忆与技能失效分离 Scenario。
-- **IM**：[docs/specs/im/agents-nodes.md](../../specs/im/agents-nodes.md) — 详见 [specs/im/agents-nodes.md](specs/im/agents-nodes.md)：精确修订现行 `节点 runtime 能力按需向在线网关解析,不入库快照` 与 `已保存配置的首次展示不等待节点能力检查` 两项 Requirement，并新增 `配置保存校验超时透传与目录超时退避自愈` Requirement。
+- **Gateway**：[docs/specs/gateway/agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) — 详见 [specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md)：在保留 `临时能力检查不污染或阻塞持久执行` 既有全部 6 个 Scenario 的基础上，修订现有助手启动预算与轻量保存边界，并新增轻量短路、`catalog_timeout`/`catalog_busy` 错误区分、标准工作区 `spare` 复用及记忆与技能失效分离 Scenario。
+- **IM**：[docs/specs/im/agents-nodes.md](../../../specs/im/agents-nodes.md) — 详见 [specs/im/agents-nodes.md](specs/im/agents-nodes.md)：精确修订现行 `节点 runtime 能力按需向在线网关解析,不入库快照` 与 `已保存配置的首次展示不等待节点能力检查` 两项 Requirement，并新增 `配置保存校验超时透传与目录超时退避自愈` Requirement。
 
 ## 风险与回退
 
