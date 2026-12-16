@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DesktopHistoryConversation } from "@nano/product-contracts/desktop-http";
-import { getDesktopBootContext } from "../../desktop/desktop-context";
+import { getDesktopBootContext, getDesktopImOrigin } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useAuthStore } from "../auth/auth-store";
@@ -14,9 +14,16 @@ const Context = createContext<DesktopHistorySession | null>(null);
 const none = () => null;
 const noopSubscription = () => () => {};
 
+function subscribeWorkspace(listener: () => void) {
+  window.addEventListener("crewden:workspaces-updated", listener);
+  return () => window.removeEventListener("crewden:workspaces-updated", listener);
+}
+
 export function DesktopHistoryProvider({children}: {children:ReactNode}) {
   const userId = useAuthStore(s => s.user?.id);
   const online = useAuthStore(s => Boolean(s.accessToken));
+  // A LAN update keeps the React tree mounted but rotates the host history generation.
+  useSyncExternalStore(subscribeWorkspace, getDesktopImOrigin, none);
   const boot = getDesktopBootContext();
   const session = useMemo(() => boot?.readHistory && userId ? new DesktopHistorySession(userId,boot.imOrigin,boot.readHistorySocket) : null,
     [boot?.readHistory, boot?.readHistorySocket, boot?.imOrigin, boot?.contextEpoch, userId]);

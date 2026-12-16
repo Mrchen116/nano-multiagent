@@ -22,6 +22,8 @@ const handlers = {
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
   switchServer: 'handle_put_server', workspaces: 'handle_get_workspaces', manageWorkspaces: 'handle_post_workspaces_manage',
   dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry', soloRetry: 'handle_solo_retry',
+  lanStatus:'lan::status', lanNotice:'lan::notice', lanAcknowledge:'lan::acknowledge',
+  lanRetry:'lan::retry', lanVerify:'lan::verify', lanCommit:'lan::commit',
   soloNetwork: 'handle_get_solo_network', updateSoloNetwork: 'handle_put_solo_network',
   soloDockerExport: 'handle_solo_docker_export', soloDockerExportReveal: 'handle_solo_docker_export_reveal',
   openExternal: 'handle_open_external', localInspect: 'handle_local_inspect',

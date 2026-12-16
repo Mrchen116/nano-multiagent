@@ -382,3 +382,31 @@ it('reads managed version from .desktop-active.json when local node is stopped',
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('projects the committed Desktop LAN origin into the fixed node directory even while stopped', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'desktop-lan-'));
+  try {
+    const path = join(dir,'config.yaml');
+    const id = crypto.randomUUID();
+    const value = {
+      node:{node_id:'original',user_id:'owner',workspace_base:join(dir,'workspaces')},
+      gateway:{autostart:false}, agents:[],
+      im_service:{url:'http://192.168.1.5',token:'synthetic-token',lan_im_id:id},
+    };
+    await writeFile(path, JSON.stringify(value));
+    const {stdout} = await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','supervision','--origin','http://192.168.1.6',
+      '--owner-id','owner','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
+    expect(JSON.parse(stdout).ok).toBe(true);
+    const {load} = await import('js-yaml');
+    const committed = {...value, im_service:{...value.im_service,url:'http://192.168.1.6'}};
+    expect(load(await readFile(path,'utf8'))).toEqual(committed);
+    // A read queued before the move must never project the previous origin.
+    await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','--origin',value.im_service.url,
+      '--owner-id','other','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
+    expect(load(await readFile(path,'utf8'))).toEqual(committed);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

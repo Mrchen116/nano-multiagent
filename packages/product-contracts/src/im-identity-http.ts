@@ -33,7 +33,7 @@ export const identityUser = z.object({
   is_solo_owner: z.boolean().optional(),
 });
 
-const access = z.object({access_token: z.string().min(1), user: identityUser});
+const access = z.object({lan_im_id: z.string().uuid().optional(), access_token: z.string().min(1), user: identityUser});
 const sessions = {
   browser: access.extend({refresh_token: z.never().optional()}),
   program: access.extend({refresh_token: z.string().min(1)}),
@@ -272,6 +272,7 @@ export const identityHttp = {
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
   setup: {route: route('/im/v1/auth/setup','POST'), body: setupBody, session: sessions},
   soloBootstrap: {route: route('/im/v1/auth/solo-bootstrap','POST'), body: soloBootstrapBody, session: {program: sessions.program}},
+  lanIdentity: {route: route('/im/v1/lan/identity','GET'), response: z.object({lan_im_id:z.string().uuid()})},
   soloAccessPolicy: {route: route('/im/v1/auth/solo-access-policy','PUT'), body: soloAccessPolicyBody, response: z.object({ok:z.literal(true)})},
   pairRedeem: {route: route('/im/v1/auth/pair-redeem','POST'), body: pairRedeemBody, session: pairRedeemSessions},
   createSoloPairing: {route: route('/im/v1/solo/pairings','POST'), body: createSoloPairingBody, response: soloPairingResponse},

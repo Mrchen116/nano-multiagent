@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import NanoIM
 
@@ -18,6 +19,14 @@ final class SessionTests: XCTestCase {
     private func pair(_ user: AuthUser, token: String = "rotated") throws -> Data {
         try TokenPair(access_token: "access-" + token, refresh_token: token, user: user).responseFixture()
     }
+    func testPairPreservesLANIdentity() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: pair(user())) as? [String: Any])
+        json["lan_im_id"] = "01234567-89ab-4def-89ab-0123456789ab"
+        let decoded = try TokenPair.decode(JSONSerialization.data(withJSONObject: json), for: .identityPairRedeem)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+        XCTAssertEqual(saved["lan_im_id"] as? String, json["lan_im_id"] as? String)
+    }
+
     func testOnlyActiveMembershipUnlocksProductAndTeamRoles() throws {
         var value = user()
         value.team_role = "owner"
@@ -390,8 +399,136 @@ private actor SessionTestTransport: HTTPTransport {
         if path.hasPrefix("/im/v1/usage/") {
             return (Data(#"{"detail":"expired"}"#.utf8), HTTPURLResponse(url:request.url!, statusCode:usageStatus, httpVersion:nil, headerFields:[:])!)
         }
+        if path == "/im/v1/lan/identity" {
+            return (refreshData, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
         let isRefresh = path == "/im/v1/auth/refresh"
         let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data((path == "/im/v1/auth/logout" ? #"{"ok":true}"# : "{}").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: isRefresh ? refreshStatus : 200, httpVersion: nil, headerFields: [:])!)
+    }
+}
+
+private actor LANTestProbe: HTTPTransport {
+    var observed: [URLRequest] = []
+    var reply: String
+    init(_ reply: String) { self.reply = reply }
+    func change(_ next: String) { reply = next }
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        observed.append(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        return (try JSONEncoder().encode(["lan_im_id": reply]), response)
+    }
+}
+
+extension SessionTests {
+    func testLANCancelledProbeCannotCommitALateMatch() async throws {
+        let old = try XCTUnwrap(LANBinding.parse("10.0.0.1:8000"))
+        let new = try XCTUnwrap(LANBinding.parse("10.0.0.2:8000"))
+        let id = "01234567-89ab-4def-89ab-0123456789ab"
+        let path = "/im/v1/lan/identity"
+        let probe = SessionTestTransport(refreshData: try JSONEncoder().encode(["lan_im_id": id]), held: [path])
+        let session = Session(baseURL: old, transport: probe, credentials: LockedMemoryCredentials(),
+                              sendAttempts: attemptStore, probe: probe)
+        let member = try await session.adopt(TokenPair(lan_im_id: id, access_token: "a", refresh_token: "r", user: user()))
+        let task = Task { try await session.updateLANAddress(new, userID: member.id) }
+        await probe.waitFor(path)
+        task.cancel()
+        await probe.release(path)
+        do { try await task.value; XCTFail("Cancelled update committed") } catch is CancellationError {}
+        XCTAssertEqual(session.baseURL, old)
+    }
+
+    func testLANSharedInputs() throws {
+        struct Vector: Decodable { let input: String; let origin: String? }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "shared/lan-address-vectors.json")
+        for vector in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: file)) {
+            XCTAssertEqual(LANBinding.parse(vector.input)?.absoluteString, vector.origin, vector.input)
+        }
+    }
+
+    func testLANUpdatePersistsOnlyAfterMatchingProbeAndBlocksReusedAddress() async throws {
+        let id = "01234567-89ab-4def-89ab-0123456789ab"
+        let old = try XCTUnwrap(LANBinding.parse("10.0.0.1:8000"))
+        let new = try XCTUnwrap(LANBinding.parse("10.0.0.2:8000"))
+        let file = attemptDirectory.appending(path: "lan.json")
+        let probe = LANTestProbe("another")
+        let http = SessionTestTransport(refreshData: try pair(user()))
+        let vault = LockedMemoryCredentials()
+        let session = Session(baseURL: old, transport: http, credentials: vault, sendAttempts: attemptStore,
+                              bindingFile: file, probe: probe)
+        let pair = TokenPair(lan_im_id: id, access_token: "access", refresh_token: "refresh", user: user())
+        _ = try await session.adopt(pair)
+        let scope = session.storageOrigin
+        XCTAssertNotEqual(scope, old)
+        do {
+            try await session.updateLANAddress(new, userID: user().id)
+            XCTFail("Wrong identity accepted")
+        } catch is LANIdentityMismatch {}
+        XCTAssertEqual(session.baseURL, old)
+        XCTAssertEqual(LANBinding.load(from: file)?.origin, old)
+        await probe.change(id)
+        try await session.updateLANAddress(new, userID: user().id)
+        XCTAssertEqual(session.storageOrigin, scope)
+        XCTAssertEqual(session.baseURL, new)
+        let binding = try XCTUnwrap(LANBinding.load(from: file))
+        XCTAssertEqual(binding.origin, new)
+        let cold = Session(baseURL: old, transport: http, credentials: vault, sendAttempts: attemptStore,
+                           binding: binding, bindingFile: file, probe: probe)
+        XCTAssertEqual(cold.storageOrigin, scope)
+        await probe.change("reused")
+        do { _ = try await cold.restore(); XCTFail("Wrong team received a refresh") } catch is LANIdentityMismatch {}
+        do { _ = try await session.updateUser(); XCTFail("Wrong team received a bearer") } catch is LANIdentityMismatch {}
+        let sent = await http.recorded()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(try vault.load()?.refresh_token, "refresh")
+        let probes = await probe.observed
+        XCTAssertEqual(probes.count, 4)
+        for request in probes {
+            XCTAssertEqual(request.url?.absoluteString, "http://10.0.0.2:8000/im/v1/lan/identity")
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertFalse(request.httpShouldHandleCookies)
+        }
+    }
+}
+
+extension SessionTests {
+    @MainActor
+    func testLANNoticePreviewUsesOnlyTheAddressAndDoesNotProbe() async throws {
+        let origin = try XCTUnwrap(LANBinding.parse("192.168.1.10:8000"))
+        let probe = LANTestProbe("wrong")
+        var member = user()
+        member.team = .init(name: "设计组", active_member_count: 3, invite_enabled: false,
+                            public_application_enabled: false, pending_request_count: 0)
+        let binding = LANBinding(id: "01234567-89ab-4def-89ab-0123456789ab", userID: member.id, origin: origin)
+        let session = Session(baseURL: origin, transport: probe, credentials: LockedMemoryCredentials(),
+                              sendAttempts: attemptStore, binding: binding, probe: probe)
+        let client = IMClient(baseURL: origin, session: session)
+        let store = ChatStore(client: client, user: member, controller: ChatStorageController(client: client))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = UIHostingController(rootView: NavigationStack { LANAddressView(store: store) })
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        store.lanAddressDraft = "设计组的新地址，请在原团队验证。\nhttp://192.168.1.20:8000"
+        for _ in 0..<50 where store.lanAddressDraft.contains("设计组") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(store.lanAddressDraft, "http://192.168.1.20:8000")
+        XCTAssertEqual(client.baseURL, origin)
+        let requests = await probe.observed
+        XCTAssertTrue(requests.isEmpty)
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "iOS-LAN-preview"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -373,6 +373,10 @@ async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Prom
 export async function runUpdate(configPath: string, operationId: string): Promise<void> {
   const config = await NodeConfiguration.read(resolve(configPath));
   if (process.platform === 'win32') applyGatewayEnvironment(config.value);
+  else if (config.value.im_service.lan_im_id) {
+    const {applyLanRoute} = await import('./lan-identity.js');
+    applyLanRoute(config.value.im_service.url);
+  }
   const unlock = await lockfile.lock(config.path, {realpath: false, lockfilePath: updatePath(config.path, '.node-update.lock'), stale: 15000, update: 1000});
   let heartbeat: NodeJS.Timeout | undefined;
   let poller: NodeJS.Timeout | undefined;

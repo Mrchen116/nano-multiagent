@@ -1,0 +1,21 @@
+.lan-panel.join-req-panel {
+  display:block; overflow:auto; padding:14px 16px 16px;
+  color:var(--im-text); font-size:13px; line-height:1.55; overflow-wrap:anywhere;
+}
+.lan-panel .join-req-panel-head {padding:0}
+.lan-panel p {margin:10px 0; color:var(--im-text-muted)}
+.lan-panel b, .lan-panel code {color:var(--im-text)}
+.lan-panel code {display:block; font-size:12px; margin:2px 0}
+.lan-panel code:not(:last-child) {margin-bottom:8px}
+.lan-panel p[role=alert] {color:var(--im-danger)}
+.lan-panel p[role=status] {color:var(--im-success-text)}
+.lan-address {background:var(--im-accent-soft); color:var(--im-text-muted); padding:10px; border-radius:10px; font-size:12px}
+.lan-address:has(svg) {display:flex; align-items:center; gap:10px}
+.lan-address svg {flex:none; color:var(--im-accent)}
+.lan-panel label {display:block; margin:14px 0 5px; font-weight:600}
+.lan-panel input {color:inherit; background:var(--im-surface); width:100%; border:1px solid var(--im-border-strong); border-radius:8px; padding:9px; font-size:13px}
+.lan-panel input:focus {outline:2px solid var(--im-accent)}
+.lan-actions {display:flex; justify-content:flex-end; gap:6px; margin-top:14px; flex-wrap:wrap}
+.lan-actions button {border:0; border-radius:8px; padding:8px 10px; font-size:12px; cursor:pointer; font-weight:600}
+.lan-actions button:not(.join-req-approve) {background:var(--im-surface-2);color:var(--im-text)}
+.lan-actions button:disabled {opacity:.55; cursor:default}
