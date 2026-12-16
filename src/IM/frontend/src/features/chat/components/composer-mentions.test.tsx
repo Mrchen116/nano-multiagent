@@ -95,10 +95,31 @@ describe("composer-mentions pure logic (bugfix-987)", () => {
     expect(matchMentionTrigger("@Al", 0, 3)).toBeNull();
   });
 
-  it("does not re-trigger picker when caret sits inside or at the end of a bound mention", () => {
+  it("does not re-trigger picker when caret sits inside or at the end of a bound mention (including names containing @)", () => {
     const bound: DraftMention[] = [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }];
     expect(matchMentionTrigger("@Alice ", 6, 6, bound)).toBeNull();
     expect(matchMentionTrigger("@Alice ", 3, 3, bound)).toBeNull();
+
+    const withAtInName: DraftMention[] = [{ label: "@张@李", type: "user", target_id: "u-at", start: 0, end: 4 }];
+    expect(matchMentionTrigger("@张@李 ", 4, 4, withAtInName)).toBeNull();
+    expect(matchMentionTrigger("@张@李 ", 3, 3, withAtInName)).toBeNull();
+  });
+
+  it("preserves existing mention span when inserting '@' or pasting '@Bob ' directly before it (F1)", () => {
+    const al: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al", start: 0, end: 3 }];
+    expect(reconcileDraftMentions("@Al ", "@@Al ", al, 1)).toEqual([
+      { label: "@Al", type: "user", target_id: "u-al", start: 1, end: 4 },
+    ]);
+
+    const midAl: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al", start: 3, end: 6 }];
+    expect(reconcileDraftMentions("看看 @Al ", "看看 @@Al ", midAl, 4)).toEqual([
+      { label: "@Al", type: "user", target_id: "u-al", start: 4, end: 7 },
+    ]);
+
+    const alice: DraftMention[] = [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }];
+    expect(reconcileDraftMentions("@Alice ", "@Bob @Alice ", alice, 5)).toEqual([
+      { label: "@Alice", type: "user", target_id: "u-alice", start: 5, end: 11 },
+    ]);
   });
 
   it("preserves trailing text, avoids double spaces, and shifts later spans on mid-sentence insert", () => {
@@ -183,6 +204,37 @@ describe("ChatComposer mention interactions (bugfix-987)", () => {
       '<mention type="user" target_id="u-pa"/> 帮我看看 这个问题',
       "@Personal Assistant 帮我看看 这个问题",
       [{ label: "@Personal Assistant", type: "user", target_id: "u-pa", start: 0, end: 19 }],
+    );
+  });
+
+  it("preserves an existing @Al binding when typing '@' directly before it to insert @Alice", () => {
+    const onSubmitSpy = vi.fn();
+    render(
+      <ComposerHarness
+        initialDraft="@Al "
+        initialMentions={[{ label: "@Al", type: "user", target_id: "u-al", start: 0, end: 3 }]}
+        onSubmitSpy={onSubmitSpy}
+      />,
+    );
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    textarea.focus();
+    fireEvent.change(textarea, { target: { value: "@@Al ", selectionStart: 1, selectionEnd: 1 } });
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    fireEvent.mouseDown(screen.getByRole("option", { name: /Alice/ }));
+    expect(textarea.value).toBe("@Alice @Al ");
+    expect(
+      Array.from(document.querySelectorAll(".chat-composer-mention-highlight")).map((el) => el.textContent),
+    ).toEqual(["@Alice", "@Al"]);
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmitSpy).toHaveBeenCalledWith(
+      '<mention type="user" target_id="u-alice"/> <mention type="user" target_id="u-al"/>',
+      "@Alice @Al",
+      [
+        { label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 },
+        { label: "@Al", type: "user", target_id: "u-al", start: 7, end: 10 },
+      ],
     );
   });
 

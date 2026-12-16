@@ -143,7 +143,7 @@ export function matchMentionTrigger(
 
   const start = match.index;
   const resolved = resolveMentionSpans(text, mentions);
-  if (resolved.some((span) => span.start === start && cursor <= span.end)) {
+  if (resolved.some((span) => cursor > span.start && cursor <= span.end)) {
     return null;
   }
 
@@ -172,9 +172,13 @@ export function reconcileDraftMentions(
   if (prevText === nextText) return spans;
 
   const minLen = Math.min(prevText.length, nextText.length);
+  const delta = nextText.length - prevText.length;
+  // On insertions (delta > 0), `nextCursor` sits at the END of the inserted slice,
+  // so the edit began at `nextCursor - delta`; capping `prefixLen` there prevents
+  // typing `@` directly before an existing `@Al` from eating the existing `@`.
   const prefixCap =
     typeof nextCursor === "number"
-      ? Math.min(minLen, Math.max(0, Math.min(nextCursor, nextText.length)))
+      ? Math.min(minLen, Math.max(0, Math.min(nextCursor, nextText.length) - Math.max(0, delta)))
       : minLen;
 
   let prefixLen = 0;
@@ -192,7 +196,6 @@ export function reconcileDraftMentions(
   }
 
   const prevEditEnd = prevText.length - suffixLen;
-  const delta = nextText.length - prevText.length;
 
   const nextSpans: ResolvedDraftMention[] = [];
   for (const span of spans) {
