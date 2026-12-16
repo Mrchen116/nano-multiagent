@@ -39,6 +39,7 @@ const view = turns.extend({
   revision:num,node_connection_state:str,record_sync_state:sync.optional(),
   main_execution:str,latest_main_usage:usage.extend({turn_id:str,model_id:text}).nullable(),other_executions:z.array(session),
   catalog:z.literal('separate').optional(),timeline:z.literal('combined').optional(),execution_links_revision:num.optional(),worker_records_revision:num.optional(),
+  lifecycle_disabled:flag.optional(),lifecycle_stopping:flag.optional(),health:agentHealthSummarySchema.nullish(),
 });
 const latest = z.looseObject({name:str,label:text,status:text});
 const activitySession = z.looseObject({
@@ -47,7 +48,7 @@ const activitySession = z.looseObject({
 const connection = {revision:num,node_connection_state:str,record_sync_state:sync,main_session_id:str.nullable(),next_cursor:str.nullable()};
 const activity = z.looseObject({...connection,execution_mode:z.enum(['native','super']).optional(),main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
   running_count:num.nullable(),waiting_permission_count:num.nullable(),sessions:z.array(activitySession),
-  health:agentHealthSummarySchema.nullish()});
+  health:agentHealthSummarySchema.nullish(),lifecycle_disabled:flag.optional(),lifecycle_stopping:flag.optional()});
 const graphNode = activitySession.extend({ancestor_only:flag.optional(),usage:z.object({total_tokens:num.nullable(),reported_turns:num,missing_turns:num}).optional()});
 const window = z.enum(['3d','2h']);
 const delegation = z.looseObject({...connection,window,from:str,until:str,nodes:z.array(graphNode)});

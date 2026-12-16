@@ -9,6 +9,14 @@ import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdm
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
+import {
+  lifecycleDisabledSql,
+  lifecycleStoppingSql,
+  nodeStatusSql,
+  paRuntimeUnavailableSql,
+  readAgentStatusSignals,
+  settingsNodeState,
+} from './agent-status.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
@@ -453,7 +461,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     return all(
       ctx.db,
-      "SELECT p.*,CASE WHEN n.revoked_at IS NOT NULL THEN 'offline' ELSE COALESCE(n.status,'offline') END AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL) ORDER BY p.created_at,p.rowid",
+      `SELECT p.*,${nodeStatusSql('n')} AS node_status,u.id AS user_id,
+        ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
+        ${lifecycleStoppingSql('l')} AS lifecycle_stopping,
+        ${paRuntimeUnavailableSql('pb', 'prs')} AS runtime_unavailable
+      FROM agent_profiles p
+      LEFT JOIN nodes n ON n.node_id=p.node_id
+      LEFT JOIN users u ON u.username='agent:'||p.agent_id
+      LEFT JOIN agent_lifecycle l ON l.agent_id=p.agent_id
+      LEFT JOIN personal_agent_bindings pb ON pb.agent_id=p.agent_id
+      LEFT JOIN pa_runtime_status prs ON prs.binding_id=pb.binding_id AND prs.node_epoch=pb.node_epoch
+      WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL)
+      ORDER BY p.created_at,p.rowid`,
       u.owner_id,
       u.owner_id,
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({
@@ -477,6 +496,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ),
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
       health: projectAgentHealthForViewer(readAgentHealth(ctx.db, String(p.agent_id)), true),
+      lifecycle_disabled: !!p.lifecycle_disabled,
+      lifecycle_stopping: !!p.lifecycle_stopping,
+      ...(p.runtime_unavailable ? { runtime_unavailable: true } : {}),
     }));
   }});
   const settingsProfile = (req: FastifyRequest) => {
@@ -551,8 +573,21 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       }
     }
     if (error) display.error = error;
-    return {config:{...profileResponse(profile,true),...signatureView(ctx.db,profile)},node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
-      display,live_capabilities:live,live_models:liveModels,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
+    const signals = readAgentStatusSignals(ctx.db, String(profile.agent_id));
+    const health = projectAgentHealthForViewer(readAgentHealth(ctx.db, String(profile.agent_id)), true);
+    const nodeState = settingsNodeState(ctx.db, profile, !!settingsConnection(ctx, profile));
+    return {
+      config: {
+        ...profileResponse(profile, true),
+        ...signatureView(ctx.db, profile),
+        health,
+        lifecycle_disabled: signals.lifecycle_disabled,
+        lifecycle_stopping: signals.lifecycle_stopping,
+        ...(signals.runtime_unavailable ? { runtime_unavailable: true } : {}),
+      },
+      node: { node_id: profile.node_id, state: nodeState },
+      display, live_capabilities: live, live_models: liveModels, pending_operation: pendingOperation ?? activeOperation(profile), ready: !!live && !activeOperation(profile),
+    };
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');

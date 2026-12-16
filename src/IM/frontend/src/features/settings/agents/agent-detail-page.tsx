@@ -30,7 +30,8 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../../i18n";
 import { createConversation } from "../../chat/chat-api";
-import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
+import { Avatar, agentAvatarId } from "../../chat/components/avatar";
+import { avatarDotForStatus, lifecycleFlagsFromSnapshot, resolveAgentStatus } from "../../chat/agent-presence";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
   effectiveReasoningModel,
@@ -1814,6 +1815,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
 
   const savedName = detailQuery.data!.config.display_name || agentId;
   const overviewSignature = activeSection === "overview" && !personal && detailQuery.data?.config.signature?.trim();
+  const detailLifecycleFlags = lifecycle.query.data
+    ? lifecycleFlagsFromSnapshot(lifecycle.query.data)
+    : {
+        lifecycle_disabled: detailQuery.data?.config.lifecycle_disabled,
+        lifecycle_stopping: detailQuery.data?.config.lifecycle_stopping,
+      };
+  const detailDisplayStatus = resolveAgentStatus({
+    node_status: displayedNodeStatus,
+    health: draft.health ?? detailQuery.data?.config.health ?? null,
+    lifecycle_disabled: detailLifecycleFlags.lifecycle_disabled,
+    lifecycle_stopping: detailLifecycleFlags.lifecycle_stopping,
+    runtime_unavailable: detailQuery.data?.config.runtime_unavailable,
+  });
   const detailPanel = (
     <form
       data-testid="agent-detail"
@@ -1822,10 +1836,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     >
       <header className="im-agent-panel-header">
         <AgentIdentity
-          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={agentPresenceStatus(displayedNodeStatus, draft.health ?? null)} />}
+          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={avatarDotForStatus(detailDisplayStatus)} />}
           name={savedName}
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
-          device={displayedNodeName} status={displayedNodeStatus} showStatus={!settings.connectionReadOnly} onBack={()=>navigate("/settings/agents")}>
+          agentStatus={detailDisplayStatus}
+          device={displayedNodeName} status={displayedNodeStatus} showStatus onBack={()=>navigate("/settings/agents")}>
           <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
               <button
                 type="button"
@@ -1857,13 +1872,13 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       </div>}
       <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : editing ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
-          <AgentWorkPanel agentId={agentId} agentName={draft.display_name} />
+          <AgentWorkPanel agentId={agentId} agentName={draft.display_name} agentStatus={detailDisplayStatus} />
         ) : activeSection === "skills" ? (
           <AgentSkillsUsagePanel agentId={agentId} />
         ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
-          <AgentOverviewPanel onOpen={setActiveSection} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
+          <AgentOverviewPanel onOpen={setActiveSection} config={detailQuery.data!.config} model={platformDefaultModel} runtimes={mainRuntimes} nodeName={displayedNodeName} nodeState={displayedNodeStatus} agentStatus={detailDisplayStatus} personal={personal} onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}>
             {detailQuery.data!.config.features?.cron_scheduling && (
               <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
             )}

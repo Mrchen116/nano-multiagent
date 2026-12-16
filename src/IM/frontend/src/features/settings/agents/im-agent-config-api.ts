@@ -39,6 +39,9 @@ interface AgentRow extends ProfileFields {
   node_name?: string | null;
   node_status?: string | null;
   health?: AgentHealthSummary | null;
+  lifecycle_disabled?: boolean;
+  lifecycle_stopping?: boolean;
+  runtime_unavailable?: boolean;
   updated_at?: string | null;
 }
 

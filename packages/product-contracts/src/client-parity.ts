@@ -1,5 +1,6 @@
 /** Cross-platform client parity contracts, notification hints, and deterministic view reducers. */
 
+import { AGENT_DISPLAY_STATUSES } from './agent-health.js';
 import {
   AGENT_LIFECYCLE_DESIRED_STATES,
   AGENT_LIFECYCLE_OBSERVED_STATES,
@@ -49,6 +50,11 @@ export const CLIENT_CONTRACT_ENUM_SPECS: readonly ClientContractEnumSpec[] = [
     name: 'AgentLifecycleObservedContract',
     doc: 'Node-confirmed execution lifecycle state for an Agent.',
     values: AGENT_LIFECYCLE_OBSERVED_STATES,
+  },
+  {
+    name: 'AgentDisplayStatusContract',
+    doc: 'Canonical 6-state Agent display availability across Web, Desktop, and iOS.',
+    values: AGENT_DISPLAY_STATUSES,
   },
   {
     name: 'CollaborationScopeContract',

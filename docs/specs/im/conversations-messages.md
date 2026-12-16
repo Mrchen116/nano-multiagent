@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-986
+> 对齐: refactor-991
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -902,6 +902,11 @@ IM SHALL 以运营者配置的服务凭据处理活跃账号主动提交的文�
 
 - **WHEN** 调用者没有当前会话的读取权限，或请求的标识数量超过上限
 - **THEN** 整个请求被拒绝，不返回任何消息或其他会话的信息
+
+#### Scenario: 按需核对文字作者身份
+
+- **WHEN** 支持作者身份的桌面客户端使用 x-crewden-history-author 头值 1 核对已读文字
+- **THEN** 仅对可见且身份可确定的消息返回公开作者的稳定用户标识和类型。外部未映射署名不冒用本地身份。未声明支持时保持原有响应字段。
 
 ### Requirement: 按当前查看者源会话读权限批量解析站内消息引用预览
 

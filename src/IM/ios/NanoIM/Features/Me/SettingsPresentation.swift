@@ -35,13 +35,65 @@ func settingsStatus(_ status: String) -> String {
     switch status {
     case "online": return L("在线", "Online")
     case "offline": return L("离线", "Offline")
-    case "degraded": return L("受限", "Degraded")
+    case "degraded": return L("异常", "Degraded")
     case "rejected": return L("申请未通过", "Not approved")
     case "pending": return L("待批准", "Pending")
     case "active": return L("有效成员", "Active")
     case "suspended": return L("已停用", "Suspended")
     default: return status
     }
+}
+
+/// Canonical localized label for an Agent's 6-state display availability.
+func agentDisplayStatusLabel(_ status: AgentDisplayStatusContract) -> String {
+    switch status {
+    case .online: return L("在线", "Online")
+    case .degraded: return L("异常", "Degraded")
+    case .offline: return L("离线", "Offline")
+    case .stopping: return L("正在停用", "Stopping")
+    case .disabled: return L("已停用", "Disabled")
+    case .deleted: return L("已删除", "Deleted")
+    }
+}
+
+/// Semantic pill tone for an Agent's canonical display status.
+func agentDisplayStatusTone(_ status: AgentDisplayStatusContract) -> CrewdenIconTone {
+    switch status {
+    case .online: return .success
+    case .degraded: return .warm
+    case .offline, .stopping, .disabled, .deleted: return .neutral
+    }
+}
+
+/// Optional pill dot color for an Agent's canonical display status (`nil` for disabled/stopping/deleted).
+func agentDisplayStatusDotColor(_ status: AgentDisplayStatusContract) -> Color? {
+    switch status {
+    case .online: return .green
+    case .degraded: return .orange
+    case .offline: return NanoTheme.muted
+    case .stopping, .disabled, .deleted: return nil
+    }
+}
+
+/// Canonical localized label for host device connectivity using device as the explicit subject.
+func deviceConnectivityLabel(_ status: DeviceConnectivityStatus) -> String {
+    switch status {
+    case .online: return L("设备在线", "Device online")
+    case .degraded: return L("设备异常", "Device degraded")
+    case .offline: return L("设备离线", "Device offline")
+    case .unknown: return L("设备状态未知", "Device status unknown")
+    }
+}
+
+/// Formats `<nodeName> · 设备在线 / 设备异常 / 设备离线` (or device status alone when no node name is set).
+func deviceConnectivityAttribution(nodeName: String?, status: DeviceConnectivityStatus) -> String? {
+    let trimmed = nodeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasName = trimmed.map { !$0.isEmpty } ?? false
+    if status == .unknown {
+        return hasName ? trimmed : nil
+    }
+    let label = deviceConnectivityLabel(status)
+    return hasName ? "\(trimmed!) · \(label)" : label
 }
 
 struct SettingsFeedback: View {

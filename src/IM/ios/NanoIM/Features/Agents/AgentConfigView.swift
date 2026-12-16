@@ -172,6 +172,7 @@ struct AgentConfigView: View {
     @State private var settingsRead: AgentSettingsRead<JSONValue>?
     @State private var ready = false
     @State private var nodeOnline = false
+    @State private var nodeState: String? = nil
     @State private var error: String?
     @State private var capabilityError: String?
     @State private var loadingCapabilities = false
@@ -406,6 +407,35 @@ struct AgentConfigView: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  let map = data.objectValue,
+                  map["agent_id"]?.stringValue == agentID else { return }
+            if let current = lifecycleContact {
+                lifecycleContact = current.applyingStatusEvent(map)
+            }
+            if let status = map["status"]?.stringValue, ["online", "offline", "degraded"].contains(status) {
+                nodeState = status
+                nodeOnline = status == "online"
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
+            guard note.object as? IMClient === client,
+                  let snapshot = note.agentLifecycleSnapshot,
+                  snapshot.agent_id == agentID else { return }
+            let flags = snapshot.lifecycleFlags
+            if var current = lifecycleContact {
+                current.lifecycle_disabled = flags.disabled
+                current.lifecycle_stopping = flags.stopping
+                lifecycleContact = current
+            }
+            if var currentConfig = config {
+                currentConfig.lifecycle_disabled = flags.disabled
+                currentConfig.lifecycle_stopping = flags.stopping
+                config = currentConfig
+            }
+        }
     }
 
     private var switchFeedback: RuntimeFeedback? {
@@ -448,15 +478,33 @@ struct AgentConfigView: View {
     // MARK: - Section 1: Unified Identity & Lifecycle Hero Card
 
     private var heroCard: some View {
-        let online = lifecycleContact?.status == "online"
-        let deviceLabel = [
-            online ? L("在线", "Online") : L("离线", "Offline"),
-            lifecycleContact?.node_name?.isEmpty == false ? lifecycleContact?.node_name : nil,
-        ].compactMap { $0 }.joined(separator: " · ")
+        let effectiveNodeStatus = lifecycleContact?.status ?? nodeState
+        let displayStatus: AgentDisplayStatusContract? = {
+            if let contact = lifecycleContact {
+                return contact.displayStatus
+            }
+            if let config {
+                return resolveAgentDisplayStatus(
+                    nodeStatus: nodeState,
+                    healthState: config.health?.state,
+                    lifecycleDisabled: config.lifecycle_disabled == true,
+                    lifecycleStopping: config.lifecycle_stopping == true,
+                    isDeleted: false,
+                    runtimeUnavailable: config.runtime_unavailable == true
+                )
+            }
+            return nil
+        }()
+        let deviceStatus = resolveDeviceConnectivity(effectiveNodeStatus)
+        let online = deviceStatus == .online
+        let deviceAttribution = deviceConnectivityAttribution(
+            nodeName: lifecycleContact?.node_name ?? personalComputerName,
+            status: deviceStatus
+        )
 
         return CrewdenHeroCard(tint: personal ? NanoTheme.softAccent.opacity(0.70) : assistantPaper(agentID, config?.avatar_variant)) {
             HStack(alignment: .center, spacing: 12) {
-                AvatarView(id: heroAvatarIdentity, size: 56)
+                AvatarView(id: heroAvatarIdentity, size: 56, presence: displayStatus.flatMap(resolveAgentAvatarDot))
                 VStack(alignment: .leading, spacing: 6) {
                     if let config {
                         TextField(L("助手名称", "Assistant name"), text: $draft.display_name)
@@ -476,12 +524,21 @@ struct AgentConfigView: View {
                         Text(agentID).font(.headline).foregroundStyle(NanoTheme.ink)
                     }
                     HStack(spacing: 6) {
-                        if lifecycleContact != nil {
-                            CrewdenStatusPill(text: deviceLabel, tone: online ? .success : .neutral, dot: online ? .green : .secondary)
+                        if let displayStatus {
+                            CrewdenStatusPill(
+                                text: agentDisplayStatusLabel(displayStatus),
+                                tone: agentDisplayStatusTone(displayStatus),
+                                dot: agentDisplayStatusDotColor(displayStatus)
+                            )
                         }
                         if personal {
                             CrewdenStatusPill(text: L("个人助手", "Personal"), tone: .brand)
                         }
+                    }
+                    if let deviceAttribution {
+                        Label(deviceAttribution, systemImage: "desktopcomputer")
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
                     }
                 }
             }
@@ -1263,6 +1320,7 @@ struct AgentConfigView: View {
             config = value.config
             draft = value.config.draft
             settingsRead = value.display
+            nodeState = value.node?.state
             nodeOnline = value.node?.state == "online" || value.ready
             if value.pending_operation != nil { pending = true }
             error = nil
@@ -1314,6 +1372,7 @@ struct AgentConfigView: View {
             }
             draft.fixed_tools = capabilities?.fixed_tools ?? []
             settingsRead = value.display; ready = value.ready
+            nodeState = value.node?.state
             nodeOnline = value.node?.state == "online" || value.ready
             if value.pending_operation != nil { pending = true }
             if value.ready || value.pending_operation != nil {

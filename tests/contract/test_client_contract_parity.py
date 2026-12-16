@@ -20,6 +20,7 @@ EXPECTED_ENUM_NAMES = {
     "TaskStatusContract",
     "AgentLifecycleDesiredContract",
     "AgentLifecycleObservedContract",
+    "AgentDisplayStatusContract",
     "CollaborationScopeContract",
     "WorkerRuntimeContract",
     "MessageReceiptStatusContract",
@@ -31,6 +32,7 @@ SWIFT_CONTRACT_CASE_MARKERS = (
     "TaskStatusContract",
     "AgentLifecycleDesiredContract",
     "AgentLifecycleObservedContract",
+    "AgentDisplayStatusContract",
     "CollaborationScopeContract",
     "WorkerRuntimeContract",
     "MessageReceiptStatusContract",
@@ -47,6 +49,7 @@ RUST_CONTRACT_CASE_MARKERS = (
     "TaskStatusContract::",
     "AgentLifecycleDesiredContract::",
     "AgentLifecycleObservedContract::",
+    "AgentDisplayStatusContract::",
     "CollaborationScopeContract::",
     "WorkerRuntimeContract::",
     "MessageReceiptStatusContract::",
@@ -197,6 +200,7 @@ def test_shared_golden_vectors_are_symlinked_into_ios_tests() -> None:
     """iOS NanoIMTests bundle symlinks point directly to canonical src/IM/shared vectors."""
     for name in (
         "avatar-test-cases.json",
+        "agent-status-vectors.json",
         "unread-badge-test-cases.json",
         "timeline-divider-test-cases.json",
     ):
@@ -372,3 +376,31 @@ def test_native_sync_rejects_shared_generated_or_test_only_edits(
     )
     for platform in ("Web", "iOS"):
         assert any("NATIVE_SYNC_MISSING" in e and platform in e for e in errors)
+
+
+def test_agent_status_single_source_of_truth_guardrails() -> None:
+    """Prevent UI regressions back to deprecated 2-arg presence, AvatarStatus 'running', or iOS bool online dots."""
+    web_root = ROOT / "src/IM/frontend/src"
+    deprecated_web_imports = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(web_root.rglob("*.ts*"))
+        if not path.name.endswith((".test.ts", ".test.tsx"))
+        and "resolveAgentPresenceStatus" in path.read_text(encoding="utf-8")
+    ]
+    assert not deprecated_web_imports, (
+        f"Web UI must use resolveAgentDisplayStatus/agent-presence.ts instead of deprecated resolveAgentPresenceStatus: {deprecated_web_imports}"
+    )
+
+    avatar_src = (web_root / "features/chat/components/avatar.tsx").read_text(encoding="utf-8")
+    assert '"running"' not in avatar_src, "AvatarStatus must not re-introduce 'running' (keep activity separate from availability dot)"
+
+    ios_root = ROOT / "src/IM/ios/NanoIM"
+    bool_avatar_calls = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(ios_root.rglob("*.swift"))
+        if re.search(r"AvatarView\([^)]*\bonline\s*:", path.read_text(encoding="utf-8"))
+    ]
+    assert not bool_avatar_calls, (
+        f"iOS UI must use AvatarView(presence:) from canonical AgentDisplayStatusContract instead of raw online Bool: {bool_avatar_calls}"
+    )
+

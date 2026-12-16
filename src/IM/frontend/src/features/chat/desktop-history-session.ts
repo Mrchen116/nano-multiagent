@@ -10,6 +10,11 @@ import type { UserStreamEvent } from "../../realtime/user-stream";
 type Directory = DesktopReply<"readHistoryState">;
 type WithoutGeneration<T> = T extends unknown ? Omit<T, "generation"> : never;
 type Change = WithoutGeneration<DesktopHistoryWrite>;
+type VisibleReader = {
+  id: string;
+  retry(): Promise<void>;
+  retire(messageId?: string): void;
+};
 
 declare global {
   interface Window { __crewdenPendingHistoryWrites?: number }
@@ -26,6 +31,7 @@ async function pendingWrite<T>(operation: () => Promise<T>): Promise<T> {
 export class DesktopHistorySession {
   private state: Directory | null = null;
   private subscribers = new Set<() => void>();
+  private visibleReader?: VisibleReader;
   private localQueue: Promise<unknown> = Promise.resolve();
   private recovery?: Promise<void>;
   private repeatRecovery = false;
@@ -47,6 +53,11 @@ export class DesktopHistorySession {
     this.subscribers.add(listener);
     return () => { this.subscribers.delete(listener); };
   };
+  /** Include visible text that has not reached the directory in recovery and invalidation. */
+  watchVisibleText(reader: VisibleReader) {
+    this.visibleReader = reader;
+    return () => { if (this.visibleReader === reader) this.visibleReader = undefined; };
+  }
   visitGeneration = (id: string) => Math.max(this.cacheGeneration,this.lastRetiredVisit.get(id) ?? 0);
   private current() { return this.live && useAuthStore.getState().user?.id === this.userId; }
   private publish(state: Directory | null) {
@@ -111,6 +122,9 @@ export class DesktopHistorySession {
     const mark = ++this.changes;
     if (id === "*") this.cacheGeneration = mark;
     else if (change.action === "forget" && !change.message_id && id === this.foreground) this.lastRetiredVisit.set(id,mark);
+    if (id === "*" || this.visibleReader?.id === id) {
+      this.visibleReader?.retire(change.action === "forget" ? change.message_id : undefined);
+    }
     this.hidden.set(id, mark);
     if (this.state) this.publish({...this.state});
     try {
@@ -129,10 +143,13 @@ export class DesktopHistorySession {
     const mark = this.changes;
     const generation = this.state?.generation;
     const op = chatRequest("reconcileReadHistory", {params:{conversation_id:id}, body:{message_ids:ids}});
-    const res = await authFetch(op.path, {...op.init, signal:AbortSignal.timeout(8000)});
+    const headers = new Headers(op.init.headers);
+    headers.set("x-crewden-history-author", "1");
+    const res = await authFetch(op.path, {...op.init, headers, signal:AbortSignal.timeout(8000)});
     if (res.ok) return op.decode(await res.json());
     const error = await readHttpError(res);
     if (!this.current() || this.changes !== mark || this.state?.generation !== generation) return null;
+    if (res.status >= 500 || res.status === 408 || res.status === 429) throw new Error("History verification temporarily unavailable");
     if (res.status === 404 && !error.code && error.detail === "not found") {
       this.incompatible = true;
       await this.invalidate({action:"forget_origin"});
@@ -191,7 +208,9 @@ export class DesktopHistorySession {
         this.incompatible = false;
         const ordered = [...(this.state?.conversations ?? [])].sort((a,b) =>
           Number(b.conversation_id === this.foreground) - Number(a.conversation_id === this.foreground));
-        for (const chat of ordered) await this.reconcile(chat.conversation_id);
+        await this.visibleReader?.retry().catch(() => {});
+        // A timeout in one conversation must not postpone access checks for the others.
+        for (const chat of ordered) await this.reconcile(chat.conversation_id).catch(() => {});
       } while (this.repeatRecovery);
     })().finally(() => { this.recovery = undefined; });
     return this.recovery;
