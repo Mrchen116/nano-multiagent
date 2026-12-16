@@ -37,3 +37,33 @@
 - R1-C1 accepted。新增 UI 请求头由新版宿主显式转发，IM 按需投影，任何旧组件在链路上均保持旧基础写入，见关键决策及协议增量。
 - R1-C2 accepted。将真实隔离宿主构建跨启动与断网恢复纳入 product-journey-review，见审查安排与 Runbook。
 - R1-W1 accepted。specs/im 增补两份完整 MODIFIED 条款。
+
+## Round 2
+
+- reviewer: Codex /root/design（独立 Gate 2）
+- target: c3b70bc2b，motivation.md、design.md、specs/im/、M1-history/
+- review_mode: full
+- mode_reason: 新增跨 UI、宿主和 IM 的共享接口协商规则，并补齐两份契约与跨启动验收方案
+- started_at: 2026-12-16T16:17:20+09:00
+- completed_at: 2026-12-16T16:18:02+09:00
+- duration: 42s
+- Verdict: Approved（0 CRITICAL / 0 WARNING）
+
+### Coverage 与证据
+
+- 对照 ca7b42e21 至 c3b70bc2b，现状、首文档、产品组装和实施切片未变，复用 Round 1 的入口与职责核查。主聊天和话题共享行、时间分隔和根入口，保留缺根导航、锚点、草稿和只读限制。同名按稳定身份区分，核对隔离与持续可见的补存仍受授权及清除屏障约束，覆盖五项诉求。
+- 兼容协商复用既有代理，IM 负责授权与投影，Rust 负责存储，前端负责展示，无新增存储、模型入口或一次性迁移。M1-history 仍仅含 .gitkeep，单一里程碑覆盖兼容写入、受控异常、真实入口与首文档结果。无须新增原型。界面协调、断网恢复、录像与版本组合留给实施后审查，本轮只判断方案。
+
+### 历史问题闭环
+
+- **R1-C1 · closed** — Author Resolution 采用按请求头协商。design.md:22 与 conversations-messages 增量一致。chatRequest 可传 headers，auth-fetch.ts 的 buildHeaders 保留原头，im-http-wire.ts 原样送出。旧 host_server.rs:4231–4249 仅转发白名单，无该头。旧 UI 不发送、旧宿主不转发、旧 IM 不读取，所以任一旧组件都沿用基础投影，严格请求体不变。首次保存和恢复都走 DesktopHistorySession.verify，旧 Rust Entry 不会接到扩展。
+- **R1-C2 · closed** — Author Resolution 增补真实隔离宿主与 product-journey-review。design.md:47、59 明确在构建后运行，apps/desktop/src/lib.rs:602 处 headless 路径调用 start_host_server_full，config.rs:34、48 支持隔离目录与无窗模式。通过该宿主引导页面，阅读保存、断开 IM、重启宿主、重开聊天和话题、恢复 IM，并录制原位校正，覆盖本次实际跨进程范围。此证据不外推到原生窗框和安装器。
+- **R1-W1 · closed** — Author Resolution 在对应 specs/im 下补齐两份 MODIFIED。逐条比对 current，desktop-client 原 3 场景和 conversations-messages 原 2 场景全文保留，新增相应 2 项和 1 项。覆盖兼容省略、稳定署名、独立话题和恢复保证，无新增框架或存储实现约束。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
