@@ -1,5 +1,14 @@
 /** Shared parsing and name resolution for user_id mention tags. */
 
+import {
+  MENTION_TRIGGER_RE,
+  resolveMentionSpans,
+  trimDraftWithMentions,
+  type DraftMention,
+} from "./composer-mentions";
+
+export { resolveMentionSpans, trimDraftWithMentions, type DraftMention };
+
 export type TextSegment = { kind: "text"; text: string };
 export type MentionSegment = { kind: "mention"; type: "user"; target_id: string };
 export type Segment = TextSegment | MentionSegment;
@@ -79,28 +88,30 @@ export function plainPreviewText(content: string, names: ReadonlyMap<string, str
     .trimEnd();
 }
 
-export type DraftMention = {
-  label: string;       // e.g. "@架构" — visible text inserted into textarea
-  type: "agent" | "user";
-  target_id: string;
-};
-
-export const MENTION_RE = /@([^@\s]*)$/;
+export const MENTION_RE = MENTION_TRIGGER_RE;
 
 /**
- * Reconstruct wire content from visible draft + picker-tracked mention metadata.
+ * Reconstruct wire content from visible draft + tracked mention spans.
  *
- * 遍历每个 tracked mention,在 draft 中按 label 找第一处匹配替换为对应的 inline XML 标签。
- * 同一 label 多次出现(用户连续选同一 agent): 每次循环替换第一处, 下一轮自然替换下一处。
- * 用户已删除某 label: indexOf 返回 -1, 该项跳过——不会污染最终 wire 文本。
+ * Uses resolved non-overlapping UTF-16 spans in ascending order so prefix-overlapping labels
+ * (`@Al` vs `@Alice`), duplicate display names inserted out of order, and deleted mentions
+ * never corrupt the outgoing message.
  */
-export function reconstructWireContent(draftText: string, mentions: DraftMention[]): string {
-  let wire = draftText;
-  for (const m of mentions) {
-    const pos = wire.indexOf(m.label);
-    if (pos === -1) continue;
-    const xml = `<mention type="${m.type}" target_id="${m.target_id}"/>`;
-    wire = wire.slice(0, pos) + xml + wire.slice(pos + m.label.length);
+export function reconstructWireContent(draftText: string, mentions: readonly DraftMention[]): string {
+  const spans = resolveMentionSpans(draftText, mentions);
+  if (spans.length === 0) return draftText;
+
+  let wire = "";
+  let last = 0;
+  for (const m of spans) {
+    if (m.start > last) {
+      wire += draftText.slice(last, m.start);
+    }
+    wire += `<mention type="${m.type}" target_id="${m.target_id}"/>`;
+    last = m.end;
+  }
+  if (last < draftText.length) {
+    wire += draftText.slice(last);
   }
   return wire;
 }

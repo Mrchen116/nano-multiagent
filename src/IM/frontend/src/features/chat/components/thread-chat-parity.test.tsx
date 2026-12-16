@@ -125,12 +125,14 @@ describe("Main chat and Thread UI parity", () => {
     expect(within(threadEl).queryByRole("listbox")).not.toBeInTheDocument();
     expect(document.querySelector(".chat-thread-column")).toBeInTheDocument();
 
-    // Mention highlight mirror + MentionPicker scoped to Thread composer.
+    // Mention highlight mirror + MentionPicker scoped to Thread composer:
+    // unbound '@Al' does not highlight until selected; confirmed '@Alice' highlights in mirror.
     fireEvent.change(threadInput, { target: { value: "@Al" } });
-    expect(threadEl.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Al");
+    expect(threadEl.querySelector(".chat-composer-mention-highlight")).toBeNull();
     expect(within(threadEl).getByText("Alice")).toBeInTheDocument();
     fireEvent.keyDown(threadInput, { key: "Enter" });
     expect(threadInput).toHaveValue("@Alice ");
+    expect(threadEl.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Alice");
     expect(mainInput).toHaveValue("");
 
     // Outside click dismisses MentionPicker without deleting typed @text (both matching and non-matching emails).
