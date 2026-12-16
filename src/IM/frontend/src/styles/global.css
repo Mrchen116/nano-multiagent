@@ -6574,7 +6574,16 @@ a.im-md-link--in-app:hover {
   .chat-composer-attachment-spinner { animation: none; }
 }
 
-/* Reply previews stay single-line and surface-adapted so the new message leads. */
+/* Reply previews stay single-line and surface-adapted so the new message leads.
+   User bubbles shrink-to-fit by default; give quoted user rows a definite column
+   width so min(100%, 15rem) applies symmetrically with agent bubbles without
+   widening ordinary short replies. */
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote) {
+  width: 100%;
+}
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote) > .chat-bubble-column {
+  flex: 1;
+}
 .chat-bubble-card:has(> .chat-message-quote) {
   min-width: min(100%, 15rem);
 }

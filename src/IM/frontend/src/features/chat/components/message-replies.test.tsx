@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
@@ -114,4 +116,52 @@ it('jumps to the quoted message with a temporary highlight that clears automatic
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps right-aligned quoted user bubbles on the definite-width selector chain without matching ordinary user replies', () => {
+  const quote = { message_id: original.id, sender: original.sender, content: original.content, attachments: [] };
+  const selfSender = { type: 'user' as const, id: 'u-self', display_name: 'J' };
+  const quotedSelfReply: Message = {
+    ...original,
+    id: 'self-quoted-short',
+    sender: selfSender,
+    sender_type: 'user',
+    sender_user_id: 'u-self',
+    content: '好',
+    reply_to: quote,
+  };
+  const plainSelfReply: Message = {
+    ...original,
+    id: 'self-plain-short',
+    sender: selfSender,
+    sender_type: 'user',
+    sender_user_id: 'u-self',
+    content: '好',
+  };
+  const { container } = render(
+    <MemoryRouter>
+      <MessagePane
+        conversation={conversation}
+        messages={[original, quotedSelfReply, plainSelfReply]}
+        selfUserId="u-self"
+        mentionCandidates={[]}
+        onSend={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  // Quoted user reply must match the exact direct-child DOM chain targeted by global.css.
+  const quotedRow = container.querySelector('#chat-message-self-quoted-short');
+  expect(quotedRow).toHaveClass('chat-bubble--user');
+  expect(quotedRow?.querySelector(':scope > .chat-bubble-column > .chat-bubble-card > .chat-message-quote')).not.toBeNull();
+
+  // Ordinary short user reply must stay outside the quoted selector so its bubble keeps shrink-to-fit sizing.
+  const plainRow = container.querySelector('#chat-message-self-plain-short');
+  expect(plainRow).toHaveClass('chat-bubble--user');
+  expect(plainRow?.querySelector(':scope > .chat-bubble-column > .chat-bubble-card > .chat-message-quote')).toBeNull();
+
+  const css = readFileSync(resolve(process.cwd(), 'src/styles/global.css'), 'utf8');
+  expect(css).toMatch(/\.chat-bubble--user:has\(>\s*\.chat-bubble-column\s*>\s*\.chat-bubble-card\s*>\s*\.chat-message-quote\)\s*\{\s*width:\s*100%;/);
+  expect(css).toMatch(/\.chat-bubble--user:has\(>\s*\.chat-bubble-column\s*>\s*\.chat-bubble-card\s*>\s*\.chat-message-quote\)\s*>\s*\.chat-bubble-column\s*\{\s*flex:\s*1;/);
+  expect(css).toMatch(/\.chat-bubble-card:has\(>\s*\.chat-message-quote\)\s*\{\s*min-width:\s*min\(100%,\s*15rem\);/);
 });
