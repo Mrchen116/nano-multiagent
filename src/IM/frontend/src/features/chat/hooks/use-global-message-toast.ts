@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
+import { compareConversationsPinnedFirst } from "../chat-list-cache";
 import { patchPendingChatReads, scheduleChatList } from "../chat-event-refresh";
 import { getConversation, listConversations } from "../chat-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
@@ -170,12 +171,7 @@ function patchConversationPreview(
       ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
     };
   });
-  return patched.sort((left, right) => {
-    const leftTime = Date.parse(left.last_message_at ?? "");
-    const rightTime = Date.parse(right.last_message_at ?? "");
-    if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return 0;
-    return rightTime - leftTime;
-  });
+  return patched.sort(compareConversationsPinnedFirst);
 }
 
 function isViewingConversation(pathname: string, conversationId: string): boolean {
@@ -302,8 +298,9 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           if (event.eventType === "conversation.read") {
             clearLocalUnreadFeedback(cid);
           }
-          const patch = (previous: Conversation[]) =>
-            previous.map((item) =>
+          const pinChanged = typeof payload.is_pinned === "boolean";
+          const patch = (previous: Conversation[]) => {
+            const updated = previous.map((item) =>
               item.id === cid
                 ? {
                     ...item,
@@ -311,10 +308,12 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                     ...(typeof payload.main_unread_count === "number" ? { main_unread_count: payload.main_unread_count } : {}),
                     ...(typeof payload.unread_thread_count === "number" ? { unread_thread_count: payload.unread_thread_count } : {}),
                     ...(typeof payload.is_muted === "boolean" ? { is_muted: payload.is_muted } : {}),
-                    ...(typeof payload.is_pinned === "boolean" ? { is_pinned: payload.is_pinned } : {})
+                    ...(pinChanged ? { is_pinned: payload.is_pinned as boolean } : {})
                   }
                 : item
             );
+            return pinChanged ? updated.sort(compareConversationsPinnedFirst) : updated;
+          };
           const queryKey = ["chat", "conversations"];
           patchPendingChatReads(queryClient, { queryKey }, patch);
           queryClient.setQueryData<Conversation[]>(queryKey, previous => previous && patch(previous));

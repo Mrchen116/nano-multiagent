@@ -121,7 +121,7 @@ import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
+import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
@@ -779,7 +779,7 @@ export function ChatWorkspacePage() {
     queryFn: async ({signal}) => {
       const agents = await getConversationCommands(conversationId!, signal);
       return {
-        skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
+        skills: buildSlashSkills(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))
       };
     }
@@ -2125,14 +2125,25 @@ export function ChatWorkspacePage() {
     image: i18n.language.startsWith("zh") ? "[图片]" : "[Image]",
     file: i18n.language.startsWith("zh") ? "[文件]" : "[File]",
   });
+  useEffect(() => {
+    for (const c of localConversations) {
+      if (c.can_write === false || Boolean(c.dissolved_at)) {
+        clearComposerConversationDraft(composerStore, c.id);
+      }
+    }
+    if (activeConversation && (activeConversation.can_write === false || Boolean(activeConversation.dissolved_at))) {
+      clearComposerConversationDraft(composerStore, activeConversation.id);
+    }
+  }, [composerStore, localConversations, activeConversation]);
+  const personalConversationId = personalBinding?.conversation_id ?? null;
   const handleSidebarTogglePin = useCallback(
     (target: Conversation) => {
-      if (!isOnlineAuth) return;
+      if (!isOnlineAuth || target.id === personalConversationId) return;
       void updateConversation(target.id, { is_pinned: !target.is_pinned })
         .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, personalConversationId, queryClient],
   );
   const handleSidebarToggleMute = useCallback(
     (target: Conversation) => {
@@ -2271,6 +2282,7 @@ export function ChatWorkspacePage() {
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           draftPreviews={draftPreviews}
+          personalConversationId={personalConversationId}
           onTogglePin={isOnlineAuth ? handleSidebarTogglePin : undefined}
           onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
           onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}

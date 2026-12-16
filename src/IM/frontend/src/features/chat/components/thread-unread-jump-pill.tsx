@@ -26,7 +26,7 @@ export function ThreadUnreadJumpPill({
 }: ThreadUnreadJumpPillProps) {
   const { t } = useTranslation();
   const [visibleRootIds, setVisibleRootIds] = useState<Set<string>>(() => new Set());
-  const [dismissed, setDismissed] = useState<{ conversationId: string; count: number } | null>(null);
+  const [dismissed, setDismissed] = useState<{ conversationId: string; rootIds: Set<string> } | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "failed" | "limit_exceeded">("idle");
   const [activeTargetId, setActiveTargetId] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -113,10 +113,18 @@ export function ThreadUnreadJumpPill({
     }
   }, [activeTargetId, unreadThreads]);
 
+  // Clear dismissed memory once all unread threads are read so future unread threads always surface.
+  useEffect(() => {
+    if (unreadThreads.length === 0) {
+      setDismissed(null);
+    }
+  }, [unreadThreads.length]);
+
   const isDismissed =
     dismissed !== null &&
     dismissed.conversationId === conversationId &&
-    dismissed.count === unreadThreads.length;
+    unreadThreads.length > 0 &&
+    unreadThreads.every((item) => dismissed.rootIds.has(item.root_message_id));
 
   if (!jumpTarget || isDismissed) return null;
 
@@ -148,7 +156,10 @@ export function ThreadUnreadJumpPill({
   function dismiss() {
     setStatus("idle");
     setActiveTargetId(null);
-    setDismissed({ conversationId, count: unreadThreads.length });
+    setDismissed({
+      conversationId,
+      rootIds: new Set(unreadThreads.map((item) => item.root_message_id)),
+    });
   }
 
   const label = t("chat.messagePane.threadJumpLabel", {

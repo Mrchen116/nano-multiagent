@@ -47,12 +47,20 @@ function conversationSortTimestamp(conversation: Conversation): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Order conversations with pinned items first, then most recently active descending. */
+export function compareConversationsPinnedFirst(left: Conversation, right: Conversation): number {
+  const leftPinned = Boolean(left.is_pinned);
+  const rightPinned = Boolean(right.is_pinned);
+  if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+  return conversationSortTimestamp(right) - conversationSortTimestamp(left);
+}
+
 function truncateConversations(items: readonly Conversation[]): Conversation[] {
   if (items.length <= MAX_CACHED_CONVERSATIONS) {
     return [...items];
   }
   return [...items]
-    .sort((a, b) => conversationSortTimestamp(b) - conversationSortTimestamp(a))
+    .sort(compareConversationsPinnedFirst)
     .slice(0, MAX_CACHED_CONVERSATIONS);
 }
 
