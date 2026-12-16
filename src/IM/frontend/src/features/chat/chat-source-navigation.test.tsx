@@ -51,6 +51,40 @@ it("moves the original-message highlight when another work source opens in the s
   client.clear();
 });
 
+it("locates system rows again on each visit and resolves an unqualified privacy link to its original thread", async () => {
+  await signIn();
+  const system = (id: string, root?: string) => ({
+    ...message(id, root), sender:{id:"system",type:"system",display_name:"System"}, sender_type:"system",
+    system_notice:{kind:"task_graph"}, content:"更新了清单",
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://im.test").pathname;
+    if (path.endsWith("/messages")) return response(timeline(system("main"), message("other")));
+    if (path.endsWith("/messages/reply")) return response({execution_cleanup_revision:0,message:system("reply","root")});
+    if (path.endsWith("/threads/root")) return response({root:message("root"), following:false, items:timeline(system("reply","root")).items});
+    if (path.endsWith("/conversations")) return response({items:[conversation]});
+    if (path.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  }));
+  const client = createTestQueryClient();
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage />}],{initialEntries:["/chat/room"]});
+  const view = render(withDataRouter(client, router));
+  await screen.findByText("Message other");
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  for (const id of ["main", "reply"]) {
+    for (let visit=0; visit<2; visit++) {
+      scroll.mockClear();
+      await act(async () => { await router.navigate("/chat/room?message_id="+id); });
+      await waitFor(() => expect(view.container.querySelector(".chat-bubble-system.im-work-message-target")).toHaveAttribute("data-message-id",id));
+      await waitFor(() => expect(scroll.mock.contexts).toContain(view.container.querySelector(".chat-bubble-system.im-work-message-target")));
+    }
+  }
+  scroll.mockRestore();
+  expect(router.state.location.search).toContain("thread=root");
+  view.unmount();
+  client.clear();
+});
+
 async function openWorkSource(reply: string, getSource: () => Response | Promise<Response>, {pastMainPage = false, newTab = false} = {}) {
   await signIn();
   const url = "/settings/agents/agent?section=work";
@@ -143,6 +177,7 @@ it("reads adjacent context on demand and returns to the live tail without joinin
   const pages: string[] = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/messages/target")) return response({execution_cleanup_revision:0, message:message("target")});
     if (url.pathname.endsWith("/context")) {
       const direction = url.searchParams.get("direction")!;
       pages.push(direction);
@@ -186,6 +221,7 @@ it("cancels old context when its chat is revoked and ignores the late page", asy
   let signal: AbortSignal | null | undefined;
   vi.stubGlobal("fetch",vi.fn(async(input: RequestInfo | URL, init?:RequestInit) => {
     const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/messages/target")) return response({execution_cleanup_revision:0, message:message("target")});
     if (url.pathname.endsWith("/context")) {
       signal = init?.signal;
       return new Promise<Response>(done=>{finish=done;});

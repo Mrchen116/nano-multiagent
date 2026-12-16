@@ -247,6 +247,7 @@ it('maps task_graph short user references bidirectionally and projects task-cont
     }) as any;
 
     expect(projectedResult.conversation_id).toBe(convShort);
+    expect(projectedResult.nodes[0]).not.toHaveProperty('doing_wake');
     expect(projectedResult.nodes[0]).toMatchObject({
       conversation_id: convShort,
       proposed_for_user_id: aliceShort,
@@ -255,7 +256,6 @@ it('maps task_graph short user references bidirectionally and projects task-cont
       assignee: { type: 'user', id: bobShort },
       wait: { asked_user_id: aliceShort },
       resume_request: { actor_id: bobShort },
-      doing_wake: { actor: { type: 'user', id: aliceShort } },
     });
     expect(projectedResult.needs_you[0]).toMatchObject({ conversation_id: convShort, proposed_for_user_id: aliceShort });
 
@@ -292,7 +292,7 @@ it('maps task_graph short user references bidirectionally and projects task-cont
     expect(projectedEntry.conversationRef).toBe(convShort);
     const text = projectedEntry.content[0]!.text;
     expect(text).toContain(convShort);
-    expect(text).toContain(bobShort);
+    expect(text).not.toContain(bobShort); // no redundant business actor on the control channel
     expect(text).toContain(aliceShort);
     expect(text).not.toContain(bobUuid);
     expect(text).not.toContain(aliceUuid);

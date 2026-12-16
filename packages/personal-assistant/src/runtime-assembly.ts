@@ -86,15 +86,13 @@ export interface PersonalAssistantRuntime<
   stopWatchers(): Promise<void>;
   /** Idempotently stop watchers and GlobalAgent cleanly. */
   stop(): Promise<void>;
-  /** Handle a `task.execution.changed` gateway notification (`recover: true` recovers scopes; otherwise notifies change with `reset = false` by default). */
-  handleTaskExecutionChanged(agentId: string, options?: { recover?: boolean; reset?: boolean }): Promise<void>;
+  /** Invalidate task state for existing sessions. */
+  handleTaskExecutionChanged(agentId: string): Promise<void>;
   /** Validate a schedule-backed task wait through TaskExecution. */
   validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string }): Promise<TaskWaitInspection>;
   /** Build gateway frame and wait-validation hooks for offline EvaluationChat hosts. */
   evaluationGatewayHooks(options?: {
     defaultAgentId?: string;
-    recoverOnChange?: boolean;
-    resetOnChange?: boolean;
     onError?: (error: unknown) => void;
   }): PersonalAssistantTaskGatewayHooks;
 }
@@ -210,16 +208,7 @@ export function assemblePersonalAssistantRuntime(
     }
   };
 
-  const handleTaskExecutionChanged = async (
-    agentId: string,
-    changeOptions?: { recover?: boolean; reset?: boolean },
-  ): Promise<void> => {
-    if (changeOptions?.recover) {
-      await tasks.recover([agentId]);
-      return;
-    }
-    await tasks.changed(agentId, changeOptions?.reset ?? false);
-  };
+  const handleTaskExecutionChanged = (agentId: string) => tasks.changed(agentId);
 
   const validateTaskWait = (input: {
     agent_id: string;
@@ -272,8 +261,6 @@ export function assemblePersonalAssistantRuntime(
     validateTaskWait,
     evaluationGatewayHooks(hookOptions?: {
       defaultAgentId?: string;
-      recoverOnChange?: boolean;
-      resetOnChange?: boolean;
       onError?: (error: unknown) => void;
     }): PersonalAssistantTaskGatewayHooks {
       const fallbackAgentId = hookOptions?.defaultAgentId ?? options.agents[0]?.agentId;
@@ -285,10 +272,7 @@ export function assemblePersonalAssistantRuntime(
             ? payload.agent_id
             : fallbackAgentId;
           if (!targetAgentId) return;
-          void handleTaskExecutionChanged(targetAgentId, {
-            recover: hookOptions?.recoverOnChange ?? false,
-            reset: hookOptions?.resetOnChange ?? false,
-          }).catch(error => {
+          void handleTaskExecutionChanged(targetAgentId).catch(error => {
             hookOptions?.onError?.(error);
           });
         },

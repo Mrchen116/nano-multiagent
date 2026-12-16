@@ -3,11 +3,11 @@ import type {AgentConfiguration,RelayInput,TaskResponsibility} from '@nano/produ
 import {TaskExecution} from '../src/task-execution.js';
 import {NodeStore} from '../src/store.js';
 
-it('discovers UI-started doing_wake once, keeps unscheduled waiting quiet, and recovers an unconfirmed stop',async()=>{
+it('never opens a session for active tasks, keeps unscheduled waiting quiet, and recovers an unconfirmed stop',async()=>{
   const store=new NodeStore(':memory:','owner');
   const agent:AgentConfiguration={agentId:'a',mode:'single_thread',workspace:'/tmp',revision:'1',provider:'p',model:'m',features:{task_graph:false,cron_scheduling:true}};
-  let task:TaskResponsibility={
-    graph_id:'g',node_id:'n1',title:'Wait for decision',status:'waiting',revision:2,
+  const task:TaskResponsibility={
+    graph_id:'g',node_id:'n1',title:'Wait for decision',status:'waiting',revision:2,updated_at:'2026-10-23T14:00:00Z',
     conversation:{id:'chat'},relative_url:'/tasks/g',
     wait:{reason:'Confirm timeline?',asked_user_id:'owner'},
   };
@@ -19,38 +19,31 @@ it('discovers UI-started doing_wake once, keeps unscheduled waiting quiet, and r
     if(method==='session.cancel')return {wasRunning:true};
     return {};
   }},relay:{request:async(type:string)=>{
-    if(type==='task.execution.scopes')return {type:'result',payload:{ok:true,result:{conversation_ids:['chat']}}};
     if(type==='task.execution.pause'){if(!online)throw new Error('offline');paused=true;return {type:'result',payload:{ok:true,result:{paused:1}}};}
     return {type:'result',payload:{ok:true,result:{items:paused?[]:[task]}}};
   }}};
   let service=new TaskExecution(options);
   try{
-    await service.recover(['a']);
+    await service.changed('a');
     expect(store.bindings()).toHaveLength(0);
     agent.features!.task_graph=true;
-    await service.recover(['a']);
-    const binding=store.bindingFor('a','chat')!;expect(binding).toBeTruthy();
+    await service.changed('a');
+    expect(store.bindings()).toHaveLength(0);
+    const binding=store.bind({agentId:'a',sessionId:'s',ownerId:'owner',conversationId:'chat',cwd:'/tmp',revision:'1'});
     const identity={sessionId:binding.sessionId,agentId:'a',ownerId:'owner'};
 
     // Waiting without a schedule stays quiescent without a repair_task_ids loop.
     expect(await service.snapshot(identity)).toMatchObject({kind:'quiescent',tasks:[{status:'waiting',wait:{reason:'Confirm timeline?',asked_user_id:'owner'}}]});
 
-    // External doing_wake triggers single-shot continue until durably acked; self-authored doing stays quiescent.
-    task={
-      graph_id:'g',node_id:'n1',title:'Execute approved plan',status:'doing',revision:3,
-      updated_at:'2026-10-23T15:00:00Z',conversation:{id:'chat'},relative_url:'/tasks/g',
+    // Older persisted wake metadata must never affect the snapshot or cause a replay.
+    Object.assign(task, {
+      status:'doing',revision:3,updated_at:'2026-10-23T15:00:00Z',wait:undefined,
       doing_wake:{revision:3,at:'2026-10-23T15:00:00Z',actor:{type:'user',id:'owner'},assignee_id:'a'},
-    };
-    expect(await service.snapshot(identity)).toMatchObject({kind:'continue',tasks:[{status:'doing',unwoken_doing:true}]});
-    service.ackDoing({...identity,items:[{graph_id:'g',node_id:'n1',revision:3}]});
-    const ackedSnap=await service.snapshot(identity);
-    expect(ackedSnap).toMatchObject({kind:'quiescent',tasks:[{status:'doing'}]});
-    expect(ackedSnap.tasks[0]?.unwoken_doing).toBeUndefined();
-
-    task={...task,revision:4,doing_wake:{revision:4,at:'2026-10-23T15:05:00Z',actor:{type:'agent',id:'a'},assignee_id:'a'}};
-    const selfSnap=await service.snapshot(identity);
-    expect(selfSnap).toMatchObject({kind:'quiescent',tasks:[{status:'doing'}]});
-    expect(selfSnap.tasks[0]?.unwoken_doing).toBeUndefined();
+    });
+    const snapshot=await service.snapshot(identity);
+    expect(snapshot).toMatchObject({kind:'quiescent',tasks:[{status:'doing'}]});
+    expect(snapshot.tasks[0]).not.toHaveProperty('doing_wake');
+    expect(snapshot.tasks[0]).not.toHaveProperty('unwoken_doing');
 
     const input:RelayInput={agent_id:'a',conversation_id:'chat',relay_task_id:'stop',idempotency_key:'stop',metadata:{},message:{id:'stop',content:'/stop',sender_type:'user',sender_user_id:'owner',attachments:[]}};
     online=false;

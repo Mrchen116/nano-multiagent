@@ -84,12 +84,16 @@ it.each(['revoked','directly consumed'] as const)('does not expose a %s Task on 
     store.receive(input('ordinary','first page'),true);
     const task=input('task','UNCONSUMED_TASK_REQUIREMENTS');
     task.message.system_notice={kind:'task_graph',attention_actor_ids:['alice']};
-    task.metadata.task_context=true;
+    task.message.sender_type='system';
     store.receive(task,true);store.receive(input('later','still eligible'),true);
     const first=store.read('alice','main','page-1',{target:'group-a',limit:1});
     expect(store.commitRead('main','page-1',[{type:'text',text:JSON.stringify(first)}],false)).toBe(true);
     if(state==='revoked')store.revokeSystemContext('alice','task');
-    else {const prepared=store.prepareSystemContext('alice','main')[0]!;store.commitSystemContext('alice','main','task',prepared.content,1);}
+    else {
+      const page=store.read('alice','main','other',{target:'group-a',limit:1});
+      expect(page.messages).toMatchObject([{id:'task',event:'task_graph'}]);
+      expect(store.commitRead('main','other',[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    }
     const next=store.read('alice','main','page-2',{target:'group-a',cursor:String(first.next_cursor),limit:1});
     expect(next).toMatchObject({messages:[{id:'later'}]});
     expect(JSON.stringify(next)).not.toContain('UNCONSUMED_TASK_REQUIREMENTS');
@@ -625,5 +629,29 @@ it('hands off consumed conversation text and confirmed replies only from the out
     expect(result).not.toMatch(/unread|unsent|wrong session|private-path|card internals/);
     store.skip(question);
     expect(store.architectureHandoff('alice','root')).toBe('');
+  } finally { store.close(); }
+});
+
+it('delivers reassignment as one structured Inbox item, without a second pre-step copy or a sender', () => {
+  const store = new InboxStore(':memory:');
+  try {
+    const change = input('transfer','Display-only notification');
+    change.message.sender_type = 'system';
+    change.message.system_notice = {
+      kind:'task_graph',graph_id:'tg_a',node_id:'n1',title:'Report',revision:3,
+      actor:{type:'user',id:'human'}, actor_display_name:'Jane',
+      change_kinds:['assignment'], attention_actor_ids:['alice'],
+      previous_assignee:{type:'agent',id:'bob'}, assignee:{type:'agent',id:'alice'}
+    };
+    change.metadata.explicit_mentioned_agent_ids=['alice'];
+    store.receive(change,true);
+    store.receive(change,true);
+    expect(store.check('alice').sources).toMatchObject([{unread:1,mentions:1}]);
+    expect(store.prepareSystemContext('alice','main')).toEqual([]);
+    const result=store.read('alice','main','call',{target:'group-a'});
+    expect(result.messages).toMatchObject([{type:'system',id:'transfer',event:'task_graph',graph_id:'tg_a',node_id:'n1',revision:3,actor:{name:'Jane'},changes:{assignee:{from:{id:'bob'},to:{id:'alice'}}}}]);
+    expect(JSON.stringify(result.messages)).not.toMatch(/sender|Display-only/);
+    expect(store.commitRead('main','call',[{type:'text',text:JSON.stringify(result)}],false,1)).toBe(true);
+    expect(store.check('alice').sources).toEqual([]);
   } finally { store.close(); }
 });

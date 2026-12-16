@@ -29,6 +29,7 @@ export interface DreamingRun {
   at: number; endedAt?: number; generation: number; directory: string; batch: FrozenBatch;
   target: CycleTarget; summaries: TaskSummary[];
   pendingTaskContext?: DreamingPendingTaskContext[];
+  readTaskIds?: string[];
   importLegacy?: boolean;
   receipts: DocumentReceipt[]; summary?: string; error?: string;
 }

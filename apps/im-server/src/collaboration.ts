@@ -330,6 +330,7 @@ export function applyCollaborationScopeTransitionInTx(
   nextScope: string | undefined,
   actorUserId: string,
   beforeTaskAccess?: readonly { agent_id: string; conversation_id: string }[],
+  queueTaskNotice?: (message: ChatMessage) => void,
 ): ScopeTransitionEffects {
   const prev = previousScope ?? 'team';
   const next = nextScope ?? 'team';
@@ -364,7 +365,7 @@ export function applyCollaborationScopeTransitionInTx(
       }
     }
     if (before.length) {
-      effects.notices.push(...revokeLostTaskContextAccess(db, before, actorUserId));
+      effects.notices.push(...revokeLostTaskContextAccess(db, before, actorUserId, queueTaskNotice));
     }
 
     for (const d of frozenDirects) {
@@ -414,6 +415,7 @@ export function* projectGroupDirects(db: DatabaseSync, groupId: string): Generat
 /** Capture authority before a membership loss, then reconcile its effects in the same transaction as its write. */
 export function changeGroupMembership<T>(
   db: DatabaseSync, group: Row, actorUserId: string, removedAgentId: string | undefined, write: () => T,
+  queueTaskNotice: (message: ChatMessage) => void,
 ) {
   return transaction(db, () => {
     const snapshot = group.visibility === 'private' ? [...projectGroupDirects(db, group.id)] : [];
@@ -428,7 +430,7 @@ export function changeGroupMembership<T>(
     const before = captureTaskContextAccess(db, {conversationIds});
     const value = write();
     const effects = reconcileProjectGroupLossInTx(db, group.id, snapshot, removedAgentId);
-    return {value, effects, notices: revokeLostTaskContextAccess(db, before, actorUserId)};
+    return {value, effects, notices: revokeLostTaskContextAccess(db, before, actorUserId, queueTaskNotice)};
   });
 }
 

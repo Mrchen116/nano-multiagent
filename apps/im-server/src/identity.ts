@@ -437,7 +437,7 @@ export class Identity {
     readonly db: DatabaseSync,
     private jwtSecret: string,
     private readonly publishWithdrawals?: (messages: ChatMessage[]) => void,
-    private readonly options: { soloMode?: boolean } = {},
+    private readonly options: { soloMode?: boolean; queueTaskNotice?: (message:ChatMessage)=>void } = {},
   ) {
     if (!jwtSecret) throw new Error("jwt_secret must be non-empty");
   }
@@ -1282,7 +1282,7 @@ export class Identity {
           userId,
           action,
         );
-      withdrawals = revokeLostTaskContextAccess(this.db,before,actorId);
+      withdrawals = revokeLostTaskContextAccess(this.db,before,actorId,this.options.queueTaskNotice);
       return this.user(userId)!;
     });
     if (withdrawals.length) this.publishWithdrawals?.(withdrawals);
@@ -2215,7 +2215,7 @@ export class Identity {
         op.node_id,
         user.id,
       );
-      withdrawals = revokeLostTaskContextAccess(this.db,before,user.id);
+      withdrawals = revokeLostTaskContextAccess(this.db,before,user.id,this.options.queueTaskNotice);
       return { state: "committed" };
     });
     if (withdrawals.length) this.publishWithdrawals?.(withdrawals);
@@ -2830,5 +2830,5 @@ export const createIdentity = (
   db: DatabaseSync,
   jwtSecret: string,
   publishWithdrawals?: (messages: ChatMessage[]) => void,
-  options?: { soloMode?: boolean },
+  options?: { soloMode?: boolean; queueTaskNotice?: (message:ChatMessage)=>void },
 ) => new Identity(db, jwtSecret, publishWithdrawals, options);

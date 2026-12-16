@@ -6,16 +6,21 @@ const graph=(nodes:Record<string,unknown>[],dependencies:Record<string,string>[]
 const notice=(after:ReturnType<typeof graph>,before:ReturnType<typeof graph>)=>taskNotices(after,before,'Operator',ref=>ref?{display_name:'Person '+ref.id,user_id:ref.id}:null,()=>true);
 it('states old and new assignment roles while preserving valid-member mentions',()=>{
   const [message]=notice(graph([node('a','new')]),graph([node('a','old')]));
-  expect(message!.content).toContain('已从 Person old 改派给 Person new');
+  expect(message!.content).toContain('已从 <mention type="user" target_id="old"/> 改派给 <mention type="user" target_id="new"/>');
   expect(message!.content).toContain('target_id="old"');expect(message!.content).toContain('target_id="new"');
-  expect(message!.metadata.attention_actor_ids).toEqual(['new','old']);
+  expect(message!.metadata).toMatchObject({
+    title:'Task a', actor_display_name:'Operator', mentioned_user_ids:['old','new'], attention_actor_ids:['old','new'],
+    previous_assignee:{type:'agent',id:'old',name:'Person old'}, assignee:{type:'agent',id:'new',name:'Person new'},
+  });
+  expect(message!.content.match(/<mention /g)).toHaveLength(2);
+  expect(message!.content).not.toContain('Operator：');
 });
 it('locates original and new parents and directly affected owners even for an unassigned child',()=>{
   const parents=[node('old-parent','old-owner'),node('new-parent','new-owner')];
   const [message]=notice(graph([...parents,node('child',null,'new-parent')]),graph([...parents,node('child',null,'old-parent')]));
   expect(message!.content).toContain('所属父任务从 [Task old-parent]');expect(message!.content).toContain('变为 [Task new-parent]');
   expect(message!.metadata.task_refs).toEqual(['child','old-parent','new-parent'].map(node_id=>({graph_id:'g',node_id})));
-  expect(message!.metadata.attention_actor_ids).toEqual(['old-owner','new-owner']);
+  expect(message!.metadata.attention_actor_ids).toEqual([]);
 });
 it('identifies both directed dependency endpoints without copying full requirements or unrelated owners',()=>{
   const nodes=[node('a','a-owner'),node('b','b-owner'),node('unrelated','unrelated-owner')];
@@ -47,7 +52,7 @@ it('renders nine-status Chinese labels including proposed and backlog without un
   }
 });
 
-it('notifies proposed card creator on human decisions with previous_status, while keeping creator-agent self-cleanup neutral', () => {
+it('retains the proposed change on human decisions with previous_status, while keeping creator-agent self-cleanup neutral', () => {
   const createdByPa = { type: 'agent', id: 'pa' };
   const humanAssignee = { type: 'user', id: 'u1' };
   const resolveActor = (ref: Record<string, any> | null) => ref ? { display_name: 'Actor ' + ref.id, user_id: ref.id } : null;
@@ -65,11 +70,11 @@ it('notifies proposed card creator on human decisions with previous_status, whil
     expect(msg!.metadata).toMatchObject({
       previous_status: 'proposed',
       status: nextStatus,
-      attention_actor_ids: expect.arrayContaining(['u1', 'pa']),
+      attention_actor_ids: [],
     });
   }
 
-  // Human deleting an unassigned proposed card still notifies created_by with previous_status: 'proposed'.
+  // Human deleting an unassigned proposed card retains previous_status: 'proposed'.
   const [deletedByHuman] = taskNotices(
     graph([]),
     graph([{ ...node('p2', null), assignee: null, created_by: createdByPa, status: 'proposed' }]),
@@ -82,7 +87,7 @@ it('notifies proposed card creator on human decisions with previous_status, whil
   expect(deletedByHuman!.metadata).toMatchObject({
     previous_status: 'proposed',
     status: null,
-    attention_actor_ids: ['pa'],
+    attention_actor_ids: [],
   });
 
   // Ordinary todo -> closed does not label as rejected proposal.
@@ -125,4 +130,28 @@ it('notifies proposed card creator on human decisions with previous_status, whil
   );
   expect(selfDeleted!.content).toContain('过期提议已收起（已删除，原入口已失效）');
   expect(selfDeleted!.metadata.attention_actor_ids).toEqual([]);
+});
+
+it('selects action recipients by the transition, suppressing the operator, duplicates and ineligible members',()=>{
+  const parent=node('parent','manager');
+  const child={...node('child','worker','parent'),created_by:actor('manager')};
+  const changed=(status:string, before:string|null='doing',patch:Record<string,unknown>={}) =>
+    notice(graph([parent,{...child,status,...patch}]),graph(before?[parent,{...child,status:before}]:[parent]))[0]!.metadata;
+  expect(changed('proposed',null).mentioned_user_ids).toEqual([]);
+  expect(changed('proposed',null,{proposed_for_user_id:'human'}).mentioned_user_ids).toEqual(['human']);
+  expect(changed('todo',null).mentioned_user_ids).toEqual([]);
+  expect(changed('doing',null).mentioned_user_ids).toEqual(['worker']);
+  expect(changed('doing','paused').mentioned_user_ids).toEqual(['worker']);
+  expect(changed('doing','doing',{title:'new'}).mentioned_user_ids).toEqual([]);
+  expect(changed('doing','doing',{description:'new'}).mentioned_user_ids).toEqual(['worker']);
+  expect(changed('doing','doing',{assignee:null})).toMatchObject({assignee:null,mentioned_user_ids:['worker']});
+  expect(changed('paused').mentioned_user_ids).toEqual(['worker']);
+  expect(changed('closed','waiting').mentioned_user_ids).toEqual(['worker']);
+  expect(changed('closed','todo').mentioned_user_ids).toEqual([]);
+  expect(changed('done').mentioned_user_ids).toEqual(['manager']);
+  expect(changed('in_review').mentioned_user_ids).toEqual(['manager']);
+  expect(notice(graph([parent]),graph([parent,child]))[0]!.metadata.mentioned_user_ids).toEqual(['worker']);
+  const [msg]=taskNotices(graph([node('a','new')]),graph([node('a','old')]),'Worker',ref=>({user_id:ref!.id,display_name:'Same'}),uid=>uid!=='new',{kind:'agent',id:'old'});
+  expect(msg!.metadata.mentioned_user_ids).toEqual([]);
+  expect(msg!.content).not.toContain('<mention');
 });

@@ -36,7 +36,7 @@ import { contactDetail, contactPage, mentionContactNames, peoplePage, personProf
 import { resolveMessagePreviews, sanitizeMessagePreviewLinks } from './message-previews.js';
 import { allowedBrowserOrigins } from './server.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
-import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
+import { ownTaskNotice, taskNotice, captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
 import { assertMessageAttempt, messageAttemptPayload } from './message-attempts.js';
 import { executionCleanupRevision } from './agent-deletion.js';
@@ -265,6 +265,16 @@ export class Messaging {
   mentionedUsers(conversationId:string,content:string):Row[] {
     const targets = new Set([...content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)].map(match => match[1]));
     return this.members(conversationId).filter(user=>targets.has(user.id));
+  }
+  /** Read system Task recipients from the frozen member IDs rather than member-editable text. */
+  messageMentions(message:Row):Row[] {
+    const task = taskNotice(message);
+    if (!task) return this.mentionedUsers(message.conversation_id,message.content);
+    const targets = new Set(task.mentioned_user_ids);
+    return this.members(message.conversation_id).filter(user=>targets.has(user.id));
+  }
+  messageMentionedAgents(message:Row):string[] {
+    return this.messageMentions(message).filter(user=>user.username.startsWith('agent:')).map(user=>user.username.slice(6));
   }
   /** Resolve the same XML mention format used by Web and native clients. */
   mentionedAgents(conversationId: string, content: string): string[] {
@@ -1019,10 +1029,19 @@ export class Messaging {
   /** Persist a task event inside the caller's graph transaction; never publish early. */
   persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
     const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,...(threadRootId?{thread_root_id:threadRootId}:{})});
-    this.enqueueRelays(m,null,this.relayAgents(id),[],contextOnlyAgentId);
-    for(const agentId of metadata.attention_actor_ids ?? [])if(taskContextEligible(this.db,agentId,id))
-      this.db.prepare('INSERT OR IGNORE INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES(?,?,?,?)').run(agentId,m.id,id,'full');
+    this.queueTaskNotice(m,contextOnlyAgentId);
     return m;
+  }
+  /** Index actual relay and observation recipients within the message transaction. */
+  queueTaskNotice(m:ChatMessage,contextOnlyAgentId?:string):void {
+    const relays=this.enqueueRelays(m,null,this.relayAgents(m.conversation_id),[],contextOnlyAgentId);
+    const recipients=new Set<string>(relays.map(row=>JSON.parse(row.payload_json).agent_id));
+    for(const binding of all(this.db,`SELECT b.* FROM pa_source_events e JOIN personal_agent_bindings b USING(binding_id)
+      WHERE e.message_id=? AND e.state='pending'`,m.id)) {
+      if(this.ctx.personal?.messageAllowed(binding,m))recipients.add(binding.agent_id);
+    }
+    for(const agentId of recipients)if(taskContextEligible(this.db,agentId,m.conversation_id))
+      this.db.prepare('INSERT OR IGNORE INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES(?,?,?,?)').run(agentId,m.id,m.conversation_id,'full');
   }
   /** Read one fixed authority range; the index contains references, never a second message body. */
   syncTaskContext(agentId:string, after:number, through:number|undefined, limit:number, allowedSource?:((id:string)=>boolean), pending:string[]=[]):Row {
@@ -1035,11 +1054,18 @@ export class Messaging {
         const allowed=row.projection_kind==='revoked'||row.projection_kind==='full'&&taskContextEntryAllowed(this.db,row)&&(!allowedSource||allowedSource(row.conversation_id));
         const ref={seq:row.seq,message_id:row.message_id,conversation_id:row.conversation_id,projection_kind:row.projection_kind,allowed};
         if(!allowed)return ref;
-        const m=row.projection_kind==='revoked'?taskContextRevocation(this.db,row.message_id):this.message(row.message_id);
+        // Normal originals are available through chat only. The control channel carries no display text.
+        const control=row.projection_kind==='full' && one(this.db,`SELECT json_extract(system_notice_json,'$.human_control') AS proof FROM messages
+          WHERE id=? AND (json_extract(system_notice_json,'$.human_control.scope.agent_id')=?
+          OR EXISTS (SELECT 1 FROM json_each(system_notice_json,'$.mentioned_user_ids') m JOIN users u ON u.id=m.value WHERE u.username='agent:'||?))`,row.message_id,agentId,agentId)?.proof;
+        if(row.projection_kind==='full'&&!control)return ref;
+        const m=row.projection_kind==='revoked'?taskContextRevocation(this.db,row.message_id):{
+          ...this.message(row.message_id),content:'',system_notice:{kind:'task_graph',human_control:JSON.parse(control)},
+        };
         if(!m)return {...ref,allowed:false};
         const c=one(this.db,'SELECT type FROM conversations WHERE id=?',row.conversation_id);
         return {...ref,input:{agent_id:agentId,conversation_id:row.conversation_id,relay_task_id:'task-context:'+row.message_id+':'+agentId,idempotency_key:row.message_id+':'+agentId,
-          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:row.projection_kind==='revoked'?[]:this.members(row.conversation_id).map(u=>this.actor(u)),metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}}};
+          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:[],metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true,context_only:true,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}}};
       });
       const revoked_message_ids=pending.filter(messageId=>{
         const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',agentId,messageId);
@@ -1091,15 +1117,13 @@ export class Messaging {
     const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
       ? String((m.system_notice as { agent_id: string }).agent_id)
       : null;
-    const taskAttention = isTaskNotice && Array.isArray((m.system_notice as { attention_actor_ids?: unknown[] } | undefined)?.attention_actor_ids)
-      ? new Set(((m.system_notice as { attention_actor_ids: unknown[] }).attention_actor_ids).filter((value): value is string => typeof value === 'string'))
-      : null;
     const members = this.members(c.id);
     const participants = members.map(u => this.actor(u));
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
     const nodeMessage = agentMessageSources(this.db, m);
     for (const a of agents) {
       if (excluded.has(a.agent_id)) continue;
+      if (isTaskNotice && (ownTaskNotice(m,a.agent_id) || !taskContextEligible(this.db,a.agent_id,c.id))) continue;
       if (isFailureBounce) {
         if (!failureBounceTarget || a.agent_id !== failureBounceTarget || a.agent_id === failureBounceFailedAgent) continue;
       }
@@ -1109,14 +1133,14 @@ export class Messaging {
       if (!chatAllowed(this.db,a.agent_id,m.id)) continue;
       const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
       if (personal && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, m)) continue;
-      if (!isFailureBounce && !taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
+      if (!isFailureBounce && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
       const relayKey = options.keyPrefix
         ? `${options.keyPrefix}:${m.id}:${a.agent_id}`
         : `${options.key ?? m.id}:${a.agent_id}`;
       if (one(this.db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", relayKey)) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
       const id = randomUUID().replaceAll("-","");
-      const mentioned = [...new Set([...this.mentionedAgents(c.id,m.content), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
+      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
       const agentReceipt = m.receipts_requested && this.db.prepare(`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
@@ -1183,7 +1207,7 @@ export class Messaging {
     const provider=storedProviderFacts(this.db,message.id);
     const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
     const profile=one(this.db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
-    const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.mentionedAgents(message.conversation_id,message.content);
+    const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.messageMentionedAgents(message);
     return {owner_direct:ownerDirect(this.db,agentId,message.id),
       owner_internal:!!profile && isOwnerInternalConversation(this.db,message.conversation_id,profile.owner_id),
       ...(profile && !chat.external_source
@@ -1202,7 +1226,8 @@ export class Messaging {
     if(!agent)return false;
     const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',payload.agent_id,task.message_id);
     if(entry?.projection_kind==='revoked')return !!taskContextRevocation(this.db,task.message_id);
-    if(entry)return taskContextEntryAllowed(this.db,entry);
+    if(entry && !taskContextEntryAllowed(this.db,entry))return false;
+    if(payload.message && taskNotice(payload.message) && (!entry || !threadAddressesAgent(this.db,task.message_id,agent.agent_id)))return false;
     const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',payload.agent_id);
     const messageRow = personal ? one(this.db,'SELECT * FROM messages WHERE id=?',task.message_id) : undefined;
     if(personal && messageRow && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, messageRow)) return false;
@@ -1398,7 +1423,7 @@ export class Messaging {
       const graphIds = this.ctx.gateway.tasks.closeForConversationDissolution(id,userId,at);
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
       return graphIds;
-    });
+    }, notice => this.queueTaskNotice(notice));
     publishContacts?.();
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
     if (notices.length) this.publishMessages(notices);
@@ -1678,11 +1703,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     }
     if (b.visibility !== undefined) {
-      transaction(db,()=>{
+      const withdrawals=transaction(db,()=>{
         const before=captureTaskContextAccess(db,{conversationIds:[id]});
         db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
-        revokeLostTaskContextAccess(db,before,p.id);
+        return revokeLostTaskContextAccess(db,before,p.id,m=>s.queueTaskNotice(m));
       });
+      s.publishMessages(withdrawals);
       s.wakePersonalForConversation(id);
     }
     const prefChanged = b.is_pinned !== undefined || b.is_muted !== undefined;
@@ -1823,7 +1849,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
-    });
+    }, notice => s.queueTaskNotice(notice));
     publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {

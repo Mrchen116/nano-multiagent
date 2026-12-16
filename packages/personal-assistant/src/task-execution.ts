@@ -11,9 +11,8 @@ interface Options {
   drain(sessionId:string):Promise<void>;
   context(binding:SessionBinding):Promise<{messages:{inputId:string;conversationId:string;content:{type:'text';text:string}[]}[];revoked:string[];unavailable?:boolean}>;
 }
-/** Resolve product scope and edge-triggered doing watermarks without scheduling a polling loop. */
+/** Resolve current responsibility, waiting deadlines and authenticated stops. */
 export class TaskExecution {
-  private readonly waitingAgents=new Set<string>();
   private readonly nextEventCueExpiry=new Map<string, number | null>();
   private expiryTimer?: ReturnType<typeof setInterval>;
   private hostClock = false;
@@ -31,7 +30,7 @@ export class TaskExecution {
   private scope(binding:SessionBinding):string|undefined {
     return this.options.agents.find(a=>a.agentId===binding.agentId)?.mode==='global'?undefined:this.options.store.imConversation(binding.agentId,binding.conversationId);
   }
-  /** Read current full responsibility and compute unconsumed doing_wake transitions. */
+  /** Read current responsibility without starting work. */
   async snapshot(identity:{sessionId:string;agentId:string;ownerId:string}):Promise<TaskExecutionSnapshot> {
     if(!this.options.store.lifecycle.allowed(identity.agentId))return {kind:'quiescent',tasks:[],reason:'agent_disabled'};
     return this.options.store.lifecycle.run(identity.agentId,undefined,()=>this.snapshotAdmitted(identity));
@@ -51,14 +50,6 @@ export class TaskExecution {
       if(!frame.payload.ok)throw new Error('Task source unavailable');
       const items=(frame.payload.result as {items:TaskResponsibility[]}).items;
       const tasks:TaskResponsibility[]=items.map(item=>{
-        let unwoken_doing=false;
-        if(item.status==='doing'&&item.doing_wake?.assignee_id===binding.agentId){
-          if(item.doing_wake.actor.type==='agent'&&item.doing_wake.actor.id===binding.agentId){
-            this.options.store.advanceDoingWatermark(binding.agentId,item.graph_id,item.node_id,item.doing_wake.revision);
-          }else{
-            unwoken_doing=item.doing_wake.revision>this.options.store.doingWatermark(binding.agentId,item.graph_id,item.node_id);
-          }
-        }
         const refs = this.options.store.toolReferences;
         const conversationRef = refs.conversationRef(binding.agentId, item.conversation.id);
         const threadRootRef = typeof item.thread_root_id === 'string' && item.thread_root_id
@@ -83,13 +74,10 @@ export class TaskExecution {
           ...(item.root_title?{root_title:item.root_title}:{}),
           ...(item.root_goal_summary!==undefined?{root_goal_summary:item.root_goal_summary}:{}),
           ...(item.parent_path?{parent_path:item.parent_path}:{}),
-          ...(item.doing_wake!==undefined?{doing_wake:item.doing_wake}:{}),
-          ...(unwoken_doing?{unwoken_doing:true}:{}),
           ...(projectedWait?{wait:projectedWait}:{}),
           ...(item.resume_request?{resume_request:item.resume_request}:{}),
         };
       });
-      if(tasks.some(t=>t.status==='waiting'&&t.wait?.schedule_id))this.waitingAgents.add(binding.agentId);else this.waitingAgents.delete(binding.agentId);
       let earliestExpiry: number | null = null;
       for (const t of tasks) {
         if (t.status !== 'waiting' || t.wait?.kind !== 'event_cue' || typeof t.wait.expires_at !== 'string') continue;
@@ -100,14 +88,8 @@ export class TaskExecution {
         if (earliestExpiry === null || effectiveAt < earliestExpiry) earliestExpiry = effectiveAt;
       }
       this.nextEventCueExpiry.set(binding.agentId, earliestExpiry);
-      return {kind:tasks.some(t=>t.unwoken_doing)?'continue':'quiescent',tasks};
+      return {kind:'quiescent',tasks};
     } catch {return {kind:'unavailable',...empty,reason:'task_source_unavailable'};}
-  }
-  /** Persist consumed doing_wake watermarks after the runtime completes the corresponding wake turn. */
-  ackDoing(input:{sessionId:string;agentId:string;ownerId:string;items:{graph_id:string;node_id:string;revision:number}[]}):{ok:true} {
-    const binding=this.binding(input);
-    for(const item of input.items)this.options.store.advanceDoingWatermark(binding.agentId,item.graph_id,item.node_id,item.revision);
-    return {ok:true};
   }
   /** Resolve a Schedule only within the assignee's current product session scope. */
   async inspect(input:{agent_id:string;conversation_id:string;schedule_id:string}):Promise<TaskWaitInspection> {
@@ -146,8 +128,7 @@ export class TaskExecution {
     const pauseResult=frame.payload.result as {paused:number;offline_unmirrored?:boolean};
     const result={...cancelled,paused:Number(pauseResult.paused)};
     if(!pauseResult.offline_unmirrored) {
-      // The authority transaction created the real Task originals. Admit those same
-      // IDs passively; a parallel private summary would split their consumption.
+      // Keep the stop fence until the authenticated control is durable.
       const prepared=await this.options.context(binding);
       if(prepared.unavailable)throw new Error('Task context synchronization unavailable');
       await this.options.runtime.request('task.context.passive',{sessionId:binding.sessionId,agentId:binding.agentId,...prepared});
@@ -162,24 +143,6 @@ export class TaskExecution {
     for(const intent of intents)
       if(this.options.store.lifecycle.allowed(intent.binding.agentId,intent.input.lifecycle_revision??1)&&intent.action==='task-stop'&&!intent.text)
         await this.stop(intent.binding,intent.input);
-  }
-  /** Restore responsibility even when a UI action preceded the first chat input. */
-  async recover(agentIds:string[]):Promise<void> {
-    for(const agentId of agentIds) {
-      if(!this.options.store.lifecycle.allowed(agentId))continue;
-      await this.options.store.lifecycle.run(agentId,undefined,async()=>{
-      const config=this.options.agents.find(a=>a.agentId===agentId)!;
-      if(config.features?.task_graph===false||config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'))return;
-      const frame=await this.options.relay.request('task.execution.scopes',{node_id:this.options.nodeId,agent_id:agentId,request_id:randomUUID()});
-      if(!frame.payload.ok)return;
-      const scopes=(frame.payload.result as {conversation_ids:string[]}).conversation_ids;
-      for(const conversationId of config.mode==='global'?(scopes.length?[`global:${agentId}`]:[]):scopes) {
-        const binding=this.options.store.bindingFor(agentId,conversationId)??this.options.store.bind({agentId,conversationId,sessionId:randomUUID(),ownerId:this.options.ownerId,cwd:config.workspace,revision:config.revision});
-        await this.options.runtime.request('session.ensure',(({conversationId,...value})=>value)(binding));
-      }
-      await this.changed(agentId);
-      });
-    }
   }
   /** Switch expiry sweeps to an isolated logical clock; disables wall-clock polling. */
   useClock(now: () => number): void {
@@ -228,13 +191,17 @@ export class TaskExecution {
         totalExpired += count;
         const nextMs = typeof result?.next_expiry_at === 'string' ? Date.parse(result.next_expiry_at) : NaN;
         if (count > 0) {
-          await this.changed(config.agentId, false);
+          await this.changed(config.agentId);
         }
         this.nextEventCueExpiry.set(config.agentId, Number.isFinite(nextMs) ? nextMs : null);
       } catch { /* Retry on next sweep or after task mutation. */ }
     }
     return totalExpired;
   }
-  async changed(agentId:string,reset=true):Promise<void> {this.nextEventCueExpiry.delete(agentId);if(!this.options.store.lifecycle.allowed(agentId))return;await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId,reset}));}
-  async watch():Promise<void> {await Promise.allSettled([...this.waitingAgents].map(id=>this.changed(id,false)));}
+  /** Invalidate current work without creating or activating a session. */
+  async changed(agentId:string):Promise<void> {
+    this.nextEventCueExpiry.delete(agentId);
+    if(!this.options.store.lifecycle.allowed(agentId))return;
+    await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId}));
+  }
 }

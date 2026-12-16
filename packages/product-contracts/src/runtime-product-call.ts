@@ -58,7 +58,7 @@ export const productCalls = {
   'inbox.image':rpc(z.object({url:id,message_id:id}),z.object({data:text,source:z.object({conversationId:id,messageId:id,url:id})})),
   'inbox.prepare':rpc(z.object({content}),z.object({prepared:z.literal(true)})),
   'memory.resolve_request':rpc(z.object({ref:id}),id),
-  'memory.sources.refresh':rpc(z.object({includePendingTaskContext:bool.optional()}),z.object({synchronized:bool,pendingTaskContext:z.array(dataObject).optional()})),
+  'memory.sources.refresh':rpc(z.object({includePendingTaskContext:bool.optional(),taskReads:z.array(z.object({sessionId:id,callId:id})).optional()}),z.object({synchronized:bool,taskSignals:z.array(z.object({messageId:id,human:bool})).optional(),pendingTaskContext:z.array(dataObject).optional()})),
   'memory.conversations':rpc(z.object({action:z.enum(['info','read','search']),target:id,message_id:text.optional(),cutoff:z.number(),afterTime:z.number()})
     .refine(v=>v.afterTime<=v.cutoff),dataObject),
   'schedule.delete':rpc(scheduleDelete,dataObject),

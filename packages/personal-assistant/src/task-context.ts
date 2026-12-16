@@ -10,7 +10,20 @@ export interface PendingTaskContextItem {messageId:string;conversationId:string;
 interface Options {nodeId:string;ownerId:string;agents:AgentConfiguration[];store:NodeStore;inbox:InboxStore;runtime:RuntimePort;
   relay:{request(type:string,payload:Record<string,unknown>):Promise<ProtocolFrame>};refreshSources(agentId:string):Promise<void>;
   settlePersonalInputs?:(agentId:string,sessionId:string)=>Promise<void>}
-/** Product owner of original Task-message catch-up and native consumption receipts. */
+/** Check only the listed chat IDs. A zero-length cut never pulls or advances the control stream. */
+export async function revokedTasks(options:Pick<Options,'nodeId'|'relay'>, agent:string, ids:string[]) {
+  const revoked=new Set<string>();
+  for(let offset=0;offset<ids.length;offset+=64) {
+    const frame=await options.relay.request('task.context.sync',{node_id:options.nodeId,agent_id:agent,
+      request_id:randomUUID(),after:0,through:0,limit:1,pending:ids.slice(offset,offset+64)});
+    const result=frame.payload.result as {revoked_message_ids?:string[]} | undefined;
+    if (!frame.payload.ok || !Array.isArray(result?.revoked_message_ids)) throw Error('Cannot verify task message access');
+    for(const id of result.revoked_message_ids)revoked.add(id);
+  }
+  return revoked;
+}
+
+/** Synchronize revocations and control evidence independently from chat consumption. */
 export class TaskContext {
   private readonly syncing=new Map<string,{started:boolean;done:Promise<void>}>();
   constructor(private readonly options:Options){
@@ -21,14 +34,24 @@ export class TaskContext {
     if(!binding||binding.agentId!==identity.agentId||binding.ownerId!==identity.ownerId||binding.ownerId!==this.options.ownerId)throw new Error('Task context identity mismatch');
     this.options.store.lifecycle.assert(identity.agentId);return binding;
   }
+  /** A delayed Inbox tool call can outlive the last native step's access check. */
+  async validateRead(agent:string,target:string):Promise<void> {
+    const ids=this.options.inbox.taskNotices(agent,target).map(input=>input.message.id);
+    for(const id of await revokedTasks(this.options,agent,ids))this.options.inbox.revokeSystemContext(agent,id);
+  }
   private async sync(agentId:string):Promise<void> {
     const previous=this.syncing.get(agentId);
     if(previous && !previous.started)return previous.done;
     const cut={started:false,done:Promise.resolve()};
     cut.done=(previous?.done??Promise.resolve()).catch(()=>{}).then(async()=>{
       cut.started=true;
-      const config=this.options.agents.find(item=>item.agentId===agentId);
       await this.options.refreshSources(agentId);
+      const revoke=(id:string,cid:string)=>{
+        for(const key of [id,'control:'+id]) {
+          this.options.store.revokeSystemContext(agentId,key,cid);
+          this.options.inbox.revokeSystemContext(agentId,key);
+        }
+      };
       let after=this.options.store.taskContextCursor(agentId),through:number|undefined;
       do {
         const pending:string[]=[];
@@ -38,17 +61,19 @@ export class TaskContext {
         const page=frame.payload.result as {through:number;next:number;items:{message_id:string;conversation_id:string;projection_kind?:string;allowed:boolean;input?:RelayInput}[];revoked_message_ids:string[]};
         if(!Number.isSafeInteger(page.through)||!Number.isSafeInteger(page.next)||page.next<after||page.next>page.through||through!==undefined&&through!==page.through||page.next===after&&page.next!==page.through)throw new Error('Invalid Task context fixed range');
         through=page.through;
-        const revoke=(id:string,cid:string)=>{this.options.store.revokeSystemContext(agentId,id,cid);this.options.inbox.revokeSystemContext(agentId,id);};
+        // Chat owns delivery. This cursor only carries authority facts and cannot
+        // turn a missed notification or a self-authored change into a new wake.
         for(const item of page.items) {
-          if(item.allowed&&item.input) {
-            if(config?.personal&&item.projection_kind!=='revoked'&&!this.options.inbox.input(agentId,item.input.message.id)) {
-              const staged=structuredClone(item.input);
-              staged.metadata={...staged.metadata,personal_unclassified:true};
-              this.options.inbox.receive(staged,false);
-            } else {
-              this.options.inbox.receive(item.input,false);
-            }
-          } else revoke(item.message_id,item.conversation_id);
+          if(!item.allowed) {revoke(item.message_id,item.conversation_id);continue;}
+          const input=item.input;
+          if(!input)continue;
+          if(item.projection_kind==='revoked')this.options.inbox.receive(input,false);
+          else if(input.message.system_notice?.human_control) {
+            const {human_control}=input.message.system_notice;
+            this.options.inbox.receive({...input,metadata:{...input.metadata,task_context:true,context_only:true},
+              message:{...input.message,id:'control:'+item.message_id,content:'',
+                system_notice:{kind:'task_graph',human_control}}},false);
+          }
         }
         for(const id of page.revoked_message_ids??[]){const row=this.options.store.systemContextInput(agentId,id);if(row)revoke(id,row.conversation_id);}
         // Inbox writes precede this cursor. A crash retries immutable IDs, never skips originals.
@@ -56,10 +81,12 @@ export class TaskContext {
       }while(after<through);
       // Revalidate every pending original after the fixed cut, not just the first
       // page. A membership change may occur while a large catch-up is paging.
-      const ids=[...new Set([
-        ...this.options.store.systemContextInputs(agentId,'prepared').map(row=>row.message_id),
-        ...this.options.inbox.prepareSystemContext(agentId,'').map(message=>message.inputId)
-      ])];
+      const origin=(id:string)=>id.replace(/^control:/,'');
+      const pending = new Map<string,string>();
+      for(const row of this.options.store.systemContextInputs(agentId,'prepared'))pending.set(origin(row.message_id),row.conversation_id);
+      for(const message of this.options.inbox.prepareSystemContext(agentId,''))pending.set(origin(message.inputId),message.conversationId);
+      for(const input of this.options.inbox.taskNotices(agentId))pending.set(input.message.id,input.conversation_id);
+      const ids=[...pending.keys()];
       for(let i=0;i<ids.length;i+=32) {
         const frame=await this.options.relay.request('task.context.sync',{node_id:this.options.nodeId,agent_id:agentId,request_id:randomUUID(),after,through,limit:32,pending:ids.slice(i,i+32)});
         this.options.store.lifecycle.assert(agentId);
@@ -67,10 +94,7 @@ export class TaskContext {
         const page=frame.payload.result as {through:number;next:number;revoked_message_ids:string[]};
         if(page.through!==through||page.next!==after)throw new Error('Invalid Task context revalidation cut');
         for(const id of page.revoked_message_ids??[]) {
-          const message=this.options.inbox.prepareSystemContext(agentId,'').find(message=>message.inputId===id);
-          const row=this.options.store.systemContextInput(agentId,id);
-          this.options.store.revokeSystemContext(agentId,id,row?.conversation_id??message?.conversationId??'');
-          this.options.inbox.revokeSystemContext(agentId,id);
+          revoke(id,pending.get(id)??'');
         }
       }
     });
@@ -118,23 +142,17 @@ export class TaskContext {
     this.binding(identity);
     if(store.taskContextRetired(sessionId))return [];
     const revoked=new Set(store.systemContextInputs(agentId,'revoked').map(row=>row.input_id));
-    return inbox.prepareSystemContext(agentId,sessionId)
-      .filter(message=>(config.mode==='global'||message.conversationId===scope)&&!revoked.has(message.inputId))
-      .filter(message=>{
-        const state=store.systemContextInput(agentId,message.inputId)?.state;
-        return state!=='consumed'&&state!=='revoked';
-      })
-      .map(message=>{
-        const original=inbox.input(agentId,message.inputId);
-        const noticeTime=(original?.message.system_notice as {event_time?:string}|undefined)?.event_time;
-        const parsed=Date.parse(String(original?.message.created_at??noticeTime??''));
-        return {
-          messageId:message.inputId,
-          conversationId:message.conversationId,
-          conversationRef:message.conversationRef ?? store.toolReferences.conversationRef(agentId,message.conversationId),
-          timeMs:Number.isFinite(parsed)?parsed:0,
-          text:message.content.map(part=>part.text??'').join('\n'),
-        };
+    return inbox.taskNotices(agentId)
+      .filter(input=>(config.mode==='global'||input.conversation_id===scope)&&!revoked.has(input.message.id))
+      .map(input=>{
+        const message=input.message;
+        const parsed=Date.parse(String(message.created_at??message.system_notice?.event_time??''));
+        const projected=store.toolReferences.projectMessageRecord(agentId,{
+          id:message.id,conversation_id:input.conversation_id,sender_type:'system',system_notice:message.system_notice,
+        });
+        return {messageId:message.id,conversationId:input.conversation_id,
+          conversationRef:store.toolReferences.conversationRef(agentId,input.conversation_id),
+          timeMs:Number.isFinite(parsed)?parsed:0,text:JSON.stringify(projected)};
       });
   }
 

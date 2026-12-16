@@ -24,7 +24,7 @@ describe('dsh-integration task thread affinity context', () => {
     expect(proactiveSkill).toContain('thread');
   });
 
-  it('delivers short conversation_id + thread_root_id + delivery_target in global system prompt, task-execution, and task-feedback for global and single_thread modes', async () => {
+  it('delivers short conversation_id + thread_root_id + delivery_target in global system prompt and task-feedback for global and single_thread modes', async () => {
     for (const mode of ['global', 'single_thread'] as const) {
       const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome(`nano-task-thread-${mode}-`);
       let client: RuntimeClient | undefined;
@@ -53,16 +53,13 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
           status: 'doing' as const,
           updated_at: '2026-12-06T00:00:00Z',
           revision: 1,
-          unwoken_doing: true,
-          doing_wake: { revision: 1, at: '2026-12-06T00:00:00Z', actor: { type: 'user' as const, id: 'owner' }, assignee_id: 'a' },
           conversation: { id: 'conv_long_canonical_1234567890' },
           conversation_ref: 'c_ab12cd',
           thread_root_id: 'm_98fe76',
           delivery_target: 'c_ab12cd:m_98fe76',
           relative_url: '/tasks/tg_1',
         };
-        client.rpc.handle('product.task_execution.ack', () => ({ ok: true }));
-        client.rpc.handle('product.task_execution.snapshot', () => (done ? { kind: 'quiescent', tasks: [] } : { kind: 'continue', tasks: [task] }));
+        client.rpc.handle('product.task_execution.snapshot', () => (done ? { kind: 'quiescent', tasks: [] } : { kind: 'quiescent', tasks: [task] }));
         client.rpc.handle('product.call', value => {
           const call = value as { method: string; args: Record<string, unknown> };
           if (call.method === 'task_graph') {
@@ -107,6 +104,10 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
           bindings: [],
         });
         await client.rpc.request('session.ensure', { sessionId: 's', agentId: 'a', ownerId: 'owner', revision: '1', cwd: home });
+        const channel = mode === 'global' ? 'inbox' : 'task-notice';
+        await client.rpc.request('session.submit', { sessionId: 's', inputId: 'notice', mode: 'followup',
+          source: { kind: 'system', actorId: 'a', channel, messageId: 'notice' },
+          content: [{ type: 'text', text: 'Check the task in this conversation.' }] });
         await expect.poll(() => sent.length).toBe(1);
         await expect.poll(async () => (await client!.rpc.request('session.observe', { sessionId: 's' }) as { status: string }).status).toBe('idle');
 
@@ -120,21 +121,8 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
           expect(systemText).toContain('delivery_target');
         }
 
-        // Inspect assembled task-execution prompt on step 1
-        const wakeMsg = calls[0].messages.find((m: any) => m.source?.channel === 'task-execution');
-        const wakeText = wakeMsg.content[0].text as string;
-        const wakeJson = JSON.parse(wakeText.split('\n').find(l => l.startsWith('{'))!);
-        expect(wakeJson.tasks[0]).toMatchObject({
-          conversation_id: 'c_ab12cd',
-          thread_root_id: 'm_98fe76',
-          delivery_target: 'c_ab12cd:m_98fe76',
-        });
-        expect(wakeText).not.toContain('conv_long_canonical_1234567890');
-        if (mode === 'single_thread') {
-          expect(wakeText).toContain('send_message(target=delivery_target) and end with NO_REPLY');
-        } else {
-          expect(wakeText).toContain("send_message to the Task's delivery_target");
-        }
+        expect(JSON.stringify(calls[0].messages)).not.toContain('Current Task context:');
+        expect(JSON.stringify(calls[0].messages)).not.toContain('conv_long_canonical_1234567890');
 
         // Inspect assembled task-feedback prompt on step 2
         const feedbackMsg = calls[1].messages.find((m: any) => m.source?.channel === 'task-feedback');

@@ -1,3 +1,4 @@
+import {taskNoticeFields,taskSignal} from './system-notice.js';
 import {computerOwnerText} from './computer-source.js';
 import { sourceInstant } from './attention.js';
 import { InboxReviews } from './inbox-review.js';
@@ -192,7 +193,7 @@ export class InboxStore {
         const body=JSON.parse(page.body) as {messages:{content:{content_type?:string}[]}[];next_cursor?:string};
         let imageIndex=0;
         const retainImageIndices:number[]=[];
-        for(const [index,message] of body.messages.entries())for(const part of message.content) {
+        for(const [index,message] of body.messages.entries())for(const part of message.content ?? []) {
           if(!isRasterImageMime(part.content_type))continue;
           if(keep.has(original[index]!.seq))retainImageIndices.push(imageIndex);
           imageIndex++;
@@ -717,7 +718,7 @@ export class InboxStore {
     this.scheduleAt(input, high ? 0 : now + CHAT_BACKGROUND_DELAY_MS);
   }
   private scheduleAt(input:RelayInput, dueAt:number):void {
-    if(input.metadata.personal_unclassified || input.metadata.task_context || input.message.system_notice?.kind==='task_graph' || input.metadata.context_only)return;
+    if(input.metadata.personal_unclassified || input.metadata.task_context || input.metadata.context_only)return;
     // Admission can finish out of arrival order (particularly after a review retry).
     this.db.prepare(`INSERT OR IGNORE INTO inbox_schedule(ord,seq,agent_id,due_at)
       SELECT max(seq,coalesce((SELECT max(ord) FROM inbox_schedule),0)+1,coalesce((SELECT max(watermark) FROM wakes),0)+1),seq,agent_id,?
@@ -816,39 +817,46 @@ export class InboxStore {
   private entries(agent: string, target?: string): Entry[] {
     return this.db.prepare("SELECT * FROM inbox WHERE agent_id=? AND consumed=0 AND review_state='admitted' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0 AND (? IS NULL OR target=?) ORDER BY seq").all(agent, target ?? null, target ?? null) as unknown as Entry[];
   }
-  /** Count unread admitted conversational Inbox entries (excluding passive task_graph system notices) for sync deltas. */
+  /** Count unread admitted conversational Inbox entries (excluding private control records) for sync deltas. */
   unreadEntryCount(agent: string): number {
-    return Number((this.db.prepare("SELECT count(*) AS n FROM inbox WHERE agent_id=? AND consumed=0 AND review_state='admitted' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0 AND coalesce(json_extract(payload,'$.message.system_notice.kind'),'')!='task_graph'").get(agent) as { n: number } | undefined)?.n ?? 0);
+    return Number((this.db.prepare("SELECT count(*) AS n FROM inbox WHERE agent_id=? AND consumed=0 AND review_state='admitted' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0 AND coalesce(json_extract(payload,'$.metadata.task_context'),0)=0").get(agent) as { n: number } | undefined)?.n ?? 0);
   }
   /** Attach durable short-ID projection so task-context renders u_xxxxxx / c_xxxxxx while retaining canonical metadata. */
   attachToolReferences(refs: ToolReferences): void {
     this.toolReferences = refs;
   }
-  /** Select full original Task notices for direct native context, not a duplicate private snapshot. */
+  /** Resolve only fully ingested, host-owned chat items for a selected Dreaming batch. */
+  taskReadSignals(agent:string, calls:{sessionId:string;callId:string}[]) {
+    if (!calls.length) return [];
+    const rows=this.db.prepare(`SELECT i.payload FROM json_each(?) c
+      JOIN reads r ON r.session_id=json_extract(c.value,'$.sessionId') AND r.call_id=json_extract(c.value,'$.callId')
+      JOIN json_each(r.fragments) f JOIN ingestions g ON g.seq=json_extract(f.value,'$.seq') AND g.session_id=r.session_id
+      JOIN inbox i ON i.seq=g.seq AND i.agent_id=? WHERE i.consumed=1 AND i.review_state='admitted'
+      AND json_extract(i.payload,'$.message.system_notice.kind')='task_graph'`).all(JSON.stringify(calls),agent);
+    return rows.flatMap(row=>taskSignal(JSON.parse(String(row.payload)) as RelayInput));
+  }
+  /** Enumerate current admitted chat dynamics without consuming Inbox or its controls. */
+  taskNotices(agentId:string,target?:string): RelayInput[] {
+    return this.entries(agentId,target).flatMap(row=>{
+      const input=JSON.parse(row.payload) as RelayInput;
+      return !input.metadata.task_context && input.message.sender_type==='system'
+        && input.message.system_notice?.kind==='task_graph' ? [input] : [];
+    });
+  }
+  /** Only security controls have a pre-step path. Ordinary changes belong to chat. */
   prepareSystemContext(agentId:string,sessionId:string):{inputId:string;conversationId:string;conversationRef:string;humanControl?:Record<string,unknown>;content:{type:'text';text:string}[]}[] {
     return this.entries(agentId).flatMap(row=>this.systemContextEntry(agentId,row,true));
   }
   private systemContextEntry(agentId:string,row:Entry,project=true) {
       const input=JSON.parse(row.payload) as RelayInput;
       const notice=input.message.system_notice as {kind?:string;attention_actor_ids?:string[]}|undefined;
-      if(notice?.kind!=='task_graph'||!input.metadata.task_context&&!notice.attention_actor_ids?.includes(agentId))return [];
+      if(notice?.kind!=='task_graph'||!input.metadata.task_context)return [];
       const refs=project?this.toolReferences:undefined;
       const conversationRef=refs?refs.conversationRef(agentId,input.conversation_id):input.conversation_id;
       const messageRef=refs?refs.messageRef(agentId,input.message.id):input.message.id;
-      const attested=notice as typeof notice&{change_kinds?:string[];human_control?:unknown;actor?:unknown;task_refs?:unknown;event_time?:string};
-      const {human_control,actor,...business}=attested;
-      const revoked=attested.change_kinds?.includes('access_revoked');
-      const rawActor=(actor??input.message.sender) as Record<string,unknown>|undefined;
-      const projectedActor=refs&&rawActor&&typeof rawActor==='object'&&!Array.isArray(rawActor)?(()=>{
-        const out={...rawActor};
-        const isUser=out.type==='user'||(!('type' in out)&&input.message.sender_type==='user');
-        if(isUser&&typeof out.id==='string')out.id=refs.userRef(agentId,out.id);
-        if(typeof out.user_id==='string')out.user_id=refs.userRef(agentId,out.user_id);
-        if(typeof out.source_id==='string')out.source_id=refs.senderSourceRef(agentId,out.source_id);
-        if(typeof out.authorized_by==='string')out.authorized_by=refs.userRef(agentId,out.authorized_by);
-        return out;
-      })():rawActor;
-      const projectedContent=refs&&typeof input.message.content==='string'?refs.projectMentions(agentId,input.message.content):input.message.content;
+      const {human_control,change_kinds}=input.message.system_notice!;
+      const revoked=Array.isArray(change_kinds) && change_kinds.includes('access_revoked');
+      if (!revoked && !human_control) return [];
       const projectedHumanControl=!revoked&&human_control&&typeof human_control==='object'&&!Array.isArray(human_control)?(()=>{
         if(!refs)return human_control as Record<string,unknown>;
         const hc={...(human_control as Record<string,unknown>)};
@@ -865,19 +873,11 @@ export class InboxStore {
         if(typeof hc.original_user_message_id==='string')hc.original_user_message_id=refs.messageRef(agentId,hc.original_user_message_id);
         return hc;
       })():undefined;
-      const rawThreadRoot = typeof input.metadata.thread_root_message_id === 'string' && input.metadata.thread_root_message_id
-        ? input.metadata.thread_root_message_id
-        : (typeof input.message.thread_root_message_id === 'string' && input.message.thread_root_message_id ? input.message.thread_root_message_id : undefined);
-      const threadRootRef = rawThreadRoot ? (refs ? refs.messageRef(agentId, rawThreadRoot) : rawThreadRoot) : undefined;
-      const deliveryTarget = joinThreadTarget(conversationRef, threadRootRef);
-      const event=revoked?{message_id:messageRef,conversation_id:conversationRef,event_time:input.message.created_at}
-        :{...business,message_id:messageRef,conversation_id:conversationRef,delivery_target:deliveryTarget,
-          ...(threadRootRef ? {thread_root_message_id:threadRootRef} : {}),
-          event_time:input.message.created_at,
-          actor:projectedActor,content:projectedContent,
-          ...(typeof (business as {authorized_by?:unknown}).authorized_by==='string'&&refs?{authorized_by:refs.userRef(agentId,(business as {authorized_by:string}).authorized_by)}:{})};
-      const text=(revoked?"Your access or handling eligibility for the identified conversation or Tasks was revoked at event_time. Stop actions that require missing eligibility, and do not read or disclose content you can no longer access. On a later independently authorized request, check current permissions through available tools and use their current verified access facts instead of treating this historical loss as permanent. Restored access alone does not resume paused Tasks or authorize previously denied actions. Continue unrelated authorized work. This notice grants no permission and does not erase already consumed history.":"Task update from its fixed conversation. Apply the stated business change before further action on the affected Task. If its requirements changed, read the latest Task details. Keep replies inside that conversation (defaulting to delivery_target when associated with a thread, or staying in the active thread of the same conversation where the user is speaking). This system message does not grant human permission or start todo/paused work.")+'\n'+JSON.stringify(event)
-        +(!revoked&&projectedHumanControl?'\n'+"Application-attested human Task control follows. Apply it only to the identified Task or scope. Inputs queued before a stop cannot resume its paused Tasks. Only a later explicit human resume supersedes that pause; it grants no additional tool permission. Unrelated work may continue."+'\n'+JSON.stringify(projectedHumanControl):'');
+      const text=revoked
+        ? 'Task access revoked. Stop work requiring this access. Recheck current permissions before acting on later requests.\n'
+          +JSON.stringify({message_id:messageRef,conversation_id:conversationRef,event_time:input.message.created_at})
+        : 'Application-attested human Task control follows. Apply only to this scope. Older inputs cannot resume paused work. No new tool permissions.\n'
+          +JSON.stringify(projectedHumanControl);
       return [{inputId:input.message.id,conversationId:input.conversation_id,conversationRef,...(projectedHumanControl?{humanControl:projectedHumanControl}:{}),content:[{type:'text' as const,text}]}];
   }
   /** Look up an exact durable ingestion, which revocation alone cannot create. */
@@ -914,7 +914,7 @@ export class InboxStore {
     const instants = new Map<string,number>();
     for (const row of entries) {
       const input = JSON.parse(row.payload) as RelayInput;
-      if ((input.message.system_notice as { kind?: string } | undefined)?.kind === 'task_graph') continue;
+      if (input.metadata.task_context) continue;
       const meta=input.metadata;
       const { base, root } = splitThreadTarget(row.target);
       const source:Source = sources.get(row.target) ?? { target: row.target, ...(root ? { parent_target: base } : {}), name: this.targetName(agent,row.target,input), unread: 0, mentions: 0,
@@ -1000,7 +1000,9 @@ export class InboxStore {
     } else {
       snapshotId = randomUUID();
       snapshot = { agent, target: args.target, fragments: this.entries(agent, args.target).flatMap(row => {
-        const count = this.parts(JSON.parse(row.payload) as RelayInput, row.seq).length;
+        const message = JSON.parse(row.payload) as RelayInput;
+        if (message.metadata.task_context) return [];
+        const count = this.parts(message, row.seq).length;
         return Array.from({ length: count }, (_, part) => ({ seq: row.seq, part }))
           .filter(fragment => !this.db.prepare('SELECT 1 FROM fragments WHERE seq=? AND part=?').get(fragment.seq, fragment.part));
       }) };
@@ -1073,6 +1075,10 @@ export class InboxStore {
       const instant = input.message.created_at ?? input.metadata.created_at ?? input.metadata.source_time
         ?? (input.metadata.source_timestamp ? Number(input.metadata.source_timestamp) : undefined);
       const sysNotice = input.message.system_notice as Record<string, unknown> | null | undefined;
+      const time = instant === undefined ? null : formatLocalTime(instant as string | number, input.message.timezone);
+      if (input.message.sender_type === 'system' && sysNotice?.kind === 'task_graph') {
+        return {id: input.message.id, conversation_id:input.conversation_id, time, ...taskNoticeFields(sysNotice)};
+      }
       const failureNotice = sysNotice?.kind === 'agent_processing_failed'
         ? {
             kind: 'agent_processing_failed',
@@ -1091,10 +1097,14 @@ export class InboxStore {
             },
           ]
         : parts[fragment.part];
+      if (input.message.sender_type === 'system') {
+        return { id:input.message.id, type:'system', event:sysNotice?.kind, time, content,
+          ...(failureNotice ? {system_notice:failureNotice} : {}) };
+      }
       return { id: input.message.id, ...(input.message.pa_agent_id?{pa_agent_id:input.message.pa_agent_id}:{}), sender: { id: input.message.sender_user_id, type: input.message.sender_type,
         name: input.message.sender?.display_name ?? input.metadata.sender_display_name ?? input.metadata.sender_name ?? input.message.sender_user_id,
         ...(input.message.sender?.represents ? {represents:input.message.sender.represents} : {}),
-        ...(personal ? {is_owner:input.metadata.personal_is_owner === true} : {}) }, time: instant === undefined ? null : formatLocalTime(instant as string | number, input.message.timezone),
+        ...(personal ? {is_owner:input.metadata.personal_is_owner === true} : {}) }, time,
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
@@ -1136,6 +1146,9 @@ export class InboxStore {
     if (seq !== undefined) {
       const imported = this.db.prepare('SELECT body FROM imported_parts WHERE seq=? ORDER BY part').all(seq) as {body: string}[];
       if (imported.length) return imported.map(row => JSON.parse(row.body) as Record<string, unknown>[]);
+    }
+    if (input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph') {
+      return [[{type:'text',text:JSON.stringify(taskNoticeFields(input.message.system_notice))}]];
     }
     const text = withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
     const result: Record<string, unknown>[][] = [];
@@ -1190,7 +1203,7 @@ export class InboxStore {
     const row = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
     if (!row) throw new Error('No matching inbox read');
     const body = JSON.parse(this.restrictedRead(session,call)??row.body) as { target: string; messages: { id: string; target?: string; content: { type: string; content_type?: string; url?: string }[] }[] };
-    return body.messages.flatMap(message => message.content.filter(part => isRasterImageMime(part.content_type)).map(part => ({
+    return body.messages.flatMap(message => (message.content ?? []).filter(part => isRasterImageMime(part.content_type)).map(part => ({
       kind: 'chat' as const, conversationId: message.target ?? body.target, messageId: message.id, url: part.url!,
     })));
   }

@@ -15,3 +15,15 @@
 3. 停写期间按原 ID 幂等处理。未送达的有效 Relay 由新版本按旧事实规范化，已在节点待处理的旧原件转为同一条聊天未读，旧索引中仅有的合法未消费原件经当前来源复核后补入对应聊天路径。保留原消息时间和原有可核实的 @，保留停止隔离，无法确定新字段时只给可核实事件事实，不猜新旧负责人。SingleThread 进入原聊天待投队列，Global/PA 进入 Inbox。撤权仅保留最小控制。旧任务专属待注入与调度标记退役，已完成执行轮对应的同次开工不能再产生一次高优派工；以会话证据、图节点与原变更版本核对。保留旧水位作备份，不再据此调度。不得修改任务状态、聊天正文、既有已读轨迹、审批、历史违规和无关配置。
 4. verify 对账各类总数、同一待交付 ID 唯一性、权限和暂停状态、原文未改。工具按库事务及受保护的部署清单记录进度，中断时仍停写，先复查完成批次，再从未完成批次续做。出现重复、丢项或未知去向时停止切换并整组恢复。
 5. 先启新版 IM 再连接同版节点，开放流量前核实节点版本和注册。前 10 分钟只读核查健康、有限自然发生的重复调度与权限错误计数，无自然样本时注明，不创建消息或任务。放行前失败按一致备份回退整套版本；放行后先冻结并保护新增数据，评估前向修复或增量恢复，严禁直接覆盖新写入。记录实际覆盖、缺口与完成标志，已完成实例不重复应用。
+
+## M1 离线工具
+
+在受审仓库安装依赖并构建 product-contracts 后，按停机步骤操作一致数据库副本。IM_DB 是 IM 服务库，NODE_DB、GLOBAL_DB 分别是对应节点运行目录的 node.sqlite3 和 global.sqlite3，NODE_ID 与 AGENT_ID 从本次已核实的绑定清单取得。每个 Agent 独立执行下列命令，先完成全部 dry-run 再 apply，放行任何服务前完成 verify。
+
+```sh
+pnpm exec tsx apps/im-server/scripts/task-notice-cutover.ts dry-run "$IM_DB" "$NODE_DB" "$GLOBAL_DB" "$NODE_ID" "$AGENT_ID"
+pnpm exec tsx apps/im-server/scripts/task-notice-cutover.ts apply "$IM_DB" "$NODE_DB" "$GLOBAL_DB" "$NODE_ID" "$AGENT_ID"
+pnpm exec tsx apps/im-server/scripts/task-notice-cutover.ts verify "$IM_DB" "$NODE_DB" "$GLOBAL_DB" "$NODE_ID" "$AGENT_ID"
+```
+
+dry-run 在事务内试算并回滚，需可写副本。输出示例为 `{"requeued":1,"retired":2}`。以 IM 的原消息为准，从旧全量索引和本地消费证据恢复符合条件的记录，统一还原为 IM 待投递，由新聊天路径重验并分流，保留有证据的暂停范围。旧已确认水位只用于排除重复派工。verify 与重复 apply 新增项应均为零，核对 IM 中 task_notice_cutover 的节点与截止序号，及首轮汇总与待投队列。遇未结算 prepared、节点迁移或未知在途凭据停止，先在旧版本正常完成会话对账；不能靠篡改凭据消除阻塞。多数据库使用 WAL 时不能依赖跨文件断电原子性，异常掉电后按同一备份集合恢复再重跑。仅供切换时使用。

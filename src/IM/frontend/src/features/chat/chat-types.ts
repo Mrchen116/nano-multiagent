@@ -168,7 +168,7 @@ export interface TokenUsage extends Pick<ChatUsage,
   "output" | "context_used" | "context_window" | "total" | "cache_read_tokens" | "cache_total_input_tokens"
 > {}
 
-export interface SystemNotice {
+export interface SystemNotice extends Pick<NonNullable<ChatResult<"createMessage">["system_notice"]>, "actor_display_name" | "title"> {
   kind: string;
   actor?: { type: "user" | "agent"; id: string };
   agent_id?: string;

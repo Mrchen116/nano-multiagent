@@ -71,14 +71,6 @@ export interface TaskWait {
   source_message_ids?: string[] | null;
 }
 
-/** Monotonic edge-triggered wake stamp recorded when a node enters or re-enters doing. */
-export interface TaskDoingWake {
-  revision: number;
-  assignee_id: string | null;
-  actor: { type: 'user' | 'agent'; id: string };
-  at: string;
-}
-
 /** Lightweight message-level live reference to an authoritative task-graph node. */
 export interface TaskCardRef {
   graph_id: string;

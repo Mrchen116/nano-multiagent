@@ -183,11 +183,11 @@ it.each([{interactive:true,found:true,same:true},{interactive:false,found:true,s
  }finally{await global.stop();await single.stop();inbox.close();store.close();}
 });
 
-it.each(['native','notice'])('keeps %s Task progress quiet while preserving a requested approval and its result',async(origin)=>{
+it('keeps chat Task progress quiet while preserving a requested approval and its result',async()=>{
  const store=new NodeStore(':memory:','owner'),frames:Record<string,unknown>[]=[];let notify:(method:string,payload:unknown)=>void=()=>{};
  const binding=store.bind({agentId:'a',sessionId:'task-main',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
- let events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'user/message',time:2,data:{turn:1,id:'task-auto',source:{kind:'nano-system',channel:origin==='native'?'task-execution':'web_relay'},content:[{type:'text',text:'Continue task'}]}}];
- if(origin==='notice')store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
+ let events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'user/message',time:2,data:{turn:1,id:'task-auto',source:{kind:'nano-system',channel:'task-notice'},content:[{type:'text',text:'Continue task'}]}}];
+ store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
  const errors:unknown[]=[];
  const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
  runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
@@ -204,7 +204,7 @@ it.each(['native','notice'])('keeps %s Task progress quiet while preserving a re
   await expect.poll(()=>frames.some(p=>p.kind==='permission_resolved')).toBe(true);
   events=[...events,{seq:4,type:'assistant/message',time:4,data:{turn:1,message:{id:'answer',content:[{type:'text',text:'NO_REPLY'}]}}},{seq:5,type:'turn/end',time:5,data:{turn:1,reason:{kind:'completed'}}}];
   await product.recover();
-  expect(frames.some(p=>p.kind==='message_delta'||p.kind==='message_discarded'||origin==='native'&&p.transport==='node.delivery_receipt')).toBe(false);
+  expect(frames.some(p=>p.kind==='message_delta'||p.kind==='message_discarded')).toBe(false);
   expect(frames.find(p=>p.kind==='message_completed')).toMatchObject({message_id:'task-bubble',final_content:'',delivery_status:'completed'});
   expect(errors).toEqual([]);
  }finally{await product.stop();store.close();}

@@ -62,9 +62,11 @@ struct ConversationView: View {
     }
 
     private func cardAction(_ message: ChatMessage) -> (() -> Void)? {
-        guard message.sender.type != "system",
-              message.sender.avatar_id?.hasPrefix("external:") != true
-        else { return nil }
+        if message.isSystemMessage {
+            guard let actor = message.taskNoticeActor(in: conversation?.participants ?? []) else { return nil }
+            return { card = ChatCardTarget(actor: actor) }
+        }
+        guard message.sender.avatar_id?.hasPrefix("external:") != true else { return nil }
         let actor = conversation?.participants.first(where: { $0.id == message.sender.id && $0.type == message.sender.type })
             ?? ActorRef(
                 avatar_id: message.sender.avatar_id,
@@ -419,12 +421,12 @@ struct ConversationView: View {
                         history = nil
                         historyVisit = nil
                         updateReadingCallbacks(live: true)
-                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                        flashRoot(target.messageID, revision: revision)
                     case .history(let page):
                         history = page
                         historyVisit = target.id
                         updateReadingCallbacks(live: false)
-                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                        flashRoot(target.messageID, revision: revision)
                     case .thread(let root):
                         scrollState.endLocation(target.messageID, revision: revision, found: false)
                         targetReply = target.messageID
@@ -434,8 +436,12 @@ struct ConversationView: View {
             } catch {
                 if !Task.isCancelled, store.messageLocation == target, scrollState.policy.revision == revision {
                     scrollState.endLocation(target.messageID, revision: revision, found: false)
-                    operationError = error.localizedDescription
-                    if ![403, 404].contains((error as? APIError)?.status ?? 0) { retryLocation = target }
+                    if let api = error as? APIError, [403, 404].contains(api.status) {
+                        operationError = L("原消息已删除或你已无权查看。", "The original message was deleted or is no longer accessible.")
+                    } else {
+                        operationError = error.localizedDescription
+                        retryLocation = target
+                    }
                     if history == nil && store.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
                 }
             }
@@ -998,14 +1004,14 @@ struct ConversationView: View {
                 onCardFocus: { editing = false },
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
-            if let thread = message.thread {
+            if !message.isSystemMessage, let thread = message.thread {
                 TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id, participants: conversation?.participants ?? []) { threadRoot = message }
             }
         }
             .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(message.id)))
             .id(message.id)
             .accessibilityElement(children: .contain)
-            .accessibilityActions { messageActions(message) }
+            .accessibilityActions { if !message.isSystemMessage { messageActions(message) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
                 scrollState.rowChanged(message.id, frame: frame)
             }

@@ -185,7 +185,7 @@ describe('personal-assistant task thread affinity', () => {
     }
   });
 
-  it('projects short thread_root_id and matching delivery_target across toolReferences, task-context, and TaskExecution snapshot', async () => {
+  it('projects short thread_root_id and matching delivery_target across task tools, Inbox and TaskExecution snapshot', async () => {
     const store = new NodeStore(':memory:', 'owner');
     const inbox = new InboxStore(':memory:');
     inbox.attachToolReferences(store.toolReferences);
@@ -210,13 +210,13 @@ describe('personal-assistant task thread affinity', () => {
       expect(getOut.items[1].delivery_target).toBe(expectedConv);
       assertShortTarget(getOut.delivery_target);
 
-      // 2. inbox pendingSystemContext emits short thread_root_message_id and delivery_target
+      // 2. The Inbox page carries the short thread target without a private Task copy.
       const relayInput: RelayInput = {
         agent_id: 'alice',
         conversation_id: LONG_CONV,
         relay_task_id: 'r1',
         idempotency_key: 'r1',
-        metadata: { conversation_type: 'direct', thread_root_message_id: LONG_ROOT, task_context: true },
+        metadata: { conversation_type: 'direct', thread_root_message_id: LONG_ROOT },
         message: {
           id: 'sys_msg_1',
           content: 'Owner: Task updated',
@@ -227,16 +227,12 @@ describe('personal-assistant task thread affinity', () => {
         },
       };
       inbox.receive(relayInput, true);
-      const entry = inbox.prepareSystemContext('alice', 'main')[0]!;
-      const text = entry.content.map(part => ('text' in part ? part.text : '')).join('\n');
-      expect(text).toContain('Keep replies inside that conversation');
-      expect(text).toContain('delivery_target');
-      const jsonLine = text.split('\n').find(l => l.startsWith('{'))!;
-      const payload = JSON.parse(jsonLine);
-      expect(payload.conversation_id).toBe(expectedConv);
-      expect(payload.thread_root_message_id).toBe(expectedRoot);
-      expect(payload.delivery_target).toBe(`${expectedConv}:${expectedRoot}`);
-      assertShortTarget(payload.delivery_target);
+      expect(inbox.prepareSystemContext('alice','main')).toEqual([]);
+      const page=inbox.read('alice','main','chat',{target:LONG_CONV+':'+LONG_ROOT},
+        body=>store.toolReferences.result('alice','inbox',body) as Record<string,unknown>);
+      expect(page).toMatchObject({target:expectedConv+':'+expectedRoot,messages:[{
+        event:'task_graph',conversation_id:expectedConv,graph_id:'tg_1',node_id:'n1'
+      }]});
 
       // 3. TaskExecution.snapshot projects short conversation_ref, thread_root_id, delivery_target
       const agent: AgentConfiguration = {
@@ -259,7 +255,6 @@ describe('personal-assistant task thread affinity', () => {
         conversation: { id: LONG_CONV },
         thread_root_id: LONG_ROOT,
         relative_url: '/tasks/tg_1',
-        doing_wake: { revision: 2, at: '2026-12-06T00:00:00Z', actor: { type: 'user', id: 'owner' }, assignee_id: 'alice' },
       };
       const exec = new TaskExecution({
         nodeId: 'node',
@@ -274,7 +269,7 @@ describe('personal-assistant task thread affinity', () => {
         },
       });
       const snap = await exec.snapshot({ sessionId: 'main', agentId: 'alice', ownerId: 'owner' });
-      expect(snap.kind).toBe('continue');
+      expect(snap.kind).toBe('quiescent');
       expect(snap.tasks[0]).toMatchObject({
         conversation: { id: LONG_CONV },
         conversation_ref: expectedConv,

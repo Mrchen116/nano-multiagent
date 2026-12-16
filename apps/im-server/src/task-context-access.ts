@@ -5,12 +5,26 @@ import { all, now, one, type Row } from './context.js';
 import { conversationAccess } from './conversation-access.js';
 import { agentAvailable } from './identity.js';
 import { isFeishuBoundOwnerShadow, isOwnerInternalConversation } from './collaboration.js';
+import { threadAddressesAgent } from './threads.js';
 import { syncMessageFts } from './lexical-search.js';
 
 interface TaskSource {agent_id:string;conversation_id:string}
 interface Scope {agentIds?:readonly string[];conversationIds?:readonly string[]}
 const withdrawal = '任务处理资格已撤销；此通知不授予读取原聊天或继续原任务的权限。';
 const escape = (value:string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace(/[\[\]()*_`]/g,'\\$&');
+
+/** Read the task actor and mentions from a stored system original, never from text. */
+export function taskNotice(message:Row):Row|undefined {
+  if(message.sender_type!=='system')return;
+  const notice=message.system_notice_json?JSON.parse(message.system_notice_json):message.system_notice;
+  if(notice?.kind==='task_graph')return notice;
+}
+
+/** Exclude the authenticated operator even when the storage sender differs (e.g. /stop). */
+export function ownTaskNotice(message:Row,agentId:string):boolean {
+  const actor=taskNotice(message)?.actor;
+  return actor?.type==='agent' && actor.id===agentId;
+}
 
 /** Resolve the PA's existing owner/Agent access union without granting historical membership.
  * Args:
@@ -49,6 +63,7 @@ export function personalSourceAccess(db:DatabaseSync,binding:Row,conversationId:
 export function taskContextEligible(db:DatabaseSync,agentId:string,conversationId:string):boolean {
   const profile=one(db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
   if(!agentAvailable(db,profile)||one(db,'SELECT desired FROM agent_lifecycle WHERE agent_id=?',agentId)?.desired!=='enabled')return false;
+  if(!one(db,'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=?',profile!.node_id,profile!.owner_id))return false;
   const conversation=one(db,'SELECT dissolved_at FROM conversations WHERE id=?',conversationId);
   if(!conversation||conversation.dissolved_at)return false;
   const binding=one(db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',agentId);
@@ -71,6 +86,12 @@ export function taskContextEligible(db:DatabaseSync,agentId:string,conversationI
  *   Whether the original may still be consumed; consumed history is never modified.
  */
 export function taskContextEntryAllowed(db:DatabaseSync,entry:Row):boolean {
+  const message=one(db,'SELECT sender_type,system_notice_json,thread_root_id FROM messages WHERE id=? AND conversation_id=?',entry.message_id,entry.conversation_id);
+  if(!message || ownTaskNotice(message,entry.agent_id))return false;
+  if(message.thread_root_id && !threadAddressesAgent(db,entry.message_id,entry.agent_id)
+    && !one(db,`SELECT 1 FROM personal_agent_bindings b JOIN thread_follows f ON f.user_id=b.owner_user_id
+      JOIN conversation_participants p ON p.user_id=f.user_id AND p.conversation_id=f.conversation_id
+      WHERE b.agent_id=? AND f.root_message_id=? AND f.following=1`,entry.agent_id,message.thread_root_id))return false;
   return taskContextEligible(db,entry.agent_id,entry.conversation_id)
     &&!one(db,"SELECT 1 FROM task_context_index WHERE agent_id=? AND conversation_id=? AND projection_kind='revoked' AND seq>? LIMIT 1",entry.agent_id,entry.conversation_id,entry.seq);
 }
@@ -80,7 +101,7 @@ export function taskContextEntryAllowed(db:DatabaseSync,entry:Row):boolean {
  *   db: The database inside the caller's mutation transaction.
  *   scope: Optional affected identities or conversations; omitted means all indexed sources.
  * Returns:
- *   Eligible source identities with an unwithdrawn full reference, never message bodies.
+ *   Eligible sources with an unwithdrawn reference or an active execution responsibility.
  * Raises:
  *   Error: If called outside the authority mutation transaction.
  */
@@ -91,9 +112,14 @@ export function captureTaskContextAccess(db:DatabaseSync,scope:Scope={}):TaskSou
     if(!ids.length)return [];
     filters.push(`i.${column} IN (${ids.map(()=>'?').join(',')})`);values.push(...ids);
   }
-  return all(db,`SELECT DISTINCT i.agent_id,i.conversation_id FROM task_context_index i WHERE i.projection_kind='full'
-    ${filters.length?'AND '+filters.join(' AND '):''}
-    AND NOT EXISTS (SELECT 1 FROM task_context_index r WHERE r.agent_id=i.agent_id AND r.conversation_id=i.conversation_id AND r.projection_kind='revoked' AND r.seq>i.seq)`,...values)
+  // An Agent can create and take its own task without receiving any chat event.
+  return all(db,`SELECT agent_id,conversation_id FROM (
+    SELECT i.agent_id,i.conversation_id FROM task_context_index i WHERE i.projection_kind='full'
+      AND NOT EXISTS (SELECT 1 FROM task_context_index r WHERE r.agent_id=i.agent_id AND r.conversation_id=i.conversation_id AND r.projection_kind='revoked' AND r.seq>i.seq)
+    UNION
+    SELECT json_extract(n.value,'$.assignee.id'),g.conversation_id FROM task_graphs g,json_each(g.document_json,'$.nodes') n
+      WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.status') IN ('doing','waiting')
+  ) i ${filters.length?'WHERE '+filters.join(' AND '):''}`,...values)
     .filter(row=>taskContextEligible(db,row.agent_id,row.conversation_id)) as TaskSource[];
 }
 
@@ -111,7 +137,7 @@ export function taskContextRevocation(db:DatabaseSync,messageId:string):ChatMess
     content:withdrawal,delivery_status:'completed',created_at:fact.created_at,timezone:null,elapsed_ms:null,kernel_message_id:null,
     sender:{type:'system',id:fact.actor_id,user_id:fact.sender_user_id,display_name:'',is_stale:null},
     attachments:[],tool_calls:[],thinking:[],background_returns:[],reply_process:[],permission_requests:[],token_usage:null,interaction_reply:null,
-    system_notice:{kind:'task_graph',change_kinds:['access_revoked'],attention_actor_ids:[],actor:{type:fact.actor_type,id:fact.actor_id},event_time:fact.created_at}};
+    system_notice:{kind:'task_graph',change_kinds:['access_revoked'],attention_actor_ids:[],mentioned_user_ids:[],actor:{type:fact.actor_type,id:fact.actor_id},event_time:fact.created_at}};
 }
 
 /** Persist actual access losses in the same transaction as their authority change.
@@ -119,19 +145,19 @@ export function taskContextRevocation(db:DatabaseSync,messageId:string):ChatMess
  *   db: Database with the caller's transaction already open.
  *   before: Eligible sources captured before the mutation, not all historical sources.
  *   actorUserId: Persisted authenticated operator, also used by the visible chat original.
- *   actorType: Operator provenance; withdrawal never confers human tool authorization.
+ *   queue: Persist public chat delivery for remaining members in this same transaction.
  * Returns:
  *   Visible originals whose chats still exist, for post-commit publication to current members.
  * Raises:
  *   Error: If called outside the authority mutation transaction.
  */
-export function revokeLostTaskContextAccess(db:DatabaseSync,before:readonly TaskSource[],actorUserId:string,actorType='user'):ChatMessage[] {
+export function revokeLostTaskContextAccess(db:DatabaseSync,before:readonly TaskSource[],actorUserId:string,queue?:(notice:ChatMessage)=>void):ChatMessage[] {
   if(!db.isTransaction)throw new Error('Task revocation must share the authority transaction');
   const lost=before.filter(source=>!taskContextEligible(db,source.agent_id,source.conversation_id));
   const messages:ChatMessage[]=[];
   for(const conversationId of new Set(lost.map(source=>source.conversation_id))) {
     const id=randomUUID().replaceAll('-',''),at=now();
-    db.prepare('INSERT INTO task_context_revocations VALUES(?,?,?,?,?,?)').run(id,conversationId,actorUserId,actorType,actorUserId,at);
+    db.prepare('INSERT INTO task_context_revocations VALUES(?,?,?,?,?,?)').run(id,conversationId,actorUserId,'user',actorUserId,at);
     const message=taskContextRevocation(db,id)!;
     const conversation=one(db,'SELECT type,dissolved_at FROM conversations WHERE id=?',conversationId);
     if(conversation) {
@@ -154,6 +180,7 @@ export function revokeLostTaskContextAccess(db:DatabaseSync,before:readonly Task
       db.prepare('UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND user_id!=?').run(conversationId,actorUserId);
       db.prepare("INSERT INTO conversation_events(conversation_id,message_id,event_type,delivery_status,payload_json,created_at) VALUES(?,?,'message.created','completed',?,?)")
         .run(conversationId,id,JSON.stringify({...visible,message_id:id}),at);
+      if(!conversation.dissolved_at)queue?.(visible);
       messages.push(visible);
     }
     for(const source of lost.filter(source=>source.conversation_id===conversationId)) {
