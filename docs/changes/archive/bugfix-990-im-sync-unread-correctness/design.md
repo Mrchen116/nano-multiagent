@@ -162,7 +162,7 @@ sequenceDiagram
 | `Web` | `native-sync` | 修改 `chat-stream-reducer.ts`、`local-unread-feedback.ts`、`use-global-message-toast.ts`、`chat-workspace-page.tsx`，修复 `message.delta` 幂等合并、代次本地未读恢复/标已读清理、`main_unread_count` 推导、`conversation.updated` 就地改名与 4 元组 `conversation-detail` 同步；由 M1 Vitest + 隔离实栈旅程验证 |
 | `Desktop (macOS)` | `shared` | 主窗口 WebView 复用 `src/IM/frontend/src/` 全部修复，且 Rust 原生宿主 `apps/desktop/src/notifications.rs` 已原生支持 `resync_required` 与 `conversation.updated({ conversation_id, title })`，无需宿主原生改动 |
 | `Desktop (Windows)` | `shared` | 同上，主窗口 WebView 复用前端修复与既有 Rust 宿主处理 |
-| `iOS` | `native-sync` | `ChatStore.swift` 在无 `event_id` 守卫前消费 `conversation.updated` 同步更新 `conversations`、`inspectedConversation` 与本地库标题，同步重新生成 `NativeHTTPValidation.js`，并在 `ChatStateTests.swift` 覆盖 `conversation.updated` 与 `resync_required` 回归；`message.delta` 拼接由服务端刷新驱动无需本地 delta 合并 |
+| `iOS` | `native-sync` | `ChatStore.swift` 在无 `event_id` 守卫前消费 `conversation.updated` 同步更新 `conversations`、`inspectedConversation` 与本地库标题，同步重新生成 `NativeHTTPValidation.js`，并在 `ChatConversationPreferenceTests.swift` 覆盖 `conversation.updated` 与 `resync_required` 回归；`message.delta` 拼接由服务端刷新驱动无需本地 delta 合并 |
 | `Node (macOS / Windows / Linux)` | `platform-exempt` | 本次不修改 `apps/node` 协议发送端（`offset` 由 IM 服务端在 `appendDelta` 内权威计算），节点三系统零改动 |
 
 ## 本次审查安排
