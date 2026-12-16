@@ -904,6 +904,10 @@ export function MessagePane({
 
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const scrollingToBottomRef = useRef<{ active: boolean; lastScrollTop: number }>({
+    active: false,
+    lastScrollTop: 0,
+  });
   const seenTailRef = useRef<{
     conversationId: string;
     hydrated: boolean;
@@ -920,6 +924,18 @@ export function MessagePane({
     const el = messagesContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (scrollingToBottomRef.current.active) {
+      if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+        scrollingToBottomRef.current.active = false;
+      } else if (el.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
+        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking.
+        scrollingToBottomRef.current.active = false;
+      } else {
+        // Intermediate downward frame of smooth scroll-to-bottom: keep pill hidden and stay near-bottom.
+        scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
+        return;
+      }
+    }
     nearBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
     const scrolledUp = distanceFromBottom > SCROLL_TO_BOTTOM_THRESHOLD_PX;
     setIsScrolledUp(scrolledUp);
@@ -930,6 +946,7 @@ export function MessagePane({
 
   function scrollToLatestBottom() {
     if (onExitContext) {
+      scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
       setUnseenWhileScrolledUp(0);
       setIsScrolledUp(false);
       nearBottomRef.current = true;
@@ -938,6 +955,7 @@ export function MessagePane({
     }
     const el = messagesContainerRef.current;
     if (!el) return;
+    scrollingToBottomRef.current = { active: true, lastScrollTop: el.scrollTop };
     nearBottomRef.current = true;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
@@ -945,6 +963,7 @@ export function MessagePane({
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
       el.scrollTop = el.scrollHeight;
+      scrollingToBottomRef.current.active = false;
     }
     reportReadBoundary();
   }
@@ -996,6 +1015,7 @@ export function MessagePane({
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
+    scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
     seenTailRef.current = {
@@ -1047,7 +1067,7 @@ export function MessagePane({
     let incomingCount = 0;
     for (const m of appendedSlice) {
       if (tracker.knownIds.has(m.id)) continue;
-      if (m.system_notice) continue;
+      if (m.system_notice || m.sender.type === "system" || m.sender_type === "system") continue;
       const isSelf =
         Boolean(selfUserId) &&
         (m.sender_user_id === selfUserId || (m.sender.type === "user" && m.sender.id === selfUserId));

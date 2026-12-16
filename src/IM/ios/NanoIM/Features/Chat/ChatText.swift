@@ -300,8 +300,7 @@ enum ChatText {
         let deletedAgents = Set(participants.filter { $0.is_deleted == true }.map(\.id))
         var activeSets = commandSets.filter { !deletedAgents.contains($0.agent_id) }
         if isGroup, completion.hasLeadingMention, let targetAgentID = completion.leadingAgentID {
-            let scoped = activeSets.filter { $0.agent_id == targetAgentID }
-            if !scoped.isEmpty { activeSets = scoped }
+            activeSets = activeSets.filter { $0.agent_id == targetAgentID }
         }
 
         let query = completion.query.lowercased()

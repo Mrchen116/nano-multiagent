@@ -305,10 +305,17 @@ describe("ConversationSidebar & PersonalAgentEntry drafts, context menu, and Cmd
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(onSelectMessage).toHaveBeenCalledWith("conv-1", "m-hit-1");
 
-    // Move up 1 step -> 5th visible contact.
+    // Move up 1 step -> 5th visible contact; rapid double-Enter while pending must invoke once.
+    let resolveChat: (() => void) | undefined;
+    onStartDirectChat.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveChat = resolve; }),
+    );
     fireEvent.keyDown(searchInput, { key: "ArrowUp" });
     fireEvent.keyDown(searchInput, { key: "Enter" });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(onStartDirectChat).toHaveBeenCalledTimes(1);
     expect(onStartDirectChat).toHaveBeenCalledWith(contacts[4]);
+    resolveChat?.();
   });
 });
 
@@ -344,7 +351,7 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
     expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
     expect(container.querySelector(".chat-pane-messages-stage--has-scroll-bottom")).toBeInTheDocument();
 
-    // Prepending older history + appending self message + system notice must NOT increment counter.
+    // Prepending older history + appending self message + system notice + plain system sender must NOT increment counter.
     rerender(
       <MessagePane
         conversation={conv}
@@ -354,6 +361,10 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
           makeMessage("m-3", "u-self", "My own"),
           makeMessage("m-sys", "u-agent-1", "Notice", {
             system_notice: { kind: "review_updated", scope: "skills", agent_name: "Coder" } as unknown as Message["system_notice"],
+          }),
+          makeMessage("m-sys-plain", "system", "Alice joined the group", {
+            sender_type: "system",
+            sender: { type: "system", id: "system", display_name: "System" },
           }),
         ]}
         mentionCandidates={[]}
@@ -380,9 +391,20 @@ describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
     );
     expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toHaveTextContent(/1 new|1 条新消息/);
 
+    // Smooth scroll-to-bottom must keep the pill hidden across intermediate downward frames.
+    scrollToSpy.mockImplementationOnce(() => {
+      // Simulate smooth animation still mid-way down (scrollTop moves 200 -> 450, still >200px from 800 bottom).
+      scroller.scrollTop = 450;
+    });
     fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
     expect(scrollToSpy).toHaveBeenCalled();
+    fireEvent.scroll(scroller);
     expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+    // User reversing scroll upward cancels smooth scroll tracking and shows pill again.
+    scroller.scrollTop = 300;
+    fireEvent.scroll(scroller);
+    expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
   });
 
   it("markConversationAllRead fetches authoritative main tail and unread thread tails before POST /read", async () => {

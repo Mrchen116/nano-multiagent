@@ -19,7 +19,7 @@ struct ChatListView: View {
     @State private var newChat = false
     @State private var distill = false
     /// Formats an unsent draft summary without polluting the pure-text `preview(_:)` used by search.
-    static func draftSummary(text: String?, photoCount: Int) -> String? {
+    static func draftSummary(text: String?, photoCount: Int, fileCount: Int = 0) -> String? {
         if let raw = text {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -32,6 +32,9 @@ struct ChatListView: View {
         if photoCount > 0 {
             return L("[图片]", "[Image]")
         }
+        if fileCount > 0 {
+            return L("[文件]", "[File]")
+        }
         return nil
     }
 
@@ -40,7 +43,8 @@ struct ChatListView: View {
         if let conversationID,
            let draft = Self.draftSummary(
                text: store.drafts[conversationID],
-               photoCount: store.draftPhotos[conversationID]?.count ?? 0
+               photoCount: store.draftPhotos[conversationID]?.count ?? 0,
+               fileCount: (store.attachments[conversationID]?.count ?? 0) + (store.uploadDrafts[conversationID]?.count ?? 0)
            ) {
             (Text(L("[草稿] ", "[Draft] "))
                 .foregroundStyle(NanoTheme.dangerText)

@@ -1,7 +1,7 @@
 import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
 
 import { useTranslation } from "../../../i18n";
@@ -365,6 +365,15 @@ export function ConversationSidebar({
     [showAllContacts, matchedContacts],
   );
 
+  const openContactChat = useCallback(
+    (contact: Contact) => {
+      if (!onStartDirectChat || pendingContactId) return;
+      setPendingContactId(contact.user_id);
+      void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
+    },
+    [onStartDirectChat, pendingContactId],
+  );
+
   const searchItems = useMemo(() => {
     const q = search.trim();
     if (!q || distillMode) return [] as Array<{ key: string; activate(): void }>;
@@ -387,7 +396,7 @@ export function ConversationSidebar({
       }
     }
     return items;
-  }, [search, distillMode, filtered, visibleMatchedContacts, searchMessages, searchResult, onSelect, onSelectMessage]);
+  }, [search, distillMode, filtered, visibleMatchedContacts, searchMessages, searchResult, onSelect, onSelectMessage, openContactChat]);
 
   const effectiveSearchIndex =
     searchItems.length === 0 ? -1 : Math.min(Math.max(activeSearchIndex, 0), searchItems.length - 1);
@@ -403,12 +412,6 @@ export function ConversationSidebar({
       }
     }
   }, [activeSearchKey]);
-
-  const openContactChat = (contact: Contact) => {
-    if (!onStartDirectChat || pendingContactId) return;
-    setPendingContactId(contact.user_id);
-    void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
-  };
 
   function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
     const match = source === "contact";

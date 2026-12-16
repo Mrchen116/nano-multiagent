@@ -50,11 +50,12 @@ extension ChatLocalFirstTests {
         }
     }
 
-    func testChatListDraftSummaryTrimsWhitespaceAndFallsBackToImageLabel() {
-        XCTAssertNil(ChatListView.draftSummary(text: nil, photoCount: 0))
-        XCTAssertNil(ChatListView.draftSummary(text: "  \n\t ", photoCount: 0))
-        XCTAssertEqual(ChatListView.draftSummary(text: "  hello\nworld  ", photoCount: 0), "hello world")
-        XCTAssertEqual(ChatListView.draftSummary(text: "   ", photoCount: 2), L("[图片]", "[Image]"))
+    func testChatListDraftSummaryTrimsWhitespaceAndFallsBackToAttachmentLabels() {
+        XCTAssertNil(ChatListView.draftSummary(text: nil, photoCount: 0, fileCount: 0))
+        XCTAssertNil(ChatListView.draftSummary(text: "  \n\t ", photoCount: 0, fileCount: 0))
+        XCTAssertEqual(ChatListView.draftSummary(text: "  hello\nworld  ", photoCount: 0, fileCount: 0), "hello world")
+        XCTAssertEqual(ChatListView.draftSummary(text: "   ", photoCount: 2, fileCount: 0), L("[图片]", "[Image]"))
+        XCTAssertEqual(ChatListView.draftSummary(text: "   ", photoCount: 0, fileCount: 1), L("[文件]", "[File]"))
     }
 
     func testMarkConversationAllReadWorksWhenInactiveAndClearsMainAndUnreadThreads() async throws {
