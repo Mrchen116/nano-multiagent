@@ -24,6 +24,8 @@ export type ComposerDraftMention = {
   label: string;
   type: "agent" | "user";
   target_id: string;
+  start?: number;
+  end?: number;
 };
 
 export type ComposerUpload = {

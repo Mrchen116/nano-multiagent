@@ -724,7 +724,11 @@ export function ChatWorkspacePage() {
   const mentionCandidates = useMemo(() => {
     if (!displayConversation) return [];
     const base = displayConversation.participants
-      .filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user"))
+      .filter((p) => {
+        if (p.is_deleted || p.type === "system" || !(p.user_id || p.type === "user")) return false;
+        const uid = p.user_id || p.id;
+        return !selfUserId || uid !== selfUserId;
+      })
       .map((p) => {
         const uid = p.user_id || p.id;
         const contact =

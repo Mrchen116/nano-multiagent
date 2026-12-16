@@ -2756,4 +2756,17 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: /Research Squad/i }));
     expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
   });
+
+  it("bugfix-987: group @ mention picker excludes selfUserId and matches agent_id / substring", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    const composer = await screen.findByRole("textbox");
+    await user.type(composer, "@");
+    const options = await screen.findAllByRole("option");
+    const names = options.map((el) => el.querySelector(".chat-mention-picker-name")?.textContent);
+    expect(names).toContain("Planner");
+    expect(names).not.toContain("You");
+    await user.type(composer, "a-planner");
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Planner"]);
+  });
 });

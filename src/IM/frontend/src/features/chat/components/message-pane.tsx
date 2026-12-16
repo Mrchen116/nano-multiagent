@@ -74,7 +74,7 @@ import {
 import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { useMentionDirectory } from "./mention-directory";
-import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
+import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName, resolveMentionSpans, trimDraftWithMentions } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
 import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
@@ -457,8 +457,13 @@ export function MessagePane({
     const base = composerSnapshots.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
     const label = `@${target.displayName}`;
     const prefix = base.draft && !/\s$/.test(base.draft) ? `${base.draft} ` : base.draft;
+    const start = prefix.length;
     const nextDraft = `${prefix}${label} `;
-    const nextMentions = [...base.draftMentions, { label, type: "user" as const, target_id: target.userId }];
+    const existingMentions = resolveMentionSpans(base.draft, base.draftMentions);
+    const nextMentions = [
+      ...existingMentions,
+      { label, type: "user" as const, target_id: target.userId, start, end: start + label.length },
+    ];
     if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, revision: randomUuid() }, conversation.id);
     else editDraft({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
     requestAnimationFrame(() => {
@@ -749,7 +754,8 @@ export function MessagePane({
     const submittedDraft = readDraft();
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
-    const wireContent = reconstructWireContent(submittedDraft.draft.trim(), submittedDraft.draftMentions);
+    const trimmed = trimDraftWithMentions(submittedDraft.draft, submittedDraft.draftMentions);
+    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
@@ -759,8 +765,8 @@ export function MessagePane({
       conversationId: sourceConversationId,
       isDirectChat: conversation.type === "direct",
       text: wireContent,
-      displayDraft: submittedDraft.draft.trim(),
-      draftMentions: submittedDraft.draftMentions,
+      displayDraft: trimmed.draft,
+      draftMentions: trimmed.mentions,
       attachments: submittedAttachments,
       replyTo: submittedDraft.replyTo,
       draftSnapshot: submittedDraft,
@@ -1617,6 +1623,7 @@ export function MessagePane({
       {readOnlyBanner}
       {conversation.can_write !== false && (
         <ChatComposer
+          draftScopeKey={conversation.id}
           isGroup={isGroup}
           isMobile={isMobile}
           visible={!(isMobile && openThreadId)}
