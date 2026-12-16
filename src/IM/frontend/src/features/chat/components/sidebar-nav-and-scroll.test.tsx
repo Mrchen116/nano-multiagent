@@ -195,6 +195,42 @@ describe("ConversationSidebar & PersonalAgentEntry drafts, context menu, and Cmd
 });
 
 describe("MessagePane scroll-to-bottom pill & markConversationAllRead", () => {
+  it.each([false, true])("counts live replies after locating a task notice and follows again at bottom (history=%s)", (history) => {
+    const notice = makeMessage("notice", "u-self", "Task assigned", {
+      sender_type: "system",
+      sender: { type: "system", id: "u-self", display_name: "Me" },
+      system_notice: { kind: "task_graph" },
+    });
+    const onExitContext = history ? vi.fn() : undefined;
+    const props = { conversation: makeConversation(), focusMessageId: notice.id, onExitContext,
+      mentionCandidates: [], selfUserId: "u-self", onSend: vi.fn() };
+    const { container, rerender } = render(<MessagePane {...props} messages={[notice]} />);
+    expect(container.querySelector("#chat-message-notice")).toBeInTheDocument();
+    const scroller = container.querySelector(".chat-pane-messages") as HTMLDivElement;
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 1200, configurable: true },
+      clientHeight: { value: 400 },
+      scrollTop: { value: 100, writable: true },
+    });
+    fireEvent.scroll(scroller);
+    const messages = [notice, { ...notice, id: "another" }, makeMessage("reply", "u-agent-1", "Reply")];
+    rerender(<MessagePane {...props} messages={messages} />);
+    expect(scroller.scrollTop).toBe(100);
+    const pill = screen.getByTestId("chat-scroll-to-bottom-pill");
+    expect(pill).toHaveTextContent(history ? /Back to bottom|回到底部/ : /1 new|1 条新消息/);
+    fireEvent.click(pill);
+    if (history) {
+      expect(onExitContext).toHaveBeenCalledOnce();
+      return;
+    }
+    scroller.scrollTop = 800;
+    fireEvent.scroll(scroller);
+    Object.defineProperty(scroller, "scrollHeight", { value: 1400 });
+    rerender(<MessagePane {...props} messages={[...messages, makeMessage("next", "u-agent-1", "Next")]} />);
+    expect(scroller.scrollTop).toBe(1400);
+    expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+  });
+
   it("shows scroll-to-bottom pill when scrolled up, ignores non-incoming/system rows, and guards smooth scroll", () => {
     const conv = makeConversation();
     const initialMessages = [

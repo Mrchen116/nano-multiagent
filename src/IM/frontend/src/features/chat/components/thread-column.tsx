@@ -43,6 +43,7 @@ import {
 import { AvatarIdentities } from "./avatar";
 import { ChatComposer } from "./chat-composer";
 import {
+  isSystemMessage,
   canReplyMessage,
   canShareMessage,
   MessageActionList,
@@ -78,6 +79,7 @@ interface ThreadColumnProps {
   rootId: string;
   composerStore?: Map<string, ComposerSnapshot>;
   targetId?: string | null;
+  visitKey?: string;
   selfUserId?: string | null;
   mentionCandidates: MentionCandidate[];
   slashSkills?: SlashSkillCandidate[];
@@ -269,6 +271,7 @@ export function ThreadColumn({
   conversation,
   rootId,
   targetId,
+  visitKey,
   selfUserId,
   composerStore,
   mentionCandidates,
@@ -522,6 +525,7 @@ export function ThreadColumn({
     stickRef.current = false;
     setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
   }
+  useLayoutEffect(() => { locatedRef.current = null; }, [visitKey]);
   useLayoutEffect(() => {
     if (!data) {
       const node = scrollerRef.current;
@@ -558,7 +562,7 @@ export function ThreadColumn({
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
     }
-  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
+  }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
   useLayoutEffect(() => {
     document.addEventListener("visibilitychange", markVisibleTail);
     return () => document.removeEventListener("visibilitychange", markVisibleTail);
@@ -752,7 +756,7 @@ export function ThreadColumn({
 
   const replyToThreadMessage = useCallback(
     (message: Message) => {
-      if (!canWrite) return;
+      if (!canWrite || !canReplyMessage(message)) return;
       save({
         replyTo: {
           message_id: message.id,
@@ -768,7 +772,7 @@ export function ThreadColumn({
 
   function bubble(message: Message) {
     const renderKey = visualMessageKey(optimisticOwner, message);
-    if (message.system_notice) {
+    if (isSystemMessage(message)) {
       return (
         <div
           key={renderKey}
@@ -1003,7 +1007,11 @@ export function ThreadColumn({
               />
             )}
             {!data && !denied && tailOptimistic.map(renderOptimisticRow)}
-            {(latest.isError || olderError) && (
+            {(denied || (pendingTarget && data && !nextCursor && !olderError && !latest.isFetching &&
+                data.root.id !== pendingTarget && !data.items.some(item => item.message.id === pendingTarget))) && (
+              <p role="status">{t("agents.work.聊天已打开，但原消息已不可定位")}</p>
+            )}
+            {!denied && (latest.isError || olderError) && (
               <button className="tasks-button" onClick={() => void (rejectedPage ?? olderError ?? latest).refetch()}>
                 {t("chat.messagePane.threadRetry")}
               </button>

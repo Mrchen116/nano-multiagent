@@ -29,8 +29,10 @@ describe('durable Task execution responsibility',()=>{
     expect(notices).toHaveLength(scope==='root'?2:1);
     for(const message of notices){
       expect(message.conversation_id).toBe('chat');
-      expect(message.content).toContain('已删除，原入口已失效');
-      expect(message.content).toContain('target_id="a1"');
+      expect(message.content).toMatch(/删除了「.+」，原链接已失效/);
+      const active=(message.system_notice as any).previous_status==='doing';
+      expect(message.content.includes('target_id="a1"')).toBe(active);
+      expect((message.system_notice as any).mentioned_user_ids).toEqual(active?['a1']:[]);
       expect(message.content).not.toContain('/tasks/');
       expect(db.prepare('SELECT message_id FROM task_context_index WHERE agent_id=? AND message_id=?').get('a',message.id)).toEqual({message_id:message.id});
       expect(ctx.messaging.message(message.id)?.content).toBe(message.content);
@@ -286,12 +288,20 @@ it('dissolves a taskless group without task notices or execution invalidations',
 });
 
 it('keeps stop-generated collaboration notices passive for the stopped Agent',()=>{
-  const {db,tasks,graph}=setup();
+  const {db,tasks,graph,ctx}=setup();
+  const stop=ctx.messaging.insertMessage('chat','u1','user','/stop');
+  ctx.messaging.queueRepresentedRelays(stop,'no-agent');
   tasks.execute(human,'apply',{graph_id:graph.graph_id,base_revision:1,request_key:'children',change_note:'',operations:[{op:'add_task',container_id:'n1',client_ref:'child',title:'Same Agent child',status:'doing',assignee:{type:'agent',id:'a'}}]});
   const before=(db.prepare('SELECT message_id FROM relay_tasks').all() as any[]).map(row=>row.message_id);
-  tasks.pauseExecution(actor,'chat','quiet-stop');
+  tasks.pauseExecution(actor,'chat','quiet-stop',undefined,{nodeId:'n',messageId:stop.id});
   const relays=(db.prepare('SELECT payload_json FROM relay_tasks').all() as any[]).map(row=>JSON.parse(row.payload_json)).filter(payload=>!before.includes(payload.message.id));
-  expect(relays.length).toBeGreaterThan(0);
+  expect(relays).toHaveLength(2);
+  expect(relays[0].message.system_notice).toMatchObject({actor:{type:'user',id:'u1'},mentioned_user_ids:['a1']});
+  expect(relays[0].metadata.task_context).toBeUndefined();
+  const controls=ctx.messaging.syncTaskContext('a',0,undefined,32).items.filter((item:any)=>item.input);
+  expect(controls).toHaveLength(2);
+  expect(controls[0].input.message.content).toBe('');
+  expect(controls[0].input.message.system_notice.human_control.original_user_message_id).toBe(stop.id);
   expect(relays.every(payload=>payload.agent_id==='a'&&payload.metadata.context_only===true)).toBe(true);
 });
 
@@ -300,6 +310,10 @@ it('notifies former and current assignees after human and Agent edits, reassignm
   db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('b1','agent:b','B','o1',?,'active')").run(new Date().toISOString());
   db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,tool_allowlist_json,workspace_root,created_at,updated_at) SELECT 'b',owner_id,node_id,'B',tool_allowlist_json,workspace_root,created_at,updated_at FROM agent_profiles WHERE agent_id='a'").run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','b1')").run();
+  // A third member can read the same facts even with no Task tool enabled.
+  db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('c1','agent:c','C','o1',?,'active')").run(new Date().toISOString());
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,created_at,updated_at) VALUES('c','o1','n','C',datetime('now'),datetime('now'))").run();
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','c1')").run();
   const peer={kind:'agent' as const,id:'b',node_id:'n'};
   let revision=1;
   const apply=(who:typeof human|typeof actor,operations:unknown[])=>tasks.execute(who,'apply',{graph_id:graph.graph_id,base_revision:revision++,request_key:'edit-'+revision,change_note:'Current requirement',operations});
@@ -309,6 +323,16 @@ it('notifies former and current assignees after human and Agent edits, reassignm
   expect(observations.at(-1)).toMatchObject({hint:{agent_ids:['a']},a:[{revision:2}],b:[]});
   apply(human,[{op:'set_assignee',node_id:'n1',assignee:{type:'agent',id:'b'}}]);
   expect(observations.at(-1)).toMatchObject({hint:{agent_ids:['a','b']},a:[],b:[{revision:3}]});
+  const relays=db.prepare('SELECT payload_json FROM relay_tasks WHERE message_id=(SELECT id FROM messages ORDER BY rowid DESC LIMIT 1) ORDER BY rowid').all()
+    .map(row=>JSON.parse(String(row.payload_json)));
+  expect(relays.map(r=>[r.agent_id,r.metadata.addressed_to_agent])).toEqual([['a',true],['b',true],['c',false]]);
+  for(const relay of relays) {
+    expect(relay.message).toEqual(relays[0].message);
+    expect(relay.message.system_notice).toMatchObject({
+      actor:{type:'user',id:'u1'},previous_assignee:{id:'a'},assignee:{id:'b'},mentioned_user_ids:['a1','b1'],revision:3,
+    });
+    expect(relay.metadata.explicit_mentioned_agent_ids).toEqual(['a','b']);
+  }
   apply(human,[{op:'update_task',node_id:'n1',patch:{status:'paused'}}]);
   expect(observations.at(-1)).toMatchObject({hint:{agent_ids:['b']},a:[],b:[]});
   apply(human,[{op:'update_task',node_id:'n1',patch:{status:'doing'}}]);
@@ -321,4 +345,26 @@ it('notifies former and current assignees after human and Agent edits, reassignm
   expect(observations).toHaveLength(before);
   tasks.execute(human,'delete',{graph_id:graph.graph_id,base_revision:revision,request_key:'delete'});
   expect(observations.at(-1)).toMatchObject({hint:{agent_ids:['a']},a:[],b:[]});
+});
+
+it('routes a new decision maker and a returned assignment once through the original group',()=>{
+  const {db,ctx,tasks,graph}=setup();
+  db.exec("UPDATE conversations SET type='group' WHERE id='chat'; INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')");
+  const proposal=tasks.execute(human,'create',{conversation_id:'chat',title:'提议',description:'待决定',request_key:'proposal',status:'proposed',proposed_for_user_id:'u1'});
+  const update=(graphId:string,key:string,patch:Record<string,string>)=>{
+    const params={graph_id:graphId,base_revision:1,request_key:key,change_note:'',operations:[{op:'update_task',node_id:'n1',patch}]};
+    tasks.execute(human,'apply',params);
+    tasks.execute(human,'apply',params);
+    const rows=db.prepare("SELECT id FROM messages WHERE json_extract(system_notice_json,'$.graph_id')=? AND json_extract(system_notice_json,'$.revision')=2").all(graphId);
+    expect(rows).toHaveLength(1);
+    return ctx.messaging.message(String(rows[0]!.id));
+  };
+  const changed=update(proposal.graph_id,'decision',{proposed_for_user_id:'u2'});
+  expect(changed.system_notice).toMatchObject({mentioned_user_ids:['u2'],previous_proposed_for:{id:'u1'},proposed_for:{id:'u2'}});
+  const returned=update(graph.graph_id,'return',{status:'todo'});
+  expect(returned.system_notice).toMatchObject({mentioned_user_ids:['a1'],previous_status:'doing',status:'todo'});
+  expect(returned.system_notice).not.toHaveProperty('human_control');
+  const relays=db.prepare('SELECT payload_json FROM relay_tasks WHERE message_id=?').all(returned.id);
+  expect(relays).toHaveLength(1);
+  expect(JSON.parse(String(relays[0]!.payload_json)).metadata).toMatchObject({addressed_to_agent:true,explicit_mentioned_agent_ids:['a']});
 });

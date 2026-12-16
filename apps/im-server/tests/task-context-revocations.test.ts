@@ -35,7 +35,7 @@ function minimal(item:any) {
 
 it('records one new withdrawal for actual member loss, revalidates before the fixed cut, and never deletes consumed history',async()=>{
   const f=messaging(),old=original(f.ctx),cut=f.service.syncTaskContext('a',0,undefined,32);
-  expect(cut.items[0]).toMatchObject({allowed:true,input:{message:{id:old.id}}});
+  expect(cut.items[0]).toMatchObject({allowed:true,message_id:old.id});
   const remove=()=>f.app.inject({method:'DELETE',url:'/im/v1/conversations/chat/participants/a1'});
   expect((await remove()).statusCode).toBe(204);
   const rows=revoked(f.ctx);expect(rows).toHaveLength(1);
@@ -235,4 +235,22 @@ it('does not re-revoke historical full references after restored access without 
     f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','a1')").run();
   });
   expect(revoked(f.ctx)).toHaveLength(1);
+});
+
+it('withdraws a self-assigned active task even without any delivered original',async()=>{
+  const f=messaging(),tasks=new TaskGraphService(f.db,f.service);
+  tasks.execute({kind:'agent',id:'a',node_id:'n'},'create',{title:'PRIVATE Self task',status:'doing',conversation_id:'chat',request_key:'self',assignee:{type:'agent',id:'a'}});
+  expect(all(f.db,'SELECT * FROM relay_tasks')).toEqual([]);
+  expect(all(f.db,'SELECT * FROM task_context_index')).toEqual([]);
+  f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,created_at,updated_at) VALUES('b','o1','n','Peer',datetime('now'),datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat',?)").run(f.service.agentUser('b').id);
+  expect((await f.app.inject({method:'DELETE',url:'/im/v1/conversations/chat/participants/a1'})).statusCode).toBe(204);
+  expect(revoked(f.ctx)).toHaveLength(1);
+  minimal(f.service.syncTaskContext('a',0,undefined,32).items[0]);
+  const publicNotice=revoked(f.ctx)[0].message_id;
+  const relays=all(f.db,'SELECT payload_json FROM relay_tasks WHERE message_id=?',publicNotice).map(r=>JSON.parse(r.payload_json));
+  expect(relays).toHaveLength(2);
+  expect(relays.find(r=>r.agent_id==='b').message.content).toContain('PRIVATE Self task');
+  expect(relays.find(r=>r.agent_id==='a').message.content).not.toContain('PRIVATE Self task');
+  expect(f.service.syncTaskContext('b',0,undefined,32).items).toMatchObject([{message_id:publicNotice,projection_kind:'full',allowed:true}]);
 });

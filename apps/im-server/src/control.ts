@@ -1,5 +1,5 @@
 import {storeSignatureChoice} from './agent-signatures.js';
-import type {AgentProfileSummary} from '@nano/product-contracts';
+import type {AgentProfileSummary, ChatMessage} from '@nano/product-contracts';
 import { applyCollaborationScopeTransitionInTx, type ScopeTransitionEffects } from './collaboration.js';
 import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
@@ -23,6 +23,7 @@ export interface ConfigurationDependencies {
   deliverLifecycle(agentId: string): void;
   observeCommitted?(agentId:string, created:boolean,at:string):void;
   captureContacts?(agentId: string): () => void;
+  queueTaskNotice?(message:ChatMessage): void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -617,6 +618,7 @@ export class ConfigOperations {
             c.collaboration_scope,
             actorUserId,
             beforeTaskAccess,
+            this.dependencies.queueTaskNotice,
           );
         }
       } else

@@ -52,7 +52,7 @@ it('recovers an interrupted review as a retryable failure, resets unclassified r
   const db=new DatabaseSync(path);
   for(const [id,consumed,metadata] of [['unknown',0,{}],['settled',1,{}],['allowed',0,{personal_delivery:'participant'}]] as const)
    db.prepare('INSERT INTO inbox(agent_id,target,message_id,payload,attention,consumed) VALUES(?,?,?,?,0,?)').run('pa','chat',id,JSON.stringify({...input(id),metadata}),consumed);
-  const task = {...input('host-task'),metadata:{task_context:true},message:{...input('host-task').message,sender_type:'system',system_notice:{kind:'task_graph'}}};
+  const task = {...input('host-task'),metadata:{task_context:true},message:{...input('host-task').message,sender_type:'system',system_notice:{kind:'task_graph',change_kinds:['access_revoked']}}};
   db.prepare('INSERT INTO inbox(agent_id,target,message_id,payload,attention,consumed) VALUES(?,?,?,?,0,0)').run('pa','chat','host-task',JSON.stringify(task));
   db.close();
   inbox=new InboxStore(path);inbox.reviews.migrate(['pa']);

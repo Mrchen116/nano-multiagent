@@ -86,7 +86,6 @@ export function apply(ctx) {
             },
           }],
         }),
-        ack: async () => ({ ok: true }),
       },
       close: () => {},
     }),

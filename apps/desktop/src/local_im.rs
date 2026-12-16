@@ -427,7 +427,7 @@ pub fn is_rfc1918_private_ipv4(ip: std::net::Ipv4Addr) -> bool {
         && ip.is_private()
 }
 
-/// Detect active RFC1918 private IPv4 addresses on this host (primary route first, then active interfaces).
+/// Detect active RFC1918 private IPv4 addresses on this host without probing network destinations.
 pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
     if let Ok(override_raw) = std::env::var("CREWDEN_TEST_LAN_IPS") {
         let mut out = Vec::new();
@@ -442,24 +442,6 @@ pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
     }
 
     let mut ips: Vec<std::net::Ipv4Addr> = Vec::new();
-    for probe_target in [
-        "192.168.1.1:80",
-        "10.255.255.255:80",
-        "172.16.0.1:80",
-        "1.1.1.1:80",
-    ] {
-        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-            if sock.connect(probe_target).is_ok() {
-                if let Ok(std::net::SocketAddr::V4(local_v4)) = sock.local_addr() {
-                    let ip = *local_v4.ip();
-                    if is_rfc1918_private_ipv4(ip) && !ips.contains(&ip) {
-                        ips.push(ip);
-                    }
-                }
-            }
-        }
-    }
-
     #[cfg(unix)]
     unsafe {
         let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -487,28 +469,18 @@ pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
     }
 
     #[cfg(windows)]
-    {
-        let mut cmd = Command::new("ipconfig.exe");
-        configure_hidden_command(&mut cmd);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                for line in text.lines() {
-                    let Some((_, rhs)) = line.split_once(':') else {
-                        continue;
-                    };
-                    let token = rhs
-                        .trim()
-                        .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.');
-                    if let Ok(ip) = token.parse::<std::net::Ipv4Addr>() {
-                        if is_rfc1918_private_ipv4(ip)
-                            && !ips.contains(&ip)
-                            && StdTcpListener::bind((ip, 0)).is_ok()
-                        {
-                            ips.push(ip);
-                        }
-                    }
-                }
+    unsafe {
+        // Query the local IPv4 table without launching a shell or binding a socket.
+        use windows::Win32::NetworkManagement::IpHelper::{GetIpAddrTable, MIB_IPADDRTABLE};
+        let mut bytes = 0;
+        GetIpAddrTable(None, &mut bytes, false);
+        let mut buf = vec![0u32; (bytes as usize).div_ceil(4)];
+        let table = buf.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
+        if bytes > 0 && GetIpAddrTable(Some(table), &mut bytes, false) == 0 {
+            let rows = std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize);
+            for row in rows {
+                let ip = std::net::Ipv4Addr::from(row.dwAddr.to_ne_bytes());
+                if is_rfc1918_private_ipv4(ip) && !ips.contains(&ip) { ips.push(ip); }
             }
         }
     }
@@ -995,11 +967,11 @@ pub async fn reconcile_or_inspect_solo_network(
 
 /// Push exact `{ allowed_origins, share_origin, primary_host_node_id }` to the active Solo IM
 /// via `PUT /im/v1/auth/solo-access-policy` with `x-crewden-solo-bootstrap` (tolerating 404 on legacy stubs).
-pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloNetworkStatus) {
+pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloNetworkStatus) -> bool {
     let (runtime_origin, secret) = {
         let guard = state.solo_im.lock().unwrap();
         let Some(proc) = guard.as_ref() else {
-            return;
+            return false;
         };
         (proc.runtime_origin.clone(), proc.bootstrap_secret.clone())
     };
@@ -1033,7 +1005,7 @@ pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloN
         .await
     {
         Ok(res)
-            if res.status().is_success() || res.status() == reqwest::StatusCode::NOT_FOUND => {}
+            if res.status().is_success() => return true,
         Ok(res) => {
             let status = res.status();
             let detail = res.text().await.unwrap_or_default();
@@ -1054,6 +1026,7 @@ pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloN
             );
         }
     }
+    false
 }
 
 fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {

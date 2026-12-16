@@ -35,7 +35,7 @@ enum ChatIdentityPresentation {
               conversation.dissolved_at == nil,
               conversation.is_observer != true,
               conversation.external_source == nil,
-              message.sender.type != "system",
+              !message.isSystemMessage,
               message.sender.avatar_id?.hasPrefix("external:") != true
         else { return nil }
         let senderUID = message.sender.user_id ?? message.sender_user_id

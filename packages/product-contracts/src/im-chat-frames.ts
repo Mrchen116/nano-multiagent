@@ -94,7 +94,6 @@ const correlations: Record<string, [string, string]> = {
   'task_graph.command': ['task_graph.result', 'request_id'],
   'task.context.sync': ['task.context.sync.result', 'request_id'],
   'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
-  'task.execution.scopes': ['task.execution.scopes.result','request_id'],
   'task.execution.pause': ['task.execution.pause.result','request_id'],
   'task.execution.expire_waiting': ['task.execution.expire_waiting.result','request_id'],
   'channel.status': ['channel.status.result', 'request_id'],

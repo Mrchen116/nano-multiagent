@@ -5,12 +5,32 @@ import { DatabaseSync } from "node:sqlite";
 import fc from "fast-check";
 import { expect, it, vi } from "vitest";
 import { all, one } from "../src/context.js";
+import { taskContextEligible } from "../src/task-context-access.js";
 import { openDatabase } from "../src/db.js";
 import {
   createInitialModel,
   messagingCommands,
   RealMessagingSUT,
+  SwitchScopeAndDrainCmd,
 } from "./messaging-model-oracle.js";
+
+it("records the owner only for Global's lost task access when PA retains owner observation", async () => {
+  const sut = new RealMessagingSUT();
+  try {
+    const model = createInitialModel();
+    await new SwitchScopeAndDrainCmd("pa", "owner_only").run(model, sut);
+    // The owner remains in the group, so PA can still observe it through that membership.
+    expect(taskContextEligible(sut.db, "pa", "c_ext_grp")).toBe(true);
+    expect(all(sut.db, "SELECT message_id FROM task_context_revocations")).toHaveLength(0);
+    await new SwitchScopeAndDrainCmd("ga", "owner_only").run(model, sut);
+    expect(all(sut.db, `SELECT i.agent_id, r.actor_id FROM task_context_index i
+      JOIN task_context_revocations r USING(message_id)
+      WHERE i.conversation_id='c_ext_grp' AND i.projection_kind='revoked'`))
+      .toEqual([{ agent_id: "ga", actor_id: "u1" }]);
+  } finally {
+    sut.close();
+  }
+});
 
 it("preserves messaging relay, observation, drain liveness, and receipt invariants across randomized command sequences", async () => {
   const numRuns = Number(process.env.FC_NUM_RUNS ?? "25");

@@ -77,10 +77,13 @@ describe('Solo one-time QR pairing codes, X25519 node accept-pairing, rate limit
         method: 'POST',
         url: '/im/v1/auth/pair-redeem',
         remoteAddress: '192.168.1.21',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', host: `192.168.1.10:${port}` },
         payload: { code: clientPair.code, device_name: 'iPhone 16 Pro' },
       });
       expect(firstRedeem.statusCode).toBe(200);
+      const lan = await app.inject({method:'GET',url:'/im/v1/lan/identity',headers:{host:`192.168.1.10:${port}`}});
+      expect(firstRedeem.json().lan_im_id).toBe(lan.json().lan_im_id);
+      expect(firstRedeem.json().lan_im_id).toEqual(expect.any(String));
       const mobileAccessToken = firstRedeem.json().access_token as string;
       expect(firstRedeem.json().refresh_token).toEqual(expect.any(String));
       expect(firstRedeem.json().kind).toBe('client');

@@ -790,6 +790,10 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                     Some(crate::config::SOLO_STORAGE_KEY.to_string()),
                     Some(solo_origin),
                 )
+            } else if let Some(ws) = host_cfg.as_ref().and_then(|cfg| cfg.saved_workspaces.iter().find(|ws| {
+                crate::config::lan_id(&ws.storage_key).is_some() && sha256_hex(ws.storage_key.as_bytes())[..16] == slug
+            })) {
+                (Some(ws.storage_key.clone()), Some(ws.im_origin.clone()))
             } else {
                 let origin = read_origin_from_node_config(&cfg_raw)
                     .or_else(|| slug_to_origin.get(&slug).cloned());
@@ -1411,7 +1415,11 @@ pub fn run_local_admin_sync(
         return Err(format!("Invalid local-admin {subcommand:?} request"));
     }
     cmd.arg("--origin").arg(im_origin);
-    if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
+    cmd.env_remove("CREWDEN_LAN_IM_ID");
+    if let Some(id) = storage_key.and_then(crate::config::lan_id) {
+        cmd.arg("--config").arg(paths.connection_config_path(storage_key.unwrap())?);
+        cmd.env("CREWDEN_LAN_IM_ID", id);
+    } else if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
         cmd.arg("--config")
             .arg(paths.solo_connection_dir().join("config.yaml"));
     } else if let Ok(config) = paths.connection_config_path(im_origin) {

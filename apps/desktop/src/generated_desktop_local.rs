@@ -70,11 +70,12 @@ impl LocalAdminCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeMethod { Ping, Prepare, AttachmentSources, Request, Close }
+pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close }
 impl LocalBridgeMethod {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ping => "local.ping",
+            Self::HoldLanMove => "local.lan.hold",
             Self::Prepare => "local.trajectory.prepare",
             Self::AttachmentSources => "local.trajectory.attachment_sources",
             Self::Request => "local.trajectory.request",
@@ -84,6 +85,7 @@ impl LocalBridgeMethod {
     pub(crate) fn valid(self, v: &Value) -> bool {
         match self {
             Self::Ping => ipc_ping(v),
+            Self::HoldLanMove => ipc_hold_lan_move(v),
             Self::Prepare => ipc_prepare(v),
             Self::AttachmentSources => ipc_attachment_sources(v),
             Self::Request => ipc_request(v),
@@ -737,6 +739,13 @@ fn ipc_ping(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("method").is_some_and(|v| v.as_str() == Some("local.ping"))
         && obj.get("id").is_none_or(|v| v.is_string()))
+}
+
+fn ipc_hold_lan_move(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.lan.hold"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
 }
 
 fn ipc_prepare(v: &Value) -> bool {

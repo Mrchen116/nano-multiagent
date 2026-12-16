@@ -581,7 +581,11 @@ impl DesktopPaths {
         if key_or_origin == SOLO_STORAGE_KEY {
             return Ok(self.solo_connection_dir());
         }
-        let normalized = normalize_im_origin(key_or_origin)?;
+        let normalized = if lan_id(key_or_origin).is_some() {
+            key_or_origin.to_string()
+        } else {
+            normalize_im_origin(key_or_origin)?
+        };
         let hash = &sha256_hex(normalized.as_bytes())[..16];
         let selected = self.nano_install_root.join("connections").join(&hash);
         if let Some(legacy) = &self.legacy_connections {
@@ -816,7 +820,18 @@ pub struct PersistedHostConfig {
     pub saved_workspaces: Vec<SavedWorkspaceEntry>,
 }
 
+pub(crate) fn lan_id(key: &str) -> Option<&str> {
+    let id = key.strip_prefix("lan://")?;
+    let parsed = uuid::Uuid::parse_str(id).ok()?;
+    (parsed.get_version_num() == 4 && parsed.to_string() == id).then_some(id)
+}
+
 impl PersistedHostConfig {
+    pub(crate) fn origin_for_key(&self, key: &str) -> String {
+        self.saved_workspaces.iter().find(|w| w.storage_key == key)
+            .map(|w| w.im_origin.clone()).unwrap_or_else(|| key.to_string())
+    }
+
     pub fn is_solo(&self) -> bool {
         self.workspace_mode == WorkspaceMode::Solo
     }
@@ -825,7 +840,9 @@ impl PersistedHostConfig {
         if self.is_solo() {
             SOLO_STORAGE_KEY.to_string()
         } else {
-            self.im_origin.clone()
+            self.saved_workspaces.iter()
+                .find(|w| w.im_origin == self.im_origin && lan_id(&w.storage_key).is_some())
+                .map(|w| w.storage_key.clone()).unwrap_or_else(|| self.im_origin.clone())
         }
     }
 
@@ -1020,7 +1037,7 @@ impl PersistedHostConfig {
         storage_key: &str,
         keep_alive_in_background: Option<bool>,
     ) -> Result<SavedWorkspaceEntry, (u16, String)> {
-        let key = if storage_key == SOLO_STORAGE_KEY {
+        let key = if lan_id(storage_key).is_some() { storage_key.to_string() } else if storage_key == SOLO_STORAGE_KEY {
             SOLO_STORAGE_KEY.to_string()
         } else {
             normalize_im_origin(storage_key).map_err(|msg| (400, msg))?

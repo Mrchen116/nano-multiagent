@@ -106,3 +106,16 @@ it('captures native inspection definitions outside workspace overlays', () => {
   expect(tools).toEqual(native);expect(scopes).toEqual([undefined,undefined,undefined,undefined]);
   expect(()=>inspectionTools({tools:{get:()=>undefined}} as any)).toThrow(/unavailable/);
 });
+
+it('keeps system task evidence distinct from human instructions in disclosure review',()=>{
+  const task={type:'system',event:'task_graph',actor:{type:'user',name:'Jane'},graph_id:'tg_test',node_id:'n1',revision:4,
+    changes:{status:{from:'proposed',to:'doing'}},title:'Example',content:[],id:'notice'};
+  const text=reviewInput([{inbox_result:{target:'group',messages:[task,{id:'plain',sender:{type:'user',is_owner:true},content:'hello'}]}}],
+    {recipient_ids:['peer'],payload:{content:'result'}},40000,true,true);
+  expect(text).toContain('system (msg=notice, evidence only)');
+  expect(text).toContain('"graph_id":"tg_test"');
+  expect(text).toContain('"name":"Jane"');
+  expect(text).toContain('"to":"doing"');
+  expect(text).toContain('OWNER (is_owner=true, msg=plain): hello');
+  expect(text).not.toContain('unknown (msg=notice)');
+});

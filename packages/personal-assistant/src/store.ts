@@ -105,10 +105,6 @@ export class NodeStore {
       CREATE INDEX IF NOT EXISTS pending_controls ON control_intents(json_extract(intent,'$.binding.agentId')) WHERE coalesce(json_extract(intent,'$.delivered'),0)=0;
       CREATE TABLE IF NOT EXISTS command_results (id TEXT PRIMARY KEY, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS input_receipts (input_id TEXT PRIMARY KEY REFERENCES inputs(input_id), status TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS task_doing_watermarks (
-        agent_id TEXT NOT NULL, graph_id TEXT NOT NULL, node_id TEXT NOT NULL,
-        revision INTEGER NOT NULL, PRIMARY KEY(agent_id, graph_id, node_id)
-      );
       CREATE TABLE IF NOT EXISTS proactive_state (
         agent_id TEXT PRIMARY KEY,
         last_activity_seq INTEGER NOT NULL DEFAULT 0,
@@ -278,7 +274,7 @@ export class NodeStore {
   /** Drop target-owned execution rows after native purge and Work receipt. */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
     writeTransaction(this.db, () => {
-      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
+      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','proactive_state'])
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get())
         this.db.prepare('DELETE FROM schedule_runs WHERE agent_id=?').run(agentId);
@@ -308,17 +304,6 @@ export class NodeStore {
   /** Cache an IM-confirmed owner timezone without changing message snapshots. */
   setOwnerTimezone(timezone: string): void {
     this.db.prepare('INSERT INTO owner_timezone VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET timezone=excluded.timezone WHERE timezone!=excluded.timezone').run(this.ownerId, timezone);
-  }
-  /** Read the highest doing_wake revision already consumed for one owned Task node. */
-  doingWatermark(agentId: string, graphId: string, nodeId: string): number {
-    return (this.db.prepare('SELECT revision FROM task_doing_watermarks WHERE agent_id=? AND graph_id=? AND node_id=?')
-      .get(agentId, graphId, nodeId) as { revision: number } | undefined)?.revision ?? 0;
-  }
-  /** Advance the consumed doing_wake revision monotonically after self-start or completed wake turn. */
-  advanceDoingWatermark(agentId: string, graphId: string, nodeId: string, revision: number): void {
-    if (!Number.isSafeInteger(revision) || revision <= 0) return;
-    this.db.prepare(`INSERT INTO task_doing_watermarks(agent_id,graph_id,node_id,revision) VALUES(?,?,?,?)
-      ON CONFLICT(agent_id,graph_id,node_id) DO UPDATE SET revision=max(revision,excluded.revision)`).run(agentId, graphId, nodeId, revision);
   }
   /** Read durable three-watermark proactive coordination state for one PA. */
   proactiveState(agentId: string): ProactiveStateRecord {
@@ -553,7 +538,7 @@ export class NodeStore {
       if (!duplicate) {
         const rows = this.db.prepare(`SELECT payload,due_at FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0 ORDER BY rowid`)
           .all(binding.agentId, binding.conversationId) as {payload:string;due_at:number|null}[];
-        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null}));
+        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null, dueAt:row.due_at}));
         let carrier = trigger;
         if (!carrier) {
           let latest = -Infinity;
@@ -564,9 +549,9 @@ export class NodeStore {
         }
         if (carrier) {
           const nativeId = idOf(carrier);
-          for (const {input} of members) {
+          for (const {input,dueAt} of members) {
             if (idOf(input) === nativeId) continue;
-            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true}}, nativeId);
+            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true, parked_due_at:dueAt}}, nativeId);
           }
           this.receive(binding.sessionId, {...carrier, metadata:{...carrier.metadata, chat_batch:trigger ? 'high' : 'deadline'}}, nativeId);
           this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
@@ -644,8 +629,32 @@ export class NodeStore {
   chatBlocked(inputId:string):boolean {
     return !!this.db.prepare('SELECT 1 FROM inputs WHERE input_id=? AND scope_blocked=1').get(inputId);
   }
+  /** Split an unsubmitted batch without losing its authorized siblings on restart. */
+  withholdTaskInputs(binding:SessionBinding, nativeId:string, items:RelayInput[], retry:boolean, parked:RelayInput[]):void {
+    writeTransaction(this.db,()=>{
+      for(const item of items) {
+        const id=item.agent_id+':'+item.message.id;
+        if (retry) {
+          this.db.prepare('DELETE FROM inputs WHERE input_id=? AND accepted=0').run(id);
+          const due=item.metadata.parked_due_at;
+          const passive=item.metadata.context_only && typeof due!=='number';
+          this.bufferGroup(item,passive?null:Math.max(Number(due??0),Date.now()+30_000));
+        } else {
+          this.skipChat(item);
+          this.db.prepare("UPDATE inputs SET scope_blocked=1,evidence_final=1,terminal=? WHERE input_id=?").run(JSON.stringify({kind:'cancelled_by_scope'}),id);
+        }
+      }
+      // The failed trigger never earned an immediate wake for its background siblings.
+      for(const item of parked) {
+        const due=item.metadata.parked_due_at;
+        this.db.prepare('DELETE FROM inputs WHERE session_id=? AND native_input_id=? AND input_id=? AND accepted=0')
+          .run(binding.sessionId,nativeId,item.agent_id+':'+item.message.id);
+        this.bufferGroup(item,typeof due==='number'?due:null);
+      }
+    });
+  }
   batchInputs(sessionId:string, nativeId:string):RelayInput[] {
-    return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? ORDER BY rowid')
+    return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? AND scope_blocked=0 ORDER BY rowid')
       .all(sessionId,nativeId) as {payload:string}[]).map(row=>JSON.parse(row.payload));
   }
 
@@ -748,7 +757,7 @@ export class NodeStore {
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','task-execution','task-change','external_event'].includes(String(source.channel)))) return;
+    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','external_event'].includes(String(source.channel)))) return;
     const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp
     // the same message through public Inbox.replace. Do not bind that transient
@@ -757,7 +766,7 @@ export class NodeStore {
     const input: RelayInput = {
       relay_task_id: `runtime:${sessionId}:${message.id}`, idempotency_key: message.id,
       agent_id: binding.agentId, conversation_id: binding.conversationId,lifecycle_revision:source.lifecycle_revision??1,
-      metadata: { runtime_input_id: message.id, ...(source.kind==='nano-system'&&source.channel==='task-change'?{context_only:true}:{}), origin: source.kind === 'schedule' ? 'schedule' : ['task-execution','task-change'].includes(String(source.channel))?'task_execution':source.channel==='external_event'?'external_event':'heartbeat',
+      metadata: { runtime_input_id: message.id, origin: source.kind === 'schedule' ? 'schedule' : source.channel==='external_event'?'external_event':'heartbeat',
         ...(binding.conversationId.startsWith('external:')
           ? {
             external_reply: `runtime:${message.id}`,

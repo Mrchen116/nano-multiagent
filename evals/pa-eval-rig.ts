@@ -879,7 +879,6 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         },
         taskExecution: {
           snapshot: value => taskExecution.snapshot(value as Parameters<TaskExecution['snapshot']>[0]),
-          ack: async value => taskExecution.ackDoing(value as Parameters<TaskExecution['ackDoing']>[0]),
         },
         modelCheck: async () => ({ published: true }),
         close: async () => {

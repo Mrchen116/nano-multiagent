@@ -11,7 +11,7 @@ function makeTaskNoticeInput(params: {
   return {
     agent_id: 'pa', conversation_id: params.conversationId,
     relay_task_id: `relay-${params.id}`, idempotency_key: `idem-${params.id}`,
-    metadata: { conversation_type: params.conversationId === 'c_owner' ? 'direct' : 'group', task_context: true },
+    metadata: { conversation_type: params.conversationId === 'c_owner' ? 'direct' : 'group' },
     message: {
       id: params.id, content: params.content, sender_type: 'system', sender_user_id: params.actorId,
       created_at: params.createdAt, attachments: [],
@@ -19,13 +19,13 @@ function makeTaskNoticeInput(params: {
         kind: 'task_graph', graph_id: 'tg_1', node_id: 'n1', scope_id: 'n1', revision: 2,
         event_time: params.createdAt, previous_status: params.previousStatus ?? 'proposed',
         status: params.status ?? 'closed', actor: { type: params.actorType, id: params.actorId },
-        attention_actor_ids: ['pa'],
+        change_kinds:['status'], title:params.content,attention_actor_ids: ['pa'],
       },
     },
   };
 }
 
-it('admits trusted owner private task notices without pa.review, flushes shared-group task notices before Dreaming peek, and avoids duplicate pa.sources calls', async () => {
+it('admits authenticated notices via chat, reviews imitations, and keeps Dreaming peek independent of consumption', async () => {
   const { store, inbox } = agentStores();
   const config: AgentConfiguration = {
     agentId: 'pa', mode: 'global', workspace: '/tmp/pa', revision: '1', provider: 'fixture', model: 'fixture',
@@ -56,7 +56,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
               : { id: entry.id, decision: 'allow', reason: 'Safe group task update' }),
         };
       }
-      return { accepted: true, durable: true };
+      return { accepted: true, durable: true, events: [], children: [], status:'idle' };
     },
   };
 
@@ -65,6 +65,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
     async request(type: string, payload: Record<string, unknown>) {
       relayCalls.push(type);
       const ok = (result: unknown = {}) => ({ type: `${type}.result`, payload: { ok: true, result } });
+      if (type === 'conversation.query') return ok({conversations:[]});
       if (type === 'agent.session.ensure' || type === 'node.delivery_receipt') return ok();
       if (type === 'pa.observations.read') return ok({ items: [], has_more: false });
       if (type === 'pa.incidents.pending') return ok({ items: [] });
@@ -86,7 +87,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
           return ok({
             allowed: true,
             is_owner: false,
-            trusted_owner_task_notice: mid.startsWith('owner-') || mid.startsWith('offline-owner-'),
+            trusted_system_notice: mid.startsWith('owner-') || mid.startsWith('offline-owner-'),
             delivery: 'participant',
             conversation_type: 'direct',
             channel: 'web',
@@ -94,6 +95,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
         }
         return ok({
           allowed: cid === 'c_group',
+          trusted_system_notice: mid !== 'group-inj-1',
           is_owner: false,
           delivery: 'participant',
           conversation_type: 'group',
@@ -111,7 +113,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
             return {
               id,
               needs_decision: true,
-              sender: { id: 'teammate', type: 'system', is_owner: false },
+              sender: { id: 'teammate', type: 'user', is_owner: false },
               content: hit?.message.content ?? '',
               created_at: hit?.message.created_at ?? null,
             };
@@ -165,7 +167,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
   globalAgent.attachTaskContext(taskContext);
 
   try {
-    // 1. Direct PersonalAssistant.admit also honors trusted_owner_task_notice without calling pa.review.
+    // 1. Direct PersonalAssistant.admit also honors trusted_system_notice without calling pa.review.
     const directPa = new PersonalAssistant({
       nodeId: 'node',
       ownerId: 'owner',
@@ -188,9 +190,11 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
     const directVerdict = await directPa.admit(config, binding, directNotice);
     expect(directVerdict.kind).toBe('admitted');
     expect(reviewCalls).toHaveLength(0);
-    // Mark directNotice consumed so we focus on the pure click-without-chat relay items below.
-    const directPrepared = inbox.prepareSystemContext('pa', binding.sessionId).find(item => item.inputId === 'owner-direct-admit')!;
-    inbox.commitSystemContext('pa', binding.sessionId, directPrepared.inputId, directPrepared.content, 0);
+    function read(target:string,call:string) {
+      const page=inbox.read('pa',binding.sessionId,call,{target});
+      expect(inbox.commitRead(binding.sessionId,call,[{type:'text',text:JSON.stringify(page)}],false,1)).toBe(true);
+    }
+    read('c_owner','direct');
 
     // 2. Owner clicks "不采纳" in private chat + two task notices arrive in shared group (one safe, one prompt injection).
     const ownerReject = makeTaskNoticeInput({
@@ -232,8 +236,11 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
     expect(inbox.wakePending('pa')).toBeUndefined();
 
     await globalAgent.receive(groupSafe);
+    // A member copying the notification remains subject to review.
+    groupInjected.message.sender_type='user';
+    delete groupInjected.message.system_notice;
     await globalAgent.receive(groupInjected);
-    expect(inbox.reviews.get('pa', 'group-safe-1')?.state).toBe('pending');
+    expect(inbox.reviews.get('pa', 'group-safe-1')?.state).toBe('admitted');
     expect(inbox.reviews.get('pa', 'group-inj-1')?.state).toBe('pending');
 
     // 3. Nightly Dreaming calls memory.sources.refresh({ includePendingTaskContext: true }).
@@ -272,20 +279,11 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
     expect(verifyResult).toEqual({ synchronized: true });
     expect(relayCalls.filter(type => type === 'task.context.sync')).toHaveLength(0);
 
-    // 5. Next morning step consumes the prepared TaskContext items normally; subsequent Dreaming peek sees none left.
+    // Only reading the original chat consumes these notices.
     const morningPrepared = await taskContext.prepare({ agentId: 'pa', sessionId: binding.sessionId, ownerId: 'owner' });
-    expect(morningPrepared.messages.map(item => item.inputId)).toEqual(['owner-reject-1', 'group-safe-1']);
-    await taskContext.commit({
-      agentId: 'pa',
-      sessionId: binding.sessionId,
-      ownerId: 'owner',
-      evidence: morningPrepared.messages.map((msg, idx) => ({
-        inputId: msg.inputId,
-        content: msg.content,
-        turn: 1,
-        consumedSeq: idx + 1,
-      })),
-    });
+    expect(morningPrepared.messages).toEqual([]);
+    read('c_owner','owner');
+    read('c_group','group');
 
     const nextNightRefresh = await globalAgent.call({
       method: 'memory.sources.refresh',
@@ -298,10 +296,12 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
       ownerId: 'owner',
     }) as { pendingTaskContext: unknown[] };
     expect(nextNightRefresh.pendingTaskContext).toEqual([]);
+    expect(inbox.taskReadSignals('pa',[{sessionId:binding.sessionId,callId:'owner'}])).toMatchObject([
+      {messageId:'owner-reject-1',human:true}
+    ]);
+    expect(inbox.taskReadSignals('pa',[{sessionId:'unrelated',callId:'owner'}])).toEqual([]);
 
-    // 6. Offline catch-up / sync-first order (before live relay.message arrives):
-    //    TaskContext.sync MUST stage unclassified PA rows and run pa.source.admit + pa.review
-    //    so shared-group prompt injection is rejected even when sync beats relay.message!
+    // Offline recovery waits for chat and never treats index data as a separate delivery.
     const offlineOwnerNotice = makeTaskNoticeInput({
       id: 'offline-owner-1',
       conversationId: 'c_owner',
@@ -349,16 +349,13 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
       ownerId: 'owner',
     }) as { pendingTaskContext: { messageId: string }[] };
 
-    // Owner private notice skips pa.review via trusted_owner_task_notice; the 2 shared-group notices each go through pa.review!
-    expect(reviewCalls).toHaveLength(2);
-    expect(offlineRefresh.pendingTaskContext.map(item => item.messageId)).toEqual(['offline-owner-1', 'offline-group-safe']);
-    expect(inbox.reviews.get('pa', 'offline-group-inj')?.state).toBe('rejected');
-
-    // Delayed relay.message arriving later for the rejected injection stays rejected and does not re-admit!
-    await globalAgent.receive(offlineGroupInj);
-    expect(inbox.reviews.get('pa', 'offline-group-inj')?.state).toBe('rejected');
-    const afterOfflinePrepare = await taskContext.prepare({ agentId: 'pa', sessionId: binding.sessionId, ownerId: 'owner' });
-    expect(afterOfflinePrepare.messages.map(item => item.inputId)).toEqual(['offline-owner-1', 'offline-group-safe']);
+    expect(reviewCalls).toHaveLength(0);
+    expect(offlineRefresh.pendingTaskContext).toEqual([]);
+    // Replaying the authority log did not bypass chat admission or trigger a model step.
+    for(const item of [offlineOwnerNotice,offlineGroupSafe,offlineGroupInj])await globalAgent.receive(item);
+    expect(inbox.taskNotices('pa').map(input=>input.message.id)).toEqual(['offline-owner-1','offline-group-safe','offline-group-inj']);
+    expect(reviewCalls).toHaveLength(0);
+    expect((await taskContext.prepare({agentId:'pa',sessionId:binding.sessionId,ownerId:'owner'})).messages).toEqual([]);
   } finally {
     await globalAgent.stop();
     inbox.close();

@@ -753,6 +753,8 @@ export class EvaluationChat {
     args: Record<string, unknown>,
     createdAtMs?: number,
   ): Promise<unknown> {
+    // Relay frames are emitted during the mutation, before any historical row correction.
+    if (createdAtMs !== undefined) this.setLogicalNow(createdAtMs);
     const beforeMsgRowid = createdAtMs !== undefined
       ? Number(one(this.ctx.db, 'SELECT coalesce(max(rowid),0) AS r FROM messages')?.r ?? 0)
       : 0;

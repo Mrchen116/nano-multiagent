@@ -61,7 +61,7 @@ struct ChatListView: View {
     }
 
     private func preview(_ chat: Conversation) -> String? {
-        if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview) { return notice }
+        if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview, participants: chat.participants) { return notice }
         let content: String?
         if let card = chat.last_message_card {
             let label = L("互动卡片", "Interactive card")
@@ -75,7 +75,7 @@ struct ChatListView: View {
         } else {
             content = nil
         }
-        guard chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
+        guard chat.last_message_system_notice == nil, chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
         return "\(sender): \(content)"
     }
     var filtered: [Conversation] {

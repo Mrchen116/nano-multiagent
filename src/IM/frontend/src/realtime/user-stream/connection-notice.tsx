@@ -1,3 +1,4 @@
+import { LanEntry } from "../../desktop/desktop-lan";
 import { useEffect, useState } from "react";
 import { useMatch } from "react-router-dom";
 import { retryOfflineSessionNow } from "../../features/auth/auth-session";
@@ -24,6 +25,7 @@ export function UserStreamConnectionNotice() {
           {t("realtime.retryNow")}
         </button>
       )}
+      <LanEntry mode="offline" />
     </div>
   );
 }

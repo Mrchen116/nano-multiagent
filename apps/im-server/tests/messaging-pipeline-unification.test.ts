@@ -147,7 +147,7 @@ it("prevents RelayDelivery.drain head-of-line wedge and aggregates multi-agent g
   const taskMsg = ctx.messaging.persistTaskNotice("ext_grp", "u2", "Task update", { kind: "task_graph", attention_actor_ids: ["pa"] });
   ctx.messaging.publishMessages([taskMsg], { deferDelivery: true });
   transaction(db, () => {
-    const effects = applyCollaborationScopeTransitionInTx(db, "pa", "team", "owner_only");
+    const effects = applyCollaborationScopeTransitionInTx(db, "pa", "team", "owner_only", "u1", undefined, m => ctx.messaging.queueTaskNotice(m));
     publishCollaborationScopeTransitionEffects(ctx, "pa", "op-scope", effects);
   });
   // Queue a legitimate message in owner DM c_pa on the same node 'n'
