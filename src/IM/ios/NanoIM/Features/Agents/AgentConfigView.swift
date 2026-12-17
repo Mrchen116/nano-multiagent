@@ -1408,12 +1408,12 @@ struct AgentConfigView: View {
         // so view dismissal cancels every in-flight request while fast snapshots render immediately.
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
-                if let savedSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings?view=saved"), !Task.isCancelled {
+                if let savedSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved")), !Task.isCancelled {
                     await MainActor.run { applyFastSnapshot(savedSnap) }
                 }
             }
             group.addTask {
-                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings?view=models"), !Task.isCancelled {
+                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "models")), !Task.isCancelled {
                     await MainActor.run { applyFastSnapshot(modelsSnap) }
                 }
             }
