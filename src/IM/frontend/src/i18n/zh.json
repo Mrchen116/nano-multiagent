@@ -2058,6 +2058,7 @@
     }
   },
   "tasks": {
+    "inlineTagLabel": "任务",
     "conversationPanel": {
       "heading": "本会话任务",
       "openAria": "打开本会话任务",

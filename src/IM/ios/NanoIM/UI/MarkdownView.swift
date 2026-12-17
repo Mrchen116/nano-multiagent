@@ -1,5 +1,259 @@
 import SwiftUI
+import UIKit
 import Markdown
+
+/// Inline semantic role for lightweight task links rendered as pill tags in `MarkdownView`.
+enum TaskTagRole: String, Hashable, Sendable {
+    case icon
+    case prefix
+    case title
+}
+
+enum TaskTagRoleAttribute: AttributedStringKey {
+    typealias Value = TaskTagRole
+    static let name = "NanoTaskTagRole"
+}
+
+/// Read-only `UITextView` used strictly for Markdown paragraphs containing inline task tags,
+/// matching the native composer's SF Symbol `checklist` + muted `任务 · ` + prominent title + rounded pill
+/// while preserving native text selection and full-pill link tapping even under `.textSelection(.enabled)`.
+private struct TaskTagMarkdownTextView: UIViewRepresentable {
+    let attributed: AttributedString
+    let baseUIFont: UIFont
+    let openURL: OpenURLAction
+
+    func makeUIView(context: Context) -> TaskTagUITextView {
+        let view = TaskTagUITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.clipsToBounds = false
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.required, for: .vertical)
+        return view
+    }
+
+    func updateUIView(_ view: TaskTagUITextView, context: Context) {
+        view.onOpenURL = { url in openURL(url) }
+        view.apply(attributed: attributed, baseFont: baseUIFont)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TaskTagUITextView, context: Context) -> CGSize? {
+        let maxWidth = proposal.width ?? UIScreen.main.bounds.width
+        let fitted = uiView.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude))
+        return CGSize(width: min(maxWidth, ceil(fitted.width)), height: ceil(fitted.height))
+    }
+
+    final class TaskTagUITextView: UITextView {
+        private final class TapGate: NSObject, UIGestureRecognizerDelegate {
+            weak var textView: TaskTagUITextView?
+
+            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                guard let textView else { return false }
+                return textView.linkURL(at: touch.location(in: textView)) != nil
+            }
+        }
+
+        struct LinkTarget: Equatable {
+            let range: NSRange
+            let url: URL
+            let isTaskTag: Bool
+        }
+
+        var onOpenURL: ((URL) -> Void)?
+        private var linkTargets: [LinkTarget] = []
+        private var pillLayers: [CAShapeLayer] = []
+        private var lastRenderedKey: String?
+        private let tapGate = TapGate()
+        private lazy var linkTapGesture: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
+            tap.cancelsTouchesInView = true
+            tapGate.textView = self
+            tap.delegate = tapGate
+            return tap
+        }()
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            addGestureRecognizer(linkTapGesture)
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            addGestureRecognizer(linkTapGesture)
+        }
+
+        func apply(attributed: AttributedString, baseFont: UIFont) {
+            let key = "\(String(attributed.characters))|\(baseFont.pointSize)|\(attributed.runs.count)"
+            if lastRenderedKey == key {
+                refreshPillLayers()
+                return
+            }
+            lastRenderedKey = key
+
+            let ink = UIColor(named: "Ink") ?? .label
+            let accent = UIColor(named: "Accent") ?? .tintColor
+            let muted = UIColor.secondaryLabel
+            let prefixFont = baseFont.withSize(max(11, baseFont.pointSize * 0.88))
+            let titleFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .medium)
+            let result = NSMutableAttributedString()
+            var targets: [LinkTarget] = []
+
+            var currentTagStart: Int?
+            var currentTagURL: URL?
+
+            func flushTaskTag() {
+                if let start = currentTagStart, let url = currentTagURL, result.length > start {
+                    targets.append(LinkTarget(range: NSRange(location: start, length: result.length - start), url: url, isTaskTag: true))
+                }
+                currentTagStart = nil
+                currentTagURL = nil
+            }
+
+            for run in attributed.runs {
+                let text = String(attributed[run.range].characters)
+                let role = run[TaskTagRoleAttribute.self]
+                let linkURL = run.link
+
+                if let role, let url = linkURL {
+                    if currentTagStart == nil || currentTagURL != url || role == .icon {
+                        flushTaskTag()
+                        currentTagStart = result.length
+                        currentTagURL = url
+                    }
+                    switch role {
+                    case .icon:
+                        let attachment = NSTextAttachment()
+                        let symbolConfig = UIImage.SymbolConfiguration(pointSize: max(11, baseFont.pointSize * 0.78), weight: .medium)
+                        if let icon = UIImage(systemName: "checklist", withConfiguration: symbolConfig)?
+                            .withTintColor(muted, renderingMode: .alwaysOriginal) {
+                            attachment.image = icon
+                            let yOffset = (baseFont.capHeight - icon.size.height) / 2
+                            attachment.bounds = CGRect(x: 0, y: yOffset, width: icon.size.width, height: icon.size.height)
+                        }
+                        result.append(NSAttributedString(attachment: attachment))
+                        result.append(NSAttributedString(string: " ", attributes: [.font: prefixFont, .foregroundColor: muted]))
+                    case .prefix:
+                        result.append(NSAttributedString(string: text, attributes: [.font: prefixFont, .foregroundColor: muted]))
+                    case .title:
+                        result.append(NSAttributedString(string: text, attributes: [.font: titleFont, .foregroundColor: accent]))
+                    }
+                    continue
+                }
+
+                flushTaskTag()
+                let start = result.length
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: fontForRun(run, base: baseFont),
+                    .foregroundColor: linkURL != nil ? accent : ink,
+                ]
+                if run.strikethroughStyle != nil {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+                if run.backgroundColor != nil {
+                    attrs[.backgroundColor] = UIColor.secondarySystemFill
+                }
+                result.append(NSAttributedString(string: text, attributes: attrs))
+                if let url = linkURL, result.length > start {
+                    targets.append(LinkTarget(range: NSRange(location: start, length: result.length - start), url: url, isTaskTag: false))
+                }
+            }
+            flushTaskTag()
+
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.lineSpacing = 3
+            result.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: result.length))
+
+            attributedText = result
+            linkTargets = targets
+            setNeedsLayout()
+            layoutIfNeeded()
+            refreshPillLayers()
+        }
+
+        private func fontForRun(_ run: AttributedString.Runs.Run, base: UIFont) -> UIFont {
+            var traits: UIFontDescriptor.SymbolicTraits = []
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
+                if intent.contains(.emphasized) { traits.insert(.traitItalic) }
+                if intent.contains(.code) {
+                    return UIFont.monospacedSystemFont(ofSize: max(12, base.pointSize * 0.92), weight: .regular)
+                }
+            }
+            if !traits.isEmpty, let desc = base.fontDescriptor.withSymbolicTraits(traits) {
+                return UIFont(descriptor: desc, size: base.pointSize)
+            }
+            return base
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            refreshPillLayers()
+        }
+
+        private func refreshPillLayers() {
+            pillLayers.forEach { $0.removeFromSuperlayer() }
+            pillLayers.removeAll()
+            let taskTargets = linkTargets.filter(\.isTaskTag)
+            guard !taskTargets.isEmpty else { return }
+            let accent = UIColor(named: "Accent") ?? .tintColor
+            let fill = UIColor.systemBackground.withAlphaComponent(0.58).cgColor
+            let tintOverlay = accent.withAlphaComponent(0.11).cgColor
+            let border = accent.withAlphaComponent(0.22).cgColor
+
+            for target in taskTargets {
+                guard let startPos = position(from: beginningOfDocument, offset: target.range.location),
+                      let endPos = position(from: beginningOfDocument, offset: NSMaxRange(target.range)),
+                      let textRange = textRange(from: startPos, to: endPos)
+                else { continue }
+                for rect in selectionRects(for: textRange) where !rect.rect.isEmpty {
+                    let pillRect = rect.rect.insetBy(dx: -4, dy: -1.5)
+                    let path = UIBezierPath(roundedRect: pillRect, cornerRadius: 6).cgPath
+
+                    let baseLayer = CAShapeLayer()
+                    baseLayer.path = path
+                    baseLayer.fillColor = fill
+                    layer.insertSublayer(baseLayer, at: 0)
+                    pillLayers.append(baseLayer)
+
+                    let tintLayer = CAShapeLayer()
+                    tintLayer.path = path
+                    tintLayer.fillColor = tintOverlay
+                    tintLayer.strokeColor = border
+                    tintLayer.lineWidth = 0.75
+                    layer.insertSublayer(tintLayer, at: 1)
+                    pillLayers.append(tintLayer)
+                }
+            }
+        }
+
+        private func linkURL(at point: CGPoint) -> URL? {
+            guard bounds.insetBy(dx: -4, dy: -2).contains(point) else { return nil }
+            for target in linkTargets {
+                guard let startPos = position(from: beginningOfDocument, offset: target.range.location),
+                      let endPos = position(from: beginningOfDocument, offset: NSMaxRange(target.range)),
+                      let textRange = textRange(from: startPos, to: endPos)
+                else { continue }
+                for rect in selectionRects(for: textRange) where !rect.rect.isEmpty {
+                    if rect.rect.insetBy(dx: -4, dy: -2).contains(point) {
+                        return target.url
+                    }
+                }
+            }
+            return nil
+        }
+
+        @objc private func handleLinkTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let url = linkURL(at: recognizer.location(in: self))
+            else { return }
+            onOpenURL?(url)
+        }
+    }
+}
 
 /// Native blocks from the CommonMark/GFM AST; HTML is text and never executed.
 struct MarkdownView: View, Equatable {
@@ -63,6 +317,14 @@ enum MarkdownContent {
                     let name = isBareLink ? nil : link.plainText
                     return [.attachment(ChatAttachment(url: url.absoluteString, file_name: name))]
                 }
+
+                // Named current-IM task links render as lightweight inline task tags (`[checklist] 任务 · Title`).
+                if !isBareLink,
+                   !visible.isEmpty,
+                   let url = resolvedURL,
+                   case .task = InAppIMRoute.parse(url, origin: baseURL) {
+                    return [.text(inlineTaskTag(title: visible, url: url, locale: locale))]
+                }
             }
 
             var result: [Piece] = []
@@ -118,6 +380,32 @@ enum MarkdownContent {
             }
         }
         return result
+    }
+
+    private static func inlineTaskTag(title: String, url: URL, locale: String?) -> AttributedString {
+        let tagLabel: String
+        if let locale = locale?.lowercased() {
+            tagLabel = locale.hasPrefix("en") ? "Task" : "任务"
+        } else {
+            tagLabel = L("任务", "Task")
+        }
+        var icon = AttributedString("\u{2003}\u{2060}")
+        icon[TaskTagRoleAttribute.self] = .icon
+        icon.link = url
+
+        var prefix = AttributedString("\(tagLabel) · ")
+        prefix[TaskTagRoleAttribute.self] = .prefix
+        prefix.foregroundColor = Color(UIColor.secondaryLabel)
+        prefix.font = .callout
+        prefix.link = url
+
+        var titleAttr = AttributedString(title)
+        titleAttr[TaskTagRoleAttribute.self] = .title
+        titleAttr.foregroundColor = NanoTheme.accent
+        titleAttr.font = .body.weight(.medium)
+        titleAttr.link = url
+
+        return icon + prefix + titleAttr
     }
 
     private static func pieceForBareURL(raw: String, url: URL, baseURL: URL, directory: InAppLinkDirectory, locale: String?) -> Piece {
@@ -242,6 +530,7 @@ private struct MarkdownBlockView: View {
     let client: IMClient
     let baseFont: Font
     @Environment(\.inAppLinkDirectory) private var inAppLinkDirectory
+    @Environment(\.openURL) private var openURL
     var body: some View { block(node) }
     private func block(_ node: any Markup) -> AnyView {
         if let code = node as? CodeBlock {
@@ -292,11 +581,29 @@ private struct MarkdownBlockView: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL, directory: inAppLinkDirectory).enumerated()), id: \.offset) { _, piece in
                 switch piece {
-                case .text(let text): SwiftUI.Text(text).font(font).tint(NanoTheme.accent).fixedSize(horizontal: false, vertical: true)
+                case .text(let text): renderTextPiece(text, font: font)
                 case .image(let source, let label): ProtectedImageView(client: client, source: source, label: label)
                 case .attachment(let attachment): AttachmentView(client: client, attachment: attachment)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func renderTextPiece(_ attributed: AttributedString, font: Font) -> some View {
+        let hasTaskTag = attributed.runs.contains { $0[TaskTagRoleAttribute.self] != nil }
+        if !hasTaskTag {
+            SwiftUI.Text(attributed)
+                .font(font)
+                .tint(NanoTheme.accent)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            TaskTagMarkdownTextView(
+                attributed: attributed,
+                baseUIFont: .preferredFont(forTextStyle: .body),
+                openURL: openURL
+            )
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
     private func children(_ node: any Markup) -> some View {

@@ -211,6 +211,13 @@ flowchart LR
 
 ## Milestones
 
+### M1: Web / Desktop 共享实现与测试
+- `composer-task-links.ts`：UTF-16 区间模型与纯函数引擎（含宽度对齐的图标占位槽 `TASK_LINK_ICON_PLACEHOLDER`、标准标题 `title` 与展示 token `label` 分离、`trimDraftWithEntities` 边界保护）、单趟序列化（仅输出 `[title](url)` 不写入视觉装饰）。
+- `composer-draft-store.ts` / `optimistic-send-store.ts` / `chat-composer.tsx` / `task-graph-link.tsx` / `message-pane.tsx` / `thread-column.tsx` / `task-graphs-page.tsx` / `conversation-tasks-panel.tsx` / `styles/global.css` / `i18n/{zh,en}.json`：输入框与已发送消息（真人与 Agent）统一轻量行内任务标签（`ListChecks` 图标 + 弱化 `任务 · ` / `Task · ` + 高对比标题），普通链接保持原样，整条复制通过 `data-clipboard-exclude` 排除装饰。
+
+### M2: 原生 iOS 实现与测试
+- `ComposerTaskLink.swift` / `ConversationView.swift` / `ThreadView.swift` / `ChatListView.swift` / `MarkdownView.swift` / `ChatStore.swift` / `ChatAPI.swift` / `ChatModels.swift` / `ChatText.swift` 与全部任务引用入口：输入框（`NSTextAttachment("checklist")` + 弱化 `任务 · ` + 强调色标题 + `CAShapeLayer` 圆角淡底标签，1:1 UTF-16 偏移）与已发送消息（含任务标签的段落使用 `TaskTagMarkdownTextView` 统一圆角标签与整块点击并保留文本选择与 AST 纯文本复制）完全对齐。
+
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
 | M1 | Web / Desktop 输入框任务链接（任务入口、区间引擎、点击跳转、原子退格、持久化与重编辑） | 无 | A | `src/IM/frontend/src/features/chat/components/composer-task-links.ts`、`composer-draft-store.ts`、`composer-mentions.ts`、`slash-candidates.ts`、`mention-parser.ts`、`chat-composer.tsx`、`message-pane.tsx`、`thread-column.tsx`、`optimistic-send-bubble.tsx`、`features/chat/optimistic-send-store.ts`、`chat-workspace-page.tsx`、`features/tasks/task-graphs-page.tsx`、`conversation-tasks-panel.tsx`、`styles/global.css` 及对应单测/集成测试（含同步更新 `task-panorama.test.tsx`、`task-thread-affinity.test.tsx`、`conversation-tasks-panel.test.tsx`） | **[reviewer]** 1. 从全局任务页与本会话任务栏带入主聊天/话题时，输入框显示发出后同款蓝色可点击标题（无原始 Markdown、无引用栏/×），已有草稿/提及/附件保留且光标落在 `span.end`。 2. 单击标题（`detail <= 1`）可跳往任务并保留草稿；点击空白/普通文字正常放光标；无 `MemoryRouter` 的既有 `MessagePane` 单测不回归。 3. 紧随标题按一次退格（含原生 `beforeinput` 与软键盘精准纯删兜底）整条删除不伤邻接文字；`@提及` 原子退格同步平移任务链接；标题内 `@`/`/` 不误弹候选；左右箭头修饰键门控、刷新持久化、侧栏 `[草稿]`、发送单遍序列化（标题内 `@` 不误转）与失败重编辑/`prepareSendAttempt` 全部闭环。 **[worker]** Web 定向及全量 Vitest、`npm --prefix src/IM/frontend run build` 全绿。 |

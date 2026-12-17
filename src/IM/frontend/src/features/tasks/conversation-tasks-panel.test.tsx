@@ -231,17 +231,19 @@ describe("ConversationTasksPanel", () => {
     await waitFor(() => expect(applyBodies.length).toBe(1));
     expect(applyBodies[0].conversation_id).toBe("c-dm");
 
-    // Clicking Discuss appends a structured clickable task link into associated thread draft without raw Markdown.
+    // Clicking Discuss appends a structured clickable inline task tag into associated thread draft without raw Markdown.
     const discussBtn = within(dialog).getByRole("button", { name: /Discuss|去聊天讨论/i });
     await userEvent.click(discussBtn);
     expect(openThreadSpy).toHaveBeenCalledWith("msg-thread-1");
-    expect(store.get(tKey)?.draft).toBe("Existing thread draft\n\nApprove launch email");
+    const expectedToken = "\u2003\u2060Task · Approve launch email";
+    expect(store.get(tKey)?.draft).toBe(`Existing thread draft\n\n${expectedToken}`);
     expect(store.get(tKey)?.draftTaskLinks).toEqual([
       {
-        label: "Approve launch email",
+        label: expectedToken,
+        title: "Approve launch email",
         url: "/tasks/g-1?scope=n-root&node=n-prop",
         start: 23,
-        end: 43,
+        end: 23 + expectedToken.length,
       },
     ]);
 

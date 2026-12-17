@@ -1,14 +1,25 @@
 import Foundation
 import UIKit
 
-/// Tracked UTF-16 range of an inline clickable task title inside a native composer draft.
+/// Tracked UTF-16 range of an inline clickable task tag inside a native composer draft.
 struct DraftTaskLink: Equatable, Hashable, Sendable {
+    /// Exact visible UTF-16 token stored in the draft string (e.g. `\u{FFFC} 任务 · 标题`).
     let label: String
+    /// Canonical task title serialized to wire Markdown `[escapedTitle](url)` without visual tag chrome.
+    let title: String
     let url: URL
     /// Inclusive UTF-16 start offset in the visible draft string.
     let start: Int
     /// Exclusive UTF-16 end offset in the visible draft string (`end - start == (label as NSString).length`).
     let end: Int
+
+    init(label: String, title: String? = nil, url: URL, start: Int, end: Int) {
+        self.label = label
+        self.title = title ?? ComposerTaskLink.stripIconAttachment(label)
+        self.url = url
+        self.start = start
+        self.end = end
+    }
 
     var range: NSRange {
         NSRange(location: start, length: max(0, end - start))
@@ -27,6 +38,26 @@ struct TaskReferencePayload: Equatable, Hashable, Sendable {
 
 /// Pure UTF-16 span engine, wire serializer, and storage decoder for inline composer task links.
 enum ComposerTaskLink {
+    /// Single UTF-16 object-replacement slot hosting the inline Tasks icon `NSTextAttachment`.
+    static let iconAttachment = "\u{FFFC}"
+
+    /// Format the visible inline task tag token inside the native composer (`[icon] 任务 · Title`).
+    static func displayLabel(title: String, tagLabel: String = L("任务", "Task")) -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return "" }
+        let cleanTag = tagLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTag.isEmpty else { return cleanTitle }
+        return "\(iconAttachment) \(cleanTag) · \(cleanTitle)"
+    }
+
+    /// Remove internal icon-attachment characters for plain-text previews (such as chat list `[草稿]` rows).
+    static func stripIconAttachment(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\(iconAttachment) ", with: "")
+            .replacingOccurrences(of: iconAttachment, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Format a task link as standard Markdown `[escapedTitle](url)`.
     static func formatMarkdown(label: String, url: URL) -> String {
         let escaped = label
@@ -87,23 +118,25 @@ enum ComposerTaskLink {
         }
     }
 
-    /// Append a clean clickable task title link to `text` without raw Markdown syntax or trailing newline.
+    /// Append a clean clickable inline task tag to `text` without raw Markdown syntax or trailing newline.
     static func append(
         to text: String,
         existingLinks: [DraftTaskLink],
         payload: TaskReferencePayload,
-        fallbackTitle: String = L("任务", "Task")
+        fallbackTitle: String = L("任务", "Task"),
+        tagLabel: String = L("任务", "Task")
     ) -> (text: String, links: [DraftTaskLink], selection: NSRange) {
         let resolved = resolve(text, links: existingLinks)
         let trimmed = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmed.isEmpty ? fallbackTitle : trimmed
+        let title = trimmed.isEmpty ? fallbackTitle : trimmed
+        let label = displayLabel(title: title, tagLabel: tagLabel)
         let separator = text.isEmpty ? "" : "\n\n"
         let prefixNS = (text + separator) as NSString
         let start = prefixNS.length
         let labelLen = (label as NSString).length
         let end = start + labelLen
         let nextText = text + separator + label
-        let nextLinks = resolved + [DraftTaskLink(label: label, url: payload.url, start: start, end: end)]
+        let nextLinks = resolved + [DraftTaskLink(label: label, title: title, url: payload.url, start: start, end: end)]
         return (nextText, nextLinks, NSRange(location: end, length: 0))
     }
 
@@ -116,12 +149,12 @@ enum ComposerTaskLink {
     ) -> (text: String, links: [DraftTaskLink])? {
         let resolved = resolve(text, links: links)
         let trimmed = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expectedLabel = trimmed.isEmpty ? fallbackTitle : trimmed
+        let expectedTitle = trimmed.isEmpty ? fallbackTitle : trimmed
         let nsText = text as NSString
         guard let last = resolved.last,
               last.end == nsText.length,
               last.url == payload.url,
-              last.label == expectedLabel
+              last.title == expectedTitle || last.label == expectedTitle
         else { return nil }
 
         let remainingLinks = Array(resolved.dropLast())
@@ -162,7 +195,7 @@ enum ComposerTaskLink {
                 let end = span.end + delta
                 if start >= 0, end <= nextNS.length,
                    nextNS.substring(with: NSRange(location: start, length: end - start)) == span.label {
-                    shifted.append(DraftTaskLink(label: span.label, url: span.url, start: start, end: end))
+                    shifted.append(DraftTaskLink(label: span.label, title: span.title, url: span.url, start: start, end: end))
                 }
             }
         }
@@ -202,6 +235,7 @@ enum ComposerTaskLink {
             } else if span.start >= expandedEnd {
                 nextLinks.append(DraftTaskLink(
                     label: span.label,
+                    title: span.title,
                     url: span.url,
                     start: span.start - removedLen,
                     end: span.end - removedLen
@@ -259,7 +293,7 @@ enum ComposerTaskLink {
             }
             if nextStart >= 0, nextEnd <= nextLen,
                nextNS.substring(with: NSRange(location: nextStart, length: nextEnd - nextStart)) == span.label {
-                updated.append(DraftTaskLink(label: span.label, url: span.url, start: nextStart, end: nextEnd))
+                updated.append(DraftTaskLink(label: span.label, title: span.title, url: span.url, start: nextStart, end: nextEnd))
             }
         }
         return updated
@@ -288,7 +322,7 @@ enum ComposerTaskLink {
             guard start >= 0, end <= trimmedNS.length,
                   trimmedNS.substring(with: NSRange(location: start, length: end - start)) == span.label
             else { return nil }
-            return DraftTaskLink(label: span.label, url: span.url, start: start, end: end)
+            return DraftTaskLink(label: span.label, title: span.title, url: span.url, start: start, end: end)
         }
         return (trimmed, shifted)
     }
@@ -304,7 +338,7 @@ enum ComposerTaskLink {
             if span.start > cursor {
                 output += nsText.substring(with: NSRange(location: cursor, length: span.start - cursor))
             }
-            output += formatMarkdown(label: span.label, url: span.url)
+            output += formatMarkdown(label: span.title, url: span.url)
             cursor = span.end
         }
         if cursor < nsText.length {
@@ -328,7 +362,7 @@ enum ComposerTaskLink {
                 let plain = nsText.substring(with: NSRange(location: cursor, length: span.start - cursor))
                 output += ChatText.wire(plain, participants: participants)
             }
-            output += formatMarkdown(label: span.label, url: span.url)
+            output += formatMarkdown(label: span.title, url: span.url)
             cursor = span.end
         }
         if cursor < nsText.length {
@@ -399,9 +433,10 @@ enum ComposerTaskLink {
                        let resolvedURL = URL(string: rawURL, relativeTo: origin)?.absoluteURL,
                        case .task = InAppIMRoute.parse(resolvedURL, origin: origin) {
                         let start = (visible as NSString).length
-                        visible += unescaped
+                        let tokenLabel = displayLabel(title: unescaped)
+                        visible += tokenLabel
                         let end = (visible as NSString).length
-                        links.append(DraftTaskLink(label: unescaped, url: resolvedURL, start: start, end: end))
+                        links.append(DraftTaskLink(label: tokenLabel, title: unescaped, url: resolvedURL, start: start, end: end))
                         i = k + 1
                         continue
                     }
@@ -413,7 +448,7 @@ enum ComposerTaskLink {
         return (visible, links)
     }
 
-    /// Build composer `NSAttributedString` styling task links with accent color only (never `NSAttributedString.Key.link`).
+    /// Build composer `NSAttributedString` styling inline task tags (`[checklist] 任务 · Title`) without `NSAttributedString.Key.link`.
     static func attributedString(
         for text: String,
         links: [DraftTaskLink],
@@ -426,8 +461,40 @@ enum ComposerTaskLink {
             .foregroundColor: inkColor,
         ]
         let attr = NSMutableAttributedString(string: text, attributes: baseAttributes)
+        let prefixFont = font.withSize(max(11, font.pointSize * 0.88))
+        let titleFont = UIFont.systemFont(ofSize: font.pointSize, weight: .medium)
+        let mutedColor = UIColor.secondaryLabel
+
         for span in resolve(text, links: links) {
-            attr.addAttribute(.foregroundColor, value: linkColor, range: span.range)
+            let nsLabel = span.label as NSString
+            let nsTitle = span.title as NSString
+            let hasIcon = span.label.hasPrefix(iconAttachment)
+
+            if hasIcon {
+                let attachment = NSTextAttachment()
+                let symbolConfig = UIImage.SymbolConfiguration(pointSize: max(11, font.pointSize * 0.78), weight: .medium)
+                if let icon = UIImage(systemName: "checklist", withConfiguration: symbolConfig)?
+                    .withTintColor(mutedColor, renderingMode: .alwaysOriginal) {
+                    attachment.image = icon
+                    let yOffset = (font.capHeight - icon.size.height) / 2
+                    attachment.bounds = CGRect(x: 0, y: yOffset, width: icon.size.width, height: icon.size.height)
+                }
+                attr.addAttribute(.attachment, value: attachment, range: NSRange(location: span.start, length: 1))
+            }
+
+            if nsTitle.length > 0, nsLabel.length >= nsTitle.length,
+               nsLabel.substring(from: nsLabel.length - nsTitle.length) == span.title {
+                let titleStart = span.end - nsTitle.length
+                let prefixStart = hasIcon ? span.start + 1 : span.start
+                if titleStart > prefixStart {
+                    let prefixRange = NSRange(location: prefixStart, length: titleStart - prefixStart)
+                    attr.addAttributes([.font: prefixFont, .foregroundColor: mutedColor], range: prefixRange)
+                }
+                let titleRange = NSRange(location: titleStart, length: nsTitle.length)
+                attr.addAttributes([.font: titleFont, .foregroundColor: linkColor], range: titleRange)
+            } else {
+                attr.addAttributes([.font: titleFont, .foregroundColor: linkColor], range: span.range)
+            }
         }
         return attr
     }

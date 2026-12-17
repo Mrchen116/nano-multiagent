@@ -189,6 +189,32 @@ function InAppLinkAnchor({
   const lookup = useInAppLinkLookup();
 
   if (!isBare) {
+    if (route.kind === "task_detail") {
+      const taskClassName = [className, "im-md-link", "im-task-inline-tag"]
+        .filter(Boolean)
+        .join(" ");
+      return (
+        <a
+          {...props}
+          href={route.canonicalHref}
+          className={taskClassName}
+          title={title}
+          data-in-app-route={route.kind}
+          data-task-inline-tag="true"
+        >
+          <span
+            className="im-task-inline-tag-prefix"
+            aria-hidden="true"
+            data-clipboard-exclude="true"
+          >
+            <ListChecks size={13} strokeWidth={2} className="im-task-inline-tag-icon" />
+            <span className="im-task-inline-tag-kind">{t("tasks.inlineTagLabel")}</span>
+            <span className="im-task-inline-tag-sep">·</span>
+          </span>
+          <span className="im-task-inline-tag-title">{children}</span>
+        </a>
+      );
+    }
     return (
       <a
         {...props}

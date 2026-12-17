@@ -1437,6 +1437,7 @@ struct ComposerTextView: UIViewRepresentable {
             resetTypingAttributes(view)
             view.currentTaskLinks = links
             view.refreshTaskAccessibilityActions()
+            view.refreshTaskTagPillLayers()
             lastRenderedText = text
             lastRenderedLinks = links
             updating = false
@@ -1493,6 +1494,7 @@ struct ComposerTextView: UIViewRepresentable {
                 if let pasteView = textView as? PasteTextView {
                     pasteView.currentTaskLinks = nextLinks
                     pasteView.refreshTaskAccessibilityActions()
+                    pasteView.refreshTaskTagPillLayers()
                 }
                 resetTypingAttributes(textView)
             }
@@ -1554,6 +1556,7 @@ struct ComposerTextView: UIViewRepresentable {
         var imagePasted: ((UIImage) -> Void)?
         var onOpenTaskLink: ((URL) -> Void)?
         var currentTaskLinks: [DraftTaskLink] = []
+        private var taskTagPillLayers: [CAShapeLayer] = []
         private let tapGate = TaskLinkTapGate()
         private lazy var taskLinkTapGesture: UITapGestureRecognizer = {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTaskLinkTap(_:)))
@@ -1573,12 +1576,46 @@ struct ComposerTextView: UIViewRepresentable {
             addGestureRecognizer(taskLinkTapGesture)
         }
 
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            refreshTaskTagPillLayers()
+        }
+
+        func refreshTaskTagPillLayers() {
+            taskTagPillLayers.forEach { $0.removeFromSuperlayer() }
+            taskTagPillLayers.removeAll()
+            guard !currentTaskLinks.isEmpty else { return }
+            let resolved = ComposerTaskLink.resolve(text ?? "", links: currentTaskLinks)
+            guard !resolved.isEmpty else { return }
+            let accent = UIColor(named: "Accent") ?? .tintColor
+            let fill = accent.withAlphaComponent(0.11).cgColor
+            let border = accent.withAlphaComponent(0.18).cgColor
+
+            for link in resolved {
+                guard let startPos = position(from: beginningOfDocument, offset: link.start),
+                      let endPos = position(from: beginningOfDocument, offset: link.end),
+                      let textRange = textRange(from: startPos, to: endPos)
+                else { continue }
+                for rect in selectionRects(for: textRange) where !rect.rect.isEmpty {
+                    let pillRect = rect.rect.insetBy(dx: -4, dy: -1.5).intersection(bounds)
+                    guard !pillRect.isNull, !pillRect.isEmpty else { continue }
+                    let shape = CAShapeLayer()
+                    shape.path = UIBezierPath(roundedRect: pillRect, cornerRadius: 6).cgPath
+                    shape.fillColor = fill
+                    shape.strokeColor = border
+                    shape.lineWidth = 0.75
+                    layer.insertSublayer(shape, at: 0)
+                    taskTagPillLayers.append(shape)
+                }
+            }
+        }
+
         func refreshTaskAccessibilityActions() {
             if currentTaskLinks.isEmpty {
                 accessibilityCustomActions = nil
             } else {
                 accessibilityCustomActions = currentTaskLinks.map { link in
-                    UIAccessibilityCustomAction(name: L("打开任务：\(link.label)", "Open task: \(link.label)")) { [weak self] _ in
+                    UIAccessibilityCustomAction(name: L("打开任务：\(link.title)", "Open task: \(link.title)")) { [weak self] _ in
                         self?.resignFirstResponder()
                         self?.onOpenTaskLink?(link.url)
                         return true

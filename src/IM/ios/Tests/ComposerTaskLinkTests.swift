@@ -7,28 +7,33 @@ import UIKit
 struct ComposerTaskLinkTests {
     private let origin = URL(string: "https://im.nanoim.win")!
 
-    @Test("Appends clean title without raw Markdown and preserves existing draft")
+    @Test("Appends clean inline task tag without raw Markdown and preserves existing draft")
     func appendsCleanTitleWithoutRawMarkdown() {
         let url = URL(string: "https://im.nanoim.win/tasks/tg_0d957d3f?node=n1")!
-        let payload = TaskReferencePayload(title: "让 PA 私聊里更新后的结果容易找对", url: url)
+        let title = "让 PA 私聊里更新后的结果容易找对"
+        let payload = TaskReferencePayload(title: title, url: url)
+        let expectedFirst = ComposerTaskLink.displayLabel(title: title)
 
         let first = ComposerTaskLink.append(to: "", existingLinks: [], payload: payload)
-        #expect(first.text == "让 PA 私聊里更新后的结果容易找对")
+        #expect(first.text == expectedFirst)
         #expect(first.links == [
-            DraftTaskLink(label: "让 PA 私聊里更新后的结果容易找对", url: url, start: 0, end: (first.text as NSString).length)
+            DraftTaskLink(label: expectedFirst, title: title, url: url, start: 0, end: (expectedFirst as NSString).length)
         ])
-        #expect(first.selection == NSRange(location: (first.text as NSString).length, length: 0))
+        #expect(first.selection == NSRange(location: (expectedFirst as NSString).length, length: 0))
 
         let url2 = URL(string: "https://im.nanoim.win/tasks/tg_2?node=n2")!
+        let secondTitle = "验证任务"
+        let expectedSecond = ComposerTaskLink.displayLabel(title: secondTitle)
         let second = ComposerTaskLink.append(
             to: "先看这个",
             existingLinks: [],
-            payload: TaskReferencePayload(title: "验证任务", url: url2)
+            payload: TaskReferencePayload(title: secondTitle, url: url2)
         )
-        #expect(second.text == "先看这个\n\n验证任务")
+        #expect(second.text == "先看这个\n\n\(expectedSecond)")
         #expect(second.links.count == 1)
+        #expect(second.links[0].title == secondTitle)
         #expect(second.links[0].start == 6)
-        #expect(second.links[0].end == 10)
+        #expect(second.links[0].end == 6 + (expectedSecond as NSString).length)
     }
 
     @Test("Atomic Backspace deletes entire task link without touching adjacent plain text")
@@ -63,12 +68,13 @@ struct ComposerTaskLinkTests {
         #expect(afterSuffix == [DraftTaskLink(label: "任务标题", url: url, start: 2, end: 6)])
     }
 
-    @Test("Single-pass wire serialization escapes brackets and never converts @ inside task titles")
+    @Test("Single-pass wire serialization escapes brackets, omits tag decoration, and never converts @ inside task titles")
     func singlePassWireSerializationProtectsAtInsideTitle() {
         let url = URL(string: "https://im.nanoim.win/tasks/tg_9?node=n3")!
         let title = "[紧急] 评审 @Alice 方案"
-        let text = "@Alice \(title) 请看"
-        let link = DraftTaskLink(label: title, url: url, start: 7, end: 7 + (title as NSString).length)
+        let token = ComposerTaskLink.displayLabel(title: title, tagLabel: "任务")
+        let text = "@Alice \(token) 请看"
+        let link = DraftTaskLink(label: token, title: title, url: url, start: 7, end: 7 + (token as NSString).length)
         let alice = ActorRef(type: "user", id: "u_alice", display_name: "Alice", user_id: "u_alice")
 
         let wire = ComposerTaskLink.wireContent(text, links: [link], participants: [alice])
@@ -79,13 +85,15 @@ struct ComposerTaskLinkTests {
     func decodeStoredDraftHandlesEscapesAndOriginFiltering() {
         let raw = "前面 [\\[紧急\\] 审批](https://im.nanoim.win/tasks/tg_1?node=n2) 中间 [外链](https://example.com/tasks/tg_1) 还有 [聊天](https://im.nanoim.win/chat/c1)"
         let decoded = ComposerTaskLink.decodeStoredDraft(raw, origin: origin)
+        let expectedToken = ComposerTaskLink.displayLabel(title: "[紧急] 审批")
 
-        #expect(decoded.text == "前面 [紧急] 审批 中间 [外链](https://example.com/tasks/tg_1) 还有 [聊天](https://im.nanoim.win/chat/c1)")
+        #expect(decoded.text == "前面 \(expectedToken) 中间 [外链](https://example.com/tasks/tg_1) 还有 [聊天](https://im.nanoim.win/chat/c1)")
         #expect(decoded.links.count == 1)
-        #expect(decoded.links[0].label == "[紧急] 审批")
+        #expect(decoded.links[0].title == "[紧急] 审批")
+        #expect(decoded.links[0].label == expectedToken)
         #expect(decoded.links[0].url.absoluteString == "https://im.nanoim.win/tasks/tg_1?node=n2")
         #expect(decoded.links[0].start == 3)
-        #expect(decoded.links[0].end == 10)
+        #expect(decoded.links[0].end == 3 + (expectedToken as NSString).length)
     }
 
     @Test("ChatText.completion suppresses mention and slash pickers inside or at end of task links")
@@ -100,19 +108,25 @@ struct ComposerTaskLinkTests {
         #expect(ChatText.completion(slashTitle, selection: NSRange(location: slashLink.end, length: 0), mentions: true, participants: [], taskLinks: [slashLink]) == nil)
     }
 
-    @Test("Attributed string styles task link with accent color and never attaches NSAttributedString.Key.link")
+    @Test("Attributed string attaches Tasks icon, mutes prefix, highlights title, and never attaches NSAttributedString.Key.link")
     func attributedStringAvoidsUIKitLinkAttribute() {
         let url = URL(string: "https://im.nanoim.win/tasks/tg_1?node=n1")!
-        let link = DraftTaskLink(label: "任务A", url: url, start: 3, end: 6)
+        let title = "整理发布说明"
+        let token = ComposerTaskLink.displayLabel(title: title, tagLabel: "任务")
+        let link = DraftTaskLink(label: token, title: title, url: url, start: 3, end: 3 + (token as NSString).length)
         let attr = ComposerTaskLink.attributedString(
-            for: "先看 任务A 吧",
+            for: "先看 \(token) 吧",
             links: [link],
             font: .preferredFont(forTextStyle: .body),
             inkColor: .label,
             linkColor: .systemBlue
         )
         #expect(attr.attribute(.link, at: 3, effectiveRange: nil) == nil)
-        #expect((attr.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? UIColor) == .systemBlue)
+        #expect(attr.attribute(.attachment, at: 3, effectiveRange: nil) is NSTextAttachment)
+        // Prefix (" 任务 · ") uses secondary muted label color; title uses prominent accent link color.
+        #expect((attr.attribute(.foregroundColor, at: 5, effectiveRange: nil) as? UIColor) == .secondaryLabel)
+        let titleStart = link.end - (title as NSString).length
+        #expect((attr.attribute(.foregroundColor, at: titleStart, effectiveRange: nil) as? UIColor) == .systemBlue)
         #expect((attr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor) == .label)
     }
 
@@ -135,17 +149,20 @@ struct ComposerTaskLinkTests {
         let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_fb?node=n9")!
         let payload = TaskReferencePayload(title: "回退任务", url: taskURL)
 
+        let expectedToken = ComposerTaskLink.displayLabel(title: "回退任务")
         store.prepareTaskReference(conversationID: "c1", taskReference: payload, threadRootID: "missing_root")
-        #expect(store.threadDraft(conversationID: "c1", rootMessageID: "missing_root") == "回退任务")
+        #expect(store.threadDraft(conversationID: "c1", rootMessageID: "missing_root") == expectedToken)
         #expect(store.threadTaskLinks(conversationID: "c1", rootMessageID: "missing_root").count == 1)
         #expect(store.pendingThreadTarget?.fallbackTaskReference == payload)
 
-        // Main draft serialized storage roundtrip & list summary stay clean.
+        // Main draft serialized storage roundtrip & list summary stay clean (never leaking icon attachment or Markdown).
         store.prepareTaskReference(conversationID: "c2", taskReference: payload, threadRootID: nil)
-        #expect(store.drafts["c2"] == "回退任务")
+        #expect(store.drafts["c2"] == expectedToken)
         #expect(store.draftTaskLinks["c2"]?.count == 1)
         #expect(store.serializedDraftForStorage("c2") == "[回退任务](https://im.nanoim.win/tasks/tg_fb?node=n9)")
-        #expect(ChatListView.draftSummary(text: store.drafts["c2"], photoCount: 0, fileCount: 0) == "回退任务")
+        let summary = ChatListView.draftSummary(text: store.drafts["c2"], photoCount: 0, fileCount: 0) ?? ""
+        #expect(!summary.contains(ComposerTaskLink.iconAttachment))
+        #expect(summary.hasSuffix("· 回退任务"))
 
         // prepareMessage prefers frozen wireContent without double-running ChatText.wire on title @mentions.
         let alice = ActorRef(type: "user", id: "u_alice", display_name: "Alice", user_id: "u_alice")
@@ -268,8 +285,11 @@ struct ComposerTaskLinkTests {
             "[note [任务A](https://im.nanoim.win/tasks/tg_lead?node=n1)",
             origin: origin
         )
-        #expect(decoded.text == "[note 任务A")
-        #expect(decoded.links == [DraftTaskLink(label: "任务A", url: taskURL, start: 6, end: 9)])
+        let decodedToken = ComposerTaskLink.displayLabel(title: "任务A")
+        #expect(decoded.text == "[note \(decodedToken)")
+        #expect(decoded.links == [
+            DraftTaskLink(label: decodedToken, title: "任务A", url: taskURL, start: 6, end: 6 + (decodedToken as NSString).length)
+        ])
 
         // S2: removeTrailingAppended handles both standalone and preceded-by-draft cases.
         let payload = TaskReferencePayload(title: title, url: taskURL)

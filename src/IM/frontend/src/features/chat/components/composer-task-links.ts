@@ -4,9 +4,19 @@ import {
   type DraftMention,
 } from "./composer-mentions";
 
+/**
+ * Width-matched icon slot (`EM SPACE` + `WORD JOINER`) stored at the start of an inline composer task tag.
+ *
+ * Keeps textarea caret geometry 100% aligned with the overlaid mirror `<div>` without inserting a
+ * second layout width, and prevents browsers from wrapping between the icon slot and the label text.
+ */
+export const TASK_LINK_ICON_PLACEHOLDER = "\u2003\u2060";
+
 export type DraftTaskLink = {
-  /** Visible title rendered inside the composer textarea. */
+  /** Exact UTF-16 token stored in `draft` covering `[start, end)` (e.g. `\u2003\u2060任务 · 标题`). */
   label: string;
+  /** Canonical task title serialized to wire Markdown `[escapedTitle](url)` without visual tag chrome. */
+  title?: string;
   /** Target task route/URL serialized to Markdown on send, e.g. `/tasks/tg_1?scope=root&node=n1`. */
   url: string;
   /** UTF-16 inclusive start offset in `draft`. */
@@ -14,6 +24,45 @@ export type DraftTaskLink = {
   /** UTF-16 exclusive end offset in `draft` (`end - start === label.length`). */
   end: number;
 };
+
+/** Remove the internal composer icon-slot characters for plain-text previews and fallbacks. */
+export function stripTaskLinkIconPlaceholder(text: string): string {
+  return text.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "");
+}
+
+/** Return the canonical task title serialized to wire Markdown (never includes icon or `任务 · `). */
+export function getTaskLinkCanonicalTitle(link: Pick<DraftTaskLink, "label" | "title">): string {
+  const explicit = link.title?.trim();
+  if (explicit) return explicit;
+  return stripTaskLinkIconPlaceholder(link.label).trim();
+}
+
+/** Format the visible inline task tag token inside the composer textarea (`[icon-slot] 任务 · Title`). */
+export function formatComposerTaskLinkLabel(title: string, tagLabel?: string): string {
+  const cleanTitle = title.trim();
+  const cleanTag = tagLabel?.trim();
+  if (!cleanTitle) return "";
+  if (!cleanTag) return cleanTitle;
+  return `${TASK_LINK_ICON_PLACEHOLDER}${cleanTag} · ${cleanTitle}`;
+}
+
+/** Split a resolved composer task link into its mirror parts whose text concatenation equals `link.label`. */
+export function splitTaskLinkMirrorParts(link: Pick<DraftTaskLink, "label" | "title">): {
+  hasIconSlot: boolean;
+  prefixText: string;
+  titleText: string;
+} {
+  if (link.label.startsWith(TASK_LINK_ICON_PLACEHOLDER)) {
+    const rest = link.label.slice(TASK_LINK_ICON_PLACEHOLDER.length);
+    const canonical = link.title?.trim();
+    if (canonical && rest.endsWith(canonical)) {
+      const prefixText = rest.slice(0, rest.length - canonical.length);
+      return { hasIconSlot: true, prefixText, titleText: canonical };
+    }
+    return { hasIconSlot: true, prefixText: "", titleText: rest };
+  }
+  return { hasIconSlot: false, prefixText: "", titleText: link.label };
+}
 
 function spansOverlap(startA: number, endA: number, startB: number, endB: number): boolean {
   return startA < endB && endA > startB;
@@ -50,6 +99,7 @@ export function resolveTaskLinkSpans(
     ) {
       valid.push({
         label: link.label,
+        ...(link.title !== undefined ? { title: link.title } : {}),
         url: link.url,
         start: link.start,
         end: link.end,
@@ -95,17 +145,17 @@ export function appendTaskLinkToDraft(
   draft: string,
   mentions: readonly DraftMention[],
   taskLinks: readonly DraftTaskLink[],
-  link: { label: string; url: string },
+  link: { label: string; url: string; tagLabel?: string },
 ): {
   draft: string;
   mentions: DraftMention[];
   taskLinks: DraftTaskLink[];
   cursor: number;
 } {
-  const cleanLabel = link.label.trim();
+  const cleanTitle = link.label.trim();
   const resolvedMentions = resolveMentionSpans(draft, mentions);
   const resolvedLinks = resolveTaskLinkSpans(draft, taskLinks);
-  if (!cleanLabel || !link.url) {
+  if (!cleanTitle || !link.url) {
     return {
       draft,
       mentions: resolvedMentions,
@@ -113,13 +163,14 @@ export function appendTaskLinkToDraft(
       cursor: draft.length,
     };
   }
+  const tokenLabel = formatComposerTaskLinkLabel(cleanTitle, link.tagLabel);
   const separator = draft ? "\n\n" : "";
   const start = draft.length + separator.length;
-  const nextDraft = `${draft}${separator}${cleanLabel}`;
-  const end = start + cleanLabel.length;
+  const nextDraft = `${draft}${separator}${tokenLabel}`;
+  const end = start + tokenLabel.length;
   const nextLinks: DraftTaskLink[] = [
     ...resolvedLinks,
-    { label: cleanLabel, url: link.url, start, end },
+    { label: tokenLabel, title: cleanTitle, url: link.url, start, end },
   ];
   return {
     draft: nextDraft,
@@ -304,6 +355,7 @@ export function reconcileDraftTaskLinks(
     ) {
       nextLinks.push({
         label: span.label,
+        ...(span.title !== undefined ? { title: span.title } : {}),
         url: span.url,
         start: nextStart,
         end: nextEnd,
@@ -334,8 +386,17 @@ export function trimDraftWithEntities(
 } {
   const resolvedMentions = resolveMentionSpans(draft, mentions);
   const resolvedLinks = resolveTaskLinkSpans(draft, taskLinks);
-  const leadingTrim = draft.length - draft.trimStart().length;
-  const trimmed = draft.trim();
+  const allSpans = [...resolvedMentions, ...resolvedLinks];
+
+  let leadingTrim = draft.length - draft.trimStart().length;
+  let trailingEnd = draft.trimEnd().length;
+  if (allSpans.length > 0) {
+    const minStart = Math.min(...allSpans.map((span) => span.start));
+    const maxEnd = Math.max(...allSpans.map((span) => span.end));
+    leadingTrim = Math.min(leadingTrim, minStart);
+    trailingEnd = Math.max(trailingEnd, maxEnd);
+  }
+  const trimmed = trailingEnd <= leadingTrim ? "" : draft.slice(leadingTrim, trailingEnd);
 
   const nextMentions: DraftMention[] = [];
   for (const span of resolvedMentions) {
@@ -359,6 +420,7 @@ export function trimDraftWithEntities(
     if (start >= 0 && end <= trimmed.length && trimmed.slice(start, end) === span.label) {
       nextLinks.push({
         label: span.label,
+        ...(span.title !== undefined ? { title: span.title } : {}),
         url: span.url,
         start,
         end,

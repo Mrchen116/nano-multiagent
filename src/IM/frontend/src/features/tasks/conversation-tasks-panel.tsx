@@ -179,7 +179,7 @@ export function ConversationTasksPanel({
       current.draft,
       current.draftMentions,
       current.draftTaskLinks ?? [],
-      { label, url },
+      { label, url, tagLabel: t("tasks.inlineTagLabel") },
     );
     editComposerDraft(
       store,

@@ -221,9 +221,10 @@ describe("Web task thread affinity navigation & drafts", () => {
     });
     const store = composerStoreFor(TEST_AUTH_USER.id);
     const threadSnap = store.get(threadDraftKey("conv-1", "msg-root-42"));
-    expect(threadSnap?.draft).toBe("Thread root goal");
+    const expectedToken = "\u2003\u2060任务 · Thread root goal";
+    expect(threadSnap?.draft).toBe(expectedToken);
     expect(threadSnap?.draftTaskLinks).toEqual([
-      { label: "Thread root goal", url: "/tasks/tg-threaded?scope=root&node=root", start: 0, end: 16 },
+      { label: expectedToken, title: "Thread root goal", url: "/tasks/tg-threaded?scope=root&node=root", start: 0, end: expectedToken.length },
     ]);
     expect(store.get("conv-1")?.draft ?? "").toBe("");
 

@@ -75,13 +75,15 @@ describe("panorama, focus pagination, and chat return context", () => {
     await screen.findByRole("button", { name: "Discuss this task in chat" });
     await userEvent.click(screen.getByRole("button", { name: "Discuss this task in chat" }));
     expect(router.state.location.pathname).toBe("/chat/home");
-    expect(screen.getByRole("textbox")).toHaveValue("@Nano Please check\n\nZ Hybrid");
+    const expectedToken = "\u2003\u2060Task · Z Hybrid";
+    expect(screen.getByRole("textbox")).toHaveValue(`@Nano Please check\n\n${expectedToken}`);
     expect(screen.getByText("design.pdf")).toBeInTheDocument();
     expect(composerStoreFor("user-1").get("home")?.draftMentions).toEqual([{ label: "@Nano", type: "agent", target_id: "nano", start: 0, end: 5 }]);
     expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
-      { label: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 20, end: 28 },
+      { label: expectedToken, title: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 20, end: 20 + expectedToken.length },
     ]);
-    expect(document.querySelector(".chat-composer-task-link")).toHaveTextContent("Z Hybrid");
+    expect(document.querySelector(".chat-composer-task-link")).toHaveTextContent("Task · Z Hybrid");
+    expect(document.querySelector(".chat-composer-task-link-title")).toHaveTextContent("Z Hybrid");
     expect(onSend).not.toHaveBeenCalled();
   });
 
@@ -99,9 +101,10 @@ describe("panorama, focus pagination, and chat return context", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Discuss this task in chat" }));
     await act(async () => { confirm(); });
     await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
-    expect(screen.getByRole("textbox")).toHaveValue("Z Hybrid");
+    const expectedToken = "\u2003\u2060Task · Z Hybrid";
+    expect(screen.getByRole("textbox")).toHaveValue(expectedToken);
     expect(composerStoreFor("user-1").get("home")?.draftTaskLinks).toEqual([
-      { label: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 0, end: 8 },
+      { label: expectedToken, title: "Z Hybrid", url: "/tasks/tg-1?scope=A&node=Z", start: 0, end: expectedToken.length },
     ]);
   });
 

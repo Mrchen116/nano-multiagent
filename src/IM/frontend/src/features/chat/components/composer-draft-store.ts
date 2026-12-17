@@ -30,6 +30,7 @@ export type ComposerDraftMention = {
 
 export type ComposerDraftTaskLink = {
   label: string;
+  title?: string;
   url: string;
   start: number;
   end: number;
@@ -360,7 +361,7 @@ export function useComposerDraftPreviews(
   void version;
   for (const [key, snap] of store.entries()) {
     if (key.startsWith("thread/")) continue;
-    const trimmed = snap.draft.trim();
+    const trimmed = snap.draft.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "").trim();
     if (trimmed.length > 0) {
       map.set(key, trimmed.replace(/\s+/g, " "));
       continue;

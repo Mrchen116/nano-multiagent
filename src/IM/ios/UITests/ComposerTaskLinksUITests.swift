@@ -59,6 +59,7 @@ import XCTest
             "Composer should be seeded with the task title"
         )
         let initialValue = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(initialValue.contains("任务 · "), "Composer should display inline task tag prefix: \(initialValue)")
         XCTAssertFalse(initialValue.contains("]("), "Composer must not expose raw Markdown: \(initialValue)")
         XCTAssertFalse(initialValue.contains("/tasks/"), "Composer must not expose task URL: \(initialValue)")
         pause(0.6)

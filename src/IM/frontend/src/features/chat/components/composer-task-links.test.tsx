@@ -286,9 +286,49 @@ describe("composer task links", () => {
     const parsed = JSON.parse(raw!);
     expect(parsed["conv-p"].draft).toBe("备注\n\n跨刷新任务");
     expect(parsed["conv-p"].draftTaskLinks).toEqual([
-      { label: "跨刷新任务", url: "/tasks/tg_p?scope=n1&node=n1", start: 4, end: 9 },
+      { label: "跨刷新任务", title: "跨刷新任务", url: "/tasks/tg_p?scope=n1&node=n1", start: 4, end: 9 },
     ]);
     resetComposerStores();
+  });
+
+  it("renders inline task tag chrome (icon + muted label + title) without leaking decoration into wire Markdown", () => {
+    const onSubmitSpy = vi.fn();
+    const seeded = appendTaskLinkToDraft("", [], [], {
+      label: "整理发布说明",
+      url: "/tasks/tg_tag?scope=n1&node=n1",
+      tagLabel: "任务",
+    });
+    expect(seeded.draft).toBe("\u2003\u2060任务 · 整理发布说明");
+
+    render(
+      <TaskLinkComposerHarness
+        initialDraft={`  ${seeded.draft} 帮我看下  `}
+        initialTaskLinks={seeded.taskLinks.map((l) => ({ ...l, start: l.start + 2, end: l.end + 2 }))}
+        onSubmitSpy={onSubmitSpy}
+      />,
+    );
+
+    const linkEl = document.querySelector(".chat-composer-task-link");
+    expect(linkEl).not.toBeNull();
+    expect(linkEl?.querySelector(".chat-composer-task-link-icon")).not.toBeNull();
+    expect(linkEl?.querySelector(".chat-composer-task-link-prefix")).toHaveTextContent("任务 ·");
+    expect(linkEl?.querySelector(".chat-composer-task-link-title")).toHaveTextContent("整理发布说明");
+
+    // Trimming preserves leading icon-slot inside span, and wire serialization emits ONLY `[title](url)`.
+    fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    expect(onSubmitSpy).toHaveBeenCalledWith(
+      "[整理发布说明](/tasks/tg_tag?scope=n1&node=n1) 帮我看下",
+      "\u2003\u2060任务 · 整理发布说明 帮我看下",
+      [
+        {
+          label: "\u2003\u2060任务 · 整理发布说明",
+          title: "整理发布说明",
+          url: "/tasks/tg_tag?scope=n1&node=n1",
+          start: 0,
+          end: seeded.draft.length,
+        },
+      ],
+    );
   });
 
   it("supports forward Delete at span.start and ArrowLeft/ArrowRight atomic jumping", () => {

@@ -1,4 +1,4 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, ListChecks } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -38,6 +38,8 @@ import {
   reconcileDraftTaskLinks,
   resolveTaskLinkSpans,
   shiftTaskLinksForEdit,
+  splitTaskLinkMirrorParts,
+  TASK_LINK_ICON_PLACEHOLDER,
   tryAtomicTaskLinkDeletion,
   type DraftTaskLink,
 } from "./composer-task-links";
@@ -87,7 +89,7 @@ export function buildMirrorNodes(
 
   type MirrorToken =
     | { kind: "mention"; start: number; end: number; key: string }
-    | { kind: "task_link"; start: number; end: number; key: string; url: string; index: number };
+    | { kind: "task_link"; start: number; end: number; key: string; span: DraftTaskLink; index: number };
 
   const tokens: MirrorToken[] = [
     ...resolvedMentions.map((span) => ({
@@ -101,7 +103,7 @@ export function buildMirrorNodes(
       start: span.start,
       end: span.end,
       key: `task:${span.start}:${span.url}`,
-      url: span.url,
+      span,
       index,
     })),
   ];
@@ -120,6 +122,7 @@ export function buildMirrorNodes(
         );
       } else {
         const hovered = hoveredTaskLinkIndex === token.index;
+        const parts = splitTaskLinkMirrorParts(token.span);
         nodes.push(
           <span
             key={token.key}
@@ -127,9 +130,18 @@ export function buildMirrorNodes(
               hovered ? "chat-composer-task-link chat-composer-task-link--hovered" : "chat-composer-task-link"
             }
             data-task-link-index={token.index}
-            data-task-link-url={token.url}
+            data-task-link-url={token.span.url}
           >
-            {text.slice(token.start, token.end)}
+            {parts.hasIconSlot && (
+              <span className="chat-composer-task-link-icon-slot">
+                {TASK_LINK_ICON_PLACEHOLDER}
+                <ListChecks className="chat-composer-task-link-icon" aria-hidden="true" />
+              </span>
+            )}
+            {parts.prefixText && (
+              <span className="chat-composer-task-link-prefix">{parts.prefixText}</span>
+            )}
+            <span className="chat-composer-task-link-title">{parts.titleText}</span>
           </span>,
         );
       }

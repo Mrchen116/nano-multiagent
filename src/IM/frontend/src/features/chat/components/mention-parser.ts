@@ -8,6 +8,7 @@ import {
 } from "./composer-mentions";
 import {
   formatTaskLinkMarkdown,
+  getTaskLinkCanonicalTitle,
   resolveTaskLinkSpans,
   trimDraftWithEntities,
   type DraftTaskLink,
@@ -136,7 +137,7 @@ export function reconstructWireContent(
       kind: "task_link" as const,
       start: l.start,
       end: l.end,
-      wire: formatTaskLinkMarkdown(l.label, l.url),
+      wire: formatTaskLinkMarkdown(getTaskLinkCanonicalTitle(l), l.url),
     })),
   ];
   tokens.sort((a, b) => a.start - b.start);
