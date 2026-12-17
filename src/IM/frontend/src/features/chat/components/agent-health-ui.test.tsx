@@ -172,6 +172,21 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     expect(within(peerCard).queryByRole("link")).toBeNull();
   });
 
+  it("offers a smaller model only to the owner when memory is exhausted", () => {
+    const renderNotice = (can_retry: boolean) => (
+      <MemoryRouter>
+        <AgentProcessingFailedNotice isDirectChat message={{id:"oom",system_notice:{
+          kind:"agent_processing_failed",agent_id:"pa",agent_display_name:"PA",failure_category:"memory_exhausted",can_retry,
+        }} as Message} />
+      </MemoryRouter>
+    );
+    const {rerender} = render(renderNotice(true));
+    expect(screen.getByText(i18n.t("chat.messagePane.agentHealth.memoryGuidance"))).toBeVisible();
+    rerender(renderNotice(false));
+    expect(screen.getByText(i18n.t("chat.messagePane.agentHealth.category.memory_exhausted"))).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("patches health in place on agent.status_changed without resetting settings detail-state when node_status is unchanged", () => {
     const qc = new QueryClient();
     qc.setQueryData(["settings", "agents"], [

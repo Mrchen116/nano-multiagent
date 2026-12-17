@@ -540,6 +540,14 @@ struct AgentContractsTests {
         #expect(localizedAgentFailureReason("cli_rate_limited") != localizedAgentFailureReason("execution_failed"))
     }
 
+    @Test func modelFailuresHaveSpecificSafeReasons() {
+        #expect(localizedAgentFailureReason("memory_exhausted") != localizedAgentFailureReason("execution_failed"))
+        for code in ["agent_disabled", "recovery_failed", "cli_runtime_unready", "runtime_verification_failed", "connection_failed"] {
+            #expect(runtimeRecoveryReason(code) != runtimeRecoveryReason(nil))
+        }
+        #expect(!runtimeRecoveryReason("private detail").contains("private detail"))
+    }
+
     @Test func customAcpMainRuntimeDraftAndDisplayNameResolution() throws {
         let catalogItem = try JSONDecoder().decode(
             WorkerRuntimeCatalogItem.self,

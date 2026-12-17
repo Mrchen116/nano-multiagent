@@ -201,7 +201,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const id = controlRouteId(req, 'agent_id');
     const profile = requireProfile(ctx, id, u.owner_id);
     const state = lifecycle(ctx.db,id);
-    if (!profile.node_id || profile.work_mode !== 'global' || state.desired !== 'enabled' || profile.is_stale) fail(409,'agent_unavailable');
+    if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
+    if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
     requireSettingsNodeOnline(ctx, profile);
     const input = controlHttp.reconnect.bodySchema.safeParse(req.body);
     if (!input.success) fail(422, 'invalid verification request');

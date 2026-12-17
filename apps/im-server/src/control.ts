@@ -280,7 +280,9 @@ function pending(): never {
   });
 }
 const safeRejections = new Set([
-  'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy',
+  'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy', 'agent_disabled', 'recovery_failed',
+  'upstream_server_error', 'access_denied', 'endpoint_not_found', 'invalid_request',
+  'connection_failed', 'network_unreachable', 'auth_failed', 'quota_or_rate_limited', 'model_not_found', 'empty_response', 'verification_timeout',
   'role_conflict', 'role_unavailable', 'role_too_long',
   'unsupported_for_main_runtime', 'cli_runtime_unready',
   'capability_in_use', 'invalid_capability_dependencies', 'capability_unavailable', 'capability_usage_unavailable',

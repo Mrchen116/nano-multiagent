@@ -32,6 +32,7 @@ description: "仅主 PA：当主人明确要求查看或管理自己名下其他
   - `rate_limited`：模型触发限流或额度不足
   - `context_overflow`：上下文超出模型上限
   - `network_error`：无法连接模型服务
+  - `memory_exhausted`：处理请求时内存不足
   - `execution_failed`：处理过程中发生异常
 
 不要把 `degraded` 说成单纯在线。不要补充失败记录里的模型名、上游报错原文或内部轮次。配置里的默认模型、备用模型和能力目录仍可照常说明。`node_online` 与 `node.online` 只表示此刻能不能读取职责或保存修改，可能和 `presence` 短暂不一致，两件事分开说。

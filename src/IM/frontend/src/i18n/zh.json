@@ -1642,6 +1642,7 @@
         "degradedLabel": "运行异常",
         "switchModel": "切换模型",
         "switchEngine": "切换引擎",
+        "memoryGuidance": "内存不足，请稍后重试或换用较小的模型",
         "cliAuthGuidance": "请在电脑上重新登录后重试",
         "cliRateLimitedGuidance": "已达到用量上限，后台巡检已暂停，请稍后重试",
         "openWork": "查看工作记录",
@@ -1653,6 +1654,7 @@
           "cli_rate_limited": "已达到用量上限",
           "context_overflow": "对话上下文超出上限",
           "network_error": "暂时无法连接模型服务",
+          "memory_exhausted": "处理请求时内存不足",
           "execution_failed": "暂时没能完成这次请求"
         }
       },

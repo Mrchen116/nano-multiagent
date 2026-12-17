@@ -35,6 +35,9 @@ struct ProcessingNoticePresentation {
             return L("重试已中断，请先查看工作记录，避免重复操作。", "Retry interrupted. Check the work records first to avoid repeating actions.")
         }
         if retryFailed { return L("未能提交重试，请稍后再试", "Couldn’t submit the retry. Try again later.") }
+        if showActions && category == "memory_exhausted" {
+            return L("内存不足，请稍后重试或换用较小的模型", "Not enough memory. Try again later or use a smaller model.")
+        }
         if showActions && category == "cli_auth_required" {
             return L("请在所属电脑上重新登录，或切换引擎", "Sign in again on the host computer or switch engines.")
         }

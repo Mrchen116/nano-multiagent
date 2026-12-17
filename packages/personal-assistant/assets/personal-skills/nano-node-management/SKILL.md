@@ -20,7 +20,7 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
 
 - **`action="list"`**：列出主人名下所有未吊销电脑的 `node_id`、`node_name`、`alias`、`display_name`、`status`、`connected`、`updating`、`version`、`last_heartbeat_at`、`last_error`、宿主上运行的助手摘要（`agent_count` / `agents`）与只读可用更新摘要（`update`）。
   - 主人只说模糊称呼（如“帮我改下电脑别名”）且名下有多台电脑无法唯一确定目标时，先向主人澄清目标电脑，绝不猜错电脑。
-  - 电脑上 `degraded` 助手只用 `failure_category` 说明原因（`model_unavailable` / `auth_failed` / `rate_limited` / `context_overflow` / `network_error` / `execution_failed`），不猜测或补充内部模型名或原始报错。
+  - 电脑上 `degraded` 助手只用 `failure_category` 说明原因（`model_unavailable` / `auth_failed` / `rate_limited` / `context_overflow` / `network_error` / `memory_exhausted`（处理请求时内存不足） / `execution_failed`），不猜测或补充内部模型名或原始报错。
 - **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys`）。
   - 电脑离线或升级中时返回 `runtime_error`（`node_offline` / `node_updating`），节点基础信息仍可读，如实说明当前无法读取实时运行配置。
 

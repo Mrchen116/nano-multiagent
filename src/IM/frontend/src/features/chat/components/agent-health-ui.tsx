@@ -93,6 +93,7 @@ export function AgentProcessingFailedNotice({
     if (retrying) return t("chat.messagePane.failureNotice.retrying");
     if (notice?.retry_interrupted) return t("chat.messagePane.failureNotice.interrupted");
     if (retryError) return t("chat.messagePane.failureNotice.retryFailed");
+    if (owner && notice?.failure_category === "memory_exhausted") return t("chat.messagePane.agentHealth.memoryGuidance");
     if (owner && notice?.failure_category === "cli_auth_required") return t("chat.messagePane.agentHealth.cliAuthGuidance");
     if (owner && notice?.failure_category === "cli_rate_limited") return t("chat.messagePane.agentHealth.cliRateLimitedGuidance");
     return failureCategoryLabel(t, notice?.failure_category);

@@ -985,6 +985,7 @@ const handlers:NodeHandlers = {
   'agent.runtime.reconnect':async(input,context)=>{
     const id=input.agent_id;
     const current=agents.find(a=>a.agentId===id);
+    if (store.lifecycle.snapshot(id)?.desired === 'disabled') return {ok:false,message:'agent_disabled'};
     if (!current || current.mode!=='global' || !store.lifecycle.allowed(id,input.lifecycle_revision) || !runtime.availableFor(id))
       return {ok:false,message:'agent_unavailable'};
     try {
@@ -999,8 +1000,7 @@ const handlers:NodeHandlers = {
       });
       return done ? {ok:true} : {ok:false,message:'agent_busy'};
     } catch (error) {
-      const code=(error as {code?:string}).code;
-      return {ok:false,message:code==='agent_busy'||code==='runtime_verification_expired'?code:'recovery_failed'};
+      return {ok:false,message:recoveryFailure(error)};
     }
   },
   'agent.create':input=>handleConfiguration('create',input),
@@ -1613,6 +1613,11 @@ function releaseRoot(agentId:string) {
   cliMainRuntime?.releaseRecovery(agentId);
   globalProduct.releaseRecovery(agentId);
 }
+function recoveryFailure(error: unknown) {
+  const code = (error as {code?:string} | null)?.code;
+  if (code === 'agent_busy' || code === 'runtime_verification_expired' || code === 'agent_disabled') return code;
+  return 'recovery_failed';
+}
 function changesRoute(previous:AgentConfiguration|undefined, next:AgentConfiguration) {
   return !previous || (previous.mainRuntime ?? 'dsh') !== (next.mainRuntime ?? 'dsh') ||
     previous.provider !== next.provider || previous.model !== next.model;
@@ -1664,7 +1669,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         default_model:candidate.default_model,reasoning_effort:candidate.reasoning_effort,
       });
       if (result.status!=='verified' || !result.ticket)
-        throw Object.assign(new Error('The selected model did not verify.'),{error_code:'runtime_verification_failed'});
+        throw Object.assign(new Error('The selected model did not verify.'),{error_code:result.code ?? 'runtime_verification_failed'});
       proof={ticket:result.ticket};
     }
     if (!await verification.consume(next,proof))
@@ -1744,7 +1749,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
           }
         } catch (error) {
           reportError(error);
-          return {ready:false,error_code:'agent_busy',message:'Cannot safely interrupt this work. Check active tasks and try again.'};
+          return {ready:false,error_code:recoveryFailure(error),message:'Could not prepare the current session for the switch.'};
         }
       }
       return prepared;
@@ -1754,6 +1759,8 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
       // Initial ROLE may already be on disk when the runtime reply is lost. Keep the creation pending for the same intent.
       if (initialRole !== undefined) throw error;
+      if (store.lifecycle.snapshot(candidate.agent_id)?.desired === 'disabled')
+        return {ready:false, error_code:'agent_disabled', message:'Enable the assistant before retrying.'};
       const diagnostic = error instanceof InspectionError
         ? error.code
         : error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data

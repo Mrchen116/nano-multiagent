@@ -39,7 +39,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
-import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
+import { useRuntimeVerification, RuntimeFeedback, runtimeLabel, runtimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -1332,15 +1332,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     ? (capabilitiesReadOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching)
     : !lightweightSaveAllowed)
     || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
-  function recoveryError(code?: string | null) {
-    switch (code) {
-      case "agent_busy": return zh ? "助手还有工作在进行，请等它完成后重试。" : "The assistant is still working. Wait for it to finish and retry.";
-      case "runtime_verification_expired": return zh ? "验证已过期，请重新验证。" : "Verification expired. Verify again.";
-      case "runtime_verification_failed": return zh ? "未能验证回复，请检查模型设置后重试。" : "Could not verify a reply. Check the model settings and retry.";
-      case "agent_unavailable": return zh ? "请确认助手已启用且电脑在线，再重试。" : "Check that the assistant is enabled and the computer is online, then retry.";
-      default: return zh ? "请检查工作记录后重试。" : "Check the work record and retry.";
-    }
-  }
   const mutation = useMutation({
     mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean; runtime_verification?: RuntimeVerification }) => {
       const nextHasCapabilityChanges = hasCapabilityOrEnvironmentDiff(next, baseConfig.current, capabilities, personal);
@@ -1448,7 +1439,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       }
       if (next.runtime_verification) {
         const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
-        const reason = recoveryError(code);
+        const reason = runtimeRecoveryReason(code);
         setErrorMessage(status && status < 500
           ? (zh ? `切换未生效，仍使用 ${current}。` : `Switch declined. Still using ${current}. `) + reason
           : (zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check."));
@@ -1707,10 +1698,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         const result = await reconnectRuntime(agentId, receipt);
         setResetResult(result.ok
           ? (zh ? "连接已重置，下次收到消息时将重新连接。" : "Connection reset. The next message will reconnect.")
-          : (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(result.message));
+          : (zh ? "未能重置连接。" : "Could not reset the connection. ") + runtimeRecoveryReason(result.message));
       } catch (error) {
         setResetResult(error instanceof AgentConfigRequestError && error.status < 500
-          ? (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(error.code)
+          ? (zh ? "未能重置连接。" : "Could not reset the connection. ") + runtimeRecoveryReason(error.code)
           : (zh ? "尚未确认重连结果，请刷新设置并检查连接。" : "Reset not confirmed. Refresh settings and check the connection."));
       } finally {
         check.cancel();

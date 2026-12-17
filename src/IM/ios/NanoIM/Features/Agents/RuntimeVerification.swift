@@ -51,6 +51,16 @@ struct RuntimeCandidate: Equatable {
 
 func runtimeRecoveryReason(_ code: String?) -> String {
     switch code {
+    case "agent_disabled": return L("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.")
+    case "agent_node_offline": return L("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.")
+    case "recovery_failed": return L("无法重置当前会话，请检查电脑上的引擎是否正常运行后重试。", "Could not reset the current session. Check that the engine is running on the computer and retry.")
+    case "cli_runtime_unready": return L("所选引擎尚未就绪，请在所属电脑上检查安装和登录状态。", "The selected engine is not ready. Check its installation and sign-in on the computer.")
+    case "runtime_verification_failed": return L("未能验证回复，请检查模型设置后重试。", "Could not verify a reply. Check the model settings and retry.")
+    case "verification_timeout": return L("验证超时，请检查模型服务后重试。", "Verification timed out. Check the model service and retry.")
+    case "upstream_server_error": return L("模型服务暂时不可用，请稍后重试或切换服务。", "The model service is unavailable. Try again later or switch services.")
+    case "access_denied": return L("模型服务拒绝访问，请检查账号权限。", "The service denied access. Check your account permissions.")
+    case "endpoint_not_found": return L("找不到模型服务接口，请检查服务地址。", "Model endpoint not found. Check the service URL.")
+    case "invalid_request": return L("模型服务拒绝了验证请求，请检查模型和接口设置。", "The service rejected the verification request. Check the model and API settings.")
     case "agent_busy": return L("助手还有工作在进行，请等它完成后重试。", "The assistant is still working. Wait for it to finish and retry.")
     case "runtime_verification_expired": return L("验证已过期，请重新验证。", "Verification expired. Verify again.")
     case "agent_unavailable": return L("请确认助手已启用且电脑在线，再重试。", "Check that the assistant is enabled and the computer is online, then retry.")

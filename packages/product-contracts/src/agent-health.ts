@@ -9,6 +9,7 @@ export const AGENT_FAILURE_CATEGORIES = [
   'cli_rate_limited',
   'context_overflow',
   'network_error',
+  'memory_exhausted',
   'execution_failed',
 ] as const;
 
@@ -74,6 +75,7 @@ const RATE_TEXT_RE =
   /rate[_\s-]?limit|too many requests|usage[_\s-]?limit|5-hour limit|weekly limit|limit reached|resource[_\s-]?exhausted|insufficient[_\s-]?(?:quota|balance|credit)|quota[_\s-]?exceeded|billing|payment required|欠费|余额不足|额度|限流/i;
 const CONTEXT_TEXT_RE =
   /context[_\s-]?(?:length|window|overflow)|maximum context|prompt is too long|too many tokens|input is too long|上下文.*(?:超限|过长|溢出)/i;
+const MEMORY_TEXT_RE = /\b(?:oom|out[_ -]of[_ -]memory|not enough memory|cannot allocate memory|insufficient memory)\b|内存不足|显存不足/i;
 const UNAVAILABLE_STATUS_RE = /(?:^|[^\d])(?:500|502|503|504|529)(?:$|[^\d])/;
 const UNAVAILABLE_TEXT_RE =
   /no available accounts|overloaded|service unavailable|bad gateway|gateway timeout|internal server error|server[_\s-]?error|upstream.*unavailable|上游.*不可用|无可用账号/i;
@@ -137,6 +139,8 @@ export function classifyAgentFailure(input: {
     category = 'cli_rate_limited';
   } else if (AUTH_TEXT_RE.test(combined) || AUTH_STATUS_RE.test(combined)) {
     category = isExternalCli ? 'cli_auth_required' : 'auth_failed';
+  } else if (MEMORY_TEXT_RE.test(combined)) {
+    category = 'memory_exhausted';
   } else if (RATE_TEXT_RE.test(combined) || RATE_STATUS_RE.test(combined)) {
     category = isExternalCli ? 'cli_rate_limited' : 'rate_limited';
   } else if (CONTEXT_TEXT_RE.test(combined)) {
@@ -176,6 +180,8 @@ export function desensitizedFailureReason(category: AgentFailureCategory, locale
         return 'local CLI sign-in required';
       case 'cli_rate_limited':
         return 'local CLI subscription limit reached';
+      case 'memory_exhausted':
+        return 'not enough memory to complete the request';
       case 'context_overflow':
         return 'conversation context exceeded model limit';
       case 'network_error':
@@ -195,6 +201,8 @@ export function desensitizedFailureReason(category: AgentFailureCategory, locale
       return '本机外部 CLI 未登录或登录已失效';
     case 'cli_rate_limited':
       return '本机外部 CLI 触发订阅限流或额度上限';
+    case 'memory_exhausted':
+      return '处理请求时内存不足';
     case 'context_overflow':
       return '上下文超出模型上限';
     case 'network_error':

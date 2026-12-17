@@ -15,6 +15,16 @@ import { checkGatewayReply, checkNodeChatOperation } from '../src/im-chat-frames
 import { validateCanonicalUserStreamEvent } from '../src/im-user-events.js';
 
 describe('agent-health contracts and failure classification', () => {
+  it('recognizes memory exhaustion even inside a generic server failure', () => {
+    for (const message of ['Allocation error : not enough memory', '500 Internal Server Error: CUDA out of memory', '内存不足', 'OOM']) {
+      expect(classifyAgentFailure({message}).category).toBe('memory_exhausted');
+    }
+    expect(classifyAgentFailure({code:'OUT_OF_MEMORY'}).category).toBe('memory_exhausted');
+    expect(classifyAgentFailure({message:'memory tool failed: disk full'}).category).toBe('execution_failed');
+    expect(desensitizedFailureReason('memory_exhausted')).toContain('内存不足');
+    expect(desensitizedFailureReason('memory_exhausted','en')).toContain('memory');
+  });
+
   it('classifies upstream 503 No available accounts as model_unavailable', () => {
     const result = classifyAgentFailure({
       code: 'SERVER',

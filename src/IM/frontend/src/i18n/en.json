@@ -1653,6 +1653,7 @@
         "degradedLabel": "Degraded",
         "switchModel": "Switch model",
         "switchEngine": "Switch engine",
+        "memoryGuidance": "Not enough memory. Try again later or use a smaller model.",
         "cliAuthGuidance": "Sign in again on your computer, then retry",
         "cliRateLimitedGuidance": "Usage limit reached. Background checks paused. Try again later.",
         "openWork": "View work",
@@ -1664,6 +1665,7 @@
           "cli_rate_limited": "Usage limit reached",
           "context_overflow": "Context length exceeded",
           "network_error": "Couldn’t reach the model service",
+          "memory_exhausted": "Not enough memory to complete the request",
           "execution_failed": "Couldn’t complete this request"
         }
       },

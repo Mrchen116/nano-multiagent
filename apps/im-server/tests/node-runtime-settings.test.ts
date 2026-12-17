@@ -311,3 +311,15 @@ it('authorizes real model verification on the owned node and restricts reconnect
     expect((await app.inject({method:'POST',url:'/im/v1/agents/unknown/reconnect',payload:{runtime_verification:{ticket:'proof'}}})).statusCode).toBe(404);
   } finally {await app.close();}
 });
+
+it('reports disabled before reconnecting an owned assistant', async () => {
+  const {app,db,ctx}=setup();
+  db.exec("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'; UPDATE agent_lifecycle SET desired='disabled' WHERE agent_id='a'");
+  ctx.gateway.request=vi.fn();
+  try {
+    const res=await app.inject({method:'POST',url:'/im/v1/agents/a/reconnect',payload:{runtime_verification:{ticket:'proof'}}});
+    expect(res.statusCode).toBe(409);
+    expect(res.json().detail.code).toBe('agent_disabled');
+    expect(ctx.gateway.request).not.toHaveBeenCalled();
+  } finally {await app.close();}
+});

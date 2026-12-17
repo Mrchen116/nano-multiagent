@@ -28,15 +28,29 @@ export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRunti
   return engine + " · " + (modelName || text("默认模型", "Default model"));
 }
 
-function failure(code?: string) {
+/** Explain only known rejection codes without exposing runtime diagnostics. */
+export function runtimeRecoveryReason(code?: string | null) {
   switch (code) {
+    case "agent_disabled": return text("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.");
+    case "agent_node_offline": return text("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.");
+    case "recovery_failed": return text("无法重置当前会话，请检查电脑上的引擎是否正常运行后重试。", "Could not reset the current session. Check that the engine is running on the computer and retry.");
+    case "cli_runtime_unready": return text("所选引擎尚未就绪，请在所属电脑上检查安装和登录状态。", "The selected engine is not ready. Check its installation and sign-in on the computer.");
+    case "runtime_verification_failed": return text("未能验证回复，请检查模型设置后重试。", "Could not verify a reply. Check the model settings and retry.");
+    case "verification_timeout": return text("验证超时，请检查模型服务后重试。", "Verification timed out. Check the model service and retry.");
+    case "upstream_server_error": return text("模型服务暂时不可用，请稍后重试或切换服务。", "The model service is unavailable. Try again later or switch services.");
+    case "access_denied": return text("模型服务拒绝访问，请检查账号权限。", "The service denied access. Check your account permissions.");
+    case "endpoint_not_found": return text("找不到模型服务接口，请检查服务地址。", "Model endpoint not found. Check the service URL.");
+    case "invalid_request": return text("模型服务拒绝了验证请求，请检查模型和接口设置。", "The service rejected the verification request. Check the model and API settings.");
+    case "agent_busy": return text("助手还有工作在进行，请等它完成后重试。", "The assistant is still working. Wait for it to finish and retry.");
+    case "runtime_verification_expired": return text("验证已过期，请重新验证。", "Verification expired. Verify again.");
+    case "agent_unavailable": return text("请确认助手已启用且电脑在线，再重试。", "Check that the assistant is enabled and the computer is online, then retry.");
     case "auth_failed": return text("登录或密钥无效，请重新登录或检查密钥。", "Check your API key or sign in again.");
     case "quota_or_rate_limited": return text("额度不足或请求过于频繁，请检查额度或稍后重试。", "Check your quota or retry after the rate limit clears.");
     case "model_not_found": return text("找不到该模型，请重新选择。", "Model not found. Choose another model.");
     case "network_unreachable": return text("无法连接模型服务，请检查电脑的网络和服务地址。", "Check the computer’s network and the service URL.");
     case "empty_response": return text("模型没有返回内容，请重试或换一个模型。", "No reply from the model. Retry or choose another model.");
     case "connection_failed": return text("引擎连接失败，请检查引擎设置后重试。", "Could not connect. Check the engine settings and retry.");
-    default: return text("未能验证回复，请检查电脑连接和模型设置后重试。", "Could not verify a reply. Check the computer and model settings, then retry.");
+    default: return text("请检查电脑连接和模型设置后重试。", "Check the computer connection and model settings, then retry.");
   }
 }
 
@@ -81,7 +95,7 @@ export function useRuntimeVerification(nodeId: string, draftKey: string) {
       return;
     }
     active.current = null;
-    setStatus({phase:"failed",message:failure(result?.code)});
+    setStatus({phase:"failed",message:runtimeRecoveryReason(result?.code)});
   }
   return {status, start, cancel, busy: status?.phase === "checking" || status?.phase === "applying"};
 }
