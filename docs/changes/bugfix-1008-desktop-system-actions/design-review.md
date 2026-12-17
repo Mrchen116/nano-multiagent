@@ -182,3 +182,31 @@ Issues Found · 0 CRITICAL / 2 WARNING
 
 - R4-W1 accepted。Radix 限制外部交互，设计修订要求在预览或视频内承载同一结果，并实测保留预览直到完成与提前关闭两个分支。
 - R4-W2 accepted。设计风险段和 delta 明确登录上下文与来源聊天失权的不同边界，普通聊天切换保留定位。
+
+## Round 5
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: closure
+- mode_reason: 变更限于预览里的完成提示与实测分支，以及下载结果的登录和来源权限边界。
+- retained_from: Round 4（后台任务、状态反馈与原生验收范围）、Round 3（既有宿主及其他系统操作）
+- base: `f7c962a15b1e1301f9af714f250f6a103c0a3e41`
+- started_at: `2026-12-18T01:24:14+09:00`
+- completed_at: `2026-12-18T01:24:36+09:00`
+- duration: 约 20 秒
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+| Issue | Author Resolution | 本轮证据 | 判定 |
+|---|---|---|---|
+| R4-W1 | accepted | `design.md:87–88` 指定预览及视频放大的对话框内部承载同一提示，关闭后由应用外层接续显示，保持现有焦点，不重复提示。`attachment-preview-modal.tsx:469–475` 与 `message-video.tsx:455–465` 的 Radix Content 提供相应挂载位置。M4 新增保持预览直至完成并从中操作定位的原生分支，同时保留提前关闭、切聊天、继续输入和实际发送。 | closed |
+| R4-W2 | accepted | `design.md:47,85–86` 与 `specs/im/desktop-client.md:6–8` 统一约束，同一登录上下文可以在切换聊天后获得结果，来源失权时清除对应任务和操作入口。`user-stream-runtime.ts:297` 广播来源聊天 ID，已有宿主凭据继续校验会话与文件身份（`system_actions.rs:439–467`）。来源权限处置不依赖选中的聊天。 | closed |
+
+### Evidence boundary
+
+本轮核对修订设计、现有产品入口和拟执行的验证。切换聊天后的输入、定位及两种预览分支仍须以实施后的同版原生客户端证据验收，并逐项记录平台缺口。
