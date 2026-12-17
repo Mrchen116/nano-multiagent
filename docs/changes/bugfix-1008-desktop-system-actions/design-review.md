@@ -252,3 +252,31 @@ Issues Found · 1 CRITICAL / 1 WARNING
 
 - R6-C1 accepted。设计末段补全持久凭据的生成、按当前团队账号恢复和操作时验证的链路，并写明两端文件身份来源。
 - R6-W1 accepted。设计末段区分文件已提交与索引写入失败，保留本次操作和准确路径提示，不自动重复保存。
+
+## Round 7
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: closure
+- mode_reason: 修订限于持久查询与本地操作的接口，以及文件与记录两种写入结果的反馈。
+- retained_from: Round 6（原附件交互、持久范围及原生验收），Round 3（会话验证和受限系统调用）
+- base: `110758a7cf34e62429067201702cd59c8de32640`
+- started_at: `2026-12-18T01:54:34+09:00`
+- completed_at: `2026-12-18T01:54:51+09:00`
+- duration: 约 20 秒
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+| Issue | Author Resolution | 本轮证据 | 判定 |
+|---|---|---|---|
+| R6-C1 | accepted | `design.md:88,92` 指定团队及账号分区的资源摘要查询、返回的 `download_id` 与文件信息，以及 `attachmentAction` 按资源摘要查找并匹配完整标识。每次保存的随机标识可使旧结果与后一次保存区分，macOS 设备与 inode、Windows 卷及文件 ID 可在重启后复核。当前 `system_actions.rs:439–467` 的入口仍在宿主验证当前会话、文件身份与打开限制，新的持久查询可替换对内存限定 `Receipt` 的查找。 | closed |
+| R6-W1 | accepted | `design.md:92` 明确只有成功落盘才有实际位置，随后记录写入失败时仍保留本次运行的打开操作与准确路径，原附件处提示重启后可在下载目录查找。现有 `system_actions.rs:253–270` 在文件提交后可构建进程内凭据，能承接此临时回退并保留实际文件。 | closed |
+
+### Evidence boundary
+
+本轮关闭设计问题。实现后须验证原附件操作、退出重启后恢复，以及记录写入失败时的实际落盘与反馈。未实测平台按原约定报告缺口。
