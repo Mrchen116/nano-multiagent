@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: [feat-988](../archive/feat-988-multiplatform-chat-ux-polish/spec.md)
+- Related: [feat-988](../feat-988-multiplatform-chat-ux-polish/spec.md)
 
 ## 原始报告
 
@@ -12,7 +12,7 @@
 
 ## 现象 / 复现
 
-在 Windows 资源管理器或 macOS Finder 选一份本地文件，拖到 Crewden 可写会话的消息区或话题栏。用户报告两端无法使用。按 [Web 与桌面聊天契约](../../specs/im/web-chat-ux.md#requirement-web-im-全聊天区支持文件拖放)，应显示对应区域的提示，松开只加入目标输入框一次，用户确认后发送。只读区域仍不得上传或跳转。不扩展到整个目录。
+在 Windows 资源管理器或 macOS Finder 选一份本地文件，拖到 Crewden 可写会话的消息区或话题栏。用户报告两端无法使用。按 [Web 与桌面聊天契约](../../../specs/im/web-chat-ux.md#requirement-web-im-全聊天区支持文件拖放)，应显示对应区域的提示，松开只加入目标输入框一次，用户确认后发送。只读区域仍不得上传或跳转。不扩展到整个目录。
 
 ## 根因
 
