@@ -711,19 +711,19 @@ export class CliMainRuntime {
 
       case 'worker.thread.deliver': {
         const slot = this.sessions.get(String(params.sessionId));
-        if (!slot?.workers || this.recovering.get(slot.agentId)) return { delivered: false, state: 'missing' };
-        return slot.workers.deliverThread({ workerId: String(params.workerId), text: String(params.text ?? '') });
+        if (!slot?.workers || slot.agentId !== params.agentId || this.recovering.get(slot.agentId)) return { delivered: false, state: 'missing' };
+        return slot.workers.deliverThread({ workerId: String(params.workerId), threadTarget: String(params.threadTarget), text: String(params.text ?? '') });
       }
 
       case 'worker.thread.stop': {
         const slot = this.sessions.get(String(params.sessionId));
-        if (!slot?.workers) return { stopped: false, state: 'missing' };
+        if (!slot?.workers || slot.agentId !== params.agentId) return { stopped: false, state: 'missing' };
         return slot.workers.stopThread(String(params.workerId));
       }
 
       case 'worker.thread.release': {
         const slot = this.sessions.get(String(params.sessionId));
-        if (!slot?.workers) return { released: true };
+        if (!slot?.workers || slot.agentId !== params.agentId) return { released: true };
         return slot.workers.releaseThread(String(params.workerId));
       }
 
@@ -1693,7 +1693,10 @@ export class CliMainRuntime {
         ledger,
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
-        onWorkerCallback: (workerId, label, state, text) => {
+        onThreadTerminated: event => this.emit('worker.thread.terminated', {
+          agentId: slot.agentId, sessionId: slot.sessionId, ...event,
+        }),
+        onWorkerCallback: (workerId, label, state, text, handedBack) => {
           const inputId = `worker:${workerId}:${Date.now()}`;
           ledger.enqueuePendingContext({
             inputId,
@@ -1706,15 +1709,17 @@ export class CliMainRuntime {
           this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           // A worker may finish during recovery. Keep its wake until the old main turn is settled.
           if (!slot.workers || !this.started || this.disabledAgents.has(slot.agentId)) return;
-          if (this.recovering.has(slot.agentId) || (!slot.interrupting && slot.state !== 'running' && slot.state !== 'degraded_paused')) {
-            const summary = `Delegated worker "${label}" (${workerId}) finished with state=${state}. Review its output in <nano-runtime-context> and act or report to the owner as needed.`;
+          if (this.recovering.has(slot.agentId) || (!slot.interrupting && (handedBack || slot.state !== 'running') && slot.state !== 'degraded_paused')) {
+            const summary = handedBack
+              ? `Worker "${label}" (${workerId}) returned its thread to you. Review the handback in <nano-runtime-context> and avoid repeating delivered replies.`
+              : `Delegated worker "${label}" (${workerId}) finished with state=${state}. Review its output in <nano-runtime-context> and act or report to the owner as needed.`;
             const content = [{ type: 'text', text: summary }];
             slot.queuedInputs.push({
               inputId, text: summary, inputSource: 'worker_callback', interactive: false, isExternalEvent: false,
               source: { kind: 'system', actorId: slot.agentId, channel: 'worker', messageId: inputId },
               projectedContent: content, rawContent: content, stagedMedia: [],
             });
-            if (!this.recovering.has(slot.agentId)) this.startQueuedTurn(slot);
+            if (!this.recovering.has(slot.agentId) && slot.state !== 'running') this.startQueuedTurn(slot);
           }
         },
         onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),

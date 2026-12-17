@@ -385,3 +385,67 @@ describe('Global ACP recovery', () => {
     expect(existsSync(f.wire().findLast(m => m.pid).cwd)).toBe(false);
   });
 });
+
+it('returns one handback through the CLI root, reuses its worker and releases on idle process exit', async () => {
+  const f = fixture();
+  const terminations: unknown[] = [];
+  f.rt.onNotification((method, params) => {
+    if (method === 'worker.thread.terminated') terminations.push(params);
+  });
+  const target = 'c_short:m_short';
+  const canonical = 'conversation-123:message-456';
+  const product = vi.fn(({ method, args }) => {
+    if (method === 'thread_delegation.bind') return { ok: true, thread_target: target, canonical_thread_target: canonical };
+    if (method === 'worker.thread.handback') return { ok: true, released: true, ...args, thread_target: canonical };
+    throw new Error(method);
+  });
+  f.rt.handle('product.call', product);
+  const prompts = () => f.wire().filter(m => m.method === 'session/prompt');
+  const call = (server: string, tool: string, args: Record<string, unknown>) => {
+    const mcp = f.wire().filter(m => m.method === 'session/new')
+      .flatMap(m => m.params.mcpServers).find(s => s.name === server);
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const socket = connect(mcp.args.at(-1));
+      socket.on('error', reject);
+      socket.once('data', data => {
+        const result = JSON.parse(data.toString());
+        if (result.error || result.isError) return reject(new Error(JSON.stringify(result)));
+        resolve(JSON.parse(result.content[0].text));
+      });
+      socket.write(JSON.stringify({
+        key: mcp.env[0].value, op: server === 'nano-host' ? 'call_tool' : 'call_thread_tool', tool, args,
+      }) + '\n');
+    });
+  };
+
+  f.mode('tool');
+  await f.start();
+  await f.submit('first');
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  const { worker_id } = await call('nano-host', 'delegate_worker', { prompt: 'begin', thread_target: target });
+  await waitFor(() => expect(prompts()).toHaveLength(2));
+  await call('nano-thread', 'thread_handback', { summary: 'delivered already', worth_remembering: 'none' });
+  await expect(call('nano-thread', 'thread_reply', { text: 'late' })).rejects.toThrow(/thread_not_delegated/);
+  f.mode('ok');
+  await f.rt.drainAgent('a');
+  await waitFor(() => expect(prompts()).toHaveLength(3));
+  const callback = prompts()[2].params.prompt[0].text;
+  expect(callback).toContain('delivered already');
+  expect(callback).toContain(worker_id);
+  expect(callback).not.toContain(canonical);
+
+  f.mode('silent');
+  await f.submit('new material');
+  await waitFor(() => expect(prompts()).toHaveLength(4));
+  await waitFor(async () => expect(await call('nano-host', 'read_worker', { worker_id })).toMatchObject({ state: 'completed' }));
+  f.mode('idle-exit');
+  const rebound = await call('nano-host', 'delegate_worker', { action: 'send', worker_id, thread_target: target, prompt: 'resume' });
+  expect(rebound).toMatchObject({ worker_id, thread_target: target });
+  expect(product.mock.calls.at(-1)?.[0]).toMatchObject({ args: { rebind: true, worker_id }, sessionId: 's', agentId: 'a' });
+  await waitFor(() => expect(terminations).toEqual([expect.objectContaining({
+    agentId: 'a', sessionId: 's', workerId: worker_id, threadTarget: canonical, state: 'failed',
+  })]));
+  expect(f.wire().filter(m => m.method === 'session/new')).toHaveLength(2);
+  expect(prompts()).toHaveLength(5);
+  expect(prompts()[4].params.prompt[0].text).toContain('resume');
+});

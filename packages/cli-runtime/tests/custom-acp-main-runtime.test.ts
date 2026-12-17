@@ -329,6 +329,7 @@ describe('Custom ACP v1 Main Agent runtime', () => {
       onWorkChanged: () => {},
       onProductCall: async () => ({}),
       onWorkerCallback: () => {},
+      onThreadTerminated: () => {},
       onPermission: async () => 'allow',
       resolveAcpLaunch: id => (id === workerLaunch.id ? workerLaunch : undefined),
       redact: text => text.replaceAll(secretValue, '[REDACTED]'),
