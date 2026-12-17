@@ -173,9 +173,12 @@ final class ChatStore {
         let text: String
     }
     var composeRequest: ComposeRequest?
+    // A wait is valid only for the live selection. Never restore it from the offline timeline.
+    private(set) var currentWait: (messageID: String, wait: ChatAgentWait, received: Date)?
     var selectedID: String? {
         didSet {
             if let oldValue, oldValue != selectedID {
+                currentWait = nil
                 cancelThreadRefresh()
                 interactionDrafts.leave(oldValue)
             }
@@ -187,6 +190,7 @@ final class ChatStore {
     /// Connection phase: how the correction is going.
     var connection: ConnectionState = .starting {
         didSet {
+            if connection != .online { currentWait = nil }
             continuity.updateTransport(connection, now: continuityTiming.now())
             scheduleContinuityDeadline()
         }
@@ -369,6 +373,7 @@ final class ChatStore {
             return
         }
         guard acceptReadResult(scope, request: request) else { return }
+        if case .timeline(let id) = scope, id == selectedID { currentWait = nil }
         // Protocol/local correction failures also belong to the read, not to a failed send or
         // pin operation. Their no-cache state must finish without diagnosing a network fault.
         // Known authority refusals are handled by the caller before reaching this adapter.
@@ -762,6 +767,7 @@ final class ChatStore {
     }
 
     func stop() {
+        currentWait = nil
         cancelThreadRefresh()
         invalidateMessagePreviews()
         inflightMessagePreviewKeys.removeAll()
@@ -1870,6 +1876,12 @@ final class ChatStore {
                 page.next_before_message_id = previous.next_before_message_id
             }
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
+            let waiting = page.items.last { $0.message?.agent_wait != nil }?.message
+            if waiting != nil {
+                for index in page.items.indices where page.items[index].message?.agent_wait != nil {
+                    page.items[index].message?.agent_wait = nil
+                }
+            }
             try await applyPage(id, page: page, older: older, request: request)
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
             confirmMessageDelivery(page.items.compactMap(\.message).filter {
@@ -1884,6 +1896,11 @@ final class ChatStore {
                 if page.items.contains(where: { $0.id == anchor }) { restoreReadingPositions[id] = anchor }
             }
             readSucceeded(scope, request: request)
+            if !older, selectedID == id, latestReadResult[scope] == request.sequence {
+                currentWait = waiting.flatMap { message in
+                    message.agent_wait.map { (message.id, $0, Date()) }
+                }
+            }
             await recoverPending(id)
         } catch {
             guard await isCurrent(request), !(error is CancellationError) else { return }
@@ -2198,7 +2215,13 @@ final class ChatStore {
             scheduleRefresh()
             return
         }
-        if event.event_type == "agent.work.updated" {
+        if event.event_type == "agent.work.updated" { return }
+        // Transient receipt hints are not journal events and have no durable cursor.
+        if event.event_type == "message.receipts_changed", event.event_id == nil {
+            if let chat, chat == selectedID {
+                dirtyChats.insert(chat)
+                scheduleRefresh()
+            }
             return
         }
         guard let eventID = event.event_id, eventID > (cursor ?? 0) else { return }
@@ -3816,7 +3839,7 @@ final class ChatStore {
     }
 
     private func clearConversationState(_ id: String) {
-        if id == selectedID { cancelThreadRefresh() }
+        if id == selectedID { currentWait = nil; cancelThreadRefresh() }
         evictThreadCache(conversationID: id)
         unreadThreads[id] = nil
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)

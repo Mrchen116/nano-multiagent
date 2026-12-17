@@ -26,6 +26,11 @@ struct ConversationView: View {
     @State private var card: ChatCardTarget?
     @State private var peer: Contact?
     @State private var work = ChatWorkNavigation()
+    private struct WaitDestination: Hashable {
+        let agentID, session, turn: String
+        let canManage: Bool
+    }
+    @State private var waitDestination: WaitDestination?
     @State private var workContacts: [String: Contact] = [:]
     @State private var mentionDirectory = ContactDirectoryPages(allPages: true)
     @State private var history: MessageContextPage?
@@ -170,7 +175,7 @@ struct ConversationView: View {
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
-    private func handlingLabel(_ items: [TimelineItem], agentID: String) -> String? {
+    private func handlingLabel(_ items: [TimelineItem], agentID: String) -> (text: String, waiting: Bool)? {
         let agentStatus = store.agentDisplayStatus(for: agentID)
         if agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted {
             return nil
@@ -186,11 +191,34 @@ struct ConversationView: View {
         let isOffline = agentStatus == .offline || store.agentContacts[agentID]?.status == "offline"
         switch status {
         case "waiting" where isOffline:
-            return L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect.")
-        case "waiting": return L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…")
-        case "thinking" where !isOffline: return L("正在思考…", "Thinking…")
-        case "accepted", "thinking": return L("消息已接收，等待处理…", "Message received. Waiting for processing…")
+            return (L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect."), false)
+        case "waiting": return (L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…"), false)
+        case "thinking" where !isOffline:
+            return (L("正在思考…", "Thinking…"), store.currentWait?.messageID == message.id)
+        case "accepted", "thinking": return (L("消息已接收，等待处理…", "Message received. Waiting for processing…"), false)
         default: return nil
+        }
+    }
+
+    @ViewBuilder private func waitLabel(_ wait: ChatAgentWait, received: Date, agentID: String) -> some View {
+        if wait.kind == "retrying" {
+            Text(wait.label(now: wait.server_ms)).font(.caption).foregroundStyle(NanoTheme.warmText)
+        } else {
+            let offset = Double((wait.server_ms - wait.since_ms) % 60_000) / 1000
+            TimelineView(.periodic(from: received.addingTimeInterval(-offset), by: 60)) { context in
+                let now = wait.server_ms + Int(max(0, context.date.timeIntervalSince(received)) * 1000)
+                Text(wait.label(now: now)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let session = wait.session_id, let turn = wait.turn_id {
+            Button {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                waitDestination = WaitDestination(agentID: agentID, session: session, turn: turn,
+                    canManage: headerContact?.isManaged(by: store.user) == true)
+            } label: {
+                Text(L("查看详情", "View details")).font(.caption.weight(.medium))
+                    .foregroundStyle(NanoTheme.accent).fixedSize()
+            }
         }
     }
 
@@ -277,6 +305,10 @@ struct ConversationView: View {
             }
         }
         .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: conversation, openChat: openChat))
+        .navigationDestination(item: $waitDestination) { target in
+            AgentWorkView(client: store.client, agentID: target.agentID, canManage: target.canManage,
+                          onOpenChat: openChat, sessionID: target.session, linkedTurnID: target.turn)
+        }
         .task(id: location) {
             guard let target = location else { return }
             operationError = nil
@@ -847,7 +879,11 @@ struct ConversationView: View {
                let label = handlingLabel(items, agentID: agent.id) {
                 HStack(spacing: 8) {
                     AvatarView(id: .actor(agent), size: 24)
-                    Text(label).font(.caption).foregroundStyle(.secondary)
+                    if label.waiting, let current = store.currentWait {
+                        waitLabel(current.wait, received: current.received, agentID: agent.id)
+                    } else {
+                        Text(label.text).font(.caption).foregroundStyle(.secondary)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if history?.next_cursor != nil {

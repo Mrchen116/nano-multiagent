@@ -35,6 +35,7 @@ enum AgentActivityPresentation {
                 }
                 return L("助手当前空闲", "The assistant is idle")
             case "running":
+                if page.progress?.retry != nil { return L("正在重试", "Retrying") }
                 return L("正在处理工作", "Working on a task")
             case "waiting_permission":
                 return L("需要授权才能继续", "Waiting for permission to continue")
@@ -144,6 +145,11 @@ struct AgentActivityView: View {
                         .buttonStyle(.crewdenSecondary)
                 }
                 if let page, effectiveDisplayStatus == .online {
+                    if error == nil, page.main_execution == "running", let progress = page.progress,
+                       let detail = progress.activityDetail(now: progress.server_ms) {
+                        Text(detail).font(.subheadline)
+                            .foregroundStyle(progress.retry == nil ? NanoTheme.muted : NanoTheme.warmText)
+                    }
                     if page.node_connection_state == "online", ["running", "waiting_permission"].contains(page.main_execution), let tool = page.latest_tool {
                         Label([tool.label ?? tool.name, tool.status.map(agentWorkStatus)].compactMap { $0 }.joined(separator: " · "),
                               systemImage: "wrench.and.screwdriver").font(.subheadline)
@@ -267,6 +273,9 @@ struct AgentActivityView: View {
                   let map = data.objectValue,
                   map["agent_id"]?.stringValue == agentID else { return }
             liveContact = effectiveContact.applyingStatusEvent(map)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            page?.progress = nil
         }
         .workRefresh(client: client, agentID: agentID, every: 15) { await refresh() }
     }

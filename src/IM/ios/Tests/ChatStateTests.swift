@@ -1011,3 +1011,29 @@ private actor HistoryTransport: HTTPTransport {
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }
 }
+
+extension ChatStateTests {
+    func testEphemeralReceiptsRefreshCurrentWaitWithoutWorkSubscription() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = StubTransport(pair: pair)
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+        store.selectedID = "chat"
+        store.connection = .online
+        store.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
+        let message = #""id":"m1","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"hello","attachments":[],"delivery_status":"sent","created_at":"now","permission_requests":[],"agent_handling":"thinking""#
+        let event = UserEvent(op: "event", event_type: "message.receipts_changed", data: .object(["conversation_id": .string("chat")]))
+        for (index, wait) in [#","agent_wait":{"kind":"quiet","since_ms":1000,"server_ms":62000}"#, ""].enumerated() {
+            await transport.setMessages(Data(#"{"items":[{"type":"message","message":{\#(message)\#(wait)}}],"next_before_message_id":null}"#.utf8))
+            await store.consume(event)
+            for _ in 0..<80 {
+                if await transport.messageReadCount() > index, (store.currentWait != nil) == (index == 0) { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let reads = await transport.messageReadCount()
+            XCTAssertEqual(reads, index + 1)
+            XCTAssertEqual(store.currentWait?.messageID, index == 0 ? "m1" : nil)
+            XCTAssertNil(store.timelines["chat"]?.first?.message?.agent_wait)
+        }
+    }
+}
