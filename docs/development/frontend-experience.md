@@ -45,6 +45,13 @@ Runbook for Reviewer 列出本 unit 相关服务的停止、启动/构建和健�
 
 ### 文件收件回归
 
+使用 Node 24 构建同版 IM 后，可运行[交互式双人文件验收](../../apps/desktop/tests/file-journey.mjs)。传入本轮候选桌面程序（Mac 用 Crewden.app 内 Contents/MacOS/crewden-desktop，Windows 用安装后的桌面程序）和两个文件名不同的非敏感样本。该工具启动回环 IM、两个临时账号和隔离桌面进程，按终端提示在原生窗口操作，按回车后工具检查消息数、主区与话题归属、附件数量和文件名，并使用接收方身份下载比对原件。程序退出后回收临时环境，退出前保存所需画面。手动记录系统输入和待发区，不用脚本结果替代这两项观察。
+
+```sh
+pnpm --filter "@nano/im-server..." -r --if-present build
+node apps/desktop/tests/file-journey.mjs "$DESKTOP_BIN" "$PDF_SAMPLE" "$DOCX_SAMPLE"
+```
+
 两端各用隔离账号和临时样本，从 Finder / 资源管理器选定真实 PDF 和文档。先聚焦主聊天，另一次聚焦话题。分别从系统执行受影响的操作，核对仅目标待发区出现一次、发送后另一账号在正确会话或话题看到一份附件。粘贴同时核对真实截图不重复、纯文本正常、只读不能发送。由接收方取回附件，对每份原件运行以下命令。保存场景直接传提示的实际落盘路径，保留文件大小和 SHA-256。Windows 可使用 `py -3.11` 或更高版本。
 
 ```sh
