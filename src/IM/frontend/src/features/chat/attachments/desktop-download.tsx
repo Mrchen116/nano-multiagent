@@ -136,15 +136,20 @@ function scheduleCheck(path: string) {
 
 async function start(path: string, name: string) {
   const tasks = useDownloads.getState().tasks;
-  if (tasks.some(task => task.path === path && busy(task))) return;
+  const previous = tasks.find(task => task.path === path);
+  if (busy(previous)) return;
   const id = randomUuid();
   useDownloads.setState({ tasks: [{ id, path, name, result: { phase: "pending" } }, ...tasks.filter(t => t.path !== path)] });
   try {
     const file = await saveDesktopAttachment({ request_id: id, path, file_name: portableDownloadName(name) });
     update(id, { phase: "saved", file });
   } catch (error) {
-    update(id, (error as { code?: string })?.code === "download_cancelled"
-      ? { phase: "cancelled" } : { phase: "failed", error });
+    const cancelled = (error as { code?: string })?.code === "download_cancelled";
+    if (previous?.result.phase === "saved") {
+      update(id, { phase: "saved", file: previous.result.file, error: cancelled ? undefined : error });
+    } else {
+      update(id, cancelled ? { phase: "cancelled" } : { phase: "failed", error });
+    }
   }
 }
 

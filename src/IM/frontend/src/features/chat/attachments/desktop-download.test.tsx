@@ -274,3 +274,12 @@ test("shows actual byte progress without treating receipt of the body as a commi
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.getByText("Downloaded")).toBeVisible();
 });
+
+test.each(["download_cancelled", "download_interrupted"])("keeps the previous local file when downloading again ends in %s", async code => {
+  api.saveDesktopAttachment.mockResolvedValueOnce(saved).mockRejectedValueOnce({ code });
+  fireEvent.click(showFile());
+  fireEvent.contextMenu(await screen.findByTitle(saved.path));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Download again" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open file" }));
+  expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
+});

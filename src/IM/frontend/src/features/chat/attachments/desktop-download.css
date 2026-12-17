@@ -33,10 +33,11 @@
   display: none;
 }
 
-.desktop-file-card {
+.chat-attachment-chip.desktop-file-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   padding-right: 8px;
+  box-sizing: border-box;
 }
 
 .desktop-file-card progress {
@@ -46,6 +47,18 @@
   width: calc(100% - 20px);
   height: 3px;
   accent-color: var(--im-accent);
+  appearance: none;
+  border: none;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+.desktop-file-card progress::-webkit-progress-bar {
+  background: var(--im-accent-soft);
+}
+
+.desktop-file-card progress::-webkit-progress-value {
+  background: var(--im-accent);
 }
 
 .desktop-file-state {
