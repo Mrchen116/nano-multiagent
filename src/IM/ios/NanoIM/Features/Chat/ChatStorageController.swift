@@ -90,6 +90,7 @@ final class ChatStorageController {
     /// succeeds, because a failed policy write has not created a durable fence yet.
     @discardableResult
     func purge(reason: PurgeReason, partition target: ChatPartition? = nil) async -> Bool {
+        ProtectedMediaCleanup.notifyRevoked(conversationID: nil)
         if let target { requirePurge(target) }
         await move(to: nil, reason: reason)
         return requiredPurges.isEmpty && activeRepository == nil && openedPartition == nil

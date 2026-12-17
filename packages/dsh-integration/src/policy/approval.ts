@@ -308,12 +308,24 @@ export class NanoApproval extends Service {
         return allow('owner_event_source_proposal');
       }
       if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
-      if (config.personal && exec.name === 'agent_management') {
+      if (config.personal && (exec.name === 'agent_management' || exec.name === 'node_management')) {
         const action = String((exec.arguments as { action?: unknown })?.action ?? '');
-        if (['list', 'get', 'get_role'].includes(action)) return allow('owner_agent_query');
-        if (this.isExternalEventTurn(agent)) {
-          await this.record(exec, 'external_event', 'deny', 'agent_management_mutation_forbidden_in_external_event_turn', policy);
-          return { kind: 'deny', reason: 'agent_management_mutation_forbidden_in_external_event_turn' };
+        const isReadOnly = exec.name === 'agent_management'
+          ? ['list', 'get', 'get_role'].includes(action)
+          : ['list', 'get'].includes(action);
+        const currentRoute = this.route(agent, config);
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || currentRoute === 'unattended') {
+          const reason = exec.name === 'node_management'
+            ? (isExt ? 'node_management_forbidden_in_external_event_turn' : 'node_management_forbidden_in_unattended_turn')
+            : (isExt
+                ? (isReadOnly ? 'agent_management_read_forbidden_in_external_event_turn' : 'agent_management_mutation_forbidden_in_external_event_turn')
+                : 'agent_management_forbidden_in_unattended_turn');
+          await this.record(exec, isExt ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
+          return { kind: 'deny', reason };
+        }
+        if (isReadOnly) {
+          return allow(exec.name === 'node_management' ? 'owner_node_query' : 'owner_agent_query');
         }
       }
       if (exec.name === 'external_credential') {
@@ -353,7 +365,7 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management'].includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)

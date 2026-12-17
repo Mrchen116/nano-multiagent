@@ -82,6 +82,9 @@ struct NanoIMApp: App {
     @State private var model = AppModel()
     #endif
     @AppStorage("nano.locale") private var locale = "zh"
+    init() {
+        ProtectedMediaCleanup.purgeAllTemporaryFiles()
+    }
     var body: some Scene {
         WindowGroup {
             Group {

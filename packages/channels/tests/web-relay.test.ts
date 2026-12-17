@@ -274,3 +274,28 @@ test('a malformed correlated publication receipt leaves delivery unknown and the
   expect(relay.ready).toBe(true);
   await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'read'})).resolves.toMatchObject({payload:{relay_task_id:'task'}});
 });
+
+test('supports per-request timeoutMs override without affecting default ackTimeoutMs on subsequent requests', async () => {
+  const s = await server((socket, frame) => {
+    if (frame.type === 'node.register') { ack(socket, frame); return; }
+    if (frame.type === 'pa.node.management') {
+      setTimeout(() => {
+        socket.send(JSON.stringify({
+          type: 'pa.node.management.result',
+          payload: { request_id: frame.payload.request_id, ok: true, result: { nodes: [], urls: { settings: 'https://example.test/settings/nodes' } } },
+        }));
+      }, 250);
+    }
+  });
+  const relay = connection(s.url, { ackTimeoutMs: 80 });
+  await relay.start();
+  // Custom timeoutMs exceeds default 80ms ackTimeoutMs and succeeds
+  const slow = await relay.request(
+    'pa.node.management',
+    { agent_id: 'pa', action: 'list' },
+    { timeoutMs: 800 },
+  );
+  expect(slow.payload.ok).toBe(true);
+  // Subsequent request without timeoutMs still enforces the default 80ms deadline
+  await expect(relay.request('pa.node.management', { agent_id: 'pa', action: 'list' })).rejects.toMatchObject({ delivery: 'unknown' });
+});

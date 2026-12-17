@@ -1,4 +1,12 @@
-import {workerRuntimeSchema} from './worker-runtimes.js';
+import {
+  cliAuthStatusSchema,
+  cliUnreadyReasonSchema,
+  customAcpWorkerMetadataSchema,
+  workerModelProbeStatuses,
+  workerRuntimeSchema,
+  workerRuntimeSources,
+} from './worker-runtimes.js';
+import { AGENT_LIFECYCLE_OBSERVED_STATES } from './agent-lifecycle.js';
 import { z } from 'zod';
 import {agentFailureCategorySchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
 import { chatHttp, decodeRelayInput, observationMessage } from './im-chat-http.js';
@@ -192,6 +200,13 @@ function managedPresence<Shape extends z.ZodRawShape>(shape: Shape) {
     }
   });
 }
+const managementLifecycle=z.object({
+  desired:z.enum(['enabled','disabled']),
+  observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
+  revision:integer,
+  applied_revision:integer,
+  error_code:text.nullable(),
+});
 const managementAgentSummary=managedPresence({
   agent_id:id,
   display_name:text,
@@ -200,6 +215,7 @@ const managementAgentSummary=managedPresence({
   node_name:text.nullable(),
   node_online:flag,
   lifecycle_desired:z.enum(['enabled','disabled']),
+  lifecycle_observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
   workspace_root:text.nullable(),
   workspace_is_default:flag.nullable(),
   work_mode:text,
@@ -268,6 +284,7 @@ const managementResults={
   get:z.object({
     agent:managementAgentProfile,
     node:managedPresence({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
+    lifecycle:managementLifecycle,
     config_source:z.enum(['current','last_known','saved_only']),
     pending_operation:z.object({operation_id:id,status:text}).nullable(),
     capabilities:managementCompactCapabilities.optional(),
@@ -279,6 +296,101 @@ const managementResults={
   update:z.object({status:z.literal('updated'),agent:managementAgentProfile,urls:managementUrls}),
   get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
   update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+  set_enabled:z.object({
+    status:z.enum(['applied','pending_confirmation','unchanged']),
+    agent_id:id,
+    request_id:id,
+    lifecycle:managementLifecycle,
+    urls:managementUrls,
+  }),
+  reconnect:z.discriminatedUnion('status',[
+    z.object({status:z.literal('reconnected'),agent_id:id,main_runtime:workerRuntimeSchema,verification:z.enum(['verified','forced_unverified']),urls:managementUrls}),
+    z.object({status:z.literal('verification_failed'),agent_id:id,main_runtime:workerRuntimeSchema,verification_code:text,message:text,can_force:z.literal(false),urls:managementUrls}),
+    z.object({status:z.literal('verification_uncertain'),agent_id:id,main_runtime:workerRuntimeSchema,verification_code:z.enum(['timeout','unsupported']),message:text,can_force:z.literal(true),urls:managementUrls}),
+    z.object({status:z.literal('busy'),agent_id:id,main_runtime:workerRuntimeSchema,code:z.literal('agent_busy'),message:text,urls:managementUrls}),
+    z.object({status:z.literal('failed'),agent_id:id,main_runtime:workerRuntimeSchema,code:text,message:text,urls:managementUrls}),
+  ]),
+};
+const nodeManagementAgentSummary=managedPresence({
+  agent_id:id,
+  display_name:text,
+  is_personal:flag,
+  work_mode:text,
+  main_runtime:text,
+  lifecycle_desired:z.enum(['enabled','disabled']),
+  lifecycle_observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
+});
+const nodeManagementUpdateView=z.object({
+  available:flag,
+  reason:text,
+  installation:text,
+  current_version:text.nullable(),
+  target_version:text.nullable(),
+  operation_state:text.nullable(),
+}).nullable();
+const nodeManagementNodeSummary=z.object({
+  node_id:id,
+  node_name:text,
+  alias:text.nullable(),
+  display_name:text,
+  status:text,
+  connected:flag,
+  updating:flag,
+  version:text,
+  last_heartbeat_at:text.nullable(),
+  last_error:text.nullable(),
+  agent_count:integer,
+  agents:z.array(nodeManagementAgentSummary),
+  update:nodeManagementUpdateView,
+  urls:z.object({settings:text}),
+});
+const nodeManagementWorkerRuntime=z.object({
+  runtime:workerRuntimeSchema,
+  display_name:text.optional(),
+  source:z.enum(workerRuntimeSources),
+  acp:customAcpWorkerMetadataSchema.optional(),
+  enabled:flag,
+  available:flag,
+  resolved_path:text.nullable(),
+  detail:text,
+  model_probe_status:z.enum(workerModelProbeStatuses),
+  default_model:text.nullable(),
+  models:z.array(z.object({
+    id:text,
+    display_name:text.optional(),
+    is_default:flag.optional(),
+    reasoning_efforts:strings.optional(),
+    default_reasoning_effort:text.nullish(),
+  })),
+  checked_at:text.nullable(),
+  auth_status:cliAuthStatusSchema.optional(),
+  ready_for_main:flag.optional(),
+  unready_reason:cliUnreadyReasonSchema.nullish(),
+  auth_checked_at:text.nullish(),
+});
+const nodeManagementRuntimeSettings=z.object({
+  enabled_worker_runtimes:z.array(workerRuntimeSchema),
+  tool_approval_model:text.nullable(),
+  registered_models:z.array(z.object({
+    name:id,
+    display_name:text.optional(),
+    provider:text,
+    provider_display_name:text.optional(),
+  })),
+  worker_runtimes:z.array(nodeManagementWorkerRuntime),
+});
+const nodeManagementResults={
+  list:z.object({nodes:z.array(nodeManagementNodeSummary),urls:z.object({settings:text})}),
+  get:z.object({
+    node:nodeManagementNodeSummary,
+    runtime_settings:nodeManagementRuntimeSettings.optional(),
+    runtime_error:z.object({code:text,message:text}).nullable().optional(),
+  }),
+  rename:z.object({status:z.literal('updated'),node:nodeManagementNodeSummary}),
+  refresh_workers:z.object({status:z.literal('refreshed'),node_id:id,worker_runtimes:z.array(nodeManagementWorkerRuntime),urls:z.object({settings:text})}),
+  update_runtime_settings:z.object({status:z.literal('updated'),node_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),tool_approval_model:text.nullable(),urls:z.object({settings:text})}),
+  upsert_acp_worker:z.object({status:z.literal('saved'),node_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),catalog_item:nodeManagementWorkerRuntime,urls:z.object({settings:text})}),
+  delete_acp_worker:z.object({status:z.literal('deleted'),node_id:id,runtime_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),urls:z.object({settings:text})}),
 };
 const singleContext=z.object({review_for:reviewFor,current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
 const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),
@@ -289,6 +401,8 @@ const selectedResults = {
   'pa.agent.creation':(args:Record<string,unknown>) => args.action==='options' ? creationOptions : createStatus,
   'pa.agent.management':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(managementResults,args.action)
     ? managementResults[args.action as keyof typeof managementResults] : undefined,
+  'pa.node.management':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(nodeManagementResults,args.action)
+    ? nodeManagementResults[args.action as keyof typeof nodeManagementResults] : undefined,
   'pa.input.context':(args:Record<string,unknown>) => Array.isArray(args.source_message_ids) ? batchContext : singleContext,
   'task_graph.command':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(graphResults,args.action)
     ? graphResults[args.action as keyof typeof graphResults] : undefined,

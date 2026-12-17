@@ -4,6 +4,7 @@ import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
+import { isVideoAttachment } from './attachment-media.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -147,7 +148,13 @@ export type RelayReply = ChatReplyReference & { sender: ChatActor & { represents
 export function projectChatReplyContext(reply: RelayReply) {
   const text = quoteExcerpt(reply.content);
   const attachmentNames = reply.attachments.map(attachment =>
-    attachment.file_name || (isRasterImageMime(attachment.content_type) ? 'Image' : 'File'));
+    attachment.file_name || (
+      isRasterImageMime(attachment.content_type)
+        ? 'Image'
+        : isVideoAttachment(attachment.file_name ?? '', attachment.content_type)
+          ? 'Video'
+          : 'File'
+    ));
   return {
     message_id: reply.message_id,
     sender: { name: reply.sender.display_name, type: reply.sender.type,

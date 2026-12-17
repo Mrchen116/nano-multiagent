@@ -1,0 +1,54 @@
+---
+name: nano-node-management
+description: "仅主 PA：当主人明确提出查询或管理自己名下电脑/节点（在线状态、版本、报错、运行中的助手、可用更新、改别名、刷新引擎目录、后台引擎列表、工具审批审核模型、自定义 ACP Worker）时使用。不用于节点在线升级/重启、节点绑定/吊销、模型 API Key、密码或团队安全设置。"
+---
+
+# 查看与管理主人名下电脑（Node）
+
+使用 `node_management` 查看或配置当前主人名下未吊销的电脑（Node）。涉及具体某个独立助手的配置、启停或主引擎重连，请使用 `agent_management`（配合 `nano-agent-management`）。
+
+## 触发边界与隐私纪律
+
+- **仅响应主人明确要求（含只读）**：
+  - 仅在主人**当前明确提出电脑/节点管理查询**，或为执行**该主人明确管理操作**所必需的目标定位（查 `node_id`）与前置状态读取（查当前可用模型、引擎列表或自定义 ACP 完整定义）时，才调用 `list` 或 `get`。
+  - 必需的前置只读查询直接执行，无需逐步请示或额外弹窗。
+  - **严禁**主动巡检节点，也**严禁**在后台定时、心跳、主动筹划、外部事件、群旁观或非主人对话中读取私有节点状态或配置（后台/外部事件轮次在宿主侧也会被硬门禁拦截）。
+- **主人私域披露**：节点 `last_error`、运行助手列表与 `degraded` 助手的 `failure_category` 仅在只有主人能看见的私密会话中汇报，绝不向群内其他人或非主人泄露。
+- **不把只读结果混作授权**：每个写操作（`rename`、`refresh_workers`、`update_runtime_settings`、`upsert_acp_worker`、`delete_acp_worker`）都必须对应主人直接向你发出的明确要求，并携带该条真实消息的 `source_message_id`。
+
+## 定位目标与只读查询
+
+- **`action="list"`**：列出主人名下所有未吊销电脑的 `node_id`、`node_name`、`alias`、`display_name`、`status`、`connected`、`updating`、`version`、`last_heartbeat_at`、`last_error`、宿主上运行的助手摘要（`agent_count` / `agents`）与只读可用更新摘要（`update`）。
+  - 主人只说模糊称呼（如“帮我改下电脑别名”）且名下有多台电脑无法唯一确定目标时，先向主人澄清目标电脑，绝不猜错电脑。
+  - 电脑上 `degraded` 助手只用 `failure_category` 说明原因（`model_unavailable` / `auth_failed` / `rate_limited` / `context_overflow` / `network_error` / `execution_failed`），不猜测或补充内部模型名或原始报错。
+- **`action="get"`**（提供 `node_id`）：读取单台电脑的节点摘要与在线实时运行配置（`runtime_settings`：`enabled_worker_runtimes`、`tool_approval_model`、`registered_models`、完整 `worker_runtimes` 目录及自定义 ACP 的 `acp.command`/`args`/`mode`/`env_keys`）。
+  - 电脑离线或升级中时返回 `runtime_error`（`node_offline` / `node_updating`），节点基础信息仍可读，如实说明当前无法读取实时运行配置。
+
+## 常规写操作与注意事项
+
+1. **`rename`（改显示别名，支持离线）**：
+   - `alias` 须为非空单行字符串（去首尾空白后不超过 80 个字符，不含换行或控制字符）。
+   - **离线电脑默认允许改别名**：仅更新 IM 服务端节点别名；若该电脑当前离线，保存后须如实告知“别名已更新，但该电脑目前离线”。
+2. **`refresh_workers`（刷新后台引擎与模型目录，需在线且未升级）**：
+   - 触发电脑重新探测本机已安装 CLI / 自定义 ACP 引擎与可用模型目录，并返回最新 `worker_runtimes`。
+3. **`update_runtime_settings`（后台 Worker 引擎白名单 / 审批模型，需在线且未升级）**：
+   - 先用 `get` 核对当前 `enabled_worker_runtimes`、`worker_runtimes` 与 `registered_models`。
+   - `worker_runtimes` 传**完整的非空启用列表**（如 `["dsh", "codex"]`）；只改审核模型时省略 `worker_runtimes`。
+   - `tool_approval_model` 传 `registered_models` 中的已注册模型名，传 `null` 恢复默认审核模型；只改引擎列表时省略 `tool_approval_model`。
+4. **`upsert_acp_worker`（新增或修改自定义 ACP Worker，需在线且未升级）**：
+   - `runtime_id` 须符合 `acp:<slug>`（小写字母/数字开头，可含 `._-`）。
+   - **`acp_worker` 为完整对象替换**：修改已有自定义 ACP 时，**必须先用 `get` 读取原定义**，完整带回 `display_name`、`command`、`args` 与原有的 `mode`（省略 `mode` 会清空既有 `mode`！）；不修改环境变量时省略 `env_updates` 即可保留既有环境变量。
+   - **严禁索要、写入或复述密钥**：如果自定义 ACP 需要配置 API Key、Token 等敏感环境变量，请明确提醒主人前往 `/settings/nodes` 页面自行填写，不要在聊天里输入密钥。返回结果仅包含 `env_keys`（不含值）。
+5. **`delete_acp_worker`（删除自定义 ACP Worker，需在线且未升级）**：
+   - 删除高影响：若主人未明确点名删除该自定义引擎，先简要确认再执行。
+   - 若被某助手设为 `main_runtime`（`acp_worker_in_use_by_main_agent`）或是节点最后一个启用的 Worker 引擎（`cannot_delete_last_enabled_runtime`），节点会拒绝删除；如实告知主人原因与先决步骤。
+
+## 明确不支持的范围（直接引导设置页）
+
+以下操作绝不通过 `node_management` 执行，如实告知主人并提供返回的 `urls.settings`（`/settings/nodes`）或对应设置页：
+- 触发或取消节点在线升级、重启电脑节点（仅可在 `list`/`get` 中查看 `update` 只读状态）；
+- 绑定新节点或吊销/解绑节点；
+- 配置或修改模型服务 API Key、登录密码、代理或本地环境变量文件；
+- 团队邀请、审批、多设备局域网/Tailscale 远程访问等团队安全设置。
+
+发生 `status="unknown"`（超时/结果未明）时，先调用 `get` 核对最新状态再告知主人或确认重试，不盲目重放写操作。若工具被主人关闭（`node_management_disabled`），如实告知可在 PA 设置页重新开启。

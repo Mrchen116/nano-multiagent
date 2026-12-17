@@ -57,7 +57,7 @@ const READ_ONLY_COMPUTER_ACTIONS = new Set([
  * - `dynamic_mcp` (`mount` | `unmount` | `call`) and proxied `mcp__<alias>__*`
  * - `computer_use`
  * - `propose_event_source`
- * - `agent_creation` / `agent_management`
+ * - `agent_creation` / `agent_management` / `node_management`
  */
 export class HostToolSecurityGate {
   constructor(
@@ -221,10 +221,14 @@ export class HostToolSecurityGate {
       return { allow: true, requiresHumanApproval: false };
     }
 
-    // 6. agent_creation & agent_management (mutating actions)
-    if (toolName === 'agent_creation' || toolName === 'agent_management') {
+    // 6. agent_creation, agent_management & node_management
+    if (toolName === 'agent_creation' || toolName === 'agent_management' || toolName === 'node_management') {
       const action = String(args.action ?? '');
-      const isReadOnly = action === 'list' || action === 'get' || action === 'get_role' || action === 'options' || action === 'status';
+      const isReadOnly = toolName === 'agent_creation'
+        ? (action === 'options' || action === 'status')
+        : toolName === 'agent_management'
+          ? (action === 'list' || action === 'get' || action === 'get_role')
+          : (action === 'list' || action === 'get');
       if (effectiveTurn.isExternalEvent) {
         return {
           allow: false,
@@ -232,7 +236,7 @@ export class HostToolSecurityGate {
           reason: `${toolName} is unconditionally blocked during external_event turns.`,
         };
       }
-      if (!isReadOnly && !effectiveTurn.interactive) {
+      if ((toolName === 'agent_management' || toolName === 'node_management' || !isReadOnly) && !effectiveTurn.interactive) {
         return {
           allow: false,
           code: 'fail_closed',
