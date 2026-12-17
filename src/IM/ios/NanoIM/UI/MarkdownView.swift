@@ -17,7 +17,7 @@ enum TaskTagRoleAttribute: AttributedStringKey {
 /// Read-only `UITextView` used strictly for Markdown paragraphs containing inline task tags,
 /// matching the native composer's SF Symbol `checklist` + muted `任务 · ` + prominent title + rounded pill
 /// while preserving native text selection and full-pill link tapping even under `.textSelection(.enabled)`.
-private struct TaskTagMarkdownTextView: UIViewRepresentable {
+struct TaskTagMarkdownTextView: UIViewRepresentable {
     let attributed: AttributedString
     let baseUIFont: UIFont
     let openURL: OpenURLAction
@@ -64,9 +64,10 @@ private struct TaskTagMarkdownTextView: UIViewRepresentable {
         }
 
         var onOpenURL: ((URL) -> Void)?
-        private var linkTargets: [LinkTarget] = []
+        private(set) var linkTargets: [LinkTarget] = []
         private var pillLayers: [CAShapeLayer] = []
-        private var lastRenderedKey: String?
+        private var lastAttributed: AttributedString?
+        private var lastBaseFont: UIFont?
         private let tapGate = TapGate()
         private lazy var linkTapGesture: UITapGestureRecognizer = {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
@@ -79,20 +80,30 @@ private struct TaskTagMarkdownTextView: UIViewRepresentable {
         override init(frame: CGRect, textContainer: NSTextContainer?) {
             super.init(frame: frame, textContainer: textContainer)
             addGestureRecognizer(linkTapGesture)
+            registerStyleRefresh()
         }
 
         required init?(coder: NSCoder) {
             super.init(coder: coder)
             addGestureRecognizer(linkTapGesture)
+            registerStyleRefresh()
+        }
+
+        private func registerStyleRefresh() {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: TaskTagUITextView, _) in
+                guard let attributed = view.lastAttributed, let font = view.lastBaseFont else { return }
+                view.lastAttributed = nil
+                view.apply(attributed: attributed, baseFont: font)
+            }
         }
 
         func apply(attributed: AttributedString, baseFont: UIFont) {
-            let key = "\(String(attributed.characters))|\(baseFont.pointSize)|\(attributed.runs.count)"
-            if lastRenderedKey == key {
+            if lastAttributed == attributed && lastBaseFont == baseFont {
                 refreshPillLayers()
                 return
             }
-            lastRenderedKey = key
+            lastAttributed = attributed
+            lastBaseFont = baseFont
 
             let ink = UIColor(named: "Ink") ?? .label
             let accent = UIColor(named: "Accent") ?? .tintColor
@@ -428,7 +439,13 @@ enum MarkdownContent {
     }
     static func inline(_ node: any Markup, baseURL: URL) -> AttributedString {
         if let text = node as? Markdown.Text { return AttributedString(text.string) }
-        if let code = node as? InlineCode { var text = AttributedString(code.code); text.font = .system(.body, design: .monospaced); text.backgroundColor = .gray.opacity(0.12); return text }
+        if let code = node as? InlineCode {
+            var text = AttributedString(code.code)
+            text.font = .system(.body, design: .monospaced)
+            text.inlinePresentationIntent = .code
+            text.backgroundColor = .gray.opacity(0.12)
+            return text
+        }
         if node is SoftBreak || node is LineBreak { return AttributedString("\n") }
         if let html = node as? InlineHTML { return AttributedString(html.rawHTML) }
         if node is Markdown.Image { return AttributedString("") }
@@ -538,7 +555,10 @@ private struct MarkdownBlockView: View {
         }
         if let heading = node as? Heading {
             let font: Font = heading.level <= 2 ? .title3.bold() : .headline
-            return AnyView(renderPieces(heading, font: font).accessibilityAddTraits(.isHeader))
+            let uiFont: UIFont = heading.level <= 2
+                ? UIFont.preferredFont(forTextStyle: .title3).withBoldTrait()
+                : UIFont.preferredFont(forTextStyle: .headline)
+            return AnyView(renderPieces(heading, font: font, uiFont: uiFont).accessibilityAddTraits(.isHeader))
         }
         if node is ThematicBreak { return AnyView(Divider()) }
         if node is BlockQuote { return AnyView(HStack(alignment: .top, spacing: 10) { RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(NanoTheme.accent.opacity(0.45)).frame(width: 3); children(node) }.fixedSize(horizontal: false, vertical: true)) }
@@ -566,7 +586,11 @@ private struct MarkdownBlockView: View {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 10) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                         GridRow { ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                            renderPieces(cell, font: rowIndex == 0 ? baseFont.weight(.semibold) : baseFont)
+                            let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+                            let cellUIFont = rowIndex == 0
+                                ? UIFont.systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
+                                : bodyFont
+                            renderPieces(cell, font: rowIndex == 0 ? baseFont.weight(.semibold) : baseFont, uiFont: cellUIFont)
                                 .frame(minWidth: 80, maxWidth: 220, alignment: .leading)
                         } }
                         if rowIndex == 0 { Divider().gridCellColumns(max(1, cells.count)) }
@@ -577,11 +601,11 @@ private struct MarkdownBlockView: View {
         if let html = node as? HTMLBlock { return AnyView(SwiftUI.Text(html.rawHTML).font(baseFont)) }
         return AnyView(renderPieces(node, font: baseFont))
     }
-    private func renderPieces(_ node: any Markup, font: Font) -> some View {
+    private func renderPieces(_ node: any Markup, font: Font, uiFont: UIFont = .preferredFont(forTextStyle: .body)) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL, directory: inAppLinkDirectory).enumerated()), id: \.offset) { _, piece in
                 switch piece {
-                case .text(let text): renderTextPiece(text, font: font)
+                case .text(let text): renderTextPiece(text, font: font, uiFont: uiFont)
                 case .image(let source, let label): ProtectedImageView(client: client, source: source, label: label)
                 case .attachment(let attachment): AttachmentView(client: client, attachment: attachment)
                 }
@@ -590,7 +614,7 @@ private struct MarkdownBlockView: View {
     }
 
     @ViewBuilder
-    private func renderTextPiece(_ attributed: AttributedString, font: Font) -> some View {
+    private func renderTextPiece(_ attributed: AttributedString, font: Font, uiFont: UIFont) -> some View {
         let hasTaskTag = attributed.runs.contains { $0[TaskTagRoleAttribute.self] != nil }
         if !hasTaskTag {
             SwiftUI.Text(attributed)
@@ -600,7 +624,7 @@ private struct MarkdownBlockView: View {
         } else {
             TaskTagMarkdownTextView(
                 attributed: attributed,
-                baseUIFont: .preferredFont(forTextStyle: .body),
+                baseUIFont: uiFont,
                 openURL: openURL
             )
             .fixedSize(horizontal: false, vertical: true)
@@ -608,5 +632,12 @@ private struct MarkdownBlockView: View {
     }
     private func children(_ node: any Markup) -> some View {
         VStack(alignment: .leading, spacing: 8) { ForEach(Array(node.children.enumerated()), id: \.offset) { _, child in MarkdownBlockView(node: child, client: client, baseFont: baseFont) } }
+    }
+}
+
+private extension UIFont {
+    func withBoldTrait() -> UIFont {
+        guard let desc = fontDescriptor.withSymbolicTraits(.traitBold) else { return self }
+        return UIFont(descriptor: desc, size: pointSize)
     }
 }

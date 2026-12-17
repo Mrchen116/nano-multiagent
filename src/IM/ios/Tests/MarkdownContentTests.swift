@@ -213,4 +213,31 @@ final class MarkdownContentTests: XCTestCase {
         XCTAssertTrue(copied.contains("整理发布说明 (https://im.nanoim.win/tasks/tg_1?node=n1)"))
         XCTAssertFalse(copied.contains("任务 ·"))
     }
+
+    @MainActor
+    func testTaskTagUITextViewUpdatesLinkTargetsOnSameTitleDifferentURLAndKeepsInlineCodeMonospace() throws {
+        let base = URL(string: "https://im.nanoim.win")!
+        let p1 = try XCTUnwrap(Array(Document(parsing: "修复 [整理发布说明](https://im.nanoim.win/tasks/tg_1?node=n1) 中的 `MarkdownView.swift`").children).first)
+        let p2 = try XCTUnwrap(Array(Document(parsing: "修复 [整理发布说明](https://im.nanoim.win/tasks/tg_2?node=n2) 中的 `MarkdownView.swift`").children).first)
+
+        guard case .text(let attr1) = MarkdownContent.pieces(p1, baseURL: base, directory: .init(), locale: "zh").first,
+              case .text(let attr2) = MarkdownContent.pieces(p2, baseURL: base, directory: .init(), locale: "zh").first
+        else { return XCTFail("Expected text pieces") }
+
+        let view = TaskTagMarkdownTextView.TaskTagUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.apply(attributed: attr1, baseFont: body)
+        XCTAssertEqual(view.linkTargets.first?.url.absoluteString, "https://im.nanoim.win/tasks/tg_1?node=n1")
+
+        // W2: inline code inside a task-tag paragraph must keep monospace font.
+        let fullNS = (view.attributedText?.string ?? "") as NSString
+        let codeRange = fullNS.range(of: "MarkdownView.swift")
+        XCTAssertNotEqual(codeRange.location, NSNotFound)
+        let codeFont = view.attributedText?.attribute(.font, at: codeRange.location, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(codeFont?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), true)
+
+        // W1: identical visible characters + run count with a different destination URL must update linkTargets.
+        view.apply(attributed: attr2, baseFont: body)
+        XCTAssertEqual(view.linkTargets.first?.url.absoluteString, "https://im.nanoim.win/tasks/tg_2?node=n2")
+    }
 }

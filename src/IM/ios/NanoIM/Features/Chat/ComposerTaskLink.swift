@@ -428,15 +428,20 @@ enum ComposerTaskLink {
                     }
 
                     if closedURL,
-                       !unescaped.isEmpty,
                        !rawURL.isEmpty,
                        let resolvedURL = URL(string: rawURL, relativeTo: origin)?.absoluteURL,
                        case .task = InAppIMRoute.parse(resolvedURL, origin: origin) {
+                        let cleanTitle = unescaped.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanTitle.isEmpty else {
+                            visible.append(chars[i])
+                            i += 1
+                            continue
+                        }
                         let start = (visible as NSString).length
-                        let tokenLabel = displayLabel(title: unescaped)
+                        let tokenLabel = displayLabel(title: cleanTitle)
                         visible += tokenLabel
                         let end = (visible as NSString).length
-                        links.append(DraftTaskLink(label: tokenLabel, title: unescaped, url: resolvedURL, start: start, end: end))
+                        links.append(DraftTaskLink(label: tokenLabel, title: cleanTitle, url: resolvedURL, start: start, end: end))
                         i = k + 1
                         continue
                     }

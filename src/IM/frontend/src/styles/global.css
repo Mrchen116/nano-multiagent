@@ -2691,6 +2691,8 @@ a.im-task-inline-tag:hover {
   font-size: 0.88em;
   font-weight: 500;
   vertical-align: -0.05em;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .im-task-inline-tag-icon {

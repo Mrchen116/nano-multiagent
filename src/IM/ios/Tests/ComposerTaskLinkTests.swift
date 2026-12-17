@@ -291,6 +291,17 @@ struct ComposerTaskLinkTests {
             DraftTaskLink(label: decodedToken, title: "任务A", url: taskURL, start: 6, end: 6 + (decodedToken as NSString).length)
         ])
 
+        // S3: decodeStoredDraft trims padded titles and ignores whitespace-only task labels.
+        let padded = ComposerTaskLink.decodeStoredDraft(
+            "[  任务B  ](https://im.nanoim.win/tasks/tg_lead?node=n1) 和 [   ](https://im.nanoim.win/tasks/tg_lead?node=n1)",
+            origin: origin
+        )
+        let paddedToken = ComposerTaskLink.displayLabel(title: "任务B")
+        #expect(padded.links.count == 1)
+        #expect(padded.links[0].title == "任务B")
+        #expect(padded.links[0].label == paddedToken)
+        #expect(padded.text.contains("[   ](https://im.nanoim.win/tasks/tg_lead?node=n1)"))
+
         // S2: removeTrailingAppended handles both standalone and preceded-by-draft cases.
         let payload = TaskReferencePayload(title: title, url: taskURL)
         let standaloneRemoved = ComposerTaskLink.removeTrailingAppended(from: title, links: initial, payload: payload)

@@ -1569,11 +1569,19 @@ struct ComposerTextView: UIViewRepresentable {
         override init(frame: CGRect, textContainer: NSTextContainer?) {
             super.init(frame: frame, textContainer: textContainer)
             addGestureRecognizer(taskLinkTapGesture)
+            registerStyleRefresh()
         }
 
         required init?(coder: NSCoder) {
             super.init(coder: coder)
             addGestureRecognizer(taskLinkTapGesture)
+            registerStyleRefresh()
+        }
+
+        private func registerStyleRefresh() {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: PasteTextView, _) in
+                view.refreshTaskTagPillLayers()
+            }
         }
 
         override func layoutSubviews() {
