@@ -592,6 +592,9 @@ export class Work {
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
       const messageTarget = m.thread_root_message_id ? `${m.conversation_id}:${m.thread_root_message_id}` : m.conversation_id;
+      const sourceUrlQuery = m.thread_root_message_id
+        ? `thread=${encodeURIComponent(m.thread_root_message_id)}&message_id=${encodeURIComponent(m.id)}`
+        : `message_id=${encodeURIComponent(m.id)}`;
       return {
         message_id: m.id,
         ...(m.sender_type==='system'?{sender_type:m.sender_type,system_notice:(m.system_notice as Row)?.kind==='agent_processing_failed'
@@ -620,7 +623,7 @@ export class Work {
           name: target?.title ?? conversations().find((chat: Row) => chat.id === m.conversation_id)?.title ?? s.conversation(m.conversation_id, viewerFor(m.conversation_id),readerId).title,
           ...(personalFacts?{conversation_type:personalFacts.conversation_type,delivery:personalFacts.delivery}:{}),
           ...(personal ? {owner_can_read: !!conversationAccess(this.db, m.conversation_id, personal.owner_user_id)} : {}),
-          url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?message_id=${encodeURIComponent(m.id)}`,
+          url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?${sourceUrlQuery}`,
         },
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
         ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
