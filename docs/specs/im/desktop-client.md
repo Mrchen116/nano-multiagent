@@ -162,11 +162,11 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **WHEN** 用户在 Desktop 查看运行在远端节点上的 Agent Work 与原生轨迹，或在其他端（Web / iOS）查看本机节点 Agent 的会话与已同步工作记录
 - **THEN** 远端节点 Agent 自动经 IM 通路正常读取，无需手动切换模式；本机节点 Agent 的聊天消息与受支持工作记录继续同步至中心 IM
 
-#### Scenario: 一键在本地打开本机工作区文件与目录
+#### Scenario: 一键在右侧 Artifact 工作台只读预览或在本地打开本机工作区文件与目录
 - **GIVEN** 聊天消息、工具过程或工作视图中关联了本机已绑定节点所属 Agent 工作区内的真实文件或目录
-- **WHEN** 用户在 Desktop 触发「在文件管理器中显示」或「打开文件」动作
-- **THEN** 系统调用 macOS Finder 或 Windows 资源管理器定位该路径，或使用系统默认应用直接打开原文件，无需经中心服务下载副本
-- **AND** 可执行脚本或应用后缀仅支持在文件管理器中定位显示而不直接运行；非本机节点路径或本机已不存在的路径不执行无效本机打开，分别走常规远端附件入口或提示本机路径不存在
+- **WHEN** 用户在 Desktop 点击「预览」或 `file://` 路径链接，或触发「在文件管理器中显示」/「打开文件」动作
+- **THEN** 对于本机工作区内的常规文件，Desktop 宿主先经 fail-closed 鉴权与 `resolve-workspace`（`mode: 'read'`）校验归属及 `realpath` containment（拒绝缺失 `workspace_root` 与符号链接越界），再在右侧并行 Artifact 工作台以只读方式安全渲染文本/Markdown/CSV/JSON/Diff/代码/SVG/图片/PDF/音视频，本机 `.html`/`.htm` 通过短时签发、可跨切服/登出全量回收的本机沙箱预览端点（`Content-Security-Policy: ... sandbox allow-scripts; connect-src 'none' ...` 与按字节精确注入的外链桥）隔离呈现；窗口重新聚焦时节流检测磁盘 `mtime`/大小变化并提示「文件已更新，点击刷新」
+- **AND** 目录不执行文件读取而在右侧明确提示并提供 Finder/资源管理器定位入口；可执行脚本或应用后缀在右侧仅可只读查看源码并允许在文件管理器中显示，不提供「默认应用打开」直接执行；点击「在文件管理器中显示」或「打开文件」仍调用 macOS Finder / Windows 资源管理器或系统默认应用，非本机节点路径或已不存在路径按既有规则回退或提示
 
 ### Requirement: Desktop 提供本机节点运行状态、运行日志与本机专属配置的图形化管理
 
@@ -249,10 +249,10 @@ macOS 与 Windows Desktop 在当前服务仍保留的有效登录身份下，优
 Crewden Desktop（macOS 与 Windows）主窗口 SHALL 将聊天正文（含 Agent 回复与人类消息）、任务详情、Agent Work 面板、交互卡片及附件 Markdown 预览中指向当前已连接 IM 服务（`imOrigin`）的主应用路由链接识别为站内链接，在主窗口内直接导航而不拉起系统浏览器，将裸站内 URL 渲染为友好可读标签，同时保留真实可分享的当前 IM 域名地址以及外链、跨服务与非应用路径的外部浏览器隔离边界。
 
 #### Scenario: Desktop 主窗口内点击当前已连接 IM 站内链接在应用内打开
-- **GIVEN** 用户在 macOS 或 Windows 版 Crewden Desktop 已连接当前 IM 服务（`imOrigin`），在聊天正文、任务详情、Agent Work 面板、交互卡片或附件 Markdown 预览中看到指向该当前 IM 服务主应用路由的绝对或相对链接（如会话、来源消息定位、任务、助手及各类设置页）
+- **GIVEN** 用户在 macOS 或 Windows 版 Crewden Desktop 已连接当前 IM 服务（`imOrigin`），在聊天正文、任务详情、Agent Work 面板、交互卡片或 Artifact/附件 Markdown 预览中看到指向该当前 IM 服务主应用路由的绝对或相对链接（如会话、来源消息定位、任务、助手及各类设置页）
 - **WHEN** 用户普通左键点击该链接
 - **THEN** 客户端在当前主窗口内直接导航至目标页面，不拉起外部系统浏览器，具名站内链接不显示外链 `↗` 图标，并保留未发送草稿与来源返回上下文
-- **AND** 若触发点位于附件 Markdown 预览弹窗内，导航前先关闭该预览弹窗
+- **AND** 若触发点位于窄屏 Artifact 抽屉或独立预览弹窗内，导航前自动关闭该抽屉/弹窗；在宽屏并列 Artifact 工作台内点击跨会话站内链接按会话隔离规则自然切换工作台上下文，点击同会话定位链接保留右侧并列面板
 
 #### Scenario: Desktop 裸写的当前 IM 应用内链接以友好标签呈现并保留真实分享地址
 - **GIVEN** 消息正文中包含裸写的当前已连接 IM 服务应用内链接（如 `聊天：https://im.nanoim.win/chat/<id>` 或 `设置：https://im.nanoim.win/settings/agents/<agent_id>`）
