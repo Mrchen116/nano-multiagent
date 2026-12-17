@@ -282,7 +282,7 @@ final class DefaultEmojiCatalog: Sendable {
             case .text(let value):
                 out += value
             case .emoji(_, let emoji):
-                out += isChinese ? emoji.token_zh : emoji.shortcode
+                out += isChinese ? emoji.token_zh : "[\(emoji.label_en)]"
             }
         }
         return out

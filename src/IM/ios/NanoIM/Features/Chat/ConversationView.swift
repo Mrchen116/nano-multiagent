@@ -1463,7 +1463,11 @@ struct ConversationView: View {
             Button(L("在话题中回复", "Reply in thread"), systemImage: "bubble.left.and.bubble.right") { threadRoot = message }
         }
         Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
-            UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
+            if message.content.isEmpty, let sticker = message.sticker {
+                UIPasteboard.general.string = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            } else {
+                UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
+            }
             copied = true
         }
         if message.canShare {

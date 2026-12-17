@@ -7917,6 +7917,12 @@ a.chat-ref-card--available:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--im-accent) 28%, transparent);
 }
 
+.chat-emoji-picker-search input::-webkit-search-cancel-button,
+.chat-emoji-picker-search input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .chat-emoji-picker-search-clear {
   display: inline-grid;
   place-items: center;
@@ -8133,10 +8139,17 @@ a.chat-ref-card--available:hover {
 .chat-bubble--user .chat-bubble-card.chat-bubble-card--sticker,
 .chat-bubble--agent .chat-bubble-card.chat-bubble-card--sticker,
 .chat-thread-message .chat-bubble-card.chat-bubble-card--sticker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
   padding: 2px 0;
+}
+
+.chat-bubble--user .chat-bubble-card.chat-bubble-card--sticker {
+  align-items: flex-end;
 }
 
 .chat-bubble-card--sticker .chat-message-quote {

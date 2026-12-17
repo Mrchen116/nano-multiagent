@@ -998,6 +998,7 @@ export class Messaging {
   }
   private sendInteraction(p:SendPrincipal,id:string,b:MessageInput,rawKey:string|null):ChatMessage {
     if(p.kind==='gateway')fail(403,'Human viewer required');
+    if (b.sticker) fail(422, 'Sticker messages must not include text, attachments, or cards');
     if (b.attachments?.length) fail(422, 'Send attachments in a separate message');
     const key = rawKey ? `interaction:${p.id}:${String(rawKey)}` : null;
     const prepared = this.interactions.prepare(p, id, b, key);

@@ -197,4 +197,56 @@ describe('PA / Agent default emoji & sticker reading', () => {
       store.close();
     }
   });
+
+  it('preserves directHumanText and interaction_contexts alongside pure stickers in SingleThread and InboxStore', async () => {
+    const store = new NodeStore(':memory:', 'owner');
+    const inbox = new InboxStore(':memory:');
+    const submitted: any[] = [];
+    const product = createSingleThread({
+      store,
+      agents: [{ agentId: 'alice', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', workspace: '/tmp' }],
+      runtime: {
+        async request(method, value) {
+          if (method === 'session.submit') submitted.push(value);
+          if (method === 'session.lookup') return { accepted: submitted.some(i => i.inputId === (value as any).inputId) };
+          return { events: [], durable: true };
+        },
+      },
+    });
+    try {
+      const interactionCtx = [{ source_message_id: 'card-1', source_summary: 'Form', fields: [{ name: 'mood', label: 'Mood', value: 'chill' }] }] as any;
+      const stickerWithInteraction: RelayInput = {
+        relay_task_id: 'rel-ctx-1',
+        agent_id: 'alice',
+        conversation_id: 'chat-1',
+        idempotency_key: 'rel-ctx-1',
+        metadata: { conversation_type: 'direct', channel: 'web', interaction_contexts: interactionCtx },
+        message: {
+          id: 'msg-ctx-sticker',
+          content: '',
+          sticker: { pack_id: DEFAULT_STICKER_PACK_ID, sticker_id: 'slacking' },
+          sender_user_id: 'owner',
+          sender_type: 'user',
+          attachments: [],
+        },
+      };
+
+      await product.receive(stickerWithInteraction);
+      const rendered = submitted[0].content.map((b: any) => b.text ?? '').join('\n');
+      expect(rendered).toContain('摸鱼中');
+      expect(rendered).toContain('Form');
+
+      // InboxStore keeps both sticker part and interaction context part when both are present
+      inbox.acceptRelay(stickerWithInteraction, true);
+      const page = inbox.read('alice', 'sess-i', 'call-i', { target: 'chat-1' }) as any;
+      expect(page.messages[0].content).toEqual([
+        expect.objectContaining({ type: 'sticker', sticker_id: 'slacking' }),
+      ]);
+      expect(page.messages[0].partial).toBe(true);
+    } finally {
+      await product.stop();
+      store.close();
+      inbox.close();
+    }
+  });
 });

@@ -2733,7 +2733,7 @@ function MessageBubble({
 function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: {
   rootId: string; thread?: Message["thread"]; preview?: string; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
   const pressAt = useRef<{x:number; y:number} | null>(null);
   const directory = useMentionDirectory();
   const names = mentionNameMap(participants);
@@ -2761,7 +2761,7 @@ function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: 
       {!thread && preview && <span className="chat-thread-preview"><span>{preview}</span></span>}
       {thread?.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
-        <span>{plainPreviewText(reply.preview, names, directory) || t("chat.messagePane.threadMessage")}</span>
+        <span>{localizeInlineEmojiPreview(plainPreviewText(reply.preview, names, directory), i18n.language.startsWith("zh") ? "zh" : "en") || t("chat.messagePane.threadMessage")}</span>
       </span>)}
       <span className="chat-thread-entry-label">
         {expanded && <PanelRight size={13} aria-hidden="true" />}

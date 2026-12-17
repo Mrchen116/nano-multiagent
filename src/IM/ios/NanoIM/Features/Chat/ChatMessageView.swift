@@ -329,15 +329,13 @@ struct ChatMessageView: View {
                     let displayContent = ChatText.display(visibleContent, participants: participants)
                     let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
                     if isHumanPlain,
-                       DefaultEmojiCatalog.shared.containsInlineEmoji(displayContent),
-                       !displayContent.contains("```"),
-                       !displayContent.contains("](") {
-                        let enlarged = message.attachments.isEmpty && DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent)
-                        HumanInlineEmojiTextView(text: displayContent, enlarged: enlarged)
+                       message.attachments.isEmpty,
+                       DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                        HumanInlineEmojiTextView(text: displayContent, enlarged: true)
                             .equatable()
                     } else {
                         // Scroll and receipt updates can leave the rendered message body identical.
-                        MarkdownView(text: displayContent, client: client, fillsWidth: intelligentUI)
+                        MarkdownView(text: displayContent, client: client, fillsWidth: intelligentUI, enableInlineEmojis: isHumanPlain)
                             .equatable()
                     }
                 }

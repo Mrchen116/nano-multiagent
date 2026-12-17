@@ -112,6 +112,7 @@ final class ChatStore {
                         thread_root_message_id: nil,
                         sender: nil,
                         content_excerpt: nil,
+                        sticker: nil,
                         created_at: nil,
                         attachments: nil,
                         is_interactive: nil

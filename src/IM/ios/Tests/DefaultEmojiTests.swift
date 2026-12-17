@@ -54,7 +54,7 @@ final class DefaultEmojiTests: XCTestCase {
         XCTAssertEqual(catalog.formatStickerPreview(sticker, isChinese: false), "[Sticker: Taking five]")
 
         XCTAssertEqual(catalog.localizeInlineEmojiPreview("太棒了 :celebrate:", isChinese: true), "太棒了 [撒花]")
-        XCTAssertEqual(catalog.localizeInlineEmojiPreview("Nice [撒花]", isChinese: false), "Nice :celebrate:")
+        XCTAssertEqual(catalog.localizeInlineEmojiPreview("Nice [撒花]", isChinese: false), "Nice [Celebrate]")
     }
 
     func testChatRepositoryPersistsConversationLastMessageStickerAndPendingSendSticker() async throws {

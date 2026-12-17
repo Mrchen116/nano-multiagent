@@ -1199,8 +1199,21 @@ export class InboxStore {
       return [[{type:'text',text:JSON.stringify(taskNoticeFields(input.message.system_notice))}]];
     }
     const text = withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
-    if (input.message.sticker && !text.trim() && input.message.attachments.length === 0) {
-      return [[projectStickerForAgent(input.message.sticker)]];
+    if (input.message.sticker && !input.message.content.trim()) {
+      const stickerPart = projectStickerForAgent(input.message.sticker);
+      if (!text.trim() && input.message.attachments.length === 0) {
+        return [[stickerPart]];
+      }
+      const result: Record<string, unknown>[][] = [[stickerPart]];
+      if (text.trim()) {
+        for (let start = 0; start < text.length; start += 6000) {
+          result.push([{ type: 'text', text: text.slice(start, start + 6000) }]);
+        }
+      }
+      for (const attachment of input.message.attachments) {
+        result.push([{ type: 'attachment', ...attachment }]);
+      }
+      return result;
     }
     const result: Record<string, unknown>[][] = [];
     for (let start = 0; start < text.length || start === 0; start += 6000) result.push([{ type: 'text', text: text.slice(start, start + 6000) }]);

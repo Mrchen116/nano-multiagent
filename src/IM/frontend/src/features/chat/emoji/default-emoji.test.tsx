@@ -9,6 +9,7 @@ import { renderInlineEmojiTextSlice, shouldEnlargeInlineEmojis, StickerMessageBo
 import { serializeMessageBody } from "../components/message-content-policy";
 import { conversationPreview } from "../components/conversation-preview";
 import { OptimisticFailedContextMenu, OptimisticStatusSlot, optimisticItemToMessage } from "../components/optimistic-send-bubble";
+import { buildNotificationCandidate } from "../hooks/use-global-message-toast";
 import type { Conversation, MessageSticker } from "../chat-types";
 import type { OptimisticSendItem } from "../optimistic-send-store";
 
@@ -210,5 +211,42 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
     expect(onReedit).not.toHaveBeenCalled();
     expect(screen.queryByText("重新编辑")).not.toBeInTheDocument();
     expect(screen.getByText("取消发送")).toBeInTheDocument();
+  });
+
+  it("extracts sticker preview and clears sticker metadata on text events in WS notification candidates", () => {
+    const stickerCandidate = buildNotificationCandidate({
+      eventType: "message.created",
+      payload: {
+        conversation_id: "c1",
+        message_id: "m-sticker",
+        sender_type: "user",
+        sender_user_id: "u2",
+        sender_display_name: "Bob",
+        content: "",
+        sticker: { pack_id: DEFAULT_STICKER_PACK_ID, sticker_id: "slacking" },
+        created_at: "2026-12-18T00:00:00Z",
+      },
+    } as any);
+    expect(stickerCandidate).toMatchObject({
+      preview: "[贴纸: 摸鱼中]",
+      sticker: { pack_id: DEFAULT_STICKER_PACK_ID, sticker_id: "slacking" },
+    });
+
+    const textCandidate = buildNotificationCandidate({
+      eventType: "message.created",
+      payload: {
+        conversation_id: "c1",
+        message_id: "m-text",
+        sender_type: "user",
+        sender_user_id: "u2",
+        sender_display_name: "Bob",
+        content: "hello after sticker",
+        created_at: "2026-12-18T00:01:00Z",
+      },
+    } as any);
+    expect(textCandidate).toMatchObject({
+      preview: "hello after sticker",
+      sticker: null,
+    });
   });
 });
