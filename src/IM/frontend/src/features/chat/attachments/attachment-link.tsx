@@ -1,3 +1,4 @@
+import { useDesktopDownload } from "./desktop-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
@@ -28,6 +29,7 @@ export function AttachmentLink({
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   const url = protectedResourceUrl(href);
+  const desktop = useDesktopDownload(url, fileName ?? "attachment", self);
   useEffect(() => {
     const cancel = () => request.current?.abort();
     window.addEventListener("im:conversation-invalidated", cancel);
@@ -38,6 +40,7 @@ export function AttachmentLink({
   }
   async function download() {
     if (!self || !url || busy) return;
+    if (desktop.start) return desktop.start();
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setFailed(false);
     try {
@@ -54,10 +57,11 @@ export function AttachmentLink({
     finally { setBusy(false); }
   }
   return (
-    <span className={wrapperClassName} data-busy={busy ? "true" : undefined}>
-      <button type="button" className={className} disabled={!self || busy} title={title} aria-label={ariaLabel} onClick={() => void download()}>
+    <span className={wrapperClassName} data-busy={busy || desktop.busy ? "true" : undefined}>
+      <button type="button" className={className} disabled={!self || busy || desktop.busy} title={title} aria-label={ariaLabel} onClick={() => void download()}>
         {children}
       </button>
+      {desktop.panel}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}
     </span>
   );

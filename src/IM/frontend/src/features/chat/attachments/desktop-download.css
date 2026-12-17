@@ -1,0 +1,47 @@
+.chat-file-preview-overlay.desktop-download-overlay {
+  z-index: 150;
+}
+.chat-file-preview-dialog.desktop-download-panel {
+  z-index: 151;
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px;
+  gap: 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.desktop-download-panel header,
+.desktop-download-panel footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.desktop-download-panel header > svg {
+  color: var(--im-accent);
+}
+.desktop-download-panel h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.desktop-download-panel header button {
+  margin-left: auto;
+  padding: 6px;
+  display: flex;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.desktop-download-panel footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.desktop-download-panel [role="alert"] {
+  color: var(--im-danger, #b42318);
+}
+.desktop-download-path {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--im-text-muted, var(--im-text));
+  user-select: text;
+}

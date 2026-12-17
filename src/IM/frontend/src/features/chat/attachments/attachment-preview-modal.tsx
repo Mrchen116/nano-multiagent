@@ -1,3 +1,4 @@
+import { useDesktopDownload } from "./desktop-download";
 import * as Dialog from "@radix-ui/react-dialog";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import { AlertCircle, Check, Copy, Download, X } from "lucide-react";
@@ -159,7 +160,9 @@ export function AttachmentPreviewModal({
   const [htmlSourceState, setHtmlSourceState] = useState<HtmlSourceState>({ status: "idle" });
   const [viewMode, setViewMode] = useState<"rich" | "raw">("rich");
   const [copied, setCopied] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [webDownloading, setDownloading] = useState(false);
+  const desktop = useDesktopDownload(open ? privateUrl : null, fileName, self);
+  const downloading = webDownloading || desktop.busy;
   const [downloadFailed, setDownloadFailed] = useState(false);
 
   const cachedBlobRef = useRef<Blob | null>(null);
@@ -423,6 +426,7 @@ export function AttachmentPreviewModal({
 
   async function handleDownload() {
     if (downloading) return;
+    if (desktop.start) return desktop.start();
     setDownloadFailed(false);
     if (cachedBlobRef.current) {
       triggerBlobDownload(cachedBlobRef.current, fileName);
@@ -541,6 +545,7 @@ export function AttachmentPreviewModal({
             </div>
           )}
 
+          {desktop.panel}
           {downloadFailed && (
             <div className="chat-file-preview-banner chat-file-preview-banner--error" role="alert">
               <AlertCircle size={15} strokeWidth={1.9} />
