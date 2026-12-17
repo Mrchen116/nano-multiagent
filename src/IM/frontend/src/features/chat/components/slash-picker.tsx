@@ -25,6 +25,8 @@ export interface SlashPickerProps {
   leadingAgentId?: string | null;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
   ownerInputRef?: RefObject<HTMLElement | null>;
+  /** Optional ref attached directly to the floating picker root (avoids in-flow wrapper jitter). */
+  containerRef?: RefObject<HTMLDivElement | null>;
   onSelect(candidate: SlashCandidate): void;
   onClose(): void;
 }
@@ -52,6 +54,7 @@ export function SlashPicker({
   isMobile = false,
   leadingAgentId = null,
   ownerInputRef,
+  containerRef,
   onSelect,
   onClose,
 }: SlashPickerProps) {
@@ -148,7 +151,7 @@ export function SlashPicker({
 
   if (candidates.length === 0) {
     return (
-      <div className="chat-slash-picker" aria-label={t("chat.slash.header")}>
+      <div ref={containerRef} className="chat-slash-picker" aria-label={t("chat.slash.header")}>
         <div className="chat-slash-picker-empty">{t("chat.slash.noMatch")}</div>
       </div>
     );
@@ -157,6 +160,7 @@ export function SlashPicker({
   let lastKind: SlashCandidate["kind"] | null = null;
   return (
     <div
+      ref={containerRef}
       className="chat-slash-picker"
       role="listbox"
       aria-label={t("chat.slash.header")}

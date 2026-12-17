@@ -1560,6 +1560,25 @@ body {
   outline-offset: 2px;
 }
 
+.chat-pane--with-thread .chat-pane-messages-stage--has-scroll-bottom .chat-thread-jump-wrap--below {
+  bottom: 52px;
+  padding-right: 12px;
+  justify-content: center;
+}
+
+@media (max-width: 767px) {
+  .chat-pane-messages-stage--has-scroll-bottom .chat-thread-jump-wrap--below {
+    bottom: 52px;
+    padding-right: 12px;
+    justify-content: center;
+  }
+}
+
+.chat-sidebar-pin-icon {
+  flex-shrink: 0;
+  color: var(--im-text-muted);
+}
+
 .chat-sidebar-draft-tag {
   color: var(--im-danger);
   font-weight: 600;
@@ -1583,6 +1602,8 @@ body {
   font-size: 0.78rem;
   font-weight: 600;
   max-width: min(100%, 340px);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .chat-thread-jump-pill,
@@ -1602,6 +1623,14 @@ body {
 .chat-thread-jump-pill {
   padding: 3px 6px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-thread-jump-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-thread-jump-pill:disabled {
@@ -1612,12 +1641,16 @@ body {
 .chat-thread-jump-status {
   padding: 3px 4px 3px 6px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-thread-jump-action {
   padding: 2px 8px;
   background: rgba(255, 255, 255, 0.2);
   font-weight: 700;
+  flex-shrink: 0;
 }
 
 .chat-thread-jump-action:hover,
@@ -1628,6 +1661,7 @@ body {
 .chat-thread-jump-dismiss {
   padding: 4px;
   opacity: 0.9;
+  flex-shrink: 0;
 }
 
 .chat-thread-jump-spinner {
