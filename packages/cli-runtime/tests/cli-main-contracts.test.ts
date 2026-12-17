@@ -104,6 +104,55 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
     }
   });
 
+  it.each(['drain', 'cancel', 'restart'])('keeps a timed followup valid only while queued (%s)', async action => {
+    const root = makeTmp('nano-cli-queue-');
+    const scope = { agentId: 'agent', sessionId: 's' };
+    const due = Date.parse('2026-07-01T09:00:00Z');
+    const scheduler = new HostScheduler({
+      resolveAgentHome: () => root, listAgentIds: () => ['agent'],
+      deliver: async payload => rt.request('session.submit', {
+        sessionId: 's', inputId: payload.messageId, mode: 'followup', content: [{ type: 'text', text: 'check' }],
+        source: { kind: 'system', actorId: 'agent', channel: 'schedule', messageId: payload.messageId,
+          schedule: { id: payload.scheduleId, scheduledAt: payload.scheduledAt, trigger: payload.trigger } },
+      }),
+    });
+    scheduler.useClock(() => due - 3600000);
+    const rt: CliMainRuntime = new CliMainRuntime({
+      agents: [{ agentId: 'agent', agentHome: root, mainRuntime: 'codex', workspace: root,
+        mode: 'global', revision: '1', provider: 'codex', model: '', modelFallbacks: [] }],
+      hostScheduler: scheduler, executableOverrides: { codex: '/nonexistent/codex-not-invoked' },
+    });
+    await rt.start();
+    try {
+      await rt.request('session.ensure', { ...scope, ownerId: 'u', cwd: root, revision: '1' });
+      const task = await scheduler.create('agent', 's', {
+        title: 'Check', prompt: 'Check', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=DAILY;COUNT=1',
+      });
+      const args = { ...scope, scheduleId: task.id };
+      await rt.request('session.submit', { sessionId: 's', inputId: 'busy', mode: 'followup',
+        content: [{ type: 'text', text: 'busy' }], source: { kind: 'human', actorId: 'u', channel: 'web', messageId: 'busy' } });
+      expect(await scheduler.tickDue(due)).toBe(1);
+      expect(scheduler.waitInspect('agent', 's', task.id)).toMatchObject({ reason_code: 'inactive' });
+      expect(await rt.request('schedule.wait.inspect', args)).toMatchObject({
+        valid: true, pending_occurrence_id: `schedule:${task.id}:${due}`,
+      });
+      expect(await rt.request('schedule.wait.inspect', { ...args, sessionId: 'foreign' })).toMatchObject({ valid: false });
+      if (action === 'cancel') {
+        await rt.request('session.cancel', { sessionId: 's' });
+      } else if (action === 'restart') {
+        await rt.shutdown();
+        await rt.start();
+        await rt.request('session.ensure', { ...scope, ownerId: 'u', cwd: root, revision: '1' });
+      } else {
+        await rt.drainAgent('agent');
+      }
+      expect(await rt.request('schedule.wait.inspect', args)).toMatchObject({ valid: false, reason_code: 'inactive' });
+    } finally {
+      await rt.shutdown();
+      scheduler.stop();
+    }
+  });
+
   it('produces decodeRuntimeResult-valid 0-based Work pages and evidence for session.submit, session.lookup, and schedule.evidence', async () => {
     const root = makeTmp('nano-cli-rpc-');
     const agentHome = join(root, 'agent');

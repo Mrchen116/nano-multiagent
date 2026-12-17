@@ -757,16 +757,19 @@ export class NodeStore {
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','external_event'].includes(String(source.channel)))) return;
+    // CLI echoes the submitted system source. DSH publishes native schedule events.
+    if (!source) return;
+    const scheduled = source.kind === 'schedule' || (source.kind === 'system' && source.channel === 'schedule');
+    if (!scheduled && !(source.kind === 'nano-system' && ['heartbeat','external_event'].includes(String(source.channel)))) return;
     const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp
     // the same message through public Inbox.replace. Do not bind that transient
     // unversioned representation to epoch 1 after a stop/enable transition.
-    if (inserted && source.kind === 'schedule' && source.lifecycle_revision === undefined && (this.lifecycle.snapshot(binding.agentId)?.revision ?? 1) > 1) return;
+    if (inserted && scheduled && source.lifecycle_revision === undefined && (this.lifecycle.snapshot(binding.agentId)?.revision ?? 1) > 1) return;
     const input: RelayInput = {
       relay_task_id: `runtime:${sessionId}:${message.id}`, idempotency_key: message.id,
       agent_id: binding.agentId, conversation_id: binding.conversationId,lifecycle_revision:source.lifecycle_revision??1,
-      metadata: { runtime_input_id: message.id, origin: source.kind === 'schedule' ? 'schedule' : source.channel==='external_event'?'external_event':'heartbeat',
+      metadata: { runtime_input_id: message.id, origin: scheduled ? 'schedule' : source.channel==='external_event'?'external_event':'heartbeat',
         ...(binding.conversationId.startsWith('external:')
           ? {
             external_reply: `runtime:${message.id}`,

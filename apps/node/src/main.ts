@@ -1,3 +1,4 @@
+import { deliverScheduledReminder } from './schedule-delivery.js';
 import {setMediaDownloadAgent} from '@nano/product-contracts/im-media-http';
 import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
@@ -382,29 +383,19 @@ function reportCliHealthToIm(event: {
     occurred_at: new Date().toISOString(),
   }, { priority: 'control' }).catch(reportError);
 }
-const hostScheduler = new HostScheduler({
+const hostScheduler: HostScheduler = new HostScheduler({
   resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
   listAgentIds: () => agents.map(a => a.agentId),
   isAgentPaused: agentId => stopping || recoveringRoots.has(agentId) || !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   legacyDshHomes: () => [home],
   onError: error => reportError(error),
-  deliver: async payload => {
+  deliver: async (payload, attempt) => {
     const agent = agents.find(a => a.agentId === payload.agentId);
-    if (!agent || stopping || recoveringRoots.has(agent.agentId) || !runtime.availableFor(agent.agentId)) return { accepted: false };
-    const binding = agent.mode === 'global'
-      ? await globalProduct.heartbeatBinding(agent)
-      : await product.heartbeatBinding(agent);
-    // A switch can retire the binding while it is being resolved. Leave the reminder due.
-    if (stopping || recoveringRoots.has(agent.agentId) ||
-        (agent.mode === 'global' && store.bindingFor(agent.agentId, binding.conversationId)?.sessionId !== binding.sessionId)) return { accepted: false };
-    await runtime.product.request('session.submit', {
-      sessionId: binding.sessionId,
-      inputId: payload.messageId,
-      mode: 'followup',
-      content: [{ type: 'text', text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}` }],
-      source: { kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId },
+    const available = () => !stopping && !recoveringRoots.has(payload.agentId) && runtime.availableFor(payload.agentId);
+    if (!agent || !available()) return { accepted: false };
+    return deliverScheduledReminder(payload, {
+      attempt, agent, store, single: product, global: globalProduct, runtime: runtime.product, available,
     });
-    return { accepted: true, targetSessionId: binding.sessionId };
   },
 });
 const cliDreamingRunner = new CliDreamingRunner({
@@ -1845,8 +1836,14 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       if (prevRuntime === 'dsh') {
         hostScheduler.importLegacyDshSchedules(next.agentId);
       }
-      const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
-      if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+      if (next.mode === 'global') {
+        const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
+        if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+      } else {
+        for (const { oldBinding, newBinding } of rotated) {
+          hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, oldBinding.sessionId);
+        }
+      }
     }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');

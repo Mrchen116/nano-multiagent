@@ -90,7 +90,7 @@ export interface PersonalAssistantRuntime<
   /** Invalidate task state for existing sessions. */
   handleTaskExecutionChanged(agentId: string): Promise<void>;
   /** Validate a schedule-backed task wait through TaskExecution. */
-  validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string }): Promise<TaskWaitInspection>;
+  validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string; bound_session_id?: string }): Promise<TaskWaitInspection>;
   /** Build gateway frame and wait-validation hooks for offline EvaluationChat hosts. */
   evaluationGatewayHooks(options?: {
     defaultAgentId?: string;
@@ -215,6 +215,7 @@ export function assemblePersonalAssistantRuntime(
     agent_id: string;
     conversation_id: string;
     schedule_id: string;
+    bound_session_id?: string;
   }): Promise<TaskWaitInspection> => tasks.inspect(input);
 
   return {

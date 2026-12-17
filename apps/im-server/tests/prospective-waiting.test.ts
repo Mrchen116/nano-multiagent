@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkGatewayReply, checkNodeChatOperation, imToNodeFrame } from '@nano/product-contracts/im-chat-http';
+import type { TaskWaitInspection } from '@nano/product-contracts';
 import { fixture } from './control-fixture.js';
 import { EXPIRED_EVENT_CUE_CHANGE_NOTE, TaskGraphService } from '../src/task-graphs.js';
 import { Messaging } from '../src/messaging.js';
@@ -11,7 +12,7 @@ function setup() {
   const { db, ctx } = fixture();
   ctx.gateway.broadcast = vi.fn();
   ctx.messaging = new Messaging(ctx);
-  const inspect = vi.fn(async () => ({
+  const inspect = vi.fn(async (): Promise<TaskWaitInspection> => ({
     valid: true,
     owner_agent_id: 'a',
     session_id: 'session-a',
@@ -31,6 +32,123 @@ function setup() {
   });
   return { db, ctx, tasks, inspect, changed, graph };
 }
+
+async function dueComposite() {
+  const setupResult = setup();
+  const { tasks, graph, inspect } = setupResult;
+  const due = new Date(Date.now() + 60_000).toISOString();
+  const proof = { owner_agent_id: 'a', session_id: 'session-a', checked_at: due, next_check_at: due };
+  inspect.mockResolvedValueOnce({ ...proof, valid: true });
+  await tasks.executeChecked(agentActor, 'apply', {
+    graph_id: graph.graph_id, base_revision: 1, request_key: 'bind', change_note: '',
+    operations: [{
+      op: 'update_task', node_id: 'n1',
+      patch: { status: 'waiting', wait: { reason: 'Reply or nudge', kind: 'event_cue', expires_at: due, schedule_id: 'fallback' } },
+    }],
+  });
+  inspect.mockClear();
+  const read = () => tasks.execute(humanActor, 'get', { graph_id: graph.graph_id, view: 'all' });
+  return { ...setupResult, due, proof, read };
+}
+
+describe('composite event cue expiry', () => {
+  it('does not inspect or expire a due schedule outside the PA direct chat', async () => {
+    const { tasks, inspect, due, read } = await dueComposite();
+    expect(await tasks.expireDueEventCues(agentActor, due, 'personal-only-chat'))
+      .toMatchObject({ expired_count: 0, next_expiry_at: null });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(read().nodes[0].status).toBe('waiting');
+  });
+
+  it.each(['pending', 'stale_valid', 'offline', 'unavailable', 'owner_or_session_mismatch', 'different_session', 'unknown'] as const)(
+    'retries %s observations without mutating the graph', async reason => {
+      const { tasks, inspect, due, proof, read } = await dueComposite();
+      if (reason === 'offline') inspect.mockRejectedValueOnce(new Error('offline'));
+      else if (reason === 'stale_valid') inspect.mockResolvedValueOnce({ ...proof, valid: true });
+      else if (reason === 'pending') inspect.mockResolvedValueOnce({ ...proof, valid: true, pending_occurrence_id: 'input' });
+      else if (reason === 'different_session') inspect.mockResolvedValueOnce({ ...proof, valid: false, session_id: 'other', reason_code: 'expired' });
+      else inspect.mockResolvedValueOnce({ ...proof, valid: false, reason_code: reason === 'unknown' ? undefined : reason });
+      const result = await tasks.expireDueEventCues(agentActor, due);
+      expect(result.expired_count).toBe(0);
+      expect(Date.parse(result.next_expiry_at!)).toBeGreaterThan(Date.parse(due));
+      expect(Date.parse(result.next_expiry_at!)).toBeLessThanOrEqual(Date.parse(due) + 60_000);
+      expect(read()).toMatchObject({ revision: 2, nodes: [{ status: 'waiting' }] });
+    },
+  );
+
+  it.each(['missing', 'inactive', 'expired'] as const)('closes a confirmed %s schedule once', async reason_code => {
+    const { tasks, inspect, due, proof, read } = await dueComposite();
+    inspect.mockResolvedValueOnce({ ...proof, valid: false, reason_code });
+    expect(await tasks.expireDueEventCues(agentActor, due)).toMatchObject({ expired_count: 1, next_expiry_at: null });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(0);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(read().nodes[0].status).toBe('closed');
+  });
+
+  it('accepts an engine rotation attested for the stored wait only', async () => {
+    const { tasks, inspect, due, proof } = await dueComposite();
+    const rotated = { ...proof, valid: false, session_id: 'new', reason_code: 'missing' as const };
+    inspect.mockResolvedValueOnce({ ...rotated, rebound_from_session_id: 'unrelated' });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(0);
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ bound_session_id: 'session-a' }));
+    inspect.mockResolvedValueOnce({ ...rotated, rebound_from_session_id: 'session-a' });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(1);
+  });
+
+  it('rechecks an expired schedule moved while another due card was being inspected', async () => {
+    const { tasks, inspect, due, proof, read } = await dueComposite();
+    const second = tasks.execute(humanActor, 'create', {
+      title: 'Second', mode: 'none', conversation_id: 'chat', request_key: 'create-2',
+      assignee: { type: 'agent', id: 'a' }, status: 'doing',
+    });
+    inspect.mockResolvedValueOnce({ ...proof, valid: true });
+    await tasks.executeChecked(agentActor, 'apply', {
+      graph_id: second.graph_id, base_revision: 1, request_key: 'bind-2', change_note: '',
+      operations: [{ op: 'update_task', node_id: 'n1', patch: {
+        status: 'waiting', wait: { reason: 'Second', kind: 'event_cue', expires_at: due, schedule_id: 'second' },
+      } }],
+    });
+    const future = new Date(Date.parse(due) + 3_600_000).toISOString();
+    let moved = false;
+    inspect.mockImplementation(async ({ schedule_id }) => {
+      if (schedule_id === 'second') {
+        await Promise.resolve();
+        moved = true;
+      }
+      return moved ? { ...proof, valid: true, next_check_at: future }
+        : { ...proof, valid: false, reason_code: 'expired' };
+    });
+    expect(await tasks.expireDueEventCues(agentActor, due)).toMatchObject({ expired_count: 0, next_expiry_at: future });
+    expect(read().nodes[0].status).toBe('waiting');
+  });
+
+  it('discards evidence if the graph was edited during inspection and checks the new revision later', async () => {
+    const { tasks, inspect, due, proof, graph, read } = await dueComposite();
+    inspect.mockImplementationOnce(async () => {
+      tasks.execute(humanActor, 'apply', {
+        graph_id: graph.graph_id, base_revision: 2, request_key: 'edit', change_note: '',
+        operations: [{ op: 'update_task', node_id: 'n1', patch: { title: 'Updated title' } }],
+      });
+      return { ...proof, valid: false, reason_code: 'expired' };
+    });
+    const result = await tasks.expireDueEventCues(agentActor, due);
+    expect(result.expired_count).toBe(0);
+    expect(Date.parse(result.next_expiry_at!)).toBeGreaterThan(Date.parse(due));
+    expect(read()).toMatchObject({ revision: 3, nodes: [{ status: 'waiting', title: 'Updated title' }] });
+    inspect.mockResolvedValueOnce({ ...proof, valid: false, reason_code: 'expired' });
+    expect((await tasks.expireDueEventCues(agentActor, result.next_expiry_at!)).expired_count).toBe(1);
+  });
+
+  it('rechecks write access after inspecting a due schedule', async () => {
+    const { tasks, inspect, db, due, proof, read } = await dueComposite();
+    inspect.mockImplementationOnce(async () => {
+      db.prepare("DELETE FROM conversation_participants WHERE user_id='a1'").run();
+      return { ...proof, valid: false, reason_code: 'expired' };
+    });
+    expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(0);
+    expect(read().nodes[0].status).toBe('waiting');
+  });
+});
 
 describe('prospective waiting structured fields, edit preservation, and silent expiry', () => {
   it('validates all four wait kinds, normalizes optional fields, enforces change-only expires_at bounds, and projects wait_asked_user', async () => {
@@ -356,16 +474,18 @@ describe('prospective waiting structured fields, edit preservation, and silent e
     const pastSoon = new Date(now + 120_000).toISOString();
 
     // Restricted conversation ID (PA personal-only boundary) skips 'chat'
-    const restricted = tasks.expireDueEventCues(agentActor, pastSoon, 'personal-only-chat');
+    inspect.mockClear();
+    const restricted = await tasks.expireDueEventCues(agentActor, pastSoon, 'personal-only-chat');
     expect(restricted.expired_count).toBe(0);
 
     // Unrestricted run expires ONLY g1 (pure event_cue)
     published.mockClear();
-    const res1 = tasks.expireDueEventCues(agentActor, pastSoon);
+    const res1 = await tasks.expireDueEventCues(agentActor, pastSoon);
     expect(res1.expired_count).toBe(1);
     expect(res1.expired_nodes).toEqual([{ graph_id: graph.graph_id, node_id: 'n1' }]);
     // next_expiry_at should reflect g3's composite schedule time (laterIso)
     expect(res1.next_expiry_at).toBe(laterIso);
+    expect(inspect).not.toHaveBeenCalled();
 
     const g1After = tasks.execute(humanActor, 'get', { graph_id: graph.graph_id, view: 'all' });
     expect(g1After.nodes[0].status).toBe('closed');
@@ -383,7 +503,7 @@ describe('prospective waiting structured fields, edit preservation, and silent e
     expect(notices[0].content).not.toContain('等待条件或下次检查时间已更新');
 
     // Idempotent second call at same timestamp
-    const res2 = tasks.expireDueEventCues(agentActor, pastSoon);
+    const res2 = await tasks.expireDueEventCues(agentActor, pastSoon);
     expect(res2.expired_count).toBe(0);
 
     // Gateway relay wire frame contract accepts task.execution.expire_waiting request & reply

@@ -84,3 +84,30 @@ it('checks only the current Task session, including mirrored external conversati
     expect(calls).toHaveLength(1);
   } finally {store.close();}
 });
+
+it('checks a persisted wait in its retained session or its conversation after engine rotation', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const binding = {agentId:'a',sessionId:'original',ownerId:'owner',conversationId:'chat',cwd:'/tmp',revision:'1'};
+  store.bind(binding);
+  const service = new TaskExecution({nodeId:'node',ownerId:'owner',store,
+    agents:[{agentId:'a',mode:'single_thread',workspace:'/tmp',revision:'1',provider:'p',model:'m'}],
+    runtime:{onNotification:()=>()=>{},request:async (_method,args)=>({
+      valid:false,checked_at:new Date().toISOString(),owner_agent_id:'a',session_id:args.sessionId,reason_code:'missing',
+    })},
+    relay:{request:async()=>({type:'result',payload:{ok:true,result:{items:[]}}})},
+    drain:async()=>{},context:async()=>({messages:[],revoked:[]}),
+  });
+  const input = {agent_id:'a',conversation_id:'chat',schedule_id:'scheduled',bound_session_id:'original'};
+  try {
+    const active = {...binding,sessionId:'active'};
+    store.reset(binding,active,'reset');
+    expect(await service.inspect(input)).toMatchObject({session_id:'original'});
+    store.bind({...binding,conversationId:'other',sessionId:'foreign'});
+    expect(await service.inspect({...input,bound_session_id:'foreign'})).toMatchObject({reason_code:'owner_or_session_mismatch'});
+    store.rotateAgentSessions('a','2');
+    const session = store.bindingFor('a','chat')!;
+    expect(await service.inspect({...input,bound_session_id:'active'})).toMatchObject({
+      session_id:session.sessionId,rebound_from_session_id:'active',reason_code:'missing',
+    });
+  } finally {store.close();}
+});

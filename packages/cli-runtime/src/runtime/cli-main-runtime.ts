@@ -1024,7 +1024,25 @@ export class CliMainRuntime {
         const sessionId = String(params.sessionId ?? '');
         const scheduleId = String(params.scheduleId ?? '');
         if (this.options.hostScheduler) {
-          return this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          const slot = this.sessions.get(sessionId);
+          if (!this.agents.has(agentId) || (slot && slot.agentId !== agentId)) return {
+            valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'owner_or_session_mismatch',
+          };
+          const proof = this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          if (proof.reason_code === 'owner_or_session_mismatch') return proof;
+          // The ledger retains admission after cancellation and cold start. Only
+          // the live followup queue can attest that an input still awaits consumption.
+          for (const { inputId, source } of slot?.queuedInputs ?? []) {
+            if (source.kind !== 'system' || source.channel !== 'schedule' || source.actorId !== agentId) continue;
+            const schedule = source.schedule as Record<string, unknown> | undefined;
+            if (schedule?.id === scheduleId && schedule.trigger === 'timed' && typeof schedule.scheduledAt === 'string') {
+              return {
+                valid: true, checked_at: proof.checked_at, owner_agent_id: agentId, session_id: sessionId,
+                pending_occurrence_id: inputId, next_check_at: schedule.scheduledAt,
+              };
+            }
+          }
+          return proof;
         }
         return { valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'missing' };
       }
