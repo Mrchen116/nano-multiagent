@@ -109,12 +109,7 @@ struct ThreadView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var pickingPhoto = false
     @State private var importing = false
-    @State private var draftPhotos: [DraftPhoto] = []
-    @State private var draftPhotoThumbnails: [UUID: UIImage] = [:]
-    @State private var uploadedFiles: [ChatAttachment] = []
-    @State private var uploadingFileCount = 0
     @State private var previewDraftImage: UIImage?
-    @State private var quote: ChatReply?
     @State private var confirmReeditKey: String?
     @State private var changingFollow = false
     @State private var followsTail = true
@@ -123,7 +118,6 @@ struct ThreadView: View {
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
     @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
     private static let maxDraftPhotos = 9
-
     init(store: ChatStore, conversation: Conversation, root: ChatMessage, targetReply: String?, openChat: @escaping (String) -> Void) {
         self.store = store
         self.conversation = conversation
@@ -137,12 +131,20 @@ struct ThreadView: View {
         _cacheChecked = State(initialValue: initialCached != nil)
     }
 
+    private var draftPhotos: [DraftPhoto] { store.threadDraftPhotos[threadScopeKey] ?? [] }
+    private var uploadedFiles: [ChatAttachment] { store.threadUploadedFiles[threadScopeKey] ?? [] }
+    private var threadUploads: [AttachmentUpload] { store.threadUploadDrafts[threadScopeKey] ?? [] }
+    private var uploadingFiles: Bool { threadUploads.contains(where: \.uploading) }
+    private var quote: ChatReply? {
+        get { store.threadReplies[threadScopeKey] }
+        nonmutating set { store.threadReplies[threadScopeKey] = newValue }
+    }
     private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
     private var liveConversation: Conversation {
         (store.inspectedConversation?.id == conversation.id ? store.inspectedConversation : store.conversations.first { $0.id == conversation.id }) ?? conversation
     }
     private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
-    private var threadScopeKey: String { "\(conversation.id)::\(root.id)" }
+    private var threadScopeKey: String { ChatStore.threadScopeKey(conversationID: conversation.id, rootMessageID: root.id) }
     private var unavailable: Bool {
         denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
             || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
@@ -174,6 +176,9 @@ struct ThreadView: View {
     }
     private var canFollow: Bool {
         isConfirmedLive && canCompose && !offline && conversation.type == "group"
+    }
+    private var hasActiveAgent: Bool {
+        liveConversation.participants.contains { $0.type == "agent" && $0.is_deleted != true }
     }
     private var items: [ChatMessage] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
@@ -471,7 +476,7 @@ struct ThreadView: View {
                         showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
                         onRetry: { store.retryOptimistic(opt.key) },
                         onReedit: {
-                            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty {
+                            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty || !threadUploads.isEmpty || quote != nil {
                                 confirmReeditKey = opt.key
                             } else {
                                 applyReedit(opt.key)
@@ -782,7 +787,7 @@ struct ThreadView: View {
                     HStack(spacing: 12) {
                         ForEach(draftPhotos) { item in
                             ZStack(alignment: .topTrailing) {
-                                if let uiImage = draftPhotoThumbnails[item.id] {
+                                if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
                                     Button { previewDraftImage = uiImage } label: {
                                         Image(uiImage: uiImage)
                                             .resizable().scaledToFill()
@@ -797,8 +802,7 @@ struct ThreadView: View {
                                         .overlay { ProgressView().controlSize(.small) }
                                 }
                                 Button {
-                                    draftPhotos.removeAll { $0.id == item.id }
-                                    draftPhotoThumbnails.removeValue(forKey: item.id)
+                                    store.removeThreadDraftPhoto(conversationID: conversation.id, rootMessageID: root.id, photoID: item.id)
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 10, weight: .bold))
@@ -827,7 +831,12 @@ struct ThreadView: View {
                             HStack {
                                 Image(systemName: "paperclip")
                                 Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1)
-                                Button { uploadedFiles.removeAll { $0.id == item.id } } label: {
+                                Button {
+                                    store.threadUploadedFiles[threadScopeKey]?.removeAll { $0.id == item.id }
+                                    if store.threadUploadedFiles[threadScopeKey]?.isEmpty == true {
+                                        store.threadUploadedFiles[threadScopeKey] = nil
+                                    }
+                                } label: {
                                     Image(systemName: "xmark.circle.fill").frame(width: 28, height: 28).contentShape(Rectangle())
                                 }.accessibilityLabel(L("移除附件", "Remove attachment"))
                             }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
@@ -835,7 +844,13 @@ struct ThreadView: View {
                     }
                 }
             }
-            if let completion { completionPanel(completion) }
+            if !threadUploads.isEmpty {
+                threadFileUploadStrip
+            }
+            if let completion,
+               completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
+                completionPanel(completion)
+            }
             VoiceDraftStatus(voice: voice, draft: draft)
             let hasSendable = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty
             if voice.isLocked {
@@ -848,8 +863,8 @@ struct ThreadView: View {
                             else { error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.") }
                         }
                         Button(L("文件", "Files"), systemImage: "doc") { importing = true }
-                    } label: { Image(systemName: uploadingFileCount > 0 ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                        .disabled(uploadingFileCount > 0)
+                    } label: { Image(systemName: uploadingFiles ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploadingFiles)
                         .accessibilityLabel(L("添加附件", "Add attachment"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
@@ -883,7 +898,7 @@ struct ThreadView: View {
                                 .font(.system(size: 34))
                                 .frame(width: 40, height: 40)
                         }
-                        .disabled(voice.busy || uploadingFileCount > 0)
+                        .disabled(voice.busy || !threadUploads.isEmpty)
                         .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
@@ -903,9 +918,55 @@ struct ThreadView: View {
         .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
 
+    @ViewBuilder
+    private var threadFileUploadStrip: some View {
+        let uploadRows = VStack(alignment: .leading, spacing: 8) {
+            ForEach(threadUploads) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Image(systemName: "doc")
+                            .foregroundStyle(NanoTheme.muted)
+                        Text(item.fileName).lineLimit(1)
+                        Spacer()
+                        if item.uploading { ProgressView() }
+                        else {
+                            Button(L("移除", "Remove")) {
+                                store.removeThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id)
+                            }
+                            .buttonStyle(.crewdenChip)
+                            if item.retryable {
+                                TimelineView(.periodic(from: .now, by: 1)) { context in
+                                    let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
+                                    Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
+                                        Task { await store.retryThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id) }
+                                    }
+                                    .buttonStyle(.crewdenChipAccent)
+                                    .disabled(seconds > 0)
+                                }
+                            }
+                        }
+                    }
+                    if let uploadError = item.error { Text(uploadError).foregroundStyle(.red) }
+                }
+                .font(.caption)
+                .padding(8)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        ViewThatFits(in: .vertical) {
+            uploadRows
+            ScrollView { uploadRows }.frame(maxHeight: 140)
+        }
+        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uploadingFiles && !voice.busy && !trimmedDraft.isEmpty && threadUploads.contains(where: { $0.error != nil }) {
+            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
+                send(textOnly: true)
+            }.buttonStyle(.crewdenOutline)
+        }
+    }
+
     private func addPickedPhotos(_ selected: [PhotosPickerItem]) async {
         pickedPhotos = []
-        error = nil
         for item in selected {
             guard remainingPhotoSlots > 0 else {
                 error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
@@ -913,21 +974,29 @@ struct ThreadView: View {
             }
             do {
                 if let rawData = try await item.loadTransferable(type: Data.self) {
-                    let prepared: (photo: MediaImageDownsampler.PreparedPhoto, preview: UIImage?)? = await Task.detached(priority: .userInitiated) {
-                        guard let photo = MediaImageDownsampler.prepareChatPhoto(from: rawData) else { return nil }
-                        return (photo, UIImage(data: photo.data))
+                    let prepared = await Task.detached(priority: .userInitiated) {
+                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
                     }.value
                     guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
-                    if let prepared {
-                        let draft = DraftPhoto(data: prepared.photo.data, fileName: "photo-\(UUID().uuidString.prefix(8)).\(prepared.photo.fileExtension)", contentType: prepared.photo.contentType)
-                        if let preview = prepared.preview {
-                            draftPhotoThumbnails[draft.id] = preview
-                        }
-                        draftPhotos.append(draft)
+                    if let photo = prepared {
+                        _ = store.addThreadDraftPhoto(
+                            conversationID: conversation.id,
+                            rootMessageID: root.id,
+                            data: photo.data,
+                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                            contentType: photo.contentType
+                        )
                     }
                 }
             } catch {
-                self.error = error.localizedDescription
+                await store.addThreadUpload(
+                    conversationID: conversation.id,
+                    rootMessageID: root.id,
+                    data: nil,
+                    name: L("所选图片", "Selected photo"),
+                    type: "image/jpeg",
+                    error: error.localizedDescription
+                )
             }
         }
     }
@@ -937,18 +1006,18 @@ struct ThreadView: View {
             error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
             return
         }
-        error = nil
         Task {
-            let prepared: (photo: MediaImageDownsampler.PreparedPhoto, preview: UIImage?)? = await Task.detached(priority: .userInitiated) {
-                guard let photo = MediaImageDownsampler.prepareChatPhoto(from: image) else { return nil }
-                return (photo, UIImage(data: photo.data) ?? image)
+            let prepared = await Task.detached(priority: .userInitiated) {
+                MediaImageDownsampler.prepareChatPhoto(from: image)
             }.value
-            guard !Task.isCancelled, remainingPhotoSlots > 0, let prepared else { return }
-            let draft = DraftPhoto(data: prepared.photo.data, fileName: "photo-\(UUID().uuidString.prefix(8)).\(prepared.photo.fileExtension)", contentType: prepared.photo.contentType)
-            if let preview = prepared.preview {
-                draftPhotoThumbnails[draft.id] = preview
-            }
-            draftPhotos.append(draft)
+            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
+            _ = store.addThreadDraftPhoto(
+                conversationID: conversation.id,
+                rootMessageID: root.id,
+                data: photo.data,
+                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                contentType: photo.contentType
+            )
         }
     }
 
@@ -957,15 +1026,22 @@ struct ThreadView: View {
             for url in try result.get() {
                 let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
                 let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.preferredMIMEType ?? "application/octet-stream"
-                let data = try Data(contentsOf: url)
-                uploadingFileCount += 1
-                defer { uploadingFileCount = max(0, uploadingFileCount - 1) }
-                let attachment = try await store.client.upload(data, fileName: url.lastPathComponent, contentType: type, conversationID: conversation.id)
-                guard !Task.isCancelled else { return }
-                uploadedFiles.append(attachment)
+                do {
+                    let data = try Data(contentsOf: url)
+                    await store.addThreadUpload(conversationID: conversation.id, rootMessageID: root.id, data: data, name: url.lastPathComponent, type: type)
+                } catch {
+                    await store.addThreadUpload(
+                        conversationID: conversation.id,
+                        rootMessageID: root.id,
+                        data: nil,
+                        name: url.lastPathComponent,
+                        type: type,
+                        error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")
+                    )
+                }
             }
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            // File picker cancellation/error stays isolated from thread history load state.
         }
     }
 
@@ -1098,40 +1174,32 @@ struct ThreadView: View {
         }
     }
 
-    private func send() {
+    private func send(textOnly: Bool = false) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let photos = draftPhotos
-        let files = uploadedFiles
-        guard canCompose, (!text.isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
+        let photos = textOnly ? [] : draftPhotos
+        let files = textOnly ? [] : uploadedFiles
+        guard canCompose, !uploadingFiles, (textOnly || threadUploads.isEmpty),
+              (!text.isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
         let selectedQuote = quote
         guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
+        voice.clearNotice()
         draft = ""
-        draftPhotos = []
-        draftPhotoThumbnails = [:]
-        uploadedFiles = []
+        if !textOnly {
+            store.threadDraftPhotos[threadScopeKey] = nil
+            store.threadUploadedFiles[threadScopeKey] = nil
+        }
         store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
         quote = nil
-        error = nil
         followsTail = true
     }
 
     private func applyReedit(_ key: String) {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
         draft = payload.content
-        draftPhotos = payload.photos
-        draftPhotoThumbnails = [:]
-        for item in payload.photos {
-            Task {
-                let decoded = await Task.detached(priority: .userInitiated) {
-                    UIImage(data: item.data)
-                }.value
-                if let decoded, draftPhotos.contains(where: { $0.id == item.id }) {
-                    draftPhotoThumbnails[item.id] = decoded
-                }
-            }
-        }
-        uploadedFiles = payload.attachments
+        store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
+        store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
+        store.threadUploadDrafts[threadScopeKey] = nil
         store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
         quote = payload.reply
         let end = (draft as NSString).length

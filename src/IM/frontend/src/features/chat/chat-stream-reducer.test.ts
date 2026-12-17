@@ -845,7 +845,10 @@ describe("chat-stream-reducer", () => {
     });
 
     it("patches a live message without rebuilding or reordering its timeline boundaries", () => {
-      const anchor = timelineMessage("m-anchor", "2026-07-22T00:00:02Z");
+      const anchor = {
+        type: "message" as const,
+        message: { ...timelineMessage("m-anchor", "2026-07-22T00:00:02Z").message, delivery_status: "running" as const }
+      };
       const following = timelineMessage("m-following", "2026-07-22T00:00:03Z");
       const timeline = [boundary(), anchor, following];
       const state: ConversationState = {

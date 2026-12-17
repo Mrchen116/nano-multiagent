@@ -69,7 +69,7 @@ enum ChatText {
         // Match longer names first, so “Plan Two” never resolves as “Plan”.
         let names = targets.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
         // Allow punctuation or CJK before/after @mention while keeping email addresses (a@Plan) and ASCII prefix collisions (@PlanTwo) intact.
-        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9._%+-])@(" + names + ")(?=\\s|$|[\\p{P}\\p{S}])") else { return text }
+        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9._%+-])[@＠](" + names + ")(?![A-Za-z0-9_])") else { return text }
         var result = text
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let nameRange = Range(match.range(at: 1), in: text), let range = Range(match.range, in: result), let id = targets[String(text[nameRange])] else { continue }
@@ -115,6 +115,7 @@ enum ChatText {
         let skillMode: Bool
         let hasLeadingMention: Bool
         let leadingAgentID: String?
+        let leadingAgentIDs: Set<String>
 
         init(
             kind: Kind,
@@ -122,7 +123,8 @@ enum ChatText {
             range: NSRange,
             skillMode: Bool = false,
             hasLeadingMention: Bool = false,
-            leadingAgentID: String? = nil
+            leadingAgentID: String? = nil,
+            leadingAgentIDs: Set<String> = []
         ) {
             self.kind = kind
             self.query = query
@@ -130,6 +132,7 @@ enum ChatText {
             self.skillMode = skillMode
             self.hasLeadingMention = hasLeadingMention
             self.leadingAgentID = leadingAgentID
+            self.leadingAgentIDs = leadingAgentIDs
         }
     }
 
@@ -145,12 +148,12 @@ enum ChatText {
 
     /// Validates that `leading` contains only one or more `@mention` tokens followed by whitespace.
     /// When `participants` is non-empty, multi-word participant display names (such as `@Plan Two`)
-    /// are recognized longest-first and a unique leading Agent target is returned.
-    private static func parseLeadingMentions(_ leading: String, participants: [ActorRef]) -> (valid: Bool, leadingAgentID: String?) {
-        guard let last = leading.last, last.isWhitespace else { return (false, nil) }
+    /// are recognized longest-first, and all matched active Agent IDs are collected into `leadingAgentIDs`.
+    private static func parseLeadingMentions(_ leading: String, participants: [ActorRef]) -> (valid: Bool, leadingAgentID: String?, leadingAgentIDs: Set<String>) {
+        guard let last = leading.last, last.isWhitespace else { return (false, nil, []) }
         if participants.isEmpty {
-            let valid = leading.range(of: #"^(?:\s*@[^\s@]+)+\s+$"#, options: .regularExpression) != nil
-            return (valid, nil)
+            let valid = leading.range(of: #"^(?:\s*[@＠][^\s@＠]+)+\s+$"#, options: .regularExpression) != nil
+            return (valid, nil, [])
         }
         let targets = mentionTargets(participants)
         let sortedNames = targets.keys.sorted { $0.count > $1.count }
@@ -163,7 +166,7 @@ enum ChatText {
                 idx = leading.index(after: idx)
             }
             if idx == leading.endIndex { break }
-            guard leading[idx] == "@" else { return (false, nil) }
+            guard leading[idx] == "@" || leading[idx] == "＠" else { return (false, nil, []) }
             let afterAt = leading.index(after: idx)
             var matchedName: String?
             for name in sortedNames {
@@ -180,19 +183,34 @@ enum ChatText {
                 matchedTargetIDs.insert(target)
                 matchedCount += 1
             } else {
-                return (false, nil)
+                return (false, nil, [])
             }
         }
-        guard matchedCount > 0 else { return (false, nil) }
-        var leadingAgentID: String?
-        if matchedTargetIDs.count == 1, let onlyTarget = matchedTargetIDs.first {
-            leadingAgentID = participants.first { $0.type == "agent" && targetID($0) == onlyTarget }?.id
+        guard matchedCount > 0 else { return (false, nil, []) }
+        var leadingAgentIDs = Set<String>()
+        for target in matchedTargetIDs {
+            if let agent = participants.first(where: { $0.type == "agent" && $0.is_deleted != true && targetID($0) == target }) {
+                leadingAgentIDs.insert(agent.id)
+            }
         }
-        return (true, leadingAgentID)
+        let leadingAgentID = leadingAgentIDs.count == 1 ? leadingAgentIDs.first : nil
+        return (true, leadingAgentID, leadingAgentIDs)
     }
 
-    /// Uses UIKit's UTF-16 caret range and strictly replaces `[triggerStart, selection.location)`
-    /// so inserting `@` or `/` before existing prose never swallows following text.
+    /// Scans only ASCII slash-token characters immediately following the caret so mid-token
+    /// completion replaces `/ef|fort` cleanly without ever swallowing following CJK prose (`/|帮我看看`).
+    private static func commandTailLength(in string: NSString, from location: Int) -> Int {
+        guard location < string.length,
+              let regex = try? NSRegularExpression(pattern: #"^[A-Za-z0-9_:-]*"#),
+              let match = regex.firstMatch(in: string as String, range: NSRange(location: location, length: string.length - location)) else {
+            return 0
+        }
+        return match.range.length
+    }
+
+    /// Uses UIKit's UTF-16 caret range. Mentions strictly replace `[triggerStart, selection.location)`
+    /// so inserting `@` before prose never swallows following text; slash commands additionally cover
+    /// the remaining ASCII command token tail after the caret.
     static func completion(_ text: String, selection: NSRange, mentions: Bool, participants: [ActorRef] = []) -> Completion? {
         let string = text as NSString
         guard selection.length == 0, selection.location >= 0, selection.location <= string.length else { return nil }
@@ -216,13 +234,15 @@ enum ChatText {
            let match = lineStartRegex.firstMatch(in: prefix, range: prefixRange) {
             let skillMode = match.range(at: 1).location != NSNotFound
             let query = prefixNS.substring(with: match.range(at: 2))
+            let tailLength = commandTailLength(in: string, from: selection.location)
             return Completion(
                 kind: .command,
                 query: query,
-                range: NSRange(location: 0, length: selection.location),
+                range: NSRange(location: 0, length: selection.location + tailLength),
                 skillMode: skillMode,
                 hasLeadingMention: false,
-                leadingAgentID: nil
+                leadingAgentID: nil,
+                leadingAgentIDs: []
             )
         }
 
@@ -234,13 +254,15 @@ enum ChatText {
             if parsed.valid {
                 let skillMode = match.range(at: 2).location != NSNotFound
                 let query = prefixNS.substring(with: match.range(at: 3))
+                let tailLength = commandTailLength(in: string, from: selection.location)
                 return Completion(
                     kind: .command,
                     query: query,
-                    range: NSRange(location: slashStart, length: selection.location - slashStart),
+                    range: NSRange(location: slashStart, length: (selection.location - slashStart) + tailLength),
                     skillMode: skillMode,
                     hasLeadingMention: true,
-                    leadingAgentID: parsed.leadingAgentID
+                    leadingAgentID: parsed.leadingAgentID,
+                    leadingAgentIDs: parsed.leadingAgentIDs
                 )
             }
         }
@@ -289,8 +311,10 @@ enum ChatText {
     }
 
     /// Shared command and skill filtering/insertion logic for both `ConversationView` and `ThreadView`.
-    /// Matches by command/skill name only (prefix > substring), respects `skillMode`, avoids duplicating
-    /// `@agentID` when `hasLeadingMention` is true, and scopes group commands to `leadingAgentID` when resolved.
+    /// Matches by command/skill name only (prefix > substring), respects `skillMode`, preserves leading
+    /// `@mentions` while routing to the target Agent via readable `@DisplayName` (or safe `@agent_id`
+    /// fallback on ambiguous names), deduplicates skills by `skill_key`, provides offline built-in
+    /// commands when active agents exist, and returns empty for human-only conversations.
     static func filterCommandChoices(
         _ commandSets: [ChatCommandSet],
         participants: [ActorRef],
@@ -298,6 +322,11 @@ enum ChatText {
         completion: Completion
     ) -> [CommandChoice] {
         let deletedAgents = Set(participants.filter { $0.is_deleted == true }.map(\.id))
+        let activeAgents = participants.filter { $0.type == "agent" && $0.is_deleted != true }
+        if !participants.isEmpty && activeAgents.isEmpty {
+            return []
+        }
+
         var activeSets = commandSets.filter { !deletedAgents.contains($0.agent_id) }
         if isGroup, completion.hasLeadingMention, let targetAgentID = completion.leadingAgentID {
             activeSets = activeSets.filter { $0.agent_id == targetAgentID }
@@ -321,10 +350,53 @@ enum ChatText {
 
         var rawCommands: [(name: String, choice: CommandChoice)] = []
         var rawSkills: [(name: String, choice: CommandChoice)] = []
+
+        if activeSets.isEmpty && !activeAgents.isEmpty {
+            if !completion.skillMode {
+                let builtIns: [(name: String, description: String)] = [
+                    ("stop", L("停止当前回复", "Stop current reply")),
+                    ("new", isGroup
+                        ? L("为群内所有助手开始新会话", "Start a new session for all assistants in this group")
+                        : L("在当前聊天中开始新会话", "Start a new session in this chat")),
+                    ("compact", L("压缩当前上下文", "Compact current context")),
+                ]
+                for item in builtIns {
+                    rawCommands.append((
+                        item.name,
+                        CommandChoice(
+                            id: "builtin/\(item.name)",
+                            label: "/" + item.name,
+                            source: L("通用", "Built-in"),
+                            description: item.description,
+                            insertion: "/" + item.name,
+                            isSkill: false,
+                            agentID: ""
+                        )
+                    ))
+                }
+            }
+            return rank(rawCommands)
+        }
+
+        let effectiveLeadingAgentIDs: Set<String> = {
+            if !completion.leadingAgentIDs.isEmpty { return completion.leadingAgentIDs }
+            if let single = completion.leadingAgentID { return [single] }
+            return []
+        }()
+
+        var skillIndexByKey: [String: Int] = [:]
+        var skillSourcesByKey: [String: [String]] = [:]
+
         for group in activeSets {
             if !completion.skillMode {
-                let commandAgentPrefix: String? = (isGroup && !completion.hasLeadingMention) ? group.agent_id : nil
+                let needsAgentPrefix = isGroup && !effectiveLeadingAgentIDs.contains(group.agent_id)
+                let mentionPrefix: String? = needsAgentPrefix
+                    ? (participants.first(where: { $0.id == group.agent_id && $0.type == "agent" })
+                        .map { ChatText.mention($0, participants: participants) }
+                        ?? "@\(group.agent_id)")
+                    : nil
                 for command in group.commands {
+                    let insertion = mentionPrefix.map { "\($0) /\(command.name)" } ?? "/\(command.name)"
                     rawCommands.append((
                         command.name,
                         CommandChoice(
@@ -332,7 +404,7 @@ enum ChatText {
                             label: "/" + command.name,
                             source: group.display_name,
                             description: command.description,
-                            insertion: ChatText.command(command.name, agentID: commandAgentPrefix).trimmingCharacters(in: .whitespaces),
+                            insertion: insertion,
                             isSkill: false,
                             agentID: group.agent_id
                         )
@@ -340,6 +412,26 @@ enum ChatText {
                 }
             }
             for skill in group.skills {
+                if let existingIdx = skillIndexByKey[skill.skill_key] {
+                    var sources = skillSourcesByKey[skill.skill_key] ?? []
+                    if !sources.contains(group.display_name) {
+                        sources.append(group.display_name)
+                        skillSourcesByKey[skill.skill_key] = sources
+                        let prev = rawSkills[existingIdx].choice
+                        rawSkills[existingIdx].choice = CommandChoice(
+                            id: prev.id,
+                            label: prev.label,
+                            source: sources.joined(separator: ", "),
+                            description: prev.description,
+                            insertion: prev.insertion,
+                            isSkill: true,
+                            agentID: prev.agentID
+                        )
+                    }
+                    continue
+                }
+                skillIndexByKey[skill.skill_key] = rawSkills.count
+                skillSourcesByKey[skill.skill_key] = [group.display_name]
                 rawSkills.append((
                     skill.name,
                     CommandChoice(

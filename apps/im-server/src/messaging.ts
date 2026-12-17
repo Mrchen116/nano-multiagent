@@ -1718,8 +1718,16 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         db.prepare(
           `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
         ).run(b[key] ? 1 : 0, id, p.id);
-    if (!prefsOnly) s.membership(id, s.members(id).map(u => u.id));
+    if (b.visibility !== undefined) s.membership(id, s.members(id).map(u => u.id));
     const updated = s.conversation(id, p.id);
+    if (b.title !== undefined && b.visibility === undefined) {
+      ctx.gateway.broadcast('conversation-readers', {
+        op: 'event',
+        event_type: 'conversation.updated',
+        conversation_id: id,
+        data: { conversation_id: id, title: updated.title },
+      });
+    }
     if (prefChanged) {
       ctx.gateway.broadcast([p.id], {
         op: "event",

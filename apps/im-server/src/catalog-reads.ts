@@ -1,4 +1,5 @@
 import {inspectionTimeouts} from '@nano/product-contracts';
+import type {WireLiveModels} from '@nano/product-contracts/im-control-http';
 import {randomUUID} from 'node:crypto';
 import type {ImContext} from './context.js';
 import type {NodeCapabilities} from '@nano/product-contracts/node-rpc';
@@ -35,9 +36,19 @@ const freshResult = (slot?: Slot) =>
   slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
 const unavailable = () => Object.assign(new Error('Catalog read superseded'), {statusCode:503});
 
+interface ModelsSlot {
+  connection: object;
+  result?: WireLiveModels;
+  capturedAt?: number;
+  pending?: Promise<WireLiveModels>;
+}
+const freshModels = (slot?: ModelsSlot) =>
+  slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
+
 /** Own bounded, memory-only candidates and refreshes independently of configuration writes. */
 export class CatalogReads {
   private readonly slots = new Map<string, Slot>();
+  private readonly modelSlots = new Map<string, ModelsSlot>();
   private readonly modelRevisions = new WeakMap<object, string>();
   private active = 0;
 
@@ -50,10 +61,65 @@ export class CatalogReads {
 
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */
   invalidateNode(nodeId: string): void {
+    this.modelSlots.delete(nodeId);
     for (const [key, slot] of this.slots) if (slot.scope.node_id === nodeId) {
       this.slots.delete(key);
       slot.abort?.abort(unavailable());
     }
+  }
+
+  /** Invalidate a single Agent and any sibling Agents sharing the same workspace root on that node. */
+  invalidateAgentScope(nodeId: string, agentId: string, workspaceRoot?: string | null): void {
+    for (const [key, slot] of this.slots) {
+      if (slot.scope.node_id !== nodeId) continue;
+      const matchesAgent = slot.scope.agent_id === agentId;
+      const matchesWorkspace = Boolean(workspaceRoot && slot.scope.workspace_root === workspaceRoot);
+      if (matchesAgent || matchesWorkspace) {
+        this.slots.delete(key);
+        slot.abort?.abort(unavailable());
+      }
+    }
+  }
+
+  /** Read a cached pure-memory node model catalog for this connection without starting an RPC. */
+  peekModels(nodeId: string, connection: object): WireLiveModels | undefined {
+    const slot = this.modelSlots.get(nodeId);
+    return slot && slot.connection === connection ? freshModels(slot) : undefined;
+  }
+
+  /** Record a fresh node model catalog snapshot observed from either `node.models.catalog` or a full catalog read. */
+  recordModels(nodeId: string, connection: object, models: WireLiveModels): void {
+    this.modelSlots.set(nodeId, { connection, result: models, capturedAt: Date.now() });
+  }
+
+  /** Reuse or load the lightweight pure-memory node model catalog with a short 3-second deadline. */
+  readModels(nodeId: string, connection: object, load: () => Promise<WireLiveModels>): Promise<WireLiveModels> {
+    let slot = this.modelSlots.get(nodeId);
+    if (slot && slot.connection !== connection) {
+      this.modelSlots.delete(nodeId);
+      slot = undefined;
+    }
+    const cached = freshModels(slot);
+    if (cached) return Promise.resolve(cached);
+    if (slot?.pending) return slot.pending;
+    const entry: ModelsSlot = slot ?? { connection };
+    this.modelSlots.set(nodeId, entry);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('Model catalog timeout'), { statusCode: 504 })), 3_000);
+    });
+    const pending = Promise.race([load(), timeout]).then(models => {
+      if (this.modelSlots.get(nodeId) === entry) {
+        entry.result = models;
+        entry.capturedAt = Date.now();
+      }
+      return models;
+    }).finally(() => {
+      if (timer) clearTimeout(timer);
+      entry.pending = undefined;
+    });
+    entry.pending = pending;
+    return pending;
   }
 
   /** Read an already confirmed catalog without starting or waiting for a Gateway inspection. */

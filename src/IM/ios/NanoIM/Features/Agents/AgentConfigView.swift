@@ -1,5 +1,28 @@
 import SwiftUI
 
+struct AgentLiveModels: Decodable, Sendable {
+    var platform_default_model: String?
+    var tool_approval_model: String? = nil
+    var models: [AgentModelOption]
+    var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    var main_runtimes: [WorkerRuntimeCatalogItem]? = nil
+
+    func asModelCapabilities(nodeID: String) -> AgentCapabilities {
+        AgentCapabilities(
+            node_id: nodeID,
+            models: models,
+            skills: [],
+            tools: [],
+            platform_default_model: platform_default_model,
+            tool_approval_model: tool_approval_model,
+            default_workspace_template: nil,
+            features: [],
+            worker_runtimes: worker_runtimes,
+            main_runtimes: main_runtimes
+        )
+    }
+}
+
 private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     struct Node: Decodable, Sendable { let state: String }
@@ -7,6 +30,7 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     let config: AgentConfig
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?
+    let live_models: AgentLiveModels?
     let pending_operation: JSONValue?
     let ready: Bool
 }
@@ -144,12 +168,17 @@ struct AgentConfigView: View {
     @State private var config: AgentConfig?
     @State private var draft = AgentDraft()
     @State private var capabilities: AgentCapabilities?
+    @State private var liveModels: AgentLiveModels?
     @State private var settingsRead: AgentSettingsRead<JSONValue>?
     @State private var ready = false
     @State private var nodeOnline = false
     @State private var nodeState: String? = nil
     @State private var error: String?
     @State private var capabilityError: String?
+    @State private var loadingCapabilities = false
+    @State private var timeoutRetryCount = 0
+    @State private var timeoutRetrying = false
+    @State private var timeoutRetryTask: Task<Void, Never>?
     @State private var busy = false
     @State private var pending = false
     @State private var conflicted = false
@@ -169,9 +198,9 @@ struct AgentConfigView: View {
     private var runtimeNode: String { config?.node_id ?? capabilities?.node_id ?? "" }
     private var candidate: RuntimeCandidate { .init(node: runtimeNode, draft: draft) }
     private var currentEngine: String {
-        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(catalog.external, defaultModel: capabilities?.platform_default_model)
+        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(catalog.external, defaultModel: modelCapabilities?.platform_default_model)
     }
-    private var targetEngine: String { candidate.label(catalog.external, defaultModel: capabilities?.platform_default_model) }
+    private var targetEngine: String { candidate.label(catalog.external, defaultModel: modelCapabilities?.platform_default_model) }
 
     @State private var preview: AgentPrompt?
     @State private var saved = false
@@ -193,7 +222,20 @@ struct AgentConfigView: View {
 
     // Reconnecting uses the saved route even if the independent capability refresh failed.
     private var reconnectDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting || runtimeNode.isEmpty }
+    private var basicDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting }
     private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
+    private var modelCapabilities: AgentCapabilities? {
+        capabilities ?? liveModels?.asModelCapabilities(nodeID: config?.node_id ?? "")
+    }
+    private var hasCapabilityOrEnvironmentDiff: Bool {
+        guard let config else { return false }
+        let saved = config.draft
+        return draft.features != saved.features
+            || Set(draft.tool_allowlist) != Set(saved.tool_allowlist)
+            || Set(draft.skills) != Set(saved.skills)
+            || draft.execution_mode != saved.execution_mode
+            || draft.main_runtime != saved.main_runtime
+    }
 
     private var serverRevokedRuntimes: [String] {
         settingsRead?.data?["revoked_runtimes"].agentArray.map(\.agentString).filter { !$0.isEmpty } ?? []
@@ -201,14 +243,15 @@ struct AgentConfigView: View {
 
     private var canSave: Bool {
         if draft.main_runtime != (config?.main_runtime ?? "dsh"), !catalog.allows(draft.main_runtime) { return false }
-        let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
-        return ready && !busy && !runtimeCheck.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: modelCapabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
+        let gateOpen = hasCapabilityOrEnvironmentDiff ? ready : (nodeOnline && (ready || liveModels != nil || config != nil))
+        return gateOpen && !busy && !runtimeCheck.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
-    private var catalog: MainRuntimeCatalog { capabilities?.runtimeCatalog ?? .init(hasAPI: false, entries: nil) }
-    private var models: [AgentModelOption] { capabilities?.models(for: draft.main_runtime) ?? [] }
-    private var activeDefaultModel: String? { capabilities?.defaultModel(for: draft.main_runtime) }
+    private var catalog: MainRuntimeCatalog { modelCapabilities?.runtimeCatalog ?? .init(hasAPI: false, entries: nil) }
+    private var models: [AgentModelOption] { modelCapabilities?.models(for: draft.main_runtime) ?? [] }
+    private var activeDefaultModel: String? { modelCapabilities?.defaultModel(for: draft.main_runtime) }
     private var reasoning: AgentModelOption.Reasoning? {
         models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
@@ -235,7 +278,7 @@ struct AgentConfigView: View {
             CrewdenFormPage {
                 if entry == .settings { heroCard }
                 if let config {
-                    if let settingsRead, settingsRead.source != "current" {
+                    if let settingsRead, settingsRead.source != "current", !nodeOnline {
                         offlineDetails(settingsRead)
                     }
                     switch entry {
@@ -251,15 +294,24 @@ struct AgentConfigView: View {
                         ownershipSection(config)
                         connections
                     case .abilities:
+                        if let capabilityError, nodeOnline, !pending, !ready {
+                            CrewdenFeedbackBanner(error: capabilityError, retryTitle: loadingCapabilities ? nil : L("刷新状态", "Refresh status")) {
+                                timeoutRetryCount = 0
+                                timeoutRetryTask?.cancel()
+                                Task { await load() }
+                            }
+                        }
                         capabilityGridSection
                         featureSection
                     case .automation:
-                        automationSection
-                    }
-                    if let capabilityError {
-                        CrewdenFeedbackBanner(error: capabilityError, retryTitle: L("重读能力", "Reload capabilities")) {
-                            Task { await load() }
+                        if let capabilityError, nodeOnline, !pending, !ready {
+                            CrewdenFeedbackBanner(error: capabilityError, retryTitle: loadingCapabilities ? nil : L("刷新状态", "Refresh status")) {
+                                timeoutRetryCount = 0
+                                timeoutRetryTask?.cancel()
+                                Task { await load() }
+                            }
                         }
+                        automationSection
                     }
                     statusAndActionsSection
                 } else {
@@ -293,7 +345,10 @@ struct AgentConfigView: View {
         }
         .onChange(of: draft) { runtimeCheck.cancel(client); reconnecting = false; resetMessage = nil }
         .onChange(of: config?.profile_version) { runtimeCheck.cancel(client) }
-        .onDisappear { runtimeCheck.cancel(client) }
+        .onDisappear {
+            timeoutRetryTask?.cancel()
+            runtimeCheck.cancel(client)
+        }
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
             if !enabled, let config { draft.collaboration_scope = config.collaboration_scope }
         }
@@ -462,7 +517,7 @@ struct AgentConfigView: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(NanoTheme.border.opacity(0.8), lineWidth: 1)
                             }
-                            .disabled(personal || configurationDisabled)
+                            .disabled(personal || basicDisabled)
                             .accessibilityLabel(L("名称", "Name"))
                         Text(config.agent_id).font(.caption).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
                     } else {
@@ -490,7 +545,7 @@ struct AgentConfigView: View {
 
             if let config, !personal {
                 AgentSignatureField(draft: $draft, saved: config)
-                    .disabled(configurationDisabled)
+                    .disabled(basicDisabled)
             }
 
             Rectangle().fill(NanoTheme.border.opacity(0.65)).frame(height: 0.5)
@@ -591,7 +646,7 @@ struct AgentConfigView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 if teamDiscoveryEnabled {
-                    CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+                    CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: basicDisabled)
                 }
                 if personal && isExternalCli {
                     PersonalAssistantPrivacyNote(notice: draft.collaboration_scope == "team" ? .team : .privateForwarding)
@@ -714,7 +769,7 @@ struct AgentConfigView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(capabilities == nil || configurationDisabled)
+            .disabled(modelCapabilities == nil || basicDisabled)
 
             CrewdenDivider()
 
@@ -734,7 +789,7 @@ struct AgentConfigView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(configurationDisabled)
+                .disabled(basicDisabled)
             } else {
                 CrewdenKeyValueRow(label: L("推理强度", "Reasoning effort"), value: reasoningDisplay)
             }
@@ -773,20 +828,20 @@ struct AgentConfigView: View {
                                     Image(systemName: "arrow.up")
                                 }
                                 .buttonStyle(.crewdenChip)
-                                .disabled(index == 0 || configurationDisabled)
+                                .disabled(index == 0 || basicDisabled)
                                 .accessibilityLabel(L("上移备用模型", "Move fallback up"))
 
                                 Button { draft.model_fallbacks.remove(at: index) } label: {
                                     Image(systemName: "minus")
                                 }
                                 .buttonStyle(.crewdenChip)
-                                .disabled(configurationDisabled)
+                                .disabled(basicDisabled)
                                 .accessibilityLabel(L("移除备用模型", "Remove fallback"))
                             }
                         }
 
                         let candidates = models.filter {
-                            $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
+                            $0.name != (draft.default_model.isEmpty ? modelCapabilities?.platform_default_model : draft.default_model)
                                 && !draft.model_fallbacks.contains($0.name)
                         }
                         Menu {
@@ -801,7 +856,7 @@ struct AgentConfigView: View {
                                 .padding(.vertical, 7)
                                 .background(NanoTheme.softAccent, in: Capsule())
                         }
-                        .disabled(capabilities == nil || candidates.isEmpty || configurationDisabled)
+                        .disabled(modelCapabilities == nil || candidates.isEmpty || basicDisabled)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
@@ -815,12 +870,12 @@ struct AgentConfigView: View {
                 CrewdenDivider()
                 AgentWorkerPolicySection(
                     draft: $draft,
-                    capabilities: capabilities,
+                    capabilities: modelCapabilities,
                     client: client,
-                    nodeID: config.node_id ?? capabilities?.node_id,
+                    nodeID: config.node_id ?? modelCapabilities?.node_id,
                     personal: personal,
                     serverRevokedRuntimes: serverRevokedRuntimes,
-                    disabled: configurationDisabled,
+                    disabled: basicDisabled,
                     embeddedInCard: true,
                     dirty: dirty && !pending && !conflicted,
                     canSave: canSave,
@@ -831,7 +886,10 @@ struct AgentConfigView: View {
                     switchFeedback: switchFeedback,
                     onDiscard: discardDraft,
                     onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) },
-                    onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }
+                    onWorkersRefreshed: { refreshed in
+                        capabilities?.worker_runtimes = refreshed
+                        liveModels?.worker_runtimes = refreshed
+                    }
                 )
             }
         }
@@ -1254,12 +1312,54 @@ struct AgentConfigView: View {
         }
     }
 
-    private func load() async {
+    private func applyFastSnapshot(_ value: AgentConfigSnapshot) {
+        if let models = value.live_models {
+            liveModels = models
+        }
+        if config == nil {
+            config = value.config
+            draft = value.config.draft
+            settingsRead = value.display
+            nodeState = value.node?.state
+            nodeOnline = value.node?.state == "online" || value.ready
+            if value.pending_operation != nil { pending = true }
+            error = nil
+        }
+    }
+
+    private func scheduleTimeoutRetryIfNeeded(isTimeout: Bool) {
+        timeoutRetryTask?.cancel()
+        guard isTimeout, nodeOnline, !pending, !ready, timeoutRetryCount < 2 else {
+            timeoutRetrying = false
+            return
+        }
+        guard scenePhase == .active else {
+            timeoutRetrying = false
+            capabilityError = L("节点较忙，能力目录刷新超时（当前展示上次确认结果），请稍后点击刷新", "Node is busy; capability refresh timed out (showing last confirmed snapshot). Click refresh shortly.")
+            return
+        }
+        let delaySeconds: UInt64 = timeoutRetryCount == 0 ? 3 : 8
+        timeoutRetrying = true
+        capabilityError = L("能力目录刷新超时，正在自动重试…", "Capability refresh timed out; retrying automatically…")
+        timeoutRetryTask = Task {
+            try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                timeoutRetryCount += 1
+            }
+            await loadFullSettings()
+        }
+    }
+
+    private func loadFullSettings() async {
+        loadingCapabilities = true
+        defer { loadingCapabilities = false }
         do {
             let value: AgentConfigSnapshot = try await client.get(agentPath(agentID) + "/settings")
             try Task.checkCancellation()
             let wasDirty = dirty
             capabilities = value.live_capabilities
+            if let models = value.live_models { liveModels = models }
             if !wasDirty {
                 config = value.config
                 draft = value.config.draft
@@ -1275,13 +1375,50 @@ struct AgentConfigView: View {
             nodeState = value.node?.state
             nodeOnline = value.node?.state == "online" || value.ready
             if value.pending_operation != nil { pending = true }
-            capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待节点确认配置", "Waiting for configuration from the node")
+            if value.ready || value.pending_operation != nil {
+                timeoutRetryCount = 0
+                timeoutRetrying = false
+                timeoutRetryTask?.cancel()
+                capabilityError = nil
+            } else if value.display.error?.code == "timeout" {
+                if timeoutRetryCount < 2 {
+                    scheduleTimeoutRetryIfNeeded(isTimeout: true)
+                } else {
+                    timeoutRetrying = false
+                    capabilityError = L("节点较忙，能力目录刷新超时（当前展示上次确认结果），请稍后点击刷新", "Node is busy; capability refresh timed out (showing last confirmed snapshot). Click refresh shortly.")
+                }
+            } else {
+                timeoutRetrying = false
+                capabilityError = L("能力目录暂时无法确认（当前展示上次确认结果），请点击刷新重试", "Capability catalog could not be confirmed (showing last confirmed snapshot). Click refresh to retry.")
+            }
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
+            timeoutRetrying = false
             ready = false; nodeOnline = false; self.error = agentError(error)
             if let api = error as? APIError, [401, 403, 404].contains(api.status) {
-                config = nil; capabilities = nil; currentConfig = nil; settingsRead = nil; draft = AgentDraft()
+                config = nil; capabilities = nil; liveModels = nil; currentConfig = nil; settingsRead = nil; draft = AgentDraft()
+            }
+        }
+    }
+
+    private func load() async {
+        timeoutRetryTask?.cancel()
+        // Run saved, lightweight models, and full settings concurrently in a structured task group
+        // so view dismissal cancels every in-flight request while fast snapshots render immediately.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                if let savedSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved")), !Task.isCancelled {
+                    await MainActor.run { applyFastSnapshot(savedSnap) }
+                }
+            }
+            group.addTask {
+                if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "models")), !Task.isCancelled {
+                    await MainActor.run { applyFastSnapshot(modelsSnap) }
+                }
+            }
+            group.addTask {
+                await loadFullSettings()
             }
         }
     }

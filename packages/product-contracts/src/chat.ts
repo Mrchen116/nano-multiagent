@@ -221,7 +221,7 @@ export type ChatHistoryMessage = ChatMessage & { process_summary?: ChatProcessSu
 
 export type ChatEvent =
   | {type: 'message.created'; data: ChatMessage & {message_id: string}}
-  | {type: 'message.delta'; data: {delta: string; delta_text: string; idempotency_key?: string}}
+  | {type: 'message.delta'; data: {delta: string; delta_text: string; offset?: number; idempotency_key?: string}}
   | {type: 'message.completed'; data: {content: string; token_usage: ChatUsage | null} | ChatMessage}
   | {type: 'message.discarded'; data: {message_id: string; reason?: string}}
   | {type: 'thinking.segment'; data: ChatThinking & {segment: ChatThinking}}

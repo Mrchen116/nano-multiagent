@@ -84,7 +84,7 @@ final class ChatScrollCoordinator {
     }
 
     var readingHistory: Bool { policy.intent == .history }
-    private var atBottom: Bool {
+    var atBottom: Bool {
         // Use the same actual final message for positioning and completion. Lazy extent
         // and a separate transparent sentinel can disagree with its rendered bottom edge.
         if physicalGeometry.isBound {

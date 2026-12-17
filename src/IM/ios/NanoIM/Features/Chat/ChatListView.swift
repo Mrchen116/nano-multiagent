@@ -5,6 +5,7 @@ struct ChatListView: View {
     var currentUser: AuthUser? = nil
     let open: (String) -> Void
     let setupAssistant: () -> Void
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @State private var search = ""
     @FocusState private var searching: Bool
     @State private var personal: NativePersonalAgentState?
@@ -40,7 +41,9 @@ struct ChatListView: View {
 
     @ViewBuilder
     private func rowPreview(conversationID: String?, fallback: String, lineLimit: Int, color: Color) -> some View {
-        if let conversationID,
+        let isSearching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !isSearching,
+           let conversationID,
            let draft = Self.draftSummary(
                text: store.drafts[conversationID],
                photoCount: store.draftPhotos[conversationID]?.count ?? 0,
@@ -151,7 +154,7 @@ struct ChatListView: View {
                         identity: .conversation(chat, selfID: store.user.id),
                         displayStatus: paStatus
                     ) { open(chat.id) }
-                        .modifier(ChatRowActions(chat: chat, patch: patch, markRead: markAllRead))
+                        .modifier(ChatRowActions(chat: chat, allowPin: false, patch: patch, markRead: markAllRead))
                 } else if let binding = personal?.binding, let id = personalID {
                     let paStatus = personalDisplayStatus(agentID: binding.agent_id)
                     personalRow(
@@ -186,6 +189,9 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
+            .onChange(of: teamDiscoveryEnabled, initial: true) { _, enabled in
+                if !enabled && category == "people" { category = "all" }
+            }
             .task { await readPersonal() }
             .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
                 guard note.object as? IMClient === store.client,
@@ -257,7 +263,10 @@ struct ChatListView: View {
     private var filterRail: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                categoryButton("all", L("全部", "All")); categoryButton("people", L("同事", "People"))
+                categoryButton("all", L("全部", "All"))
+                if teamDiscoveryEnabled {
+                    categoryButton("people", L("同事", "People"))
+                }
                 categoryButton("agent", L("助手", "Assistants")); categoryButton("group", L("群聊", "Groups"))
                 categoryButton("network", L("AI 协作", "Network"))
             }
@@ -379,7 +388,7 @@ struct ChatListView: View {
         }.buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
-            .modifier(ChatRowActions(chat: chat, patch: patch, markRead: markAllRead))
+            .modifier(ChatRowActions(chat: chat, allowPin: chat.id != personalID, patch: patch, markRead: markAllRead))
     }
 
     @ViewBuilder
@@ -452,6 +461,7 @@ struct ChatListView: View {
 
 private struct ChatRowActions: ViewModifier {
     let chat: Conversation
+    var allowPin: Bool = true
     let patch: (Conversation, String, Bool) -> Void
     let markRead: (Conversation) -> Void
     private var hasUnread: Bool {
@@ -462,10 +472,12 @@ private struct ChatRowActions: ViewModifier {
         if chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "") { content }
         else {
             content.contextMenu {
-                pinButton
+                if allowPin { pinButton }
                 muteButton
                 if hasUnread { markReadButton }
-            }.swipeActions(edge: .leading, allowsFullSwipe: false) { pinButton.tint(NanoTheme.accent) }
+            }.swipeActions(edge: .leading, allowsFullSwipe: false) {
+                if allowPin { pinButton.tint(NanoTheme.accent) }
+            }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     muteButton.tint(.gray)
                     if hasUnread { markReadButton.tint(NanoTheme.accent) }

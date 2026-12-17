@@ -34,7 +34,7 @@ import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
 import { isHumanSource } from './input-source.js';
-import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
+import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type {
   AgentConfiguration as ProductAgentConfiguration, PersonalAgentIdentity,
@@ -387,6 +387,7 @@ export default class NanoRuntime {
         return (await this.peer.request('knowledge.role.workspace', {agentId}) as {workspace: string | null}).workspace;
       },
       notify: () => this.peer.notify('knowledge.changed', {}),
+      onSkillsChanged: ({ agentId, scope }) => this.peer.notify('configuration.catalog.changed', scope === 'global' ? {} : { agentId }),
       held: (agentId: string, kind: 'memory' | 'skills') => lifecycle.current(agentId).disabled === true || this.capabilities.held(agentId, {kind: 'feature', name: kind === 'memory' ? 'memory_curation' : 'skill_creation'}),
       timeZone: () => this.ownerTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       resolveSession: (sessionId: string) => this.owned.resolve(sessionId, false) });
@@ -796,10 +797,11 @@ export default class NanoRuntime {
       const agent = await this.agent((value as { sessionId: string }).sessionId);
       return { tools: ctx.tools.schemas(agent).map(tool => tool.name).sort(), skills: await ctx.skills.list({ scope: agent, cwd: agent.session.header.cwd }), prompt: await assembleAgentPrompt(ctx, agent) };
     });
-    const preview = async (requested: AgentConfiguration, cwd: string, catalogOnly = false, freshDefaultWorkspace?: true): Promise<unknown> => {
+    const preview = async (requested: AgentConfiguration, cwd: string, catalogOnly = false, freshDefaultWorkspace?: true, validationOnly = false): Promise<unknown> => {
       assertPersonalConfiguration(requested);
       if (!inspection) return this.peer.request('configuration.inspect', {
         method:catalogOnly ? 'catalog' : 'preview', config:requested, cwd, freshDefaultWorkspace,
+        ...(catalogOnly && validationOnly ? {validationOnly:true} : {}),
         providers:modelSetup.inspectionProviders, packageManager:inspectionPackageManager,
       });
       const previewId = `preview-${randomUUID()}`;
@@ -839,20 +841,22 @@ export default class NanoRuntime {
         inspectionAbort.signal.throwIfAborted();
         const scopes = await configuration; await scopes.ready(previewId); const scoped = scopes.forAgent(handle.agent)!;
         const modelReasoning: Record<string, { default?: string; levels: string[] }> = {};
-        const configuredProviders = modelSetup.inspectionProviders;
-        if (configuredProviders) {
-          for (const [providerName, profile] of Object.entries(configuredProviders)) {
-            const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
-            if (!Array.isArray(declaredModels)) continue;
-            for (const item of declaredModels) {
-              if (typeof item?.id !== 'string' || !item.id) continue;
-              const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
-              if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+        if (!(catalogOnly && validationOnly)) {
+          const configuredProviders = modelSetup.inspectionProviders;
+          if (configuredProviders) {
+            for (const [providerName, profile] of Object.entries(configuredProviders)) {
+              const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
+              if (!Array.isArray(declaredModels)) continue;
+              for (const item of declaredModels) {
+                if (typeof item?.id !== 'string' || !item.id) continue;
+                const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
+                if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+              }
             }
           }
         }
         const catalog = {tools:scopes.catalog(handle.agent),skills:await skillCatalog(scoped,cwd),
-          workflows:(await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description})),
+          workflows: catalogOnly && validationOnly ? [] : (await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description})),
           ...(Object.keys(modelReasoning).length > 0 ? { model_reasoning: modelReasoning } : {})};
         observe('catalog.built', {tool_count:catalog.tools.length,skill_count:catalog.skills.length,workflow_count:catalog.workflows.length});
         if (catalogOnly) return catalog;
@@ -880,10 +884,10 @@ export default class NanoRuntime {
       }
     };
     handle('configuration.catalog', async value => {
-      const { agentId, cwd, config: candidate, freshDefaultWorkspace } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true };
+      const { agentId, cwd, config: candidate, freshDefaultWorkspace, validationOnly } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true; validationOnly?: boolean };
       const config = candidate ?? [...this.configurations.values()].find(config => config.agentId === agentId);
       if (!config) throw new RpcError(-32004, 'Unknown product Agent');
-      return preview(config, cwd, true, freshDefaultWorkspace);
+      return preview(config, cwd, true, freshDefaultWorkspace, Boolean(validationOnly));
     });
     handle('plugins.manage', async value => {
       const command = value as import('./workspace-tools.js').PluginCommand & {agentId: string};
@@ -1026,9 +1030,25 @@ export default class NanoRuntime {
     const prepare = async (input: {operationId: string; fingerprint: string; config: AgentConfiguration; initialRole?: string; freshDefaultWorkspace?: true}, protectChat = false) => {
       if (!input.operationId || !input.fingerprint) throw new RpcError(-32602, 'Configuration operation identity is required');
       const previous = [...this.configurations.values()].find(config => config.agentId === input.config.agentId);
-      const catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true, previous ? undefined : input.freshDefaultWorkspace) as {tools: {name: string}[]; skills: {name: string}[]};
-      const prepared = await this.capabilities.prepare(input, previous, {tools: catalog.tools.map(tool => tool.name), skills: catalog.skills.map(skill => skill.name)},
-        async () => previous ? {...await usage(input.config.agentId), toolSelectionBusy: this.capabilities.busy(input.config.agentId, true)} : {active_schedules: 0, busy: []});
+      let prepared: import('./capability-state.js').Preparation;
+      if (previous && !requiresCapabilityPreparation(previous, input.config)) {
+        prepared = this.capabilities.prepareLightweight(input);
+      } else {
+        let catalog: {tools: {name: string}[]; skills: {name: string}[]};
+        try {
+          catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true, previous ? undefined : input.freshDefaultWorkspace, true) as {tools: {name: string}[]; skills: {name: string}[]};
+        } catch (error) {
+          const diagnostic = error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data
+            ? (error.data as { diagnostic_code?: unknown }).diagnostic_code
+            : undefined;
+          if (diagnostic === 'catalog_timeout' || diagnostic === 'catalog_busy') {
+            return {ready: false, error_code: diagnostic, message: error instanceof Error ? error.message : String(error)};
+          }
+          throw error;
+        }
+        prepared = await this.capabilities.prepare(input, previous, {tools: catalog.tools.map(tool => tool.name), skills: catalog.skills.map(skill => skill.name)},
+          async () => previous ? {...await usage(input.config.agentId), toolSelectionBusy: this.capabilities.busy(input.config.agentId, true)} : {active_schedules: 0, busy: []});
+      }
       if (prepared.ready && input.initialRole !== undefined) {
         const targetHome = resolveAgentHome(input.config);
         const canonHome = targetHome ? await canonicalAgentPath(targetHome).catch(() => null) : null;

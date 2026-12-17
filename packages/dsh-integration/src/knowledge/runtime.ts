@@ -46,6 +46,7 @@ interface Options {
   bindings: Map<string, SessionBinding>;
   roleWorkspace?(agentId: string): Promise<string | null>;
   notify(): void;
+  onSkillsChanged?(change: { agentId?: string; scope: 'project' | 'global' }): void;
   held?(agentId: string, kind: KnowledgeKind): boolean;
   timeZone?(): string;
   resolveSession?(sessionId: string): Promise<Agent>;
@@ -199,7 +200,9 @@ export class KnowledgeRuntime extends Service {
     const result = await this.files(exec.agent!).skill(change, source, exec.signal, review ? {
       reads: review.work.reads, check: () => this.checkReview(exec.agent!, 'skills'), target: review.work.batch,
     } : undefined);
-    invalidateSkills(this.config(exec.agent!)!);
+    const config = this.config(exec.agent!)!;
+    invalidateSkills(config);
+    this.options.onSkillsChanged?.(result.scope === 'global' ? { scope: 'global' } : { agentId: config.agentId, scope: 'project' });
     await this.changed(exec, { ...result, kind: 'skills' }); return result;
   }
   private async changed(exec: ToolExecution, result: { kind: KnowledgeKind; action: string; path: string; name?: string; scope?: string; skill_root?: string; source?: string }) {
@@ -360,7 +363,9 @@ export class KnowledgeRuntime extends Service {
       }
       if (completed && batch) await this.files(agent).batchReviewed(batch.root, evidence.map(row => row.sessionId));
       await state.table('reviews').put(id, { ...record, childSessionId: run.id, status: signal.aborted ? 'cancelled' : incomplete ? 'error' : result.stopReason, ...(incomplete ? { diagnostic: 'memory_read_incomplete' } : result.diagnostic ? { diagnostic: result.diagnostic } : {}) });
-      invalidateSkills(config); this.options.notify();
+      invalidateSkills(config);
+      if (work.kinds.includes('skills')) this.options.onSkillsChanged?.({ agentId: config.agentId, scope: 'project' });
+      this.options.notify();
     } finally { await run.dispose(); }
   }
   private async startHostFork(parent: Agent, label: string, signal: AbortSignal, prompt: ContentBlock[]): Promise<SubagentRun> {
