@@ -9,7 +9,10 @@
 - started_at: 2026-12-17T12:56:44+09:00
 - completed_at: 2026-12-17T12:58:39+09:00
 - duration: 115s
-- Verdict: Issues Found，2 CRITICAL / 1 WARNING
+
+### Verdict
+
+Issues Found，2 CRITICAL / 1 WARNING
 
 ### Coverage 与证据
 
@@ -56,7 +59,10 @@ design.md:16 要求最近一次记录为 handback 且回滚后仍可重试，:23
 - started_at: 2026-12-17T12:59:47+09:00
 - completed_at: 2026-12-17T13:00:18+09:00
 - duration: 31s
-- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
 
 ### Coverage 与证据
 

@@ -23,7 +23,7 @@
 
 ## 现状与依据
 
-[原直交设计](../archive/feat-907-thread-delegated-workers/design.md#L114)允许原执行者在交还后作为普通后台 Worker 续做。[Global 契约](../../specs/gateway/global-agent.md#L432)与 [PA 契约](../../specs/gateway/personal-agent.md#L18)约束话题范围。现有[派工入口](../../../packages/dsh-integration/src/global-mode.ts#L66)仅允许新建时绑定。[Worker 指引](../../../packages/dsh-integration/src/local-workers/manager.ts#L201)同时描述等回复和挂起交还，未明确区分回合结束与交还的判断依据。
+[原直交设计](../feat-907-thread-delegated-workers/design.md#L114)允许原执行者在交还后作为普通后台 Worker 续做。[Global 契约](../../../specs/gateway/global-agent.md#L432)与 [PA 契约](../../../specs/gateway/personal-agent.md#L18)约束话题范围。现有[派工入口](../../../../packages/dsh-integration/src/global-mode.ts#L66)仅允许新建时绑定。[Worker 指引](../../../../packages/dsh-integration/src/local-workers/manager.ts#L201)同时描述等回复和挂起交还，未明确区分回合结束与交还的判断依据。
 
 ## 验收标准
 

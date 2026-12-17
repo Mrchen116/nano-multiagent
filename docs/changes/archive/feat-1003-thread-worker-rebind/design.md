@@ -4,7 +4,7 @@
 
 ## 现状分析
 
-基线 423fd0205。沿用 [feat-907](../archive/feat-907-thread-delegated-workers/design.md) 的单话题、Super、一级 Worker 边界和 [spec](spec.md) 的两项目标。现有主会话可接续执行者，但 DSH 根的 global-mode.ts 拒绝 send 带目标，外部 CLI 根的 cli-workers.ts 则忽略目标。Worker 的 thread_handback 同时用于 done 与 waiting，均已释放控制权。回合结束本身可保留直连。
+基线 423fd0205。沿用 [feat-907](../feat-907-thread-delegated-workers/design.md) 的单话题、Super、一级 Worker 边界和 [spec](spec.md) 的两项目标。现有主会话可接续执行者，但 DSH 根的 global-mode.ts 拒绝 send 带目标，外部 CLI 根的 cli-workers.ts 则忽略目标。Worker 的 thread_handback 同时用于 done 与 waiting，均已释放控制权。回合结束本身可保留直连。
 
 ## 架构总览
 
@@ -24,7 +24,7 @@
 
 ### 两条主引擎路径的边界与失败处理
 
-- [feat-932 Q2](../archive/feat-932-cli-main-agent-runtimes/spec.md#L45) 明确外部 CLI 根不挂 Nano 独立 LLM 工具审批分类器。DSH 根下所有 Worker 继续通过 NanoApproval.reviewThreadReply 按真实话题证据与当次派工审核，关闭审核时非本人直交拒发。独立 CLI 根当前缺失该审查器，不能将自律等同于通过分类。新增重绑在 PA bind 阶段先用 messageContext 核实本人私聊；该分支若需要独立出站审查而宿主无法提供，明确拒绝重绑，由主 Agent 持续接手，避免授予无法安全使用的权限。保留现有显式跳过审批策略，未查明身份时不得按本人豁免。不改已有首次派发权限策略。原有 CLI 根非本人首次派发缺独立审核另行记录。本次不在 CLI 中引入 DSH 或额外分类器。
+- [feat-932 Q2](../feat-932-cli-main-agent-runtimes/spec.md#L45) 明确外部 CLI 根不挂 Nano 独立 LLM 工具审批分类器。DSH 根下所有 Worker 继续通过 NanoApproval.reviewThreadReply 按真实话题证据与当次派工审核，关闭审核时非本人直交拒发。独立 CLI 根当前缺失该审查器，不能将自律等同于通过分类。新增重绑在 PA bind 阶段先用 messageContext 核实本人私聊；该分支若需要独立出站审查而宿主无法提供，明确拒绝重绑，由主 Agent 持续接手，避免授予无法安全使用的权限。保留现有显式跳过审批策略，未查明身份时不得按本人豁免。不改已有首次派发权限策略。原有 CLI 根非本人首次派发缺独立审核另行记录。本次不在 CLI 中引入 DSH 或额外分类器。
 - CLI 根 MCP 增加 undelegate，stop/undelegate 由 LocalCliWorkers 显式调用 PA undelegate，清本地活动目标后 stop 才停 driver。Worker 自交还后由本地桥清标记并回传一次摘要，已交还回合结束不重复回调，普通持有时正常结束静默。PA 发起的 stop/release 只做本地清理。CLI driver 异常结束或异步发送失败经 cli-main-runtime.emit('worker.thread.terminated') 携带规范目标和身份，PA 匹配仍活跃绑定后按现有路径释放，已释放时跳过。验证根接管可回复、未答只回流一次及普通后台分支保持可用。
 - 新增内部结束原因 rebind_failed（复用 undelegate 的 reason），仅申请成功而续派尚未成功时用于补偿。查询最近历史时跳过该类失败，真实 undelegate/停词/失权等终止不得穿透；同一根的并发恢复串行或互斥，撤回仅命中对应 Worker 的本次活动记录。覆盖失败后重试和主动收回后拒绝。
 - 补验 CLI 根本人私聊、无审核器非主人拒绝、DSH 根非主人关闭及开启审核、停止/异常回收、重复交还与失败重试。适用范围明确到主引擎，外部 Worker 由 DSH 根托管时不触发 CLI 根限制。
