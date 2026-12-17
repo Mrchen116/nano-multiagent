@@ -16,6 +16,7 @@ import type { BackgroundReturn, PermissionRequest, TokenUsage, ToolCall } from "
 import { formatDuration } from "../../chat/components/tool-calls-panel";
 import { WorkTool, WorkBackground, WorkUsage, withVisibleReasoning } from "./agent-work-presenters";
 import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
+import { agentStatusLabel, resolveAgentStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 import { i18n, useTranslation } from "../../../i18n";
 import { PermissionCard } from "../../chat/components/permission-card";
 import { WorkNavigationContext, WorkThreadLink } from "../../chat/components/work-thread-link";
@@ -222,7 +223,7 @@ function SessionControls({agentId, sessionId, title, cronOnly = false}: {agentId
 }
 
 /** Durable main/child timeline. Visual state survives a real Chat navigation. */
-export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentName?: string }) {
+export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: string; agentName?: string; agentStatus?: AgentDisplayStatus }) {
   const zh = useTranslation().i18n.language.startsWith("zh");
   const location = useLocation();
   const navigate = useNavigate();
@@ -535,10 +536,34 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
           </div>
           {nativeMode && nativeSession && <span className="im-native-current">{currentNativeTitle}</span>}
           <div className="im-work-toolbar-status" role="status">
-            {online && !nativeMode && (graphMode || !continuous || !saved.selected) && <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span>}
-            {!online && <span className="im-work-offline">
-              {tr(!nativeMode && !graphMode ? "节点离线 · 已保存记录" : "节点离线")}
-            </span>}
+            {(() => {
+              const effectiveStatus = agentStatus ?? resolveAgentStatus({
+                node_status: view.node_connection_state,
+                health: view.health ?? null,
+                lifecycle_disabled: view.lifecycle_disabled,
+                lifecycle_stopping: view.lifecycle_stopping,
+              });
+              if (effectiveStatus === "disabled" || effectiveStatus === "stopping") {
+                return <span className="im-agent-lifecycle-badge">{agentStatusLabel(effectiveStatus, zh)}</span>;
+              }
+              if (!online) {
+                return (
+                  <span className="im-work-offline">
+                    {tr(!nativeMode && !graphMode ? "节点离线 · 已保存记录" : "节点离线")}
+                  </span>
+                );
+              }
+              if (effectiveStatus === "degraded") {
+                return (
+                  <span className="im-agent-lifecycle-badge" style={{ background: "#fef3c7", color: "#92400e" }}>
+                    {zh ? "运行异常" : "Degraded"}
+                  </span>
+                );
+              }
+              return !nativeMode && (graphMode || !continuous || !saved.selected) ? (
+                <span>{zh ? "助手" : "Assistant"} · {statusLabel(view.main_execution)}</span>
+              ) : null;
+            })()}
           </div>
         </div>
         {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} unsupportedRuntime={unsupportedMainRuntime} unsupportedRuntimeLabel={selectedRuntimeLabel} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}

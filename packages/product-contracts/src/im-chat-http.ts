@@ -1,3 +1,4 @@
+import { readHistoryText } from './read-history.js';
 import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
 export type {ContactDelta} from './im-contacts.js';
 import {encodeImQuery} from './im-http-query.js';
@@ -52,9 +53,6 @@ const conversation = z.object({
   source_agent_id:text,source_node_id:text,external_source:text,external_chat_id:text,
 });
 
-const readHistoryText = z.object({
-  id: string, root_id: string.nullable(), author: string, text: string, created_at: string, position: z.int(),
-});
 const reconciledHistory = z.object({
   access: z.enum(['member','visitor','observer']), dissolved_at: string.nullable(), execution_cleanup_revision: z.int(),
   items: z.array(z.object({id: string, message: readHistoryText.nullable()})),

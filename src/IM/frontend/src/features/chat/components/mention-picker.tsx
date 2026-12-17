@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "rea
 import { useTranslation } from "../../../i18n";
 import type { MentionCandidate } from "../chat-types";
 import { Avatar } from "./avatar";
+import { agentStatusLabel, avatarDotForStatus } from "../agent-presence";
 import { filterMentionCandidates } from "./composer-mentions";
 
 export interface MentionPickerProps {
@@ -32,7 +33,8 @@ export function MentionPicker({
   onSelect,
   onClose,
 }: MentionPickerProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const filtered = useMemo(() => filterMentionCandidates(candidates, query), [candidates, query]);
   const [highlighted, setHighlighted] = useState(0);
@@ -155,8 +157,11 @@ export function MentionPicker({
           }}
           onMouseEnter={() => setHighlighted(idx)}
         >
-          <Avatar id={c.user_id} size={26} />
+          <Avatar id={c.user_id} size={26} status={c.agent_id && c.displayStatus ? avatarDotForStatus(c.displayStatus) : null} />
           <span className="chat-mention-picker-name">{c.display_name}</span>
+          {c.agent_id && c.displayStatus && c.displayStatus !== "online" && (
+            <span className="im-agent-lifecycle-badge">{agentStatusLabel(c.displayStatus, zh)}</span>
+          )}
           <span className="chat-mention-picker-handle">
             {c.subtitle ?? (c.username ? `@${c.username}` : `@${c.user_id}`)}
           </span>

@@ -1,26 +1,33 @@
 import AVATAR_PALETTE from "../../../../../shared/avatar-palette.json";
 import { createContext, useContext, useMemo, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { resolveAgentPresenceStatus, type AgentHealthSummary } from "@nano/product-contracts/agent-health";
+import type { AgentAvatarDotStatus, AgentHealthSummary, AgentStatusInput } from "@nano/product-contracts/agent-health";
 import { AssistantPortrait } from "./assistant-portrait";
 import { markAvatarBlobBroken, useUserAvatarUrl } from "./avatar-blob-store";
-import { contactPresence } from "../agent-presence";
+import { avatarDotForStatus, resolveAgentStatus, resolveContactStatus } from "../agent-presence";
 import type { Contact } from "../contacts-api";
 import type { Actor, Conversation } from "../chat-types";
 
-export type AvatarStatus = "online" | "degraded" | "offline" | "running";
+export type AvatarStatus = AgentAvatarDotStatus;
 
-/** Derive three-state presence from node connectivity and the latest health snapshot. */
+/** Derive avatar presence dot from canonical 6-state Agent status (disabled/stopping/deleted return null). */
+export function agentAvatarDot(input: AgentStatusInput): AvatarStatus | null {
+  return avatarDotForStatus(resolveAgentStatus(input));
+}
+
+/** Derive avatar presence dot from node connectivity and health (prefer `agentAvatarDot` / `contactPresenceStatus` when lifecycle/PA signals exist). */
 export function agentPresenceStatus(
   nodeStatus: string | null | undefined,
   health: Pick<AgentHealthSummary, "state"> | null,
-): "online" | "degraded" | "offline" {
-  return resolveAgentPresenceStatus(nodeStatus, health) ?? "offline";
+): AvatarStatus | null {
+  return agentAvatarDot({ node_status: nodeStatus, health });
 }
 
-/** Keep the device and health of the same contact together at every avatar entry point. */
-export function contactPresenceStatus(contact: Contact) {
-  const { node_status, health } = contactPresence(contact);
-  return agentPresenceStatus(node_status, health);
+/** Keep the device, health, lifecycle, and PA runtime signals of the same contact together at every avatar entry point. */
+export function contactPresenceStatus(
+  contact: Contact,
+  overrides?: Partial<Pick<AgentStatusInput, "is_deleted" | "lifecycle_disabled" | "lifecycle_stopping" | "runtime_unavailable" | "node_status" | "health">>,
+): AvatarStatus | null {
+  return avatarDotForStatus(resolveContactStatus(contact, overrides));
 }
 
 /** Deterministic color from a curated palette, seeded by the full display name. */

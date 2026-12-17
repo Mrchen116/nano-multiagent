@@ -423,7 +423,9 @@ pub(super) fn valid_read_history_read_reply(v: &Value) -> bool {
         && obj.get("author").is_some_and(|v| v.is_string())
         && obj.get("text").is_some_and(|v| v.is_string())
         && obj.get("created_at").is_some_and(|v| v.is_string())
-        && obj.get("position").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))
+        && obj.get("position").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("sender_user_id").is_none_or(|v| v.is_string())
+        && obj.get("sender_type").is_none_or(|v| matches!(v.as_str(), Some("user" | "agent")))))))
         && obj.get("topics").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("root_id").is_some_and(|v| v.is_string())
         && obj.get("preview").is_some_and(|v| v.is_string())

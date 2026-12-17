@@ -93,7 +93,7 @@ final class AgentLifecycleStore {
     func applyBroadcast(_ snapshot: AgentLifecycleSnapshot, expectedAgentID: String) {
         guard snapshot.agent_id == expectedAgentID else { return }
         if agentID != expectedAgentID { bind(agentID: expectedAgentID) }
-        if let current = state, snapshot.revision < current.revision { return }
+        if let current = state, snapshot.isOlderThan(current) { return }
         requestGeneration += 1
         state = snapshot
         readFailed = false
@@ -112,7 +112,7 @@ final class AgentLifecycleStore {
         do {
             let value: AgentLifecycleSnapshot = try await client.get(path)
             guard !Task.isCancelled, generation == requestGeneration, self.agentID == agentID else { return }
-            if let current = state, value.revision < current.revision { return }
+            if let current = state, value.isOlderThan(current) { return }
             if let current = state, value.revision > current.revision { actionError = nil }
             state = value
             readFailed = false
@@ -155,14 +155,15 @@ final class AgentLifecycleStore {
                 }
             }
             guard !Task.isCancelled, self.agentID == agentID else { return }
-            self.state = result
+            let winning = (self.state.map { result.isOlderThan($0) ? $0 : result }) ?? result
+            self.state = winning
             self.readFailed = false
             self.error = nil
-            if result.action != .disable { confirmDisable = false }
+            if winning.action != .disable { confirmDisable = false }
             NotificationCenter.default.post(
                 name: .crewdenAgentLifecycleChanged,
                 object: client,
-                userInfo: [AgentLifecycleNotificationKey.snapshot: result]
+                userInfo: [AgentLifecycleNotificationKey.snapshot: winning]
             )
         } catch {
             if !Task.isCancelled, self.agentID == agentID {
@@ -192,6 +193,26 @@ struct AgentLifecycleSnapshot: Decodable, Sendable {
 
     var desiredContract: AgentLifecycleDesiredContract? { AgentLifecycleDesiredContract(rawValue: desired) }
     var observedContract: AgentLifecycleObservedContract? { AgentLifecycleObservedContract(rawValue: observed) }
+
+    var lifecycleFlags: (disabled: Bool, stopping: Bool) {
+        deriveAgentLifecycleFlags(
+            desired: desired,
+            observed: observed,
+            revision: revision,
+            appliedRevision: applied_revision
+        )
+    }
+
+    func isOlderThan(_ current: AgentLifecycleSnapshot) -> Bool {
+        if revision != current.revision { return revision < current.revision }
+        if applied_revision != current.applied_revision { return applied_revision < current.applied_revision }
+        return !lifecycleFlags.disabled && current.lifecycleFlags.disabled
+    }
+
+    static func decode(from value: JSONValue) -> AgentLifecycleSnapshot? {
+        guard case .object = value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(AgentLifecycleSnapshot.self, from: data)
+    }
 
     var canEnable: Bool {
         guard let d = desiredContract, let o = observedContract else { return false }
@@ -241,28 +262,84 @@ struct AgentLifecycleChange: Encodable, Sendable {
     let expected_revision: Int
 }
 
+enum AgentLifecycleChatNoticePresentation {
+    struct Content: Equatable {
+        let title: String
+        let body: String?
+    }
+
+    static func content(agentName: String, isDeleted: Bool, state: AgentLifecycleSnapshot?) -> Content? {
+        if isDeleted {
+            return Content(title: "\(agentName) · \(L("Agent 已删除", "Agent deleted"))", body: nil)
+        }
+        guard let state, state.desired == "disabled" else { return nil }
+        let flags = state.lifecycleFlags
+        if flags.disabled {
+            return Content(
+                title: "\(agentName) · \(L("已停用", "Disabled"))",
+                body: L("新消息会保留，但该 Agent 不会处理。", "New messages are kept, but this Agent will not process them.")
+            )
+        }
+        return Content(
+            title: "\(agentName) · \(L("正在停用", "Stopping"))",
+            body: L("新消息会保留，但该 Agent 暂不处理。", "New messages are kept, but this Agent will not process them while stopping.")
+        )
+    }
+}
+
 struct AgentLifecycleChatNotice: View {
     let client: IMClient
     let agent: ActorRef
     @Environment(\.scenePhase) private var phase
     @State private var state: AgentLifecycleSnapshot?
     var body: some View {
+        let content = AgentLifecycleChatNoticePresentation.content(
+            agentName: agent.display_name ?? agent.id,
+            isDeleted: agent.is_deleted == true,
+            state: state
+        )
         VStack(spacing: 0) {
-            if agent.is_deleted == true {
-                Text("\(agent.display_name ?? agent.id) · \(L("Agent 已删除", "Agent deleted"))")
-                    .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
-            } else if state?.desired == "disabled" {
+            if let content {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(agent.display_name ?? agent.id) · \(L("已停用", "Disabled"))").font(.caption.weight(.semibold))
-                    Text(L("新消息会保留，但该 Agent 不会处理。", "New messages are kept, but this Agent will not process them.")).font(.caption)
+                    Text(content.title).font(.caption.weight(.semibold))
+                    if let body = content.body {
+                        Text(body).font(.caption)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             }
         }.task(id: "\(agent.id)-\(phase == .active)-\(agent.is_deleted == true)") {
             guard phase == .active, agent.is_deleted != true else { return }
             repeat {
-                if let current: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") { state = current }
+                if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                    if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
+                }
                 try? await Task.sleep(for: .seconds(3))
             } while !Task.isCancelled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard agent.is_deleted != true,
+                  note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  data["agent_id"].stringValue == agent.id,
+                  data["desired"].stringValue != nil else { return }
+            if let snapshot = AgentLifecycleSnapshot.decode(from: data) {
+                if let current = state, snapshot.isOlderThan(current) { return }
+                state = snapshot
+            } else {
+                Task {
+                    if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                        if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
+            guard agent.is_deleted != true,
+                  note.object as? IMClient === client,
+                  let snapshot = note.agentLifecycleSnapshot,
+                  snapshot.agent_id == agent.id else { return }
+            if let current = state, snapshot.isOlderThan(current) { return }
+            state = snapshot
         }
     }
 }
@@ -364,7 +441,7 @@ struct AgentLifecycleFeedbackBanner: View {
                 if showDisabled {
                     if showDisabledPill {
                         HStack(spacing: 6) {
-                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .warm)
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
                             Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
                                 .font(.caption)
                                 .foregroundStyle(NanoTheme.muted)
@@ -376,7 +453,7 @@ struct AgentLifecycleFeedbackBanner: View {
                     }
                 }
                 if let detail {
-                    Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
+                    CrewdenStatusPill(text: detail, tone: .warm)
                 }
                 if let activeError {
                     Text(activeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -423,6 +500,18 @@ private struct AgentLifecycleSyncModifier: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
                 guard enabled, note.object as? IMClient === client, let snapshot = note.agentLifecycleSnapshot else { return }
                 store.applyBroadcast(snapshot, expectedAgentID: agentID)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard enabled,
+                      note.object as? IMClient === client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      data["agent_id"].stringValue == agentID,
+                      data["desired"].stringValue != nil else { return }
+                if let snapshot = AgentLifecycleSnapshot.decode(from: data) {
+                    store.applyBroadcast(snapshot, expectedAgentID: agentID)
+                } else {
+                    Task { await store.refresh(client: client, agentID: agentID) }
+                }
             }
     }
 }

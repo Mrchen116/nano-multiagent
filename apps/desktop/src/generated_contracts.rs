@@ -203,6 +203,48 @@ impl AgentLifecycleObservedContract {
     }
 }
 
+/// Canonical 6-state Agent display availability across Web, Desktop, and iOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentDisplayStatusContract {
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "disabled")]
+    Disabled,
+    #[serde(rename = "stopping")]
+    Stopping,
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "degraded")]
+    Degraded,
+    #[serde(rename = "online")]
+    Online,
+}
+
+impl AgentDisplayStatusContract {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deleted => "deleted",
+            Self::Disabled => "disabled",
+            Self::Stopping => "stopping",
+            Self::Offline => "offline",
+            Self::Degraded => "degraded",
+            Self::Online => "online",
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "deleted" => Some(Self::Deleted),
+            "disabled" => Some(Self::Disabled),
+            "stopping" => Some(Self::Stopping),
+            "offline" => Some(Self::Offline),
+            "degraded" => Some(Self::Degraded),
+            "online" => Some(Self::Online),
+            _ => None,
+        }
+    }
+}
+
 /// Visibility and communication boundary for an Agent or PA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CollaborationScopeContract {

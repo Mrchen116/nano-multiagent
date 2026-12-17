@@ -10,29 +10,39 @@ enum AgentActivityPresentation {
     /// Produce a self-consistent headline that reflects confirmed background delegated work
     /// instead of contradicting "1 in progress" with "The assistant is idle".
     static func headline(for page: AgentActivityPage, inOverview: Bool = false) -> String {
-        guard page.node_connection_state == "online" else {
+        switch page.displayStatus {
+        case .deleted:
+            return L("Agent 已删除", "Agent deleted")
+        case .disabled:
+            return L("已停用", "Disabled")
+        case .stopping:
+            return L("正在停用", "Stopping")
+        case .offline:
             return L("节点离线，暂时看不到近况", "Node offline. Activity is unavailable.")
-        }
-        switch page.main_execution {
-        case "idle":
-            if page.confirmedChildren && (inOverview || page.showsAvatarCollaboration) {
-                if (page.waiting_permission_count ?? 0) > 0 {
-                    return L("有协作等待授权", "Delegated work awaits permission")
+        case .degraded:
+            return L("运行异常", "Degraded")
+        case .online:
+            switch page.main_execution {
+            case "idle":
+                if page.confirmedChildren && (inOverview || page.showsAvatarCollaboration) {
+                    if (page.waiting_permission_count ?? 0) > 0 {
+                        return L("有协作等待授权", "Delegated work awaits permission")
+                    }
+                    if (page.running_count ?? 0) > 0 {
+                        return L("后台有工作在进行", "Working in the background")
+                    }
+                    return L("现在有空，可以聊聊", "Free for a chat")
                 }
-                if (page.running_count ?? 0) > 0 {
-                    return L("后台有工作在进行", "Working in the background")
-                }
-                return L("现在有空，可以聊聊", "Free for a chat")
+                return L("助手当前空闲", "The assistant is idle")
+            case "running":
+                return L("正在处理工作", "Working on a task")
+            case "waiting_permission":
+                return L("需要授权才能继续", "Waiting for permission to continue")
+            case "unknown":
+                return L("暂时看不到近况", "Activity is unavailable")
+            default:
+                return agentWorkStatus(page.main_execution)
             }
-            return L("助手当前空闲", "The assistant is idle")
-        case "running":
-            return L("正在处理工作", "Working on a task")
-        case "waiting_permission":
-            return L("需要授权才能继续", "Waiting for permission to continue")
-        case "unknown":
-            return L("暂时看不到近况", "Activity is unavailable")
-        default:
-            return agentWorkStatus(page.main_execution)
         }
     }
 
@@ -70,6 +80,7 @@ struct AgentActivityView: View {
     @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     private var agentID: String { contact.agent_id ?? contact.id }
     private var path: String { agentPath(agentID) + "/work/activity" }
+    @State private var liveContact: Contact?
     @State private var page: AgentActivityPage?
     @State private var sessions: [AgentActivitySession] = []
     @State private var cursor: String?
@@ -82,13 +93,30 @@ struct AgentActivityView: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    private var effectiveContact: Contact { liveContact ?? contact }
+    private var effectiveDisplayStatus: AgentDisplayStatusContract {
+        resolveAgentDisplayStatus(
+            nodeStatus: page?.node_connection_state ?? effectiveContact.status,
+            healthState: page?.health?.state ?? effectiveContact.health?.state,
+            lifecycleDisabled: (page?.lifecycle_disabled ?? effectiveContact.lifecycle_disabled) == true,
+            lifecycleStopping: (page?.lifecycle_stopping ?? effectiveContact.lifecycle_stopping) == true,
+            isDeleted: false,
+            runtimeUnavailable: effectiveContact.runtime_unavailable == true
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .center, spacing: 10) {
-                    AvatarView(id: .contact(contact), size: 70, online: page?.node_connection_state == "online")
+                    AvatarView(id: .contact(effectiveContact), size: 70, presence: resolveAgentAvatarDot(effectiveDisplayStatus))
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(contact.display_name).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text(effectiveContact.display_name).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                            if effectiveDisplayStatus == .disabled {
+                                CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                            }
+                        }
                         ownerAttributionRow
                         if let page {
                             Text(error == nil ? AgentActivityPresentation.headline(for: page) : L("暂时无法更新近况", "Activity could not be refreshed")).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
@@ -102,9 +130,9 @@ struct AgentActivityView: View {
                             .frame(width: 44, height: 44)
                     }.accessibilityLabel(L("关闭", "Close"))
                 }
-                if let signature = contact.visibleSignature { AgentSignatureLine(text: signature) }
+                if let signature = effectiveContact.visibleSignature { AgentSignatureLine(text: signature) }
                 NavigationLink {
-                    AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
+                    AgentProfileView(client: client, user: user, contact: effectiveContact, onOpenChat: onOpenChat)
                         .onAppear { enterSecondaryView() }
                 } label: {
                     Label(L("查看主页", "View profile"), systemImage: "person.crop.circle")
@@ -115,7 +143,7 @@ struct AgentActivityView: View {
                     Button(L("重试", "Retry")) { Task { await refresh() } }
                         .buttonStyle(.crewdenSecondary)
                 }
-                if let page {
+                if let page, effectiveDisplayStatus == .online {
                     if page.node_connection_state == "online", ["running", "waiting_permission"].contains(page.main_execution), let tool = page.latest_tool {
                         Label([tool.label ?? tool.name, tool.status.map(agentWorkStatus)].compactMap { $0 }.joined(separator: " · "),
                               systemImage: "wrench.and.screwdriver").font(.subheadline)
@@ -165,14 +193,14 @@ struct AgentActivityView: View {
                     Text(L("无法打开私聊，请重试。", "Couldn’t open direct chat. Try again."))
                         .font(.footnote).foregroundStyle(.red)
                 }
-                if page != nil || error != nil || (showMessageAction && contact.lifecycle_disabled != true) {
+                if page != nil || error != nil || (showMessageAction && effectiveDisplayStatus != .disabled) {
                     VStack(spacing: 10) {
-                        if showMessageAction && contact.lifecycle_disabled != true {
+                        if showMessageAction && effectiveDisplayStatus != .disabled {
                             Button {
                                 dmBusy = true; dmError = false
                                 Task {
                                     defer { dmBusy = false }
-                                    do { try await client.message(contact, from: user, open: onOpenChat) }
+                                    do { try await client.message(effectiveContact, from: user, open: onOpenChat) }
                                     catch { dmError = true }
                                 }
                             } label: {
@@ -184,22 +212,22 @@ struct AgentActivityView: View {
                         if page != nil || error != nil {
                             HStack(spacing: 10) {
                                 NavigationLink {
-                                    AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: contact.display_name)
+                                    AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: effectiveContact.display_name)
                                         .onAppear { enterSecondaryView() }
                                 } label: {
                                     Label(L("查看工作记录", "View work records"), systemImage: "clock.arrow.circlepath")
                                         .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                                        .foregroundStyle(showMessageAction && contact.lifecycle_disabled != true ? NanoTheme.ink : NanoTheme.accentForeground)
-                                        .background(showMessageAction && contact.lifecycle_disabled != true ? NanoTheme.canvas : NanoTheme.accent, in: Capsule())
+                                        .foregroundStyle(showMessageAction && effectiveDisplayStatus != .disabled ? NanoTheme.ink : NanoTheme.accentForeground)
+                                        .background(showMessageAction && effectiveDisplayStatus != .disabled ? NanoTheme.canvas : NanoTheme.accent, in: Capsule())
                                         .overlay {
-                                            if showMessageAction && contact.lifecycle_disabled != true {
+                                            if showMessageAction && effectiveDisplayStatus != .disabled {
                                                 Capsule().strokeBorder(NanoTheme.border)
                                             }
                                         }
                                 }
                                 if canManage {
                                     NavigationLink {
-                                        AgentConfigView(client: client, agentID: agentID, personal: contact.role == "personal").onAppear { enterSecondaryView() }
+                                        AgentConfigView(client: client, agentID: agentID, personal: effectiveContact.role == "personal").onAppear { enterSecondaryView() }
                                     } label: {
                                         Image(systemName: "gearshape").font(.title3).frame(width: 48, height: 48)
                                             .background(NanoTheme.surface, in: Circle())
@@ -233,6 +261,13 @@ struct AgentActivityView: View {
             isSummaryVisible = false
         }
         .onChange(of: typeSize) { _, _ in syncSummaryDetent() }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  let map = data.objectValue,
+                  map["agent_id"]?.stringValue == agentID else { return }
+            liveContact = effectiveContact.applyingStatusEvent(map)
+        }
         .workRefresh(client: client, agentID: agentID, every: 15) { await refresh() }
     }
 

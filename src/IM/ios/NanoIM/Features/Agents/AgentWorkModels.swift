@@ -77,6 +77,18 @@ struct AgentWorkPage: Codable, Sendable {
     var latest_main_usage: JSONValue?; var other_executions: [AgentWorkSession]?; var control_items: [AgentWorkItem]?
     var turns: [AgentWorkTurn]; var next_cursor: String?; var next_turn_id: String?; var catalog: String?
     var timeline: String?; var next_turn_seq: Int?; var execution_links_revision: Int?
+    var lifecycle_disabled: Bool? = nil
+    var lifecycle_stopping: Bool? = nil
+    var health: AgentHealthSummary? = nil
+
+    var displayStatus: AgentDisplayStatusContract {
+        resolveAgentDisplayStatus(
+            nodeStatus: node_connection_state,
+            healthState: health?.state,
+            lifecycleDisabled: lifecycle_disabled == true,
+            lifecycleStopping: lifecycle_stopping == true
+        )
+    }
 }
 struct AgentWorkItemPage: Codable, Sendable { var items: [AgentWorkItem]; var next_cursor: String?; var revision: Int? }
 
@@ -203,6 +215,18 @@ struct AgentActivityPage: Decodable, Sendable {
     let waiting_permission_count: Int?
     let sessions: [AgentActivitySession]
     let next_cursor: String?
+    var lifecycle_disabled: Bool? = nil
+    var lifecycle_stopping: Bool? = nil
+    var health: AgentHealthSummary? = nil
+
+    var displayStatus: AgentDisplayStatusContract {
+        resolveAgentDisplayStatus(
+            nodeStatus: node_connection_state,
+            healthState: health?.state,
+            lifecycleDisabled: lifecycle_disabled == true,
+            lifecycleStopping: lifecycle_stopping == true
+        )
+    }
 
     var confirmedChildren: Bool {
         node_connection_state == "online" && record_sync_state == "current" && running_count != nil && waiting_permission_count != nil
