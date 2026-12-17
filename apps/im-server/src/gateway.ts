@@ -483,8 +483,13 @@ export class Gateway {
     // Check the bounded visible cut before loading or ordering any event bodies.
     const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
     const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
-    if (heads.length > 2000 || expired) {
-      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
+    if (cursor > top || heads.length > 2000 || expired) {
+      this.write(
+        b.socket,
+        userResync.frame(
+          cursor > top ? 'cursor_ahead_of_event_store' : heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired',
+        ),
+      );
     } else if (heads.length) {
       const replayFrames: Row[] = [];
       for (const e of all(
@@ -728,23 +733,31 @@ export class Gateway {
       this.requireAgent(c,p.agent_id);
       return ack({schedule_ids:all(db,'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?',p.agent_id).map(row=>row.schedule_id)});
     }
-    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='pa.agent.management'&&['update','update_role'].includes(p.action)||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
+    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='pa.agent.management'&&['update','update_role','set_enabled','reconnect'].includes(p.action)||type==='pa.node.management'&&['rename','refresh_workers','update_runtime_settings','upsert_acp_worker','delete_acp_worker'].includes(p.action)||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
     if(effect) {
       const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
     }
     if (type === 'node.capabilities.changed') {
       const catalogs = catalogReads(this.ctx);
+      if (typeof p.agent_id === 'string' && p.agent_id) {
+        const agentRow = one(this.ctx.db, 'SELECT workspace_root FROM agent_profiles WHERE owner_id=? AND node_id=? AND agent_id=?', c.owner_id, c.node_id, p.agent_id);
+        catalogs.invalidateAgentScope(c.node_id, p.agent_id, typeof agentRow?.workspace_root === 'string' ? agentRow.workspace_root : null);
+        return ack();
+      }
       if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
       else catalogs.invalidateNode(c.node_id);
-      setImmediate(() => {
-        try {
-          if (!this.ctx.db.isOpen) return;
-          if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
-            void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
-          }
-        } catch { /* Server may have closed during test teardown. */ }
-      });
+      const hasAgents = Boolean(one(this.ctx.db, 'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1', c.owner_id, c.node_id));
+      if (!hasAgents) {
+        setImmediate(() => {
+          try {
+            if (!this.ctx.db.isOpen) return;
+            if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
+              void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
+            }
+          } catch { /* Server may have closed during test teardown. */ }
+        });
+      }
       return ack();
     }
     if (this.rpc.accept(c, type, p)) return ack({request_id:p.request_id});

@@ -262,7 +262,7 @@ final class VoiceDraft {
         }
     }
 
-    private func clearNotice() {
+    func clearNotice() {
         noticeWork?.cancel(); noticeWork = nil
         notice = nil
     }

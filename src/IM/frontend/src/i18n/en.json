@@ -1417,6 +1417,10 @@
       "refreshingEditable": "Refreshing · You can edit; save after confirmation",
       "failedEditable": "Confirmation failed · You can keep editing; retry before saving",
       "failed": "Refresh failed",
+      "capabilityTimeoutRetrying": "Capability refresh timed out; retrying automatically…",
+      "capabilityTimeoutExhausted": "Node is busy; capability refresh timed out (showing last confirmed snapshot). Click refresh shortly.",
+      "capabilityRefreshing": "Refreshing capability catalog…",
+      "capabilityFailed": "Capability catalog could not be confirmed (showing last confirmed snapshot). Click refresh to retry.",
       "pending": "Save awaiting confirmation",
       "retry": "Refresh status",
       "lastKnown": "Last confirmed {{time}}",
@@ -2080,6 +2084,7 @@
     }
   },
   "tasks": {
+    "inlineTagLabel": "Task",
     "conversationPanel": {
       "heading": "Conversation tasks",
       "openAria": "Open conversation tasks",

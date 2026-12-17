@@ -16,7 +16,7 @@ const stream = z.discriminatedUnion('type', [
 export const runtimeNotifications = {
   'configuration.cancel': z.object({}),
   'configuration.startup.progress': z.object({modules:count}),
-  'configuration.catalog.changed': z.object(agent),
+  'configuration.catalog.changed': z.object({agentId:id.optional()}),
   'session.work.changed': z.object({...origin, childId:id.optional()}),
   'model.changed': z.object(origin),
   'session.event': z.object({...origin, event:z.object({
@@ -37,7 +37,7 @@ export const runtimeNotifications = {
     worker:z.object({workerId:id,label:text,runtime:id,runtimeDisplayName:text.optional(),isMainAgent:bool.optional()}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
   'approval.resolved': z.object({...session,requestId:id,outcome:z.enum(['allowed-once','rejected','cancelled','unavailable','timed_out'])}),
   'worker.thread.terminated': z.object({
-    ...agent, ...session, workerId: id, threadTarget: id,
+    ...agent, ...session, workerId: id, threadTarget: id, bindingCreatedAt: z.number().optional(),
     state: z.enum(['failed', 'interrupted']), reason: text,
   }),
 };

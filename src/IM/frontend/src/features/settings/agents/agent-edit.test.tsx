@@ -33,6 +33,7 @@ let showPeer=false;
 let pending: boolean;
 let settingsRead: () => Promise<Response>;
 let savedRead: (() => Promise<Response>) | undefined;
+let modelsRead: (() => Promise<Response>) | undefined;
 let save: (body: Record<string, unknown>) => Response;
 function settings() {
   return {
@@ -63,6 +64,7 @@ beforeEach(() => {
   };
   settingsRead = async () => json(settings());
   savedRead = undefined;
+  modelsRead = undefined;
   save = body => {config = {...config, ...body, profile_version: config.profile_version + 1}; return json(config);};
   globalThis.fetch = fetchMock as typeof fetch;
   fetchMock.mockImplementation(async (input, init) => {
@@ -71,6 +73,7 @@ beforeEach(() => {
     if (showPeer && url === "/im/v1/agents/peer/settings") return json({...settings(),config:{...config,agent_id:"peer",display_name:"Second assistant"}});
     if (url === `${path}/settings`) return settingsRead();
     if (url === `${path}/settings?view=saved` && savedRead) return savedRead();
+    if (url === `${path}/settings?view=models` && modelsRead) return modelsRead();
     if (url === `${path}/role`) {
       if (!online) return json({code:"role_unavailable", message:"Unavailable"}, 503);
       if (init?.method !== "PUT") return json(role);
@@ -101,15 +104,16 @@ it("only shows save actions for edits and hides them again when restored", async
   expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();
 });
 
-it("shows an editable saved draft during inspection and retains edits after confirmation", async () => {
+it("shows an editable saved draft during inspection, allows lightweight save immediately, and retains edits after confirmation", async () => {
   let finish!: (value: Response) => void;
   settingsRead = () => new Promise(resolve => {finish = resolve;});
   savedRead = async () => json({...settings(), ready:false, live_capabilities:null});
   open();
   const input = await screen.findByLabelText("Display Name");
   await waitFor(() => expect(input).toBeEnabled());
+  expect(screen.queryByTestId("settings-availability")).toBeNull();
   fireEvent.change(input, {target:{value:"Draft before confirmation"}});
-  expect(screen.getByRole("button", {name:/^Save Agent$/})).toBeDisabled();
+  expect(screen.getByRole("button", {name:/^Save Agent$/})).toBeEnabled();
   await act(async () => finish(json(settings())));
   expect(input).toHaveValue("Draft before confirmation");
   await waitFor(() => expect(screen.getByRole("button", {name:/^Save Agent$/})).toBeEnabled());
@@ -154,24 +158,148 @@ it("keeps edits on Escape and requires discarding before switching to Work", asy
   expect(patches()).toHaveLength(0);
 });
 
-it("keeps a freshly read online draft editable when capability confirmation fails, without allowing save",async()=>{
-  let finish!: (value:Response)=>void;
-  settingsRead=()=>new Promise(resolve=>{finish=resolve;});
-  savedRead=async()=>json({...settings(),ready:false,live_capabilities:null});
-  open();const input=await screen.findByLabelText('Display Name');
-  await waitFor(()=>expect(input).toBeEnabled());
-  await act(async()=>{
-    for(const subscriber of stream.subscribers) if(subscriber.onConnectionStatus && subscriber.onRecovery)
-      void Promise.resolve(subscriber.onRecovery()).catch(()=>{});
-    await new Promise(resolve=>setTimeout(resolve,0));
+it("keeps lightweight fields saveable without a top banner on capability timeout and shows in-place retry notice in Capabilities", async () => {
+  let finish!: (value: Response) => void;
+  settingsRead = () => new Promise(resolve => {finish = resolve;});
+  savedRead = async () => json({...settings(), ready: false, live_capabilities: null});
+  modelsRead = async () => json({
+    ...settings(),
+    ready: false,
+    live_capabilities: null,
+    live_models: {
+      platform_default_model: "codex_oauth:gpt-5.5",
+      models: [
+        {name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}},
+        {name: "codex_oauth:gpt-6.3", provider: "anthropic", reasoning: {kind: "selectable", default: "medium", levels: ["low", "medium", "high"]}},
+      ],
+    },
+  });
+  open();
+  const input = await screen.findByLabelText("Display Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  await act(async () => {
+    for (const subscriber of stream.subscribers) if (subscriber.onConnectionStatus && subscriber.onRecovery)
+      void Promise.resolve(subscriber.onRecovery()).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
   expect(input).toBeEnabled();
-  expect(fetchMock.mock.calls.filter(([url])=>url===`${path}/settings`)).toHaveLength(1);
-  fireEvent.change(input,{target:{value:'Keep my draft'}});
-  await act(async()=>finish(json({...settings(),ready:false,live_capabilities:null,display:{source:'unavailable',captured_at:null,data:null,error:{code:'timeout',message:'Confirmation failed'}}})));
-  await waitFor(()=>expect(screen.getByTestId('settings-availability')).toHaveTextContent(/Confirmation failed/));
-  expect(input).toBeEnabled();expect(input).toHaveValue('Keep my draft');
-  expect(screen.getByRole('button',{name:/^Save Agent$/})).toBeDisabled();
+  expect(fetchMock.mock.calls.filter(([url]) => url === `${path}/settings`)).toHaveLength(1);
+  fireEvent.change(input, {target: {value: "Keep my draft"}});
+  await act(async () => finish(json({
+    ...settings(),
+    ready: false,
+    live_capabilities: null,
+    live_models: {
+      platform_default_model: "codex_oauth:gpt-5.5",
+      models: [
+        {name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}},
+        {name: "codex_oauth:gpt-6.3", provider: "anthropic", reasoning: {kind: "selectable", default: "medium", levels: ["low", "medium", "high"]}},
+      ],
+    },
+    display: {source: "unavailable", captured_at: null, data: null, error: {code: "timeout", message: "The computer did not respond in time."}},
+  })));
+  // 1B: no distracting top page banner on Basic Info / Model settings when node is online.
+  expect(screen.queryByTestId("settings-availability")).toBeNull();
+  expect(input).toBeEnabled();
+  expect(input).toHaveValue("Keep my draft");
+  // 2B: lightweight model switch & save works immediately even while capabilities timed out.
+  const modelSelect = screen.getByLabelText("Default Model");
+  expect(modelSelect).toBeEnabled();
+  fireEvent.change(modelSelect, {target: {value: "codex_oauth:gpt-6.3"}});
+  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Keep my draft", default_model: "codex_oauth:gpt-6.3"});
+  // 1B + 4B: Capabilities and Automation tabs show the in-place timeout/retrying notice.
+  fireEvent.click(screen.getByRole("button", {name: "Capabilities"}));
+  expect(await screen.findByTestId("capabilities-availability-notice")).toHaveTextContent(/retrying automatically/i);
+  fireEvent.click(screen.getByRole("button", {name: "Automation"}));
+  expect(await screen.findByTestId("capabilities-availability-notice")).toHaveTextContent(/retrying automatically/i);
+});
+
+it("keeps unprobed live_models reasoning non-blocking after node restart and disables main-runtime while capabilities are unavailable", async () => {
+  config.default_model = "codex_oauth:gpt-6.2-sol";
+  config.reasoning_effort = "high";
+  const unprobedModels = {
+    platform_default_model: "codex_oauth:gpt-6.2-sol",
+    models: [
+      {name: "codex_oauth:gpt-6.2-sol", provider: "codex_oauth", display_name: "GPT 6.2 Sol"},
+      {name: "codex_oauth:gpt-6.3", provider: "codex_oauth", display_name: "GPT 6.3"},
+    ],
+    worker_runtimes: [
+      {runtime: "dsh", display_name: "DSH", enabled: true, available: true, resolved_path: null, detail: "", model_probe_status: "ready", default_model: null, models: [], checked_at: null, ready_for_main: true},
+      {runtime: "codex", display_name: "Codex CLI", enabled: true, available: true, resolved_path: "/usr/local/bin/codex", detail: "", model_probe_status: "ready", default_model: "gpt-5", models: [], checked_at: null, ready_for_main: true},
+    ],
+  };
+  const degraded = () => json({
+    ...settings(),
+    ready: false,
+    live_capabilities: null,
+    live_models: unprobedModels,
+    display: {source: "last_known", captured_at: "2026-04-08T10:00:00Z", data: null, error: {code: "timeout", message: "Timed out"}},
+  });
+  savedRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: unprobedModels});
+  modelsRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: unprobedModels});
+  settingsRead = async () => degraded();
+
+  open();
+  const input = await screen.findByLabelText("Display Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  // G1-F1: unprobed reasoning must NOT render unsupported warning or block lightweight save.
+  expect(screen.queryByText(/no longer accepts|does not support/i)).toBeNull();
+  // G1-F2: main-runtime selector must stay disabled while capabilities are unconfirmed.
+  expect(screen.getByTestId("main-runtime-select")).toBeDisabled();
+  fireEvent.change(input, {target: {value: "Renamed After Restart"}});
+  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Renamed After Restart", reasoning_effort: "high"});
+});
+
+it("transitions capability timeout notice from retrying to exhausted after 2 automatic retries", async () => {
+  vi.useFakeTimers({shouldAdvanceTime: true});
+  try {
+    const liveModels = {
+      platform_default_model: "codex_oauth:gpt-5.4",
+      models: capabilities.models,
+    };
+    let fullCalls = 0;
+    savedRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: liveModels});
+    modelsRead = async () => json({...settings(), ready: false, live_capabilities: null, live_models: liveModels});
+    settingsRead = async () => {
+      fullCalls += 1;
+      return json({
+        ...settings(),
+        ready: false,
+        live_capabilities: null,
+        live_models: liveModels,
+        display: {source: "last_known", captured_at: "2026-04-08T10:00:00Z", data: null, error: {code: "timeout", message: "Timed out"}},
+      });
+    };
+
+    open();
+    await screen.findByLabelText("Display Name");
+    fireEvent.click(screen.getByRole("button", {name: "Capabilities"}));
+    const notice = await screen.findByTestId("capabilities-availability-notice");
+    expect(notice).toHaveTextContent(/retrying automatically/i);
+    const initialCalls = fullCalls;
+
+    // Attempt 1 after 3s
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await waitFor(() => expect(fullCalls).toBe(initialCalls + 1));
+    expect(screen.getByTestId("capabilities-availability-notice")).toHaveTextContent(/retrying automatically/i);
+
+    // Attempt 2 after 8s -> exhausted state, no further automatic retries
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_100); });
+    await waitFor(() => expect(fullCalls).toBe(initialCalls + 2));
+    await waitFor(() => {
+      expect(screen.getByTestId("capabilities-availability-notice")).toHaveTextContent(/Node is busy; capability refresh timed out/i);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fullCalls).toBe(initialCalls + 2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([403,404])('locks a saved draft when confirmation reports access loss (%s)',async status=>{
@@ -245,7 +373,7 @@ it("blocks save when required fields are empty", async () => {
   expect(patches()).toHaveLength(0);
 });
 
-it("keeps a confirmed draft editable during a focus refresh but blocks save until it finishes", async () => {
+it("keeps lightweight edits saveable during a background focus refresh while protecting capability edits", async () => {
   open();
   const input = await screen.findByLabelText("Display Name");
   await waitFor(() => expect(input).toBeEnabled());
@@ -254,13 +382,31 @@ it("keeps a confirmed draft editable during a focus refresh but blocks save unti
   act(() => {focusManager.setFocused(false); focusManager.setFocused(true);});
   await waitFor(() => expect(finish).toBeDefined());
   expect(input).toBeEnabled();
-  expect(screen.getByTestId("settings-availability")).toHaveTextContent(/You can edit/);
+  expect(screen.queryByTestId("settings-availability")).toBeNull();
   fireEvent.change(input, {target: {value: "During refresh"}});
-  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
+  expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled();
   await act(async () => {finish(json(settings()));});
   await waitFor(() => expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeEnabled());
   expect(input).toHaveValue("During refresh");
   focusManager.setFocused(undefined);
+});
+
+it("maps catalog_timeout (504) and catalog_busy (503) to honest node timeout/busy copy instead of capability_usage_unavailable", async () => {
+  const user = userEvent.setup();
+  save = () => json({detail: {code: "catalog_timeout", message: "Capability inspection timed out"}}, 504);
+  open();
+  const input = await screen.findByLabelText("Display Name");
+  fireEvent.change(input, {target: {value: "Timed out save"}});
+  await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  const timeoutError = await screen.findByTestId("agent-save-error");
+  expect(timeoutError).toHaveTextContent(/timed out while validating settings/i);
+  expect(timeoutError).not.toHaveTextContent(/which features are in use/i);
+  expect(input).toHaveValue("Timed out save");
+
+  save = () => json({detail: {code: "catalog_busy", message: "Capability inspections are busy"}}, 503);
+  await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
+  const busyError = await screen.findByTestId("agent-save-error");
+  expect(busyError).toHaveTextContent(/busy validating capabilities/i);
 });
 
 it("surfaces a version conflict without replacing the draft or its base version", async () => {

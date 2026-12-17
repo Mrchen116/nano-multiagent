@@ -160,7 +160,13 @@ const MIME_EXTENSION_MAP: Record<string, string> = {
   'audio/mpeg': '.mp3',
   'audio/wav': '.wav',
   'video/mp4': '.mp4',
+  'video/x-m4v': '.m4v',
+  'video/quicktime': '.mov',
   'video/webm': '.webm',
+  'video/ogg': '.ogv',
+  'video/3gpp': '.3gp',
+  'video/x-matroska': '.mkv',
+  'video/x-msvideo': '.avi',
 };
 
 function appendFallbackExtension(name: string, contentType: string): string {

@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { z } from 'zod';
 import { imHttpError, imResourceError } from '@nano/product-contracts/im-http-error';
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 
 function jsonBody(reply: FastifyReply, payload: unknown, operation: string) {
   const media = String(reply.getHeader('content-type') ?? '').split(';',1)[0]?.toLowerCase();
@@ -18,6 +19,7 @@ export function checkErrorResponse(req: FastifyRequest, reply: FastifyReply, pay
   if (route === '/oauth/gmail/callback' && reply.statusCode === 400 &&
       String(reply.getHeader('content-type')).startsWith('text/html')) return;
   if (payload == null && (route.startsWith('/install/') || route.startsWith('/downloads/') || route.startsWith('/media/'))) return;
+  if (payload == null && reply.statusCode === 416 && route === mediaHttp.videoStream.url) return;
   const body = jsonBody(reply,payload,`${req.method} ${route} (${reply.statusCode})`);
   if (route.startsWith('/im/v1/intelligent-ui/api/') && imResourceError.safeParse(body).success) return;
   imHttpError.parse(body);

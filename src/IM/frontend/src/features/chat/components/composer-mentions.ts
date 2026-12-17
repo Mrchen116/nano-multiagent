@@ -1,4 +1,5 @@
 import type { MentionCandidate } from "../chat-types";
+import type { DraftTaskLink } from "./composer-task-links";
 
 export type DraftMention = {
   /** Visible text inserted into the composer textarea, e.g. `@Personal Assistant`. */
@@ -134,6 +135,7 @@ export function matchMentionTrigger(
   selectionStart: number,
   selectionEnd: number,
   mentions: readonly DraftMention[] = [],
+  taskLinks: readonly DraftTaskLink[] = [],
 ): MentionTriggerMatch | null {
   if (selectionStart !== selectionEnd) return null;
   const cursor = Math.max(0, Math.min(selectionStart, text.length));
@@ -144,6 +146,22 @@ export function matchMentionTrigger(
   const start = match.index;
   const resolved = resolveMentionSpans(text, mentions);
   if (resolved.some((span) => cursor > span.start && cursor <= span.end)) {
+    return null;
+  }
+  if (
+    taskLinks.some(
+      (span) =>
+        Boolean(span.label) &&
+        Boolean(span.url) &&
+        Number.isInteger(span.start) &&
+        Number.isInteger(span.end) &&
+        span.start >= 0 &&
+        span.end <= text.length &&
+        span.end - span.start === span.label.length &&
+        text.slice(span.start, span.end) === span.label &&
+        ((cursor > span.start && cursor <= span.end) || overlaps(start, cursor, span.start, span.end)),
+    )
+  ) {
     return null;
   }
 

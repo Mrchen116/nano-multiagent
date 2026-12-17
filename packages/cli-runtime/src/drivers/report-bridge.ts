@@ -134,7 +134,7 @@ export const THREAD_WORKER_TOOLS: readonly WorkerPluginToolSchema[] = [
   {
     name: 'thread_handback',
     description:
-      'Return ownership of this delegated thread back to the parent Main Agent once the matter is finished (status="done") or paused awaiting external input (status="waiting"). Always provide a clear summary and worth_remembering (set worth_remembering="none" if there are no durable preferences or facts to remember—do not invent memories). After handback, thread_read and thread_reply immediately stop working.',
+      'Return the thread to the parent when it should take over (status="done" or "waiting"). If the matter and participants’ intent still call for direct follow-up by you, end your turn and wait without polling. Both handback statuses immediately disable thread tools. Include a clear summary and worth_remembering ("none" if there is no durable information).',
     inputSchema: {
       type: 'object',
       properties: {

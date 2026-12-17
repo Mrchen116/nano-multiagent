@@ -104,11 +104,12 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
 const windowsInspectionStartupMs = 30 * 60_000;
 
 /** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
-export function inspectionTimeouts(windows: boolean, nodeCatalog = false) {
+export function inspectionTimeouts(windows: boolean, _nodeCatalog = false) {
   if (!windows) {
-    // Only the pre-write creation catalog can spend extra time loading installed modules.
-    // The worker limit also bounds startup without progress and remains the entire save/preview budget.
-    const startupMs = nodeCatalog ? 20_000 : 0, workerMs = 7_000, cleanupMs = 500;
+    // Managed POSIX inspections (creation, existing agent settings, and capability save validation)
+    // share bounded module-loading progress protection: stalled startups still fail at workerMs (7s),
+    // while active loading under local CPU pressure gets up to 20s before the 7s execution budget.
+    const startupMs = 20_000, workerMs = 7_000, cleanupMs = 500;
     const nodeMs = startupMs + workerMs + 2 * cleanupMs;
     return {startupMs, managedWorkerMs: workerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 1_000};
   }

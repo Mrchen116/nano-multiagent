@@ -629,6 +629,7 @@ actor Session {
         identityFlight?.task.cancel()
         identityFlight = nil
         requests.values.forEach { $0.cancel() }; requests.removeAll()
+        ProtectedMediaCleanup.notifyRevoked(conversationID: nil)
     }
     private func tracked(_ request: URLRequest, expected: Int) async throws -> (Data, HTTPURLResponse) {
         try await verifyLANIdentity()

@@ -1,10 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import {
   AGENT_FAILURE_CATEGORIES,
+  AGENT_LIFECYCLE_OBSERVED_STATES,
   inspectionTimeouts,
   isMainAgentRuntime,
   normalizeAgentWorkerPolicy,
   resolveAgentPresenceStatus,
   type AgentFailureCategory,
+  type AgentLifecycleObserved,
+  type AgentLifecycleSnapshot,
   type AgentWorkerPolicy,
   type CollaborationScope,
   type MainAgentRuntime,
@@ -12,6 +16,7 @@ import {
 import { sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import type { NodeCapabilities, NodeInput } from '@nano/product-contracts/node-rpc';
 import { all, fail, one, type ImContext, type Row } from './context.js';
+import { AgentLifecycles, lifecycle } from './agent-lifecycle.js';
 import { allowlistOptions, featureOptions, modelOptions, readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import {
   readSettingsSnapshot,
@@ -372,6 +377,23 @@ type LiveCatalogOutcome = {
 };
 
 const FAILURE_CATEGORIES = new Set<string>(AGENT_FAILURE_CATEGORIES);
+const OBSERVED_STATES = new Set<string>(AGENT_LIFECYCLE_OBSERVED_STATES);
+
+function normalizeObservedState(value: unknown): AgentLifecycleObserved {
+  return typeof value === 'string' && OBSERVED_STATES.has(value)
+    ? (value as AgentLifecycleObserved)
+    : 'enabled';
+}
+
+function projectLifecycle(state: AgentLifecycleSnapshot) {
+  return {
+    desired: state.desired,
+    observed: state.observed,
+    revision: state.revision,
+    applied_revision: state.applied_revision,
+    error_code: state.error_code ?? null,
+  };
+}
 
 /**
  * Resolve the avatar presence a managed Agent should report.
@@ -604,7 +626,9 @@ export class PersonalAgentManagement {
       const owner = ownerAccount(ctx.db, ownerId);
       const rows = all(
         ctx.db,
-        `SELECT p.*, n.alias AS node_alias, n.node_name, COALESCE(n.status, 'offline') AS node_record_status, COALESCE(l.desired, 'enabled') AS lifecycle_desired
+        `SELECT p.*, n.alias AS node_alias, n.node_name, COALESCE(n.status, 'offline') AS node_record_status,
+                COALESCE(l.desired, 'enabled') AS lifecycle_desired,
+                COALESCE(l.observed, 'enabled') AS lifecycle_observed
          FROM agent_profiles p
          JOIN nodes n ON n.node_id=p.node_id AND n.owner_id=p.owner_id
          LEFT JOIN agent_lifecycle l ON l.agent_id=p.agent_id
@@ -629,6 +653,7 @@ export class PersonalAgentManagement {
             node_online: Boolean(settingsConnection(ctx, profile)),
             ...managedAgentPresence(ctx.db, profile.agent_id, row.node_record_status),
             lifecycle_desired: row.lifecycle_desired === 'disabled' ? 'disabled' : 'enabled',
+            lifecycle_observed: normalizeObservedState(row.lifecycle_observed),
             workspace_root: profile.workspace_root,
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
             work_mode: profile.work_mode,
@@ -673,6 +698,7 @@ export class PersonalAgentManagement {
       const latestPending = activeConfigOperation(ctx.db, profile.agent_id, ownerId);
       const view = projectManagedAgent(profileResponse(profile, true));
       const urls = buildUrls(ctx, ownerUserId, ownerId, profile);
+      const lifecycleState = projectLifecycle(lifecycle(ctx.db, profile.agent_id));
       const nodeInfo = {
         node_id: profile.node_id,
         node_name: formatNodeName(nodeRow?.alias, nodeRow?.node_name, profile.node_id),
@@ -685,6 +711,7 @@ export class PersonalAgentManagement {
         return {
           agent: view,
           node: nodeInfo,
+          lifecycle: lifecycleState,
           config_source: 'current',
           pending_operation: null,
           capabilities: catalogResult.capabilities,
@@ -699,6 +726,7 @@ export class PersonalAgentManagement {
       return {
         agent: view,
         node: nodeInfo,
+        lifecycle: lifecycleState,
         config_source: hasLastKnown ? 'last_known' : 'saved_only',
         pending_operation: latestPending ? { operation_id: latestPending.operation_id, status: latestPending.status } : null,
         ...(hasLastKnown ? { last_known_summary: compactLastKnownSummary(snapshot.data as Row) } : {}),
@@ -866,6 +894,270 @@ export class PersonalAgentManagement {
           content: saved.content,
           version: saved.version,
           urls: { settings: buildUrls(ctx, ownerUserId, ownerId, profile).settings },
+        };
+      });
+    }
+
+    if (args.action === 'set_enabled') {
+      const retryStop = args.retry_stop === true;
+      if (args.retry_stop !== undefined && typeof args.retry_stop !== 'boolean') {
+        fail(422, { code: 'invalid_lifecycle_change', message: 'retry_stop must be a boolean' });
+      }
+      if (retryStop && args.enabled === true) {
+        fail(422, { code: 'invalid_lifecycle_change', message: 'retry_stop cannot be combined with enabled=true' });
+      }
+      if (!retryStop) {
+        if (typeof args.enabled !== 'boolean') {
+          fail(422, { code: 'invalid_lifecycle_change', message: 'enabled must be a boolean' });
+        }
+        const expectedRev = args.expected_lifecycle_revision;
+        if (typeof expectedRev !== 'number' || !Number.isInteger(expectedRev) || expectedRev < 1) {
+          fail(422, { code: 'invalid_lifecycle_change', message: 'expected_lifecycle_revision must be a positive integer' });
+        }
+      }
+      let requestId: string;
+      if (args.lifecycle_request_id !== undefined) {
+        if (typeof args.lifecycle_request_id !== 'string' || !args.lifecycle_request_id.trim() || args.lifecycle_request_id.length > 200) {
+          fail(422, { code: 'request_id_required', message: 'request_id must be a non-empty string (<= 200 chars)' });
+        }
+        requestId = args.lifecycle_request_id.trim();
+      } else {
+        requestId = `pa-lifecycle:${randomUUID()}`;
+      }
+      this.admitWrite();
+
+      const ops = configurationOperations(ctx);
+      return ops.serialized(targetAgentId, async () => {
+        this.admitWrite();
+        const profile = this.requireManagedProfile(targetAgentId, ownerId);
+        const before = lifecycle(ctx.db, targetAgentId);
+        const prior = one(
+          ctx.db,
+          'SELECT * FROM agent_lifecycle_requests WHERE agent_id=? AND request_id=?',
+          targetAgentId,
+          requestId,
+        );
+        if (retryStop && !prior && (before.desired !== 'disabled' || before.observed !== 'stop_unconfirmed')) {
+          fail(409, {
+            code: 'retry_stop_not_applicable',
+            message: 'retry_stop is only allowed when the Agent is disabled with stop_unconfirmed.',
+          });
+        }
+        const saved = new AgentLifecycles(ctx).change(
+          targetAgentId,
+          ownerUserId,
+          {
+            request_id: requestId,
+            ...(retryStop
+              ? {}
+              : {
+                  enabled: args.enabled as boolean,
+                  expected_revision: args.expected_lifecycle_revision as number,
+                }),
+          },
+          retryStop,
+        );
+        const targetDesired = args.enabled === true ? 'enabled' : 'disabled';
+        const status: 'applied' | 'pending_confirmation' | 'unchanged' =
+          !retryStop
+          && !prior
+          && before.desired === targetDesired
+          && before.observed === targetDesired
+          && before.applied_revision === before.revision
+            ? 'unchanged'
+            : saved.applied_revision === saved.revision && saved.observed === saved.desired
+              ? 'applied'
+              : 'pending_confirmation';
+        return {
+          status,
+          agent_id: profile.agent_id,
+          request_id: requestId,
+          lifecycle: projectLifecycle(saved),
+          urls: buildUrls(ctx, ownerUserId, ownerId, profile),
+        };
+      });
+    }
+
+    if (args.action === 'reconnect') {
+      if (args.force_unverified !== undefined && typeof args.force_unverified !== 'boolean') {
+        fail(422, { code: 'invalid_reconnect_request', message: 'force_unverified must be a boolean' });
+      }
+      const forceUnverified = args.force_unverified === true;
+      this.admitWrite();
+
+      const ops = configurationOperations(ctx);
+      return ops.serialized(targetAgentId, async () => {
+        this.admitWrite();
+        const initialProfile = this.requireManagedProfile(targetAgentId, ownerId);
+        if (activeConfigOperation(ctx.db, targetAgentId, ownerId)) {
+          try {
+            await ops.recover(targetAgentId, ownerId);
+          } catch {
+            // Re-check persisted state below so unresolved operations fail cleanly.
+          }
+          if (activeConfigOperation(ctx.db, targetAgentId, ownerId)) {
+            fail(409, {
+              code: 'config_operation_pending',
+              message: 'A configuration update is still pending confirmation on this Agent.',
+            });
+          }
+        }
+        const current = this.requireManagedProfile(targetAgentId, ownerId);
+        const mainRuntime = (current.main_runtime ?? 'dsh') as MainAgentRuntime;
+        const urls = buildUrls(ctx, ownerUserId, ownerId, current);
+        const state = lifecycle(ctx.db, targetAgentId);
+        if (current.work_mode !== 'global') {
+          fail(409, {
+            code: 'single_thread_reconnect_unsupported',
+            message: 'Only global Agents support main runtime reconnect.',
+          });
+        }
+        if (state.desired !== 'enabled' || current.is_stale) {
+          fail(409, {
+            code: 'agent_unavailable',
+            message: 'The Agent must be enabled before reconnecting its main runtime.',
+          });
+        }
+        if (current.node_id && ctx.updates?.gate(current.node_id)) {
+          fail(409, {
+            code: 'node_updating',
+            message: 'Computer is updating; try again when it reconnects.',
+          });
+        }
+        requireSettingsNodeOnline(ctx, current);
+        if (initialProfile.node_id !== current.node_id) {
+          fail(409, { code: 'agent_unavailable', message: 'Agent host changed while preparing reconnect.' });
+        }
+
+        const verify = await ctx.gateway.request(current.node_id!, 'node.runtime.verify', {
+          action: 'verify',
+          verification_id: randomUUID(),
+          main_runtime: mainRuntime,
+          default_model: current.default_model ?? null,
+          reasoning_effort: current.reasoning_effort ?? null,
+        });
+        if (!verify) {
+          fail(409, { code: 'agent_node_offline', message: 'The Agent computer is offline. Reconnect it before making changes.' });
+        }
+        if (verify.status === 'failed') {
+          const code = verify.code ?? 'connection_failed';
+          return {
+            status: 'verification_failed',
+            agent_id: current.agent_id,
+            main_runtime: mainRuntime,
+            verification_code: code,
+            message: `Runtime verification failed (${code}). Fix the model/CLI login or network issue before reconnecting.`,
+            can_force: false,
+            urls,
+          };
+        }
+        let forced = false;
+        if (verify.status === 'timeout' || verify.status === 'unsupported') {
+          const verificationCode: 'timeout' | 'unsupported' =
+            verify.status === 'unsupported' ? 'unsupported' : 'timeout';
+          if (!forceUnverified) {
+            return {
+              status: 'verification_uncertain',
+              agent_id: current.agent_id,
+              main_runtime: mainRuntime,
+              verification_code: verificationCode,
+              message:
+                verificationCode === 'timeout'
+                  ? "Runtime verification timed out; the engine was not reconnected. If the owner explicitly approves retrying without verification, retry reconnect with force_unverified=true using the owner's new confirmation source_message_id."
+                  : "This runtime does not support automatic verification; the engine was not reconnected. If the owner explicitly approves retrying without verification, retry reconnect with force_unverified=true using the owner's new confirmation source_message_id.",
+              can_force: true,
+              urls,
+            };
+          }
+          forced = true;
+        } else if (verify.status !== 'verified') {
+          return {
+            status: 'failed',
+            agent_id: current.agent_id,
+            main_runtime: mainRuntime,
+            code: verify.code ?? 'verification_cancelled',
+            message: 'Runtime verification did not complete.',
+            urls,
+          };
+        }
+        if (!verify.ticket) {
+          return {
+            status: 'failed',
+            agent_id: current.agent_id,
+            main_runtime: mainRuntime,
+            code: 'verification_ticket_missing',
+            message: 'Node did not return a runtime verification ticket.',
+            urls,
+          };
+        }
+
+        // Re-verify PA binding, lifecycle, and node readiness before executing the live reconnect.
+        this.admitWrite();
+        const latestProfile = this.requireManagedProfile(targetAgentId, ownerId);
+        const latestState = lifecycle(ctx.db, targetAgentId);
+        if (latestProfile.work_mode !== 'global' || latestState.desired !== 'enabled' || latestProfile.is_stale) {
+          return {
+            status: 'failed',
+            agent_id: latestProfile.agent_id,
+            main_runtime: (latestProfile.main_runtime ?? 'dsh') as MainAgentRuntime,
+            code: 'agent_unavailable',
+            message: 'The Agent is no longer enabled or available for reconnect.',
+            urls,
+          };
+        }
+        if (latestProfile.node_id && ctx.updates?.gate(latestProfile.node_id)) {
+          fail(409, {
+            code: 'node_updating',
+            message: 'Computer is updating; try again when it reconnects.',
+          });
+        }
+        requireSettingsNodeOnline(ctx, latestProfile);
+
+        const reconnect = await ctx.gateway.request(latestProfile.node_id!, 'agent.runtime.reconnect', {
+          agent_id: latestProfile.agent_id,
+          lifecycle_revision: latestState.revision,
+          runtime_verification: {
+            ticket: verify.ticket,
+            ...(forced ? { allow_unverified: true } : {}),
+          },
+        });
+        if (!reconnect) {
+          fail(409, { code: 'agent_node_offline', message: 'The Agent computer is offline. Reconnect it before making changes.' });
+        }
+        if (reconnect.ok) {
+          return {
+            status: 'reconnected',
+            agent_id: latestProfile.agent_id,
+            main_runtime: (latestProfile.main_runtime ?? 'dsh') as MainAgentRuntime,
+            verification: forced ? 'forced_unverified' : 'verified',
+            urls,
+          };
+        }
+        if (reconnect.message === 'agent_busy') {
+          return {
+            status: 'busy',
+            agent_id: latestProfile.agent_id,
+            main_runtime: (latestProfile.main_runtime ?? 'dsh') as MainAgentRuntime,
+            code: 'agent_busy',
+            message: 'The Agent is currently busy. Wait for it to finish or stop it before reconnecting.',
+            urls,
+          };
+        }
+        const failCode = reconnect.message || 'reconnect_failed';
+        return {
+          status: 'failed',
+          agent_id: latestProfile.agent_id,
+          main_runtime: (latestProfile.main_runtime ?? 'dsh') as MainAgentRuntime,
+          code: failCode,
+          message:
+            failCode === 'runtime_verification_expired'
+              ? 'Runtime verification expired before reconnect completed. Retry the reconnect.'
+              : failCode === 'agent_unavailable'
+                ? 'The Agent is unavailable for reconnect.'
+                : failCode === 'recovery_failed'
+                  ? 'Runtime reconnect recovery failed on the computer.'
+                  : `Runtime reconnect failed (${failCode}).`,
+          urls,
         };
       });
     }

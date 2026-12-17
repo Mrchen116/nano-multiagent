@@ -128,7 +128,7 @@ const methods = {
   'workflow.acknowledge': rpc(input({runId: id}), accepted),
   'approval.answer': rpc(input({requestId: id, decision: z.enum(['allowed-once', 'rejected']), reason: text.optional()}), z.object({answered: z.literal(true)})),
   'worker.thread.deliver': rpc(input({
-    ...agent, ...session, workerId: id, threadTarget: id, messageId: id,
+    ...agent, ...session, workerId: id, threadTarget: id, messageId: id, bindingCreatedAt: z.number().optional(),
     mode: z.enum(['user_message', 'fallback_notice']), text,
     images: z.array(z.object({
       mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),

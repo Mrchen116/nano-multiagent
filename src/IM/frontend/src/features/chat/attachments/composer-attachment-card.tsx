@@ -1,10 +1,13 @@
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import * as Dialog from "@radix-ui/react-dialog";
+import { Film, Play, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { ComposerUpload } from "../components/composer-draft-store";
 import { FileTypeBadge, fileAttachmentMeta, isRasterImageMime } from "./attachment-chip";
 import { AttachmentLink } from "./attachment-link";
+import { formatVideoDuration, VIDEO_PLAY_EVENT } from "./message-video";
 
 /** Re-enable a retained upload when its server cooldown expires. */
 export function useUploadRetryClock(uploads: ComposerUpload[]) {
@@ -40,13 +43,60 @@ export function ComposerAttachmentCard({ item, busy, retryClock, onRemove, onRet
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const image = isRasterImageMime(item.file.type);
+  const video = !image && isVideoAttachment(item.file.name, item.attachment?.content_type ?? item.file.type);
   const [preview, setPreview] = useState<string>();
+  const [videoDuration, setVideoDuration] = useState<number | null>(null);
+  const [videoPoster, setVideoPoster] = useState<string | null>(null);
   useEffect(() => {
-    if (!image) return;
+    if (!image && !video) return;
     const url = URL.createObjectURL(item.file);
     setPreview(url);
+    setVideoDuration(null);
+    setVideoPoster(null);
     return () => URL.revokeObjectURL(url);
-  }, [item.file, image]);
+  }, [item.file, image, video]);
+
+  useEffect(() => {
+    if (!video || !preview) return;
+    let cancelled = false;
+    const probe = document.createElement("video");
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.preload = "metadata";
+    const captureFrame = () => {
+      if (cancelled) return;
+      if (Number.isFinite(probe.duration) && probe.duration > 0) {
+        setVideoDuration(probe.duration);
+      }
+      if (probe.videoWidth > 0 && probe.videoHeight > 0) {
+        try {
+          const canvas = document.createElement("canvas");
+          const scale = Math.min(1, 240 / Math.max(probe.videoWidth, probe.videoHeight));
+          canvas.width = Math.max(1, Math.round(probe.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(probe.videoHeight * scale));
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
+            setVideoPoster(canvas.toDataURL("image/jpeg", 0.72));
+          }
+        } catch {
+          // Ignore canvas taint or unsupported headless decode.
+        }
+      }
+    };
+    probe.addEventListener("loadedmetadata", () => {
+      if (!cancelled && Number.isFinite(probe.duration) && probe.duration > 0) {
+        setVideoDuration(probe.duration);
+      }
+    });
+    probe.addEventListener("loadeddata", captureFrame, { once: true });
+    probe.src = `${preview}#t=0.001`;
+    return () => {
+      cancelled = true;
+      probe.removeAttribute("src");
+      probe.load();
+    };
+  }, [video, preview]);
 
   const loading = item.status === "queued" || item.status === "uploading";
   const failed = item.status === "failed";
@@ -66,7 +116,9 @@ export function ComposerAttachmentCard({ item, busy, retryClock, onRemove, onRet
     : (zh ? "上传失败" : "Upload failed");
   const loadingLabel = item.status === "queued" ? (zh ? "等待上传" : "Waiting to upload") : (zh ? "正在上传" : "Uploading");
 
-  return <div className={`chat-composer-attachment${image ? " chat-composer-attachment--image" : ""}${failed ? " chat-composer-attachment--failed" : ""}`}>
+  const durationLabel = formatVideoDuration(videoDuration);
+
+  return <div className={`chat-composer-attachment${image ? " chat-composer-attachment--image" : ""}${video ? " chat-composer-attachment--video" : ""}${failed ? " chat-composer-attachment--failed" : ""}`}>
     <div className="chat-composer-attachment-preview">
       {image ? <Dialog.Root>
         <Dialog.Trigger asChild>
@@ -83,6 +135,47 @@ export function ComposerAttachmentCard({ item, busy, retryClock, onRemove, onRet
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
             </Dialog.Close>
             <img src={preview} alt={item.file.name} />
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root> : video ? <Dialog.Root>
+        <Dialog.Trigger asChild>
+          <button type="button" className="chat-composer-attachment-video-trigger" disabled={!preview}
+            title={item.file.name}
+            aria-label={zh ? `预览待发视频 ${item.file.name}` : `Preview video ${item.file.name}`}>
+            {videoPoster
+              ? <img src={videoPoster} alt={item.file.name} className="chat-composer-attachment-video-poster" />
+              : <span className="chat-composer-attachment-video-fallback" aria-hidden="true"><Film size={18} strokeWidth={1.75} /></span>}
+            <span className="chat-composer-attachment-video-play" aria-hidden="true">
+              <Play size={12} fill="currentColor" strokeWidth={2} />
+            </span>
+            {durationLabel && <span className="chat-composer-attachment-video-duration">{durationLabel}</span>}
+          </button>
+        </Dialog.Trigger>
+        <Dialog.Portal>
+          <Dialog.Overlay className="chat-image-preview-overlay" />
+          <Dialog.Content className="chat-video-modal" aria-describedby={undefined}>
+            <div className="chat-video-modal-header">
+              <div className="chat-video-modal-title-group">
+                <Dialog.Title className="chat-video-modal-title">{item.file.name}</Dialog.Title>
+                {durationLabel && <span className="chat-video-modal-meta">{durationLabel}</span>}
+              </div>
+              <Dialog.Close className="chat-video-modal-close" aria-label={zh ? "关闭视频预览" : "Close video preview"}>
+                <X size={18} strokeWidth={2} aria-hidden="true" />
+              </Dialog.Close>
+            </div>
+            <div className="chat-video-modal-body">
+              {preview && (
+                <video
+                  className="chat-video-modal-player"
+                  src={preview}
+                  controls
+                  autoPlay
+                  playsInline
+                  aria-label={item.file.name}
+                  onPlay={() => window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: `composer:${item.id}` }))}
+                />
+              )}
+            </div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root> : <div className="chat-composer-attachment-document" title={item.file.name}>

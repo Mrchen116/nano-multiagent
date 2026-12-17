@@ -255,6 +255,7 @@ export interface AgentDetailState {
   display: SettingsRead<ConfigurationDisplay>;
   ready: boolean;
   liveCapabilities: boolean;
+  liveModelsReady: boolean;
   pendingOperation: { operation_id: string; status: string } | null;
 }
 
@@ -662,19 +663,25 @@ export async function createNodeAgent(nodeId: string, next: NodeAgentCreateReque
  * Args:
  *   signal: Cancels reads superseded by a connection change.
  */
-export async function getAgentDetailState(agentId: string, signal?: AbortSignal, savedOnly = false): Promise<AgentDetailState> {
-  const result = await requestJson(controlHttp.settings.request(agentId,savedOnly), signal);
+export async function getAgentDetailState(agentId: string, signal?: AbortSignal, view: boolean | "saved" | "models" = false): Promise<AgentDetailState> {
+  const result = await requestJson(controlHttp.settings.request(agentId,view), signal);
   const config = normalizeAgentConfigResponse(result.config);
   const display = result.display.data;
+  const liveModels = result.live_models ?? null;
   // Display labels may survive a disconnect; they are deliberately not a live catalogue.
   const capabilities = result.live_capabilities
     ? toCapabilitySnapshot(result.live_capabilities, null)
     : toCapabilitySnapshot({
         node_id: result.node.node_id ?? "",
         node_name: config.node_name ?? undefined,
-        model_options: display?.models ?? [],
+        model_options: liveModels?.models ?? display?.models ?? [],
         inherited_approval_rules: display?.inherited_approval_rules ?? null,
-        platform_default_model: display?.derived_current ? display.models.find(model => model.source === "inherited")?.name : null,
+        platform_default_model: liveModels
+          ? liveModels.platform_default_model
+          : (display?.derived_current ? display.models.find(model => model.source === "inherited")?.name : null),
+        ...(liveModels?.tool_approval_model !== undefined ? { tool_approval_model: liveModels.tool_approval_model } : {}),
+        ...(liveModels?.worker_runtimes ? { worker_runtimes: liveModels.worker_runtimes } : {}),
+        ...(liveModels?.main_runtimes ? { main_runtimes: liveModels.main_runtimes } : {}),
         tools: display?.tools ?? config.tool_allowlist.map(name => ({name, description: ""})),
         skills: display?.skills.map(skill => ({...skill,description:skill.description ?? ""})) ?? config.skills.map(name => ({name, description: ""})),
         features: display?.features.map(feature => ({...feature, label_i18n:feature.label_i18n ?? "", help_i18n:feature.help_i18n ?? "", default_on: feature.enabled ?? false, available: false, requires: {features: [], tools: [], skills: []}})) ??
@@ -686,6 +693,7 @@ export async function getAgentDetailState(agentId: string, signal?: AbortSignal,
     capabilities, owningNode: null,
     display: result.display, ready: result.ready,
     liveCapabilities: result.live_capabilities !== null,
+    liveModelsReady: result.live_capabilities !== null || liveModels !== null,
     pendingOperation: result.pending_operation,
   };
 }
