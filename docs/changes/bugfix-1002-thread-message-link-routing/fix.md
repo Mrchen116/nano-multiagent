@@ -39,12 +39,12 @@ Platform-Parity-Exempt: 后端 `apps/im-server/src/work.ts` 的 `source.url` 补
 
 1. **`apps/im-server/src/work.ts`**：在 `projectItem` 构造 `source.url` 时，若 `m.thread_root_message_id` 非空，按全仓规范格式输出 `?thread=${encodeURIComponent(m.thread_root_message_id)}&message_id=${encodeURIComponent(m.id)}`；主线消息（含话题根消息自身）保持 `?message_id=${encodeURIComponent(m.id)}`。
 2. **`src/IM/frontend/src/features/chat/chat-workspace-page.tsx`**：
-   - 将原 `showContext` 拆分为 `contextEnabled`（控制 `useInfiniteQuery` 启用与错误/加载提示）与 `hasContextWindow`（仅当 `contextEnabled && !contextMissing && Boolean(context.data) && !isAccessDenied(context.error)` 且清理版本一致时为真）；
-   - `displayedTimeline`、`hasMoreHistory`、`isLoadingHistory`、`onLoadOlder`、`onExitContext`、`unreadThreads`、`initialHistoryStatus`、`collaborationContent` 与顶部上下文翻页/「回到最新消息」按钮均以 `hasContextWindow` 为准，从而在 `/context` 返回 404 或暂态 503 且尚无上下文数据时保持主时间线可见、不白屏，同时在 404 时恢复 `canTrackLiveReading` 且不显示冗余的「回到最新消息」，在暂态错误时保留「重试」按钮，在 403 撤权时显示「无法读取此聊天」而不给误导性重试；
-   - 显式抽出 `sourceLookupEnabled`，并在 `sourceLookup.queryFn` 中同步 `observeExecutionCleanup` 与撤权失效；当主历史首屏读取失败（`messagesQuery.isError && hasMoreHistory === null`）时直接提示「无法读取此聊天」，不再因禁用查询 `isPending === true` 永久卡在「正在定位原消息…」。
+   - 将原 `showContext` 拆分为 `contextEnabled`（控制 `useInfiniteQuery` 启用与错误/加载提示）与 `hasContextWindow`（仅当 `contextEnabled && !contextMissing && Boolean(context.data) && !contextForbidden` 且清理版本一致时为真）；
+   - 显式区分 `contextForbidden`（仅 `status === 403`）、`contextMissing`（`contextDiscarded` 或首屏 `404` 且无 `context.data`）与 `contextPageMissing`（已加载首屏后翻页游标 `404`）：首屏 404/503 无数据时回退显示主时间线并避免白屏，已加载窗口后翻页游标 404 时保留当前窗口与「回到最新消息」而不误报「无法读取此聊天」，仅 `403` 走访问拒绝提示；`/context` pending 文案同样受 `isOnlineAuth` 约束；
+   - 显式抽出 `sourceLookupEnabled` 与 `sourceMissing`，在 `sourceLookup.queryFn` 中同步 `observeExecutionCleanup` 与撤权失效，同时在 `sourceMissing` 与 `contextMissing` 两种 404 回退下统一恢复 `canTrackLiveReading`；主历史首屏读取失败（`messagesQuery.isError && hasMoreHistory === null`）时直接提示「无法读取此聊天」，不再因禁用查询 `isPending === true` 永久卡在「正在定位原消息…」。
 3. **回归测试**：
    - `apps/im-server/tests/threads.test.ts`：覆盖 `read`（主线根消息、话题 `thread_root`、话题回复）、单消息 `read(message_id=...)` 与 `search` 命中话题回复的 `source.url` 精确断言；
-   - `src/IM/frontend/src/features/chat/chat-source-navigation.test.tsx`：覆盖 `/context` 404 不白屏且无冗余「回到最新消息」、`/context` 暂态 503 不白屏且重试恢复、规范 `?thread=&message_id=` 直达话题无需额外单消息查询，以及主消息列表 500 失败时不卡在「正在定位原消息…」。
+   - `src/IM/frontend/src/features/chat/chat-source-navigation.test.tsx`：覆盖 `sourceLookup` 404 与 `/context` 404 不白屏、无冗余「回到最新消息」且恢复 `POST /read` 已读水位、`/context` 暂态 503 不白屏且重试恢复、已加载窗口后翻页游标 404 保留窗口与「回到最新消息」而不误报读权限失败、规范 `?thread=&message_id=` 直达话题无需额外单消息查询，以及主消息列表 500 失败时不卡在「正在定位原消息…」。
 
 ## 验证
 

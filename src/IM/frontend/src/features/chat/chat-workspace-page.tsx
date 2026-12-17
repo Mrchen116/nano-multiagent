@@ -1066,13 +1066,19 @@ export function ChatWorkspacePage() {
   }, [sourceThreadRoot, selfUserId, location, navigate]);
   let sourceNotice = "";
   let retrySourceLookup = false;
+  const sourceMissing = Boolean(
+    needsSourceLookup &&
+    activeConversation &&
+    sourceLookup.isError &&
+    (sourceLookup.error as {status?: number}).status === 404,
+  );
   if (needsSourceLookup && activeConversation) {
     if (messagesQuery.isError && hasMoreHistory === null) {
       sourceNotice = "无法读取此聊天";
     } else if ((sourceLookupEnabled && (sourceLookup.isFetching || sourceLookup.isPending)) || sourceThreadRoot || (!sourceLookupEnabled && isOnlineAuth && messagesQuery.isLoading)) {
       sourceNotice = "正在定位原消息…";
     } else if (sourceLookup.isError) {
-      if ((sourceLookup.error as {status?: number}).status === 404) {
+      if (sourceMissing) {
         // The message lookup can return 404 even when the chat is still readable.
         sourceNotice = "聊天已打开，但原消息已不可定位";
       } else if (isAccessDenied(sourceLookup.error)) {
@@ -1190,15 +1196,18 @@ export function ChatWorkspacePage() {
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const contextMissing = contextDiscarded || (contextEnabled && (context.error as {status?:number} | null)?.status === 404 && !context.data);
+  const contextStatus = (context.error as {status?:number} | null)?.status;
+  const contextForbidden = contextEnabled && contextStatus === 403;
+  const contextMissing = contextDiscarded || (contextEnabled && contextStatus === 404 && !context.data);
+  const contextPageMissing = contextEnabled && contextStatus === 404 && Boolean(context.data);
   const hasContextWindow = Boolean(
     contextEnabled &&
     !contextMissing &&
     context.data &&
-    !isAccessDenied(context.error) &&
+    !contextForbidden &&
     !context.data.pages.some(page => page.execution_cleanup_revision !== cleanupRevision),
   );
-  const canTrackLiveReading = !explicitLocator || Boolean(threadLocator) || contextMissing || (targetInLiveTimeline && !hasContextWindow);
+  const canTrackLiveReading = !explicitLocator || Boolean(threadLocator) || sourceMissing || contextMissing || (targetInLiveTimeline && !hasContextWindow);
   const contextTimeline = useMemo(() => {
     if (!hasContextWindow || !context.data) return [];
     const live = new Map(visibleTimeline.flatMap(item => item.type === "message" ? [[item.message.id, item] as const] : []));
@@ -1207,9 +1216,9 @@ export function ChatWorkspacePage() {
       .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
   }, [hasContextWindow, context.data, visibleTimeline]);
   const displayedTimeline = hasContextWindow ? contextTimeline : visibleTimeline;
-  const visibleLocatorNotice = sourceNotice || (contextMissing ? "聊天已打开，但原消息已不可定位"
-    : contextEnabled && context.isError ? (isAccessDenied(context.error) ? "无法读取此聊天" : "无法定位原消息，请重试")
-    : contextEnabled && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
+  const visibleLocatorNotice = sourceNotice || (contextMissing || contextPageMissing ? "聊天已打开，但原消息已不可定位"
+    : contextEnabled && context.isError ? (contextForbidden ? "无法读取此聊天" : "无法定位原消息，请重试")
+    : isOnlineAuth && contextEnabled && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
 
   useEffect(() => {
     historyRequestRef.current?.controller.abort();
@@ -2231,7 +2240,7 @@ export function ChatWorkspacePage() {
           {context.hasPreviousPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchPreviousPage()}>{t("chat.messagePane.earlierContext")}</button>}
           {context.hasNextPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchNextPage()}>{t("chat.messagePane.laterContext")}</button>}
         </>}
-        {contextEnabled && context.isError && !contextMissing && !isAccessDenied(context.error) && <button type="button" onClick={() => {
+        {contextEnabled && context.isError && !contextMissing && !contextPageMissing && !contextForbidden && <button type="button" onClick={() => {
           if (context.isFetchPreviousPageError) void context.fetchPreviousPage();
           else if (context.isFetchNextPageError) void context.fetchNextPage();
           else void context.refetch();
