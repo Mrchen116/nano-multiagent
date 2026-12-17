@@ -118,13 +118,15 @@ export class ConfigurationScopes extends Service {
       .sort();
   }
   /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat or thread-binding changes). */
-  refreshTools(agentId: string, releasedWorkerId?: string): void {
-    if (releasedWorkerId) {
+  refreshTools(agentId: string, bindingWorkerId?: string): void {
+    if (bindingWorkerId) {
       for (const scope of this.agents.values()) {
-        if (scope.agent.id === releasedWorkerId && scope.disposeThreadTools) {
-          const dispose = scope.disposeThreadTools;
+        if (scope.agent.id !== bindingWorkerId || scope.config.agentId !== agentId) continue;
+        if (globalWorkRole(scope.agent, scope.config) === 'worker' && this.host.nanoWorkers.isThreadDelegated(scope.agent.id)) {
+          scope.disposeThreadTools ??= GlobalMode.registerThreadTools(scope.agent.ctx);
+        } else {
+          scope.disposeThreadTools?.();
           scope.disposeThreadTools = undefined;
-          dispose();
         }
       }
     }

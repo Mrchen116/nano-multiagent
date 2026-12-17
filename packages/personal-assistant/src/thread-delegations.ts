@@ -7,6 +7,7 @@ export const THREAD_FALLBACK_TIMEOUT_MS = 120_000;
 
 export type ThreadDelegationEndReason =
   | 'handback'
+  | 'rebind_failed'
   | 'undelegate'
   | 'stop_command'
   | 'stop_word'
@@ -244,6 +245,22 @@ export class ThreadDelegationStore {
       .prepare("SELECT * FROM thread_delegations WHERE agent_id=? AND worker_id=? AND status='active'")
       .get(agentId, workerId) as DelegationRow | undefined;
     return row ? decodeDelegation(row) : undefined;
+  }
+
+  /** Async work from a released binding must not reach a later binding of the same pair. */
+  isCurrent(binding: ThreadDelegationRecord): boolean {
+    const active = this.activeByTarget(binding.agentId, binding.threadTarget);
+    return active?.workerId === binding.workerId && active.createdAt === binding.createdAt;
+  }
+
+  /** A failed delivery attempt must not erase the preceding voluntary handback. */
+  canRebind(agentId: string, workerId: string, target: string): boolean {
+    const last = this.db.prepare(`
+      SELECT thread_target, end_reason FROM thread_delegations
+      WHERE agent_id=? AND worker_id=? AND (status='active' OR end_reason!='rebind_failed')
+      ORDER BY rowid DESC LIMIT 1
+    `).get(agentId, workerId);
+    return last?.thread_target === target && last.end_reason === 'handback';
   }
 
   /** List all active delegations owned by one Agent, newest updated first. */

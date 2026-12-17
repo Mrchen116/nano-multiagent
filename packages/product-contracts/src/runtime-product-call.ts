@@ -123,6 +123,7 @@ export const productCalls = {
     label: text,
     runtime: id,
     thread_target: id,
+    rebind: z.literal(true).optional(),
   }), dataObject),
   'thread_delegation.undelegate': rpc(z.object({
     worker_id: id,

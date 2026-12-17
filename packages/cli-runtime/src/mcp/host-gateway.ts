@@ -374,11 +374,11 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'delegate_worker',
-    description: 'Delegate background work through this tool only. Start with prompt and optional runtime or thread_target (chat:root). Send a follow-up with worker_id and prompt. Stop with worker_id. Wait for the completion callback.',
+    description: 'Start a worker with prompt and optional runtime or thread_target (chat:root) for direct replies. Send with worker_id and prompt to continue without changing routing. After handback, include the original thread_target on send to restore direct replies by that same idle worker. Use undelegate to reclaim the thread or stop to also interrupt the worker.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['start', 'send', 'stop'] },
+        action: { type: 'string', enum: ['start', 'send', 'undelegate', 'stop'] },
         worker_id: { type: 'string' },
         label: { type: 'string' },
         runtime: {
@@ -396,7 +396,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'read_worker',
-    description: 'List this session’s delegated workers or supply worker_id for its status, summary and reports. Do not poll after dispatch.',
+    description: 'List this session’s delegated workers or supply worker_id for its status, active thread_target, summary and reports. Do not poll after dispatch.',
     inputSchema: {
       type: 'object',
       properties: {

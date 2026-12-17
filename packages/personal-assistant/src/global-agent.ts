@@ -123,7 +123,7 @@ export class GlobalAgent {
     this.unsubscribe = options.runtime.onNotification((method, params) => {
       if (method === 'product.cancel') { this.calls.get((params as { operationId: string }).operationId)?.abort(); return; }
       if (method === 'worker.thread.terminated') {
-        const data = params as { agentId: string; sessionId: string; workerId: string; threadTarget: string; state: 'failed' | 'interrupted'; reason: string };
+        const data = params as { agentId: string; sessionId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string };
         this.options.store.lifecycle
           .run(data.agentId, undefined, () => this.handleWorkerThreadTerminated(data))
           .catch(options.onError);
@@ -2601,8 +2601,23 @@ export class GlobalAgent {
         message: `Worker ${workerId} already holds another active thread.`,
       };
     }
+    const rebind = args.rebind === true;
+    const canResume = () => this.options.store.threadDelegations.canRebind(binding.agentId, workerId, canonicalThreadTarget);
+    const mismatch = { ok: false, code: 'thread_rebind_unavailable', message: 'Only the same worker and its original handed-back thread can resume direct delivery.' };
+    if (rebind && !canResume()) return mismatch;
+    // An external main engine has no Nano classifier for non-owner outbound messages.
+    if (rebind && isExternalCliMainRuntime(config) && !config.approval?.dangerouslySkipPermissions) {
+      const context = await this.messageContext(binding, { target: canonicalThreadTarget });
+      if (context.recipient.kind !== 'owner') {
+        return { ok: false, code: 'thread_review_unavailable', message: 'Cannot review direct replies here. Keep the thread and continue with the worker in the background.' };
+      }
+    }
     // Authoritatively validate thread root + membership/write access on IM and follow group threads automatically.
     await this.query(binding, { action: 'thread_follow', target: canonicalThreadTarget });
+    if (rebind && !canResume()) return mismatch;
+    if (this.options.inbox.hasUnreadTarget(binding.agentId, canonicalThreadTarget)) {
+      return { ok: false, code: 'thread_has_unread', message: 'Read the new messages in this thread before delegating it.' };
+    }
     const record = this.options.store.threadDelegations.bind({
       agentId: binding.agentId,
       threadTarget: canonicalThreadTarget,
@@ -2618,6 +2633,7 @@ export class GlobalAgent {
       worker_id: record.workerId,
       thread_target: record.threadTarget,
       canonical_thread_target: record.threadTarget,
+      binding_created_at: record.createdAt,
       conversation_id: record.conversationId,
       conversation_name: String(info.name ?? ''),
       conversation_type: String(info.type ?? 'direct'),
@@ -2635,7 +2651,7 @@ export class GlobalAgent {
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       binding.agentId,
       { workerId },
-      reason === 'stop' ? 'undelegate' : 'undelegate',
+      reason === 'rebind_failed' ? 'rebind_failed' : 'undelegate',
       this.clockNow(),
     );
     if (!released) {
@@ -2864,6 +2880,7 @@ export class GlobalAgent {
           signal,
         }, paths, filePaths, call.args.attachments)
       : call.args.attachments === undefined ? undefined : chatAttachments(call.args.attachments);
+    if (!this.options.store.threadDelegations.isCurrent(active)) throw new Error('thread_not_delegated: Thread ownership changed during upload.');
     const response = await this.publishMessage({
       node_id: this.options.nodeId,
       to: `conversation:${active.conversationId}`,
@@ -2876,7 +2893,9 @@ export class GlobalAgent {
     });
     const messageId = typeof response.payload.message_id === 'string' ? response.payload.message_id : '';
     const replyAt = this.clockNow();
-    const settledIds = this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyAt);
+    const settledIds = this.options.store.threadDelegations.isCurrent(active)
+      ? this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyAt)
+      : [];
     for (const msgId of settledIds) {
       this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
     }
@@ -2910,7 +2929,7 @@ export class GlobalAgent {
       ? `[Thread worker ${kind} | worker_id=${workerId} | label=${label} | thread=${shortTarget}]`
       : `[Worker ${kind} | worker_id=${workerId}]`;
     const guide = kind === 'needs_parent'
-      ? 'Supply the requested background/memory/context back to this worker using delegate_worker(action="send", worker_id, message).'
+      ? 'Use delegate_worker(action="send") without thread_target to give this worker the requested context.'
       : kind === 'out_of_scope'
         ? 'The user raised an out-of-scope request inside the delegated thread. Handle or dispatch it separately from the main session.'
         : 'Review the decision needed and respond to this worker via delegate_worker(action="send") or coordinate with the appropriate party.';
@@ -2978,7 +2997,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       config.agentId,
@@ -2987,6 +3005,7 @@ export class GlobalAgent {
       now,
     );
     if (!released) return;
+    const binding = this.binding(config);
     await this.options.runtime.request('worker.thread.stop', {
       agentId: config.agentId,
       sessionId: binding.sessionId,
@@ -3011,6 +3030,7 @@ export class GlobalAgent {
     this.options.inbox.settleMessageRelays(config.agentId, input.message.id, 'completed');
     this.scheduleReceipts();
     this.armBackground();
+    await this.main(config);
     const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
     await this.submitThreadDelegationNotice(
       config,
@@ -3039,7 +3059,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const rawContent = String(input.message.content ?? '');
     if (!this.isAddressedOnlyElsewhere(config, input) && input.message.sender_type === 'user' && matchDelegatedStopPhrase(rawContent)) {
@@ -3050,6 +3069,7 @@ export class GlobalAgent {
         now,
       );
       if (!released) return;
+      const binding = this.binding(config);
       await this.options.runtime.request('worker.thread.stop', {
         agentId: config.agentId,
         sessionId: binding.sessionId,
@@ -3067,6 +3087,7 @@ export class GlobalAgent {
       }
       this.scheduleReceipts();
       this.armBackground();
+      await this.main(config);
       const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
       await this.submitThreadDelegationNotice(
         config,
@@ -3077,6 +3098,7 @@ export class GlobalAgent {
       await this.wake(config, binding);
       return;
     }
+    // Persist before session.ensure can yield to handback and its ordered replay.
     const enqueued = this.options.store.threadDelegations.enqueuePendingMessage({
       agentId: config.agentId,
       threadTarget: delegation.threadTarget,
@@ -3088,13 +3110,18 @@ export class GlobalAgent {
     });
     if (!enqueued.inserted) return;
     if (input.message.sender_type === 'user') this.armBackground();
+    const binding = await this.main(config);
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     const formatted = await this.formatDelegatedThreadMessage(config, input);
+    // Attachment staging can outlive handback. The old message was already replayed.
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     try {
       const delivered = await this.options.runtime.request('worker.thread.deliver', {
         agentId: config.agentId,
         sessionId: binding.sessionId,
         workerId: delegation.workerId,
         threadTarget: delegation.threadTarget,
+        bindingCreatedAt: delegation.createdAt,
         messageId: input.message.id,
         mode: 'user_message',
         text: formatted.text,
@@ -3223,6 +3250,7 @@ export class GlobalAgent {
         sessionId: binding.sessionId,
         workerId: item.delegation.workerId,
         threadTarget: item.delegation.threadTarget,
+        bindingCreatedAt: item.delegation.createdAt,
         messageId: item.messageId,
         mode: 'fallback_notice',
         text: `[Host fallback notice] Human message ${shortMsgId} went unanswered for 2 minutes, so your parent Agent has been asked to reply once to that message. Do NOT duplicate-reply to ${shortMsgId}; continue your current work or address only newer user messages.`,
@@ -3238,6 +3266,7 @@ export class GlobalAgent {
     sessionId: string;
     workerId: string;
     threadTarget: string;
+    bindingCreatedAt?: number;
     state: 'failed' | 'interrupted';
     reason: string;
   }): Promise<void> {
@@ -3245,7 +3274,8 @@ export class GlobalAgent {
     if (!config || !this.options.store.lifecycle.allowed(data.agentId)) return;
     const active = this.options.store.threadDelegations.activeByWorker(data.agentId, data.workerId);
     // Idempotent guard: ignore notifications for already-released or mismatched delegations.
-    if (!active || active.threadTarget !== data.threadTarget) return;
+    if (!active || active.threadTarget !== data.threadTarget ||
+        (data.bindingCreatedAt !== undefined && data.bindingCreatedAt !== active.createdAt)) return;
     const binding = await this.main(config);
     await this.releaseDelegationAndReplayToMain(
       config,
@@ -3287,6 +3317,7 @@ export class GlobalAgent {
     endReason: ThreadDelegationEndReason,
     noticePrefix: string,
   ): Promise<void> {
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     const now = this.clockNow();
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       config.agentId,

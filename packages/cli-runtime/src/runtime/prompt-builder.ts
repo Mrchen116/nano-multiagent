@@ -86,6 +86,7 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
     );
     if (config.executionMode !== 'native' && enabledTools.includes('delegate_worker')) boundaryLines.push(
       '- Handle short work directly. Use delegate_worker for long, parallel or cross-runtime work. Give the worker scope and evidence, forward later corrections to that worker and check its result via read_worker before reporting completion.',
+      '- A worker holding a thread can end a turn silently and keep answering there. After handback, if the same matter needs direct follow-up, read new messages and use delegate_worker(action="send", worker_id, thread_target, prompt) with the original thread and current context. Omit thread_target for background work. Check the receipt before relying on reassignment and avoid duplicate replies.',
     );
   } else {
     boundaryLines.push('- In SingleThread mode, your final assistant reply is delivered directly to the current conversation.');
