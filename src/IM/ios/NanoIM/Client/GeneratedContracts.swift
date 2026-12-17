@@ -343,6 +343,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/work/activity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/delegation", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/focus", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/stop", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
@@ -644,6 +645,7 @@ extension IMNativeOperation {
     static let workControls = Self("work.controls", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/controls")
     static let workItems = Self("work.items", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items")
     static let workItem = Self("work.item", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id")
+    static let workStop = Self("work.stop", "POST", "/im/v1/agents/:agent_id/work/stop")
 }
 
 /// Server-projected per-recipient notification directive on `/im/ws/user`.

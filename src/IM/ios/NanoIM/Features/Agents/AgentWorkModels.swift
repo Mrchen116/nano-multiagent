@@ -80,6 +80,7 @@ struct AgentWorkPage: Codable, Sendable {
     var lifecycle_disabled: Bool? = nil
     var lifecycle_stopping: Bool? = nil
     var health: AgentHealthSummary? = nil
+    var progress: AgentWorkProgress?
 
     var displayStatus: AgentDisplayStatusContract {
         resolveAgentDisplayStatus(
@@ -218,6 +219,7 @@ struct AgentActivityPage: Decodable, Sendable {
     var lifecycle_disabled: Bool? = nil
     var lifecycle_stopping: Bool? = nil
     var health: AgentHealthSummary? = nil
+    var progress: AgentWorkProgress?
 
     var displayStatus: AgentDisplayStatusContract {
         resolveAgentDisplayStatus(

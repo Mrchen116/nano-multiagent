@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-999
+> 对齐: feat-1006
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -996,3 +996,10 @@ IM 服务端与客户端在 `/im/ws/user` 上执行游标恢复与事件投递�
 - **GIVEN** 非外部 1v1 单聊内一条话题收到新回复
 - **WHEN** 服务端生成该事件的 `notification_hint`
 - **THEN** `notification_hint` 包含 `thread_root_message_id` 且 `target_route` 为 `/chat/<conversation_id>?thread=<thread_root_message_id>`
+
+### Requirement: 等待提示绑定当前私聊请求
+
+#### Scenario: 处理时间变长
+- **WHEN** 已确认读到本条消息的主执行仍在处理，长时间没有新进展，或明确报告正在恢复
+- **THEN** 发送者的原处理行提供简短说明。无 Work 权限的发送者在当前私聊也能按实际进展进入和退出久等，普通进展重新计算阈值。只有本条消息的有权查看者可从提示进入对应工作记录，不附带工具内容、模型明细和其他聊天信息。
+- **AND** 不因别的会话工作而改变本条提示。不再关联、失去可见性、收到对应回复、失败或结束时清除过期状态，不回退到旧消息。

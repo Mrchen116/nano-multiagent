@@ -78,7 +78,7 @@ export const hostControl = {
     acpWorkers:z.array(resolvedAcpWorkerLaunchConfigSchema).optional(),
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),
-    lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional()})])).optional(),
+    lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional(),workOperationId:id.optional()})])).optional(),
     nodeDshHome:id.optional(),nodeCredentialsDir:id.optional(),channelKeyPath:id.optional(),acpWorkerSecretsPath:id.optional(),
     hostServices:z.object({schedule:bool.optional(),credentials:bool.optional(),dynamicMcp:bool.optional()}).optional(),
     inspectionCheckout:z.object({cwd:id,deadlineAt:z.number(),requestId:id.optional()}).optional()}),

@@ -1,13 +1,15 @@
+import {LiveWork} from './work-progress.js';
 import { taskNotice } from './task-context-access.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
-import { requireLifecycle } from './agent-lifecycle.js';
+import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForPeerAgent, projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { readAgentStatusSignals } from './agent-status.js';
 import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from "node:crypto";
 import { searchMessages } from "./message-search.js";
 import { extractSnippetWindow, SEARCH_SNIPPET_LIMIT } from "./lexical-search.js";
@@ -77,6 +79,7 @@ export class Work {
   reportProgress(connection: Connection, report: WorkProgress, through: number): void {
     if (this.ctx.gateway.nodes.get(connection.node_id) !== connection || !this.ctx.gateway.valid(connection)) return;
     this.progress.set(connection, report);
+    this.live.sync(connection);
     const waiting = this.waiting.get(connection);
     if (!waiting) return;
     for (const [root, previous] of waiting) {
@@ -103,7 +106,20 @@ export class Work {
   }
 
   private readonly records: WorkRecords;
-  constructor(readonly ctx: ImContext) { this.records = new WorkRecords(ctx.db); }
+  readonly live: LiveWork;
+  constructor(readonly ctx: ImContext) {
+    this.records = new WorkRecords(ctx.db);
+    this.live=new LiveWork(ctx,(root,connection,session)=>{
+      if (ctx.gateway.nodes.get(connection.node_id)!==connection || this.records.mainSessionId(root)!==session) return false;
+      const state=this.recordSyncState(connection.node_id,root);
+      return state==='current'||state==='main_only';
+    },(root,node)=>this.notifyUpdated(root,node,true));
+  }
+  disconnect(connection:Connection) { this.live.disconnect(connection); }
+  stopTarget(root:string) { return this.live.read(root,true)?.stop_target; }
+  agentWait(root:string,session:string,turn:string,viewer:string) {
+    return this.live.agentWait(root,session,turn,viewer);
+  }
   get db() { return this.ctx.db; }
   register(root: string, session: string, node: string, payload: WorkSessionFields) {
     this.records.register(root, session, node, payload);
@@ -118,8 +134,10 @@ export class Work {
   item(root: string, session: string, turn: string, id: string) {
     return this.records.item(root, session, turn, id);
   }
-  turns(root: string, session: string, before?: string, limit = 20, summary = false, separate = false) {
-    const page = this.records.turns(root, session, before, limit, summary, separate);
+  turns(root: string, session: string, before?: string, limit = 20, summary = false, separate = false, owner=false) {
+    const progress=this.live.read(root,owner);
+    const page = {...this.records.turns(root, session, before, limit, summary, separate),
+      ...(progress?.session_id===session && {progress})};
     if (!separate) return page;
     const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root)!;
     return {...page, catalog: 'separate', ...this.records.linkRevisions(root), revision: this.revision(root), ...this.connection(agent.node_id, root)};
@@ -135,7 +153,10 @@ export class Work {
     const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince);
     for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
     for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
-    for (const root of appliedRoots) this.notifyUpdated(root, node);
+    for (const root of appliedRoots) {
+      this.live.refresh(root);
+      this.notifyUpdated(root, node);
+    }
     return ack;
   }
   private notifyUpdated(root: string, node: string, readinessChanged = false) {
@@ -163,7 +184,7 @@ export class Work {
     const connection = this.connection(node_id, root);
     const signals = readAgentStatusSignals(this.db, root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
-    return {...view, ...connection,
+    return {...view, ...connection, progress:this.live.read(root,isOwner),
       lifecycle_disabled: signals.lifecycle_disabled,
       lifecycle_stopping: signals.lifecycle_stopping,
       ...(health ? { health } : {}),
@@ -178,7 +199,7 @@ export class Work {
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     const signals = readAgentStatusSignals(this.db, root);
-    return {...connection, revision: this.revision(root), main_session_id: main,
+    return {...connection, revision: this.revision(root), main_session_id: main, progress:this.live.read(root,isOwner),
       lifecycle_disabled: signals.lifecycle_disabled,
       lifecycle_stopping: signals.lifecycle_stopping,
       ...(health ? { health } : {}),
@@ -795,7 +816,9 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...workHttp.turns.route, handler: (req) => {
     const id = params(req).session_id, q = query(req, workHttp.turns.route);
-    return workHttp.turns.response.parse(w.turns(readable(req, id), id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate'));
+    const root=readable(req,id);
+    const owner=ctx.identity.authenticateRequest(req).owner_id===profile(req).owner_id;
+    return workHttp.turns.response.parse(w.turns(root, id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate',owner));
   } });
   app.route({ ...workHttp.turn.route, handler: req => {
     const {session_id, turn_id} = params(req);
@@ -816,6 +839,44 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({ ...workHttp.item.route, handler: (req) => {
     const p = params(req);
     return workHttp.item.response.parse(w.item(readable(req, p.session_id), p.session_id, p.turn_id, p.item_id));
+  } });
+  app.route({ ...workHttp.stop.route, handler: async req => {
+    const agent=profile(req,true), actor=ctx.identity.authenticateRequest(req);
+    const input=workHttp.stop.bodySchema.safeParse(body(req));
+    if(!input.success)fail(400,'invalid_arguments');
+    const {operation_id,target}=input.data;
+    const previous=one(db,'SELECT * FROM agent_work_stops WHERE operation_id=?',operation_id);
+    const {agent_id,node_id,owner_id}=agent;
+    if(previous) {
+      if(previous.actor_user_id!==actor.id||previous.agent_id!==agent_id||previous.node_id!==node_id||
+          previous.owner_id!==owner_id||previous.target_json!==JSON.stringify(target))fail(409,'operation_id_reused');
+      if(previous.result_json)return workHttp.stop.response.parse(JSON.parse(previous.result_json));
+    }
+    const state=lifecycle(db,agent_id);
+    const connection=ctx.gateway.nodes.get(node_id);
+    const current=state.desired==='enabled'&&connection&&connection.owner_id===owner_id&&ctx.gateway.valid(connection)&&connection.node_epoch===target.node_epoch;
+    if(previous&&(!current||state.revision!==previous.lifecycle_revision))return {status:'pending'};
+    if(!previous) {
+      const active=current?w.stopTarget(agent_id):undefined;
+      let rejected;
+      if(!active||!isDeepStrictEqual(active,target)) {
+        const ended=one(db,`SELECT 1 FROM agent_work_turns t JOIN agent_work_sessions s USING(session_id)
+          WHERE s.root_agent_id=? AND s.scope='global_main' AND t.session_id=? AND t.turn_id=?
+          AND json_extract(t.payload,'$.status') IN ('completed','interrupted','failed','cancelled','ended')`,agent_id,target.session_id,target.turn_id);
+        rejected={status:ended?'ended':'stale'};
+      }
+      db.prepare(`INSERT INTO agent_work_stops(operation_id,agent_id,actor_user_id,owner_id,node_id,lifecycle_revision,target_json,confirmed_at,result_json)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(operation_id,agent_id,actor.id,owner_id,node_id,state.revision,JSON.stringify(target),now(),rejected?JSON.stringify(rejected):null);
+      if(rejected)return rejected;
+    }
+    // A lost response can only be queried by operation ID. Never re-dispatch a cancellation.
+    const reply=await ctx.gateway.request(node_id,'agent.work.stop',{
+      agent_id,owner_id,operation_id,target,lifecycle_revision:state.revision,check_only:!!previous,
+    }).catch(()=>({status:'pending' as const}));
+    const result=workHttp.stop.response.parse(reply);
+    if(result.status!=='pending')db.prepare('UPDATE agent_work_stops SET result_json=? WHERE operation_id=? AND result_json IS NULL')
+      .run(JSON.stringify(result),operation_id);
+    return result;
   } });
   app.route({ ...workHttp.permission.route, handler: async (req) => {
     const a = profile(req, true),

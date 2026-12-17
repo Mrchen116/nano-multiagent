@@ -155,6 +155,7 @@ export interface RuntimeWorkerChange {
 
 /** Private runtime Work protocol; a page advances only over the included durable prefix. */
 export interface RuntimeWorkPage {
+  progress?: import('./work-progress.js').RuntimeProgress;
   durable: true;
   /** Last inherited offset when a read starts before this session's own events. */
   inheritedThroughSeq?: number;
@@ -203,6 +204,7 @@ export interface RuntimePublicationEvidence {
 export type { AgentConfigurationFields, ConfigurationIntent, ConfigurationResult } from './configuration-rpc.js';
 export {inspectionTimeouts, parseAgentConfigurationFields} from './configuration-rpc.js';
 export * from './work-events.js';
+export * from './work-progress.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
 export * from './attachment-media.js';
