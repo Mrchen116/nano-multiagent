@@ -5,9 +5,10 @@
 - [需求](spec.md)、[方案](design.md)、[设计复审](design-review.md)、[执行证据](M1-wait-visibility/evidence/verification.md)
 - executed_base 为 e8c929fe733cb07c3b2374a5d168a222eab6eabe
 - 首轮服务端、节点、契约和 Web 为 f7d74c0a5cfdcdedea3eadd0ae602d1e64106399，iOS 为 04a45f03cdb532195bbc64469fd328331d62387e。
-- validated_at: 6fecbf893ac9b86506074fa1168dd4e7b66b6075
+- 首次复验基线为 6fecbf893ac9b86506074fa1168dd4e7b66b6075，归档前有效至 3fac7087c。
+- validated_at: 30f8bcc21e8865f35dba46d021b89b5819fa1c81
 - effective_base: dc7ae86d275730150c500d5b4dad3d5cdd4b3196
-- effective_through: 3fac7087c2404bfcc87e345ef019cf56f7018071
+- effective_through: 30f8bcc21e8865f35dba46d021b89b5819fa1c81
 - 整体结论为 Approved。后端和客户端独立复验均已通过，未关闭问题为零。
 
 ## 首轮审查
@@ -36,6 +37,11 @@
 | 共享界面与原生交互 | frontend-experience-review，独立客户端审查 | pass | Web 1280、768、390、360 与 iOS 模拟器。复审另将重连回包推迟 2.7 秒，回包前未重现旧操作。iOS 补验 422 保留失败气泡时旧提示消失。原生回环与共享宿主范围见证据。 |
 | R1-5 控制与帮助说明 | agent-context-review，独立执行链审查 | pass | 对照真实请求、原生会话与 IM。重试未追加模型输入。停止保留真人任务来源。修订版经 skill、read 读取说明后解释停止范围，无操作副作用。 |
 | Gateway 与 IM 的五份增量契约 | change-code-review，双方复审 corrected-delta | aligned | 首轮未受影响的覆盖沿用。两组独立复验均确认一致，按需求归入对应现行契约。 |
+
+## PR 794 增量审查
+
+- 客户端独立审查者以 change-code-review 的 patch 模式复核 dc64b92af..30f8bcc21，结论 Approved，corrected-delta 为 aligned。独立核对了 Swift 编译栈、修订归档符号和模拟器 55 项测试原件。实时等待仍只留在当前选中的聊天，清理过的消息页进入持久化路径，读取序号、错误、撤权和恢复规则不变。
+- 目标分支从 dc7ae86d2 到 61f94d669 只新增 bugfix-1008 的桌面系统操作设计文档，涉及卡片采用草稿的目标写权限。该需求未修改现行输入框、聊天页加载、权限、工作记录或停止行为。组合树保留两者，未改变既有验收范围。
 
 ## 流程收口
 
