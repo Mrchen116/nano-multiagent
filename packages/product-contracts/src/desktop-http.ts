@@ -186,6 +186,12 @@ export const desktopHttp = {
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
+  attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', z.object({
+    download_id: z.string().min(1), file_name: z.string().min(1), path: z.string().min(1), can_open: z.boolean(),
+  })),
+  attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
+  attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localSoloAssets: jsonRoute('GET', '/desktop/v1/local-node/solo-assets', 'none', localAdminCommands['inspect-solo-assets'].output),
   localImportSoloModels: jsonRoute('POST', '/desktop/v1/local-node/import-solo-models', 'optional-json', localAdminCommands['import-solo-models'].output),
@@ -287,6 +293,10 @@ interface Bodies {
   soloDockerExport: DesktopSoloDockerExportInput;
   soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  openMail: {context_epoch: number; url: string};
+  attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
+  attachmentCancel: {context_epoch: number; request_id: string};
+  attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
   localImportSoloModels: DesktopImportSoloModelsInput;
   localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;

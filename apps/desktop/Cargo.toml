@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 axum = { version = "0.7", features = ["ws", "multipart"] }
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+dirs = "7"
+same-file = "1"
 uuid = { version = "1", features = ["v4","serde"] }
 futures-util = "0.3"
 http = "1"
@@ -42,5 +44,5 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSDictionary", "NSObject", "NSNotification", "NSString", "NSUserNotification"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Data_Xml_Dom", "UI_Notifications"] }
 winreg = "0.52"

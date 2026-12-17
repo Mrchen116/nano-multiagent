@@ -27,6 +27,8 @@ const handlers = {
   soloNetwork: 'handle_get_solo_network', updateSoloNetwork: 'handle_put_solo_network',
   soloDockerExport: 'handle_solo_docker_export', soloDockerExportReveal: 'handle_solo_docker_export_reveal',
   openExternal: 'handle_open_external', localInspect: 'handle_local_inspect',
+  openMail: 'system_actions::open_mail', attachmentSave: 'system_actions::save',
+  attachmentCancel: 'system_actions::cancel', attachmentAction: 'system_actions::act',
   localSoloAssets: 'handle_local_solo_assets', localImportSoloModels: 'handle_local_import_solo_models', localCloneSoloAgent: 'handle_local_clone_solo_agent',
   localProbeWorkers: 'handle_local_probe_workers',
   localRefreshWorkers: 'handle_local_refresh_workers', localUpsertAcpWorker: 'handle_local_upsert_acp_worker', localDeleteAcpWorker: 'handle_local_delete_acp_worker', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',

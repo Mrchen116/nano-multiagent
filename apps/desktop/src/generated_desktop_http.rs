@@ -42,6 +42,10 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/solo/docker-export", post(handle_solo_docker_export).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_docker_export_reply))))
         .route("/desktop/v1/solo/docker-export/reveal", post(handle_solo_docker_export_reveal).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/open-mail", post(system_actions::open_mail).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/attachment/save", post(system_actions::save).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attachment_save_reply))))
+        .route("/desktop/v1/attachment/cancel", post(system_actions::cancel).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/attachment/action", post(system_actions::act).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/solo-assets", get(handle_local_solo_assets).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_solo_assets_reply))))
         .route("/desktop/v1/local-node/import-solo-models", post(handle_local_import_solo_models).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_import_solo_models_reply))))
@@ -68,7 +72,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -164,6 +168,10 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/solo/docker-export"),
     ("POST", "/desktop/v1/solo/docker-export/reveal"),
     ("POST", "/desktop/v1/open-external"),
+    ("POST", "/desktop/v1/open-mail"),
+    ("POST", "/desktop/v1/attachment/save"),
+    ("POST", "/desktop/v1/attachment/cancel"),
+    ("POST", "/desktop/v1/attachment/action"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("GET", "/desktop/v1/local-node/solo-assets"),
     ("POST", "/desktop/v1/local-node/import-solo-models"),
@@ -545,6 +553,14 @@ pub(super) fn valid_solo_docker_export_reply(v: &Value) -> bool {
         && obj.get("size_bytes").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("admin_username").is_some_and(|v| v.is_string())
         && obj.get("public_url").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_attachment_save_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("download_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("file_name").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("path").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("can_open").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {

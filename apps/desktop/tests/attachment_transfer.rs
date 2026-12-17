@@ -225,3 +225,272 @@ async fn conversation_write_updates_badge_only_after_complete_response() {
         assert_eq!(fixture.host.state.notification_center.unread(), 3);
     }
 }
+
+const SAVE: &str = "/desktop/v1/attachment/save";
+const CANCEL: &str = "/desktop/v1/attachment/cancel";
+const ACTION: &str = "/desktop/v1/attachment/action";
+
+impl Fixture {
+    fn save(&self, id: &str) -> RequestBuilder {
+        self.request(Method::POST, SAVE).json(&json!({
+            "context_epoch": self.host.state.host_config.read().unwrap().context_epoch,
+            "request_id": id, "path": ATTACHMENT, "file_name": "sample 你好.pdf"
+        }))
+    }
+}
+
+#[tokio::test]
+async fn desktop_save_requires_a_session_and_current_epoch() {
+    let fixture = Fixture::start().await;
+    let response = fixture.save("before-login").send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    fixture.login().await;
+    let stale = fixture.save("before-switch");
+    fixture
+        .host
+        .state
+        .host_config
+        .write()
+        .unwrap()
+        .context_epoch += 1;
+    let response = stale.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+impl Fixture {
+    async fn profile(&self, user: &str) {
+        let mut socket = self.accept("GET", "/im/v1/auth/me").await;
+        let body = json!({"id":user,"owner_id":"member"}).to_string();
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    }
+
+    async fn cancel(&self, id: &str) {
+        let epoch = self.host.state.host_config.read().unwrap().context_epoch;
+        let response = self
+            .request(Method::POST, CANCEL)
+            .json(&json!({"context_epoch":epoch,"request_id":id}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn different_user_with_same_owner_cannot_download() {
+    let fixture = Fixture::start().await;
+    fixture.login().await;
+    let save = tokio::spawn(fixture.save("delegated").send());
+    fixture.profile("another").await;
+    let response = save.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["code"],
+        "desktop_session_changed"
+    );
+}
+
+#[tokio::test]
+async fn switching_during_profile_verification_does_not_forward_credentials() {
+    let fixture = Fixture::start().await;
+    fixture.login().await;
+    let save = tokio::spawn(fixture.save("switch").send());
+    let _socket = fixture.accept("GET", "/im/v1/auth/me").await;
+    let other = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    {
+        let mut config = fixture.host.state.host_config.write().unwrap();
+        config.context_epoch += 1;
+        config.im_origin = format!("http://{}", other.local_addr().unwrap());
+        fixture
+            .host
+            .state
+            .session_epoch_tx
+            .send(config.context_epoch)
+            .unwrap();
+    }
+    assert_eq!(save.await.unwrap().unwrap().status(), StatusCode::CONFLICT);
+    assert!(timeout(Duration::from_millis(50), other.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
+    let fixture = Fixture::start().await;
+    fixture.login().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("CREWDEN_TEST_DOWNLOAD_DIR", dir.path());
+    let epoch = fixture.host.state.host_config.read().unwrap().context_epoch;
+    let save = tokio::spawn(fixture.save("interrupted").send());
+    fixture.profile("member").await;
+    let mut socket = fixture.accept("GET", ATTACHMENT).await;
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n1234")
+        .await
+        .unwrap();
+    drop(socket);
+    assert_eq!(
+        save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
+        "download_interrupted"
+    );
+
+    for (id, data, code) in [
+        (
+            "partial",
+            "206 Partial Content\r\nContent-Length: 1\r\n\r\na",
+            "download_interrupted",
+        ),
+        (
+            "aborted",
+            "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+            "download_interrupted",
+        ),
+        (
+            "redirect",
+            "302 Found\r\nLocation: /im/v1/auth/me\r\nContent-Length: 0\r\n\r\n",
+            "download_network",
+        ),
+        (
+            "forbidden",
+            "403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+            "download_denied",
+        ),
+    ] {
+        let save = tokio::spawn(fixture.save(id).send());
+        let mut socket = fixture.accept("GET", ATTACHMENT).await;
+        socket
+            .write_all(format!("HTTP/1.1 {data}").as_bytes())
+            .await
+            .unwrap();
+        drop(socket);
+        assert_eq!(
+            save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
+            code
+        );
+    }
+    fixture.cancel("early").await;
+    assert_eq!(
+        fixture
+            .save("early")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["code"],
+        "download_cancelled"
+    );
+
+    let save = tokio::spawn(fixture.save("cancel").send());
+    let mut socket = fixture.accept("GET", ATTACHMENT).await;
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n1234")
+        .await
+        .unwrap();
+    timeout(WAIT, async {
+        while dir.path().read_dir().unwrap().next().is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture.cancel("cancel").await;
+    assert_eq!(
+        save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
+        "download_cancelled"
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+
+    let existing = dir.path().join("sample 你好.pdf");
+    std::fs::write(&existing, b"old").unwrap();
+    let complete = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n1234";
+    std::env::set_var("CREWDEN_TEST_DOWNLOAD_DIR", &existing);
+    let save = tokio::spawn(fixture.save("bad-dir").send());
+    fixture
+        .accept("GET", ATTACHMENT)
+        .await
+        .write_all(complete)
+        .await
+        .unwrap();
+    assert_eq!(
+        save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
+        "download_write"
+    );
+    std::env::set_var("CREWDEN_TEST_DOWNLOAD_DIR", dir.path());
+    let action = |saved: &Value| {
+        fixture.request(Method::POST, ACTION).json(&json!({
+            "context_epoch":epoch,"download_id":saved["download_id"],"action":"open"
+        }))
+    };
+    let save = tokio::spawn(fixture.save("ok").send());
+    fixture
+        .accept("GET", ATTACHMENT)
+        .await
+        .write_all(complete)
+        .await
+        .unwrap();
+    let reply = save.await.unwrap().unwrap().json::<Value>().await.unwrap();
+    let actual = dir.path().join("sample 你好 (1).pdf");
+    assert_eq!(reply["path"], actual.to_str().unwrap(), "{reply:?}");
+    assert_eq!(reply["file_name"], "sample 你好 (1).pdf");
+    #[cfg(any(windows, target_os = "macos"))]
+    assert_eq!(reply["can_open"], true);
+    fixture.cancel("ok").await;
+    assert_eq!(std::fs::read(&existing).unwrap(), b"old");
+    assert_eq!(std::fs::read(&actual).unwrap(), b"1234");
+    std::fs::rename(&actual, dir.path().join("moved.pdf")).unwrap();
+    std::fs::write(&actual, b"1234").unwrap();
+    assert_eq!(
+        action(&reply)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["code"],
+        "download_changed"
+    );
+
+    let save = tokio::spawn(
+        fixture
+            .request(Method::POST, SAVE)
+            .json(&json!({
+                "context_epoch":epoch,"request_id":"unsafe","path":ATTACHMENT,"file_name":"run.cmd"
+            }))
+            .send(),
+    );
+    fixture
+        .accept("GET", ATTACHMENT)
+        .await
+        .write_all(complete)
+        .await
+        .unwrap();
+    let saved = save.await.unwrap().unwrap().json::<Value>().await.unwrap();
+    assert_eq!(saved["can_open"], false);
+    assert_eq!(
+        action(&saved)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["code"],
+        "download_open_blocked"
+    );
+    std::env::remove_var("CREWDEN_TEST_DOWNLOAD_DIR");
+}
+
+#[tokio::test]
+async fn cancel_does_not_need_a_second_roundtrip_to_a_stalled_im() {
+    let fixture = Fixture::start().await;
+    fixture.login().await;
+    let save = tokio::spawn(fixture.save("stalled").send());
+    let _stalled = fixture.accept("GET", "/im/v1/auth/me").await;
+    timeout(Duration::from_secs(2), fixture.cancel("stalled"))
+        .await
+        .unwrap();
+    assert_eq!(
+        save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
+        "download_cancelled"
+    );
+}
