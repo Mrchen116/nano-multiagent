@@ -6,6 +6,7 @@
 
 | 任务 | 先读 |
 |---|---|
+| 验证上下文缓存前缀 | [检查方法](../../.agents/skills/verify-context-cache-prefix/SKILL.md) · [回放证据](../../.agents/skills/verify-context-cache-prefix/references/evidence.md) |
 | 在真实网络下验证当前需求 | [跨机预览](worktree-runtime.md#跨机预览) |
 | 回收测试服务、模拟器、浏览器会话和临时产物 | [测试资源回收](worktree-runtime.md#测试资源回收) |
 | 判断是否建立 change unit、选择生命周期或 Full 的原流程/简化实施 | [`change-workflow.md`](change-workflow.md) |

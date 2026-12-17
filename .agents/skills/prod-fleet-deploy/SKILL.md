@@ -5,22 +5,17 @@ description: "用户明确要求部署、更新或重启个人生产公网 IM �
 
 # 生产舰队部署
 
-完成授权范围内的部署/重启，并证明目标版本、拓扑与健康。具体命令、身份、迁移、日志和故障速查在 [runbook](references/runbook.md)，执行相关操作时读取对应节。
-
-
-按 [能力组合](../../../docs/development/skill-composition.md) 根据目标版本、迁移和运行入口选择核对方法，优先复用交付证据。能力选择不扩大本次生产授权；缺产品验证回隔离环境补齐，不把部署变成全产品验收。
+只部署或重启用户授权的服务，核实版本、拓扑与健康。按[能力组合](../../../docs/development/skill-composition.md)复用交付证据，操作前读 [runbook](references/runbook.md) 对应节。
 
 ## 生产验证边界
 
-正式环境服务真实使用，不作为测试平台。功能与真实模型 E2E 在隔离环境完成；部署后默认只读核对版本、进程、连接、静态资源、既有数据及迁移结果，不自动向真实聊天发送探针、触发 PA 代发、生成卡片或创建任务。
-
-一次性升级迁移仍须完成，但只执行适用且未完成的步骤，并做直接对应迁移结果的有限检查；不在生产重跑幂等性、失败分支或整套功能验收。写入式验证与故障演练须有单独明确的授权和预先限定的次数、对象及停止条件。历史 `deployment-prompt.md` 中的测试要求也受此边界约束，具体执行见 [生产验证范围与停止条件](references/runbook.md#生产验证范围与停止条件)。
+- 功能与真实模型 E2E 在隔离环境完成。生产默认只读检查版本、进程、连接、静态资源、既有数据及迁移结果。禁止自动发聊天探针、触发 PA 代发、生成卡片或创建任务。
+- 仅执行适用且未完成的一次性迁移，直接核验结果，不重跑幂等性、失败分支或全套验收。写入式验证与故障演练须单独明确授权并预定次数、对象和停止条件。历史部署提示词同样受[此限制](references/runbook.md#生产验证范围与停止条件)。
 
 ## 不变量
 
 - 切换版本或停服务前，按 [unit 部署提示词检查](references/runbook.md#unit-部署提示词) 核对各服务实际已部署 SHA 到目标 SHA 涉及的 unit，读取 active/archive 中固定命名的 `deployment-prompt.md`。适用且未完成的一次性迁移必须纳入本次部署，按提示词的时机、步骤与验证执行并留档；不能只拉代码重启，也不能因提示词已在早先设计提交中出现而漏检。
 - 合并、部署、更新或重启不包含发包授权。只有用户明确要求发布安装包时才按 [安装包发布规范](../../../docs/operations/local-stack.md#发布首次安装包) 使用确定的版本号发布；指定已发布版本做正式升级时，同时切换官网全部安装入口，按 [官网安装入口验收](references/runbook.md#官网安装入口验收) 核对同一版本及源码提交。纯服务重启沿用已选定的整组清单。
-
 - 当前拓扑与入口以 [生产舰队](../../../docs/operations/prod-fleet.md) 为准：官网经 Cloudflare Tunnel 到 Mini 的唯一 loopback IM；MacBook Air 不运行 IM。普通部署更新这套源站即更新官网，不另建公网实例。
 - Tunnel 必须使用生产舰队记录的已验证的 HTTP2/IPv6 路径（QUIC/IPv6 仅用于明确授权的回退或对照）与健康 supervisor；涉及公网 IM 或 Tunnel 运行服务时，部署前用已安装的 `~/.nanoassistant/bin/prod-tunnel.py --ready` 检查现有路径，取得目标代码后再执行 `scripts/prod_tunnel.py --ready`，失败先修出口，不继续停 IM 或切换协议/IP 家族。系统代理设置和端口连通不算出口验收。
 - 生产部署统一由 Air 手动发起，Mini 接收已确认的精确 Git SHA，Air 接收已发布的 Mac Desktop 版本及对应源码 SHA；合并或两机开发不触发部署。两机开发主仓只 fetch 并保留 dirty/untracked，Mini 从固定 detached `prod-main` 运行；Air 由 Desktop 管理唯一生产 Gateway，更新与恢复见 [Desktop 操作单](references/runbook.md#air-从源码节点迁移到-desktop)。Mini IM 数据、安装清单与 Tunnel Python 也独立于开发主仓，实际路径以生产舰队为准。切换前停止受影响服务，再在 Mini 的生产 checkout 安装锁定依赖并构建；版本不编码进目录名。

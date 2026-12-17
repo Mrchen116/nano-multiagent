@@ -481,7 +481,7 @@ flowchart LR
 - 开发流程：[`change-workflow.md`](change-workflow.md)
 - 运维入口：[`../operations/README.md`](../operations/README.md)
 - change unit：[`../changes/README.md`](../changes/README.md)
-- LLM 交互日志与参考仓入口：[`../../AGENTS.md`](../../AGENTS.md#调研与联调入口)
+- [LLM 交互日志](../../AGENTS.md#llm-联调入口)与[参考仓入口](../../AGENTS.md#调研参考项目)
 - 本方法论的证据记录：[`../research/studies/agent-native-repository-knowledge-system-2026-07-30/research.md`](../research/studies/agent-native-repository-knowledge-system-2026-07-30/research.md)
 
 新增、移动或退役长期文档时，应同时检查这些 live 入口，但不批量改写历史材料中的语境链接。
