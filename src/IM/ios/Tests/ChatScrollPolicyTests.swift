@@ -481,4 +481,24 @@ final class ChatScrollPolicyTests: XCTestCase {
         policy.remember(anchor)
         XCTAssertEqual(policy.anchor, anchor)
     }
+
+    @MainActor
+    func testOptimisticTailRowGeometryMarksAtBottomAndHidesLatestButton() {
+        let coordinator = ChatScrollCoordinator()
+        coordinator.viewportChanged(CGRect(x: 0, y: 0, width: 390, height: 700))
+        coordinator.contentChanged(orderedMessageIDs: ["m1", "opt-tail-1"])
+        // Without row geometry for `opt-tail-1`, atBottom is false and showLatest is stuck true.
+        XCTAssertFalse(coordinator.atBottom)
+        XCTAssertTrue(coordinator.showLatest)
+
+        // Once optimisticRow reports its geometry inside the viewport bottom, atBottom flips true and hides showLatest.
+        coordinator.rowChanged("opt-tail-1", frame: CGRect(x: 0, y: 620, width: 390, height: 60))
+        XCTAssertTrue(coordinator.atBottom)
+        XCTAssertFalse(coordinator.showLatest)
+
+        // When optimisticRow disappears offscreen, showLatest restores.
+        coordinator.rowDisappeared("opt-tail-1")
+        XCTAssertFalse(coordinator.atBottom)
+        XCTAssertTrue(coordinator.showLatest)
+    }
 }

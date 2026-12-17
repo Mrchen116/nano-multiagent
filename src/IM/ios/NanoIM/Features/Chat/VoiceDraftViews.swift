@@ -53,9 +53,18 @@ struct VoiceDraftStatus: View {
                 Text(notice)
                     .font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                Button { voice.clearNotice() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(NanoTheme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("关闭提示", "Dismiss notice"))
+                .accessibilityIdentifier("composer.voice.dismissNotice")
             }
             .foregroundStyle(NanoTheme.muted)
             .padding(.horizontal, 4)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer.voice.notice")
         }
     }
@@ -76,6 +85,11 @@ struct VoiceDraftLifecycle: ViewModifier {
         content
             .onChange(of: voice.phase) { _, _ in appendIfReady() }
             .onChange(of: composing) { _, _ in appendIfReady() }
+            .onChange(of: draft) { oldValue, newValue in
+                if oldValue != newValue, voice.notice != nil, !voice.isRecording {
+                    voice.clearNotice()
+                }
+            }
             .onChange(of: enabled) { _, value in if !value { voice.cancel() } }
             .onChange(of: scopeID) { _, _ in voice.cancel() }
             .onChange(of: scenePhase) { _, value in
