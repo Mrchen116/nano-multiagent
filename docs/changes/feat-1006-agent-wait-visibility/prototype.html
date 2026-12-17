@@ -30,13 +30,16 @@ button,input,textarea,select{font:inherit;color:inherit}button{padding:0;border:
 .record{padding:24px 28px}.seg{display:flex;align-items:center;gap:16px;border-radius:15px;background:#f4f1f9;font-size:13px;font-weight:600;color:var(--m);padding:4px 14px 4px 4px}.seg b{background:white;box-shadow:0 2px 4px #30263e0b}.divider{font-weight:600;color:var(--m);margin:26px 0 18px;display:flex;gap:14px;align-items:center}.divider:after{content:"";height:1px;background:var(--l);flex:1}
 #badge{background:#e6f4ef;color:#286744;padding:3px 8px;font-size:12px;border-radius:5px}#badge.warn{background:#fff2db;color:var(--w)}.metadata{margin:5px 0 12px;font-size:12px;color:var(--m)}
 .track{display:grid;grid-template-columns:95px minmax(0,1fr);font-size:13px}.track>time{text-align:right;padding:10px 10px 8px 0;font-variant-numeric:tabular-nums}.track>div{padding:8px 16px;border-left:1px solid var(--l);min-width:0}.toolrow{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.toolrow code{padding:2px 6px;background:#f6f6f6;border-radius:6px}.toolrow small{margin-left:auto}.toolrow .chev{color:var(--m);font-size:17px;line-height:1}
-#phase{border-left:2px solid #d1bff3;background:#f8f6fd;border-radius:0 9px 9px 0;padding:11px 14px;margin:4px 0;max-width:710px}
-#phase.warning{border-color:#dfac5c;background:#fff8eb}#phase.done{background:#f4faf6;border-color:#91cdb6}#phase .line{flex-wrap:wrap;gap:6px}#phase .explain{margin-top:4px;color:#6d6676}#diag{margin-top:10px;padding-top:7px;border-top:1px solid #39255017}#diag .row{gap:14px;margin:6px 0}#diag button{font-size:13px}.actions{margin-top:10px;display:flex;gap:16px;align-items:center}
+#phase{border-left:2px solid #d1bff3;background:#f8f6fd;border-radius:0 9px 9px 0;padding:11px 14px;margin:4px 0;scroll-margin-block:12px;max-width:710px}
+#phase.warning{border-color:#dfac5c;background:#fff8eb}#phase.done{background:#f4faf6;border-color:#91cdb6}#phase .line{flex-wrap:wrap;gap:6px}#phase .explain{margin-top:4px;color:#6d6676}#diag{margin-top:10px;padding-top:7px;border-top:1px solid #39255017}#diag dl{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:20px;row-gap:7px;margin:5px 0;font-variant-numeric:tabular-nums}
+#diag dt{color:var(--m)}#diag dd{margin:0;overflow-wrap:anywhere}#phase .explain{font-variant-numeric:tabular-nums}#phase .totals{display:flex;flex-wrap:wrap;column-gap:6px}#phase .totals span{white-space:nowrap}
+@media(max-width:480px){#phase .totals span:first-child:after{content:none}}
+@media(min-width:481px){#phase .totals span:first-child:after{content:' ·'}}#diag button{font-size:13px}.actions{margin-top:10px;display:flex;gap:16px;align-items:center}
 dialog{color:inherit;max-width:min(410px,92vw);border:1px solid var(--l);border-radius:16px;padding:22px;box-shadow:0 14px 50px #20163326}dialog::backdrop{background:#241a3b45}dialog p{margin:12px 0 18px;color:var(--m)}dialog .row{justify-content:flex-end}.danger,.danger:hover{background:var(--red);border-color:var(--red);color:white}
 @media(max-width:1090px){#list{width:254px}.onwork #list{display:none}#legend{margin-left:0}#review{gap:7px 12px;padding:9px 12px}}
 @media(max-width:767px){#rail,#list{display:none}.chathead{height:62px;padding:10px 15px}.chathead .row{gap:12px}#thread{padding:12px}.bubble{max-width:80%}.msg{gap:6px}.msg.mine{align-items:flex-end}.heading,.record{padding:14px}.heading{padding-bottom:0}.heading .av{width:36px;height:36px}.heading h2{font-size:17px}.sections{gap:14px;justify-content:space-between;font-size:13px}.sections svg{display:none}.seg{gap:10px;font-size:12px}.seg svg{width:13px}.record>.line{flex-wrap:wrap}.divider{margin:15px 0}.track{grid-template-columns:62px minmax(0,1fr)}.track>time{font-size:11px;padding-right:6px}.track>div{padding:8px}.toolrow{gap:5px}.toolrow small{width:100%;padding-left:12px}.compose>div{gap:10px}#shade{background:#241a3b40}#card{left:0;bottom:0;top:auto;width:100%;max-height:95%;border-radius:20px 20px 0 0;padding:18px}#review{font-size:11px;gap:6px 9px;padding:8px 10px}#review button,#review select{padding:5px 6px;font-size:12px}#buttons{order:-1;flex-basis:100%;overflow:auto;padding:1px 0}#review strong,#legend,#review .sceneLabel{display:none}#review .note{font-size:11px}#review .note>div:first-child{width:100%}#review .note b{font-weight:500}#review label{margin-left:auto}#feedback{margin-top:14px}#phase{padding:10px}#phase .explain{font-size:12px}}
 #buttons select{font-size:11px;padding:4px 2px}
-@media(max-width:767px){#review{padding:7px 8px;gap:5px}#review button,#review select{padding:4px;font-size:11px}#review .group{gap:3px}#review .group>span{display:none}#review .note{font-size:10px}#review label{font-size:10px}#review .group select{max-width:89px}#buttons select{max-width:60px}#buttons{gap:3px}#review .group button{padding:4px 6px}.heading .av{width:34px;height:34px}.heading .row{gap:5px}}
+@media(max-width:767px){#review{padding:7px 8px;gap:5px}#review button,#review select{padding:4px;font-size:11px}#review .group{gap:3px}#review .group>span{display:none}#review .note{font-size:10px}#review label{font-size:10px}#review .group select{max-width:89px}#buttons select{max-width:60px}#buttons #sample{max-width:78px}#buttons{flex-wrap:wrap}#buttons{gap:3px}#review .group button{padding:4px 6px}.heading .av{width:34px;height:34px}.heading .row{gap:5px}}
 </style>
 </head>
 <body>
@@ -45,7 +48,7 @@ dialog{color:inherit;max-width:min(410px,92vw);border:1px solid var(--l);border-
 <div id="buttons" aria-label="场景"></div>
 <div class="group"><span>仅演示</span><select id="role" aria-label="查看身份"><option>管理者</option><option>可看工作记录</option><option>仅可聊天</option></select><select id="scope" aria-label="消息关联"><option>本条私聊</option><option>其他聊天</option></select><button id="reset">重置</button></div>
 <label><input type="checkbox" id="mark" checked>标出本次新增</label>
-<div class="note"><div><b>看什么</b>　对比「久等」和「自动重试」，点小满头像或「查看详情」，看能否判断何时需要介入。</div><div id="legend">其余界面为静态背景　<i></i>本次变化　·　橙色控件仅演示</div></div>
+<div class="note"><div><b>看什么</b>　切到「自动重试」，打开工作记录并展开详情。切换重试次数，看看三行摘要是否够用。</div><div id="legend">其余界面为静态背景　<i></i>本次变化　·　橙色控件仅演示</div></div>
 </header>
 <main id="app" class="show">
 <nav id="rail"></nav><aside id="list"></aside>
@@ -79,7 +82,7 @@ dialog{color:inherit;max-width:min(410px,92vw);border:1px solid var(--l);border-
 </section></div>
 </main>
 <dialog id="confirm"><h3>停止小满的本轮工作？</h3><p>本轮可能同时处理多个聊天。停止后，这些工作会一起中断，关联任务也可能暂缓。已完成的操作不会撤销。</p><div class="row"><button class="border" id="cancel">继续等待</button><button class="primary danger" id="stop">确认停止</button></div></dialog>
-<dialog id="help"><h3>仅演示</h3><p>点击小满的头像、工作记录、查看详情、停止本轮或发消息。可输入草稿，不能发送。导航栏、其他会话、设置和工具内容为静态背景。所有事件使用本地示例，不连接真实电脑或模型。</p><form method="dialog"><button class="primary">知道了</button></form></dialog>
+<dialog id="help"><h3>仅演示</h3><p>点击小满的头像、工作记录、查看详情、停止本轮或发消息。顶栏的次数是模拟样本，切换不会新增重试记录。可输入草稿，不能发送。导航栏、其他会话、设置和工具内容为静态背景。所有事件使用本地示例，不连接真实电脑或模型。</p><form method="dialog"><button class="primary">知道了</button></form></dialog>
 <script>
 const icons={"c0":"<svg width=\"24\" height=\"24\" viewBox=\"0 0 64 64\" fill=\"currentColor\" xmlns=\"http://www.w3.org/2000/svg\" aria-hidden=\"true\"><path fill-rule=\"evenodd\" d=\"M23 8H41C51.5 8 58 14.5 58 25V37C58 47.5 51.5 54 41 54H29L18.9 60.7C17.7 61.5 16 60.6 16 59.1V52.7C9.7 50.4 6 45.1 6 37V25C6 14.5 12.5 8 23 8ZM23 14C15.8 14 12 17.8 12 25V37C12 43.6 15 47 22 48.3V51.6L27 48H41C48.2 48 52 44.2 52 37V25C52 17.8 48.2 14 41 14H23Z\"></path><rect x=\"21\" y=\"24\" width=\"7\" height=\"12\" rx=\"3.5\"></rect><rect x=\"36\" y=\"24\" width=\"7\" height=\"12\" rx=\"3.5\"></rect></svg>","c1":"<svg aria-hidden=\"true\" data-mobile-nav-icon=\"chat\" fill=\"none\" focusable=\"false\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M6.75 5.25h10.5A2.75 2.75 0 0 1 20 8v6a2.75 2.75 0 0 1-2.75 2.75h-5.4L7 20v-3.25h-.25A2.75 2.75 0 0 1 4 14V8a2.75 2.75 0 0 1 2.75-2.75Z\" stroke=\"currentColor\" stroke-linejoin=\"round\" stroke-width=\"1.8\"></path><path d=\"M8.25 11h7.5\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.8\"></path></svg>","c2":"<svg aria-hidden=\"true\" data-mobile-nav-icon=\"people\" fill=\"none\" focusable=\"false\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"9.25\" cy=\"8.25\" r=\"2.75\" stroke=\"currentColor\" stroke-width=\"1.8\"></circle><path d=\"M4 18.75v-.85C4 15.35 6.35 13.5 9.25 13.5s5.25 1.85 5.25 4.4v.85\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"></path><circle cx=\"16.25\" cy=\"9\" r=\"2.25\" stroke=\"currentColor\" stroke-width=\"1.8\"></circle><path d=\"M16.5 13.75c2 .15 3.5 1.65 3.5 3.8v1.2\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"></path></svg>","c3":"<svg aria-hidden=\"true\" data-mobile-nav-icon=\"tasks\" fill=\"none\" focusable=\"false\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"3\" y=\"4\" width=\"6\" height=\"5\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1.8\"></rect><rect x=\"15\" y=\"15\" width=\"6\" height=\"5\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1.8\"></rect><path d=\"M9 6.5h5a4 4 0 0 1 4 4V15M6 9v8.5h9\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"></path></svg>","c4":"<svg aria-hidden=\"true\" data-mobile-nav-icon=\"agents\" fill=\"none\" focusable=\"false\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M6.3 14.9V9.7A2.6 2.6 0 0 1 7.6 7.45l3.1-1.8a2.6 2.6 0 0 1 2.6 0l3.15 1.82\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"></path><path d=\"M17.7 9.1v5.2a2.6 2.6 0 0 1-1.3 2.25l-3.1 1.8a2.6 2.6 0 0 1-2.6 0l-3.15-1.82\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"></path><path d=\"m12 8.7 2.85 1.65v3.3L12 15.3l-2.85-1.65v-3.3L12 8.7Z\" fill=\"currentColor\"></path><circle cx=\"17.75\" cy=\"7.55\" r=\"1.45\" fill=\"currentColor\"></circle><circle cx=\"6.25\" cy=\"16.45\" r=\"1.45\" fill=\"currentColor\"></circle></svg>","c5":"<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"></path></svg>","c6":"<svg class=\"assistant-portrait\" data-avatar=\"agent-3\" width=\"36\" height=\"36\" viewBox=\"0 0 80 80\" fill=\"none\" aria-hidden=\"true\"><path d=\"M14 43C14 22 25 12 40 12s26 10 26 31v17c0 5-4 8-9 8H23c-5 0-9-3-9-8Z\" fill=\"#f0ab89\"></path><g transform=\"rotate(-7 40 40)\"><g class=\"assistant-portrait-eyes\"><ellipse cx=\"31\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"49\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"30\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#704735\"></ellipse><ellipse cx=\"48\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#704735\"></ellipse></g></g></svg>","c7":"<svg class=\"assistant-portrait\" data-avatar=\"agent-13\" width=\"36\" height=\"36\" viewBox=\"0 0 80 80\" fill=\"none\" aria-hidden=\"true\"><path d=\"M18 16h35c8 0 13 5 13 13v33c0 5-4 8-9 7l-35-6c-7-1-11-6-10-13l2-25c0-5 1-9 4-9Z\" fill=\"#8bcbb0\"></path><g transform=\"rotate(-4 40 40)\"><g class=\"assistant-portrait-eyes\"><ellipse cx=\"31\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"49\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"30\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#285345\"></ellipse><ellipse cx=\"48\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#285345\"></ellipse></g></g></svg>","c8":"<svg class=\"assistant-portrait\" data-avatar=\"agent-6\" width=\"36\" height=\"36\" viewBox=\"0 0 80 80\" fill=\"none\" aria-hidden=\"true\"><path d=\"M36 12c4-4 10-4 14 1l18 22c4 5 3 11-1 15L46 68c-5 4-11 3-15-1L12 45c-4-5-3-11 1-15Z\" fill=\"#b19aef\"></path><g transform=\"rotate(8 40 40)\"><g class=\"assistant-portrait-eyes\"><ellipse cx=\"31\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"49\" cy=\"37\" rx=\"6.5\" ry=\"8\" fill=\"#fffdf8\"></ellipse><ellipse cx=\"33\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#43335e\"></ellipse><ellipse cx=\"51\" cy=\"38\" rx=\"2.8\" ry=\"4.2\" fill=\"#43335e\"></ellipse></g></g></svg>","c9":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"m12 5-7 7 7 7M5 12h14\"></path></svg>","c11":"<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"></path><circle cx=\"12\" cy=\"12\" r=\"3\"></circle></svg>","c12":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-list-todo\" aria-hidden=\"true\"><path d=\"M13 5h8\"></path><path d=\"M13 12h8\"></path><path d=\"M13 19h8\"></path><path d=\"m3 17 2 2 4-4\"></path><rect x=\"3\" y=\"4\" width=\"6\" height=\"6\" rx=\"1\"></rect></svg>","c43":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-paperclip\" aria-hidden=\"true\"><path d=\"m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551\"></path></svg>","c44":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-arrow-up\" aria-hidden=\"true\"><path d=\"m5 12 7-7 7 7\"></path><path d=\"M12 19V5\"></path></svg>","w5":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-settings\" aria-hidden=\"true\"><path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"></path><circle cx=\"12\" cy=\"12\" r=\"3\"></circle></svg>","w6":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-message-circle\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg>","w7":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-layout-grid\" aria-hidden=\"true\"><rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"></rect></svg>","w8":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-workflow\" aria-hidden=\"true\"><rect width=\"8\" height=\"8\" x=\"3\" y=\"3\" rx=\"2\"></rect><path d=\"M7 11v4a2 2 0 0 0 2 2h4\"></path><rect width=\"8\" height=\"8\" x=\"13\" y=\"13\" rx=\"2\"></rect></svg>","w9":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-blocks\" aria-hidden=\"true\"><path d=\"M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2\"></path><rect x=\"14\" y=\"2\" width=\"8\" height=\"8\" rx=\"1\"></rect></svg>","w10":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-clock3 lucide-clock-3\" aria-hidden=\"true\"><path d=\"M12 6v6h4\"></path><circle cx=\"12\" cy=\"12\" r=\"10\"></circle></svg>","w11":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-list-checks\" aria-hidden=\"true\"><path d=\"M13 5h8\"></path><path d=\"M13 12h8\"></path><path d=\"M13 19h8\"></path><path d=\"m3 17 2 2 4-4\"></path><path d=\"m3 7 2 2 4-4\"></path></svg>","w12":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-network\" aria-hidden=\"true\"><rect x=\"16\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"></rect><rect x=\"2\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"></rect><rect x=\"9\" y=\"2\" width=\"6\" height=\"6\" rx=\"1\"></rect><path d=\"M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3\"></path><path d=\"M12 12V8\"></path></svg>","w13":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-route\" aria-hidden=\"true\"><circle cx=\"6\" cy=\"19\" r=\"3\"></circle><path d=\"M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15\"></path><circle cx=\"18\" cy=\"5\" r=\"3\"></circle></svg>"};
 const $=id=>document.getElementById(id),bot='<span class="av">'+icons.c6+'</span>', me='<span class="av me">陈嘉</span>';
@@ -109,21 +112,41 @@ function navigate(work){
  if(work){$('work').scrollTop=0;$('phase').scrollIntoView({block:'nearest'});$('work').querySelector('[data-chat]').focus({preventScroll:true})}
  else{$('thread').scrollTop=lastRead;if(returnTarget)($(returnTarget).querySelector('button')||$('openCard')).focus({preventScroll:true})}
 }
+// 同一段等待的几个时间截面。界面只读取当前截面。
+const samples=[
+ {count:0, elapsed:'5 分钟', last:'尚未开始', end:'14:35', error:'模型响应超时'},
+ {count:2, elapsed:'12 分钟', last:'14:40:27', end:'14:42', error:'模型响应超时'},
+ {count:126, elapsed:'2 小时 18 分钟', last:'16:48:03', end:'16:48', error:'模型响应超时'},
+ {count:100000, elapsed:'70 天 2 小时 18 分钟', last:'2月25日 16:48:03', end:'2月25日 16:48', error:'连接中断'}
+];
 const scenes=[
  ['正在思考…','运行中','','等待模型响应','已等待 8 秒'],
  ['仍在处理，已等待 3 分钟','运行中','3 分钟未收到新进展','尚未收到新进展','最近一次进展是读取出货明细，距今 3 分钟。'],
- ['模型响应超时，正在自动重试…','正在重试','模型响应超时，已等待 12 分钟','模型响应超时，正在重试','已重试 2 次 · 已等待 12 分钟'],
- ['正在思考…','运行中','','模型已恢复响应','重试 2 次 · 共等待 12 分 08 秒'],
- ['小满暂时无法完成处理','运行异常','','重试后仍未完成','模型服务返回错误，本轮已结束。'],
+ ['','正在重试','','',''],
+ ['正在思考…','运行中','','模型已恢复响应',''],
+ ['小满暂时无法完成处理','运行异常','','重试后仍未完成',''],
  ['消息已接收，等待处理…','状态待确认','','最新进展尚未确认','工作记录正在补齐，当前显示已保存内容。'],
- ['已停止当前操作。','空闲','','本轮已停止','已停止自动重试，之前完成的操作已保留。'],
+ ['已停止当前操作。','空闲','','本轮已停止',''],
  ['正在思考…','运行中','','正在准备上下文','正在为下一步整理信息。'],
  ['正在思考…','运行中','','正在生成回复','小满正在整理各地区的出货数量。'],
  ['正在思考…','运行中','','正在执行工具','读取出货明细'],
- ['','空闲','','模型已恢复响应','重试 2 次 · 共等待 12 分 08 秒']
+ ['','空闲','','模型已恢复响应','']
 ];
 function refresh(){
- const [copy,headline,why,title,description]=scenes[state], terminal=[4,6,10].includes(state), retry=state===2, stale=state===5, history=[2,3,4,6,10].includes(state);
+ const terminal=[4,6,10].includes(state), retry=state===2, stale=state===5, history=[2,3,4,6,10].includes(state);
+ let [copy,headline,why,title,description]=scenes[state];
+ const sample=samples[$('sample').selectedIndex];
+ const {count,elapsed,last,end}=sample;
+ const error=state===4?'模型服务返回错误':sample.error;
+ if(history){
+   description='<span>'+(retry?'已重试 ':'重试 ')+count.toLocaleString('zh-CN')+' 次</span><span>'+(retry?'已等待 ':'共等待 ')+elapsed+'</span>';
+   if(retry){
+     copy=error+'，正在自动重试…';
+     why=error+'，已等待 '+elapsed;
+     title=error+'，正在重试';
+   }
+   $('reply').querySelector('time').textContent=end;
+ }
  const linked=match(), changed=linked&&[1,2].includes(state), atEnd=$('thread').scrollHeight-$('thread').scrollTop-$('thread').clientHeight<32;
  document.querySelectorAll('[data-state]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.state)===state));
  $('reply').hidden=state!==10||!linked;$('feedback').hidden=state===10&&linked;
@@ -139,13 +162,15 @@ function refresh(){
  $('mainStatus').innerHTML='<div class="line"><span class="muted">主 Agent</span><b class="'+(retry?'changed amber':state===4?'amber':'')+'">'+headline+'</b></div>'+(why?'<p style="margin:0 0 12px;width:fit-content" class="changed '+(retry?'amber':'muted')+'">'+why+'</p>':'');
  $('badge').textContent=state===4?'失败':state===6?'已中断':state===10?'已完成':stale?'待确认':'运行中';$('badge').className=state===4?'warn':'';
  $('summary').textContent='助手 · '+(terminal?headline:stale?'状态待确认':'运行中');
- $('when').textContent=history?'14:35:12':'14:30:12';
+ $('when').textContent='14:30:12';
  $('phase').className='changed '+(retry||state===4?'warning':[3,10].includes(state)?'done':'');
- $('phase').innerHTML='<div class="line"><strong class="'+(retry?'amber':[3,10].includes(state)?'ok':state===4?'red':'')+'">'+title+'</strong>'+(history?'<button class="link" id="toggle" aria-expanded="'+expanded+'">'+(expanded?'收起详情 ↑':'查看详情 ↓')+'</button>':'')+'</div><p class="explain">'+description+'</p>';
+ $('phase').innerHTML='<div class="line"><strong class="'+(retry?'amber':[3,10].includes(state)?'ok':state===4?'red':'')+'">'+title+'</strong>'+(history?'<button class="link" id="toggle" aria-expanded="'+expanded+'">'+(expanded?'收起详情 ↑':'查看详情 ↓')+'</button>':'')+'</div><p class="explain'+(history?' totals':'')+'">'+description+'</p>';
  if(history&&expanded){
- const rows=[['14:30:12','等待模型响应'],['14:35:12','响应超时'],['14:35:17','第 1 次重试'],['14:40:17','响应超时'],['14:40:27','第 2 次重试']];
- if(!retry)rows.push(['14:42:20',[3,10].includes(state)?'模型恢复响应':state===6?'已停止':'模型服务返回错误']);
- $('phase').insertAdjacentHTML('beforeend','<div id="diag">'+rows.map(([t,d])=>'<div class="row"><time>'+t+'</time>'+d+'</div>').join('')+
+ const start=count===100000?'12月17日 14:30:12':'14:30:12';
+ $('phase').insertAdjacentHTML('beforeend','<div id="diag"><dl>'+
+   '<dt>开始等待</dt><dd>'+start+'</dd>'+
+   '<dt>最近重试</dt><dd>'+last+'</dd>'+
+   '<dt>最近错误</dt><dd>'+error+'</dd></dl>'+
  (retry&&owner()?'<div class="actions"><button id="askStop" class="border red">停止本轮</button></div>':'')+'</div>');
  }
  updateControls();
@@ -164,7 +189,7 @@ document.addEventListener('click',e=>{
  if(b.id==='cancel')$('confirm').close();
  if(b.id==='stop'&&owner()&&state===2){b.disabled=true;b.textContent='正在停止…';timer=setTimeout(()=>setScene(6),650)}
  if(b.id==='again'&&owner()){b.disabled=true;b.textContent='正在重试…';timer=setTimeout(()=>setScene(0),650)}
- if(b.id==='reset'){$('role').selectedIndex=$('scope').selectedIndex=0;$('draft').value='';expanded=false;returnTarget=null;setScene(0);navigate(false);$('thread').scrollTop=$('thread').scrollHeight}
+ if(b.id==='reset'){$('role').selectedIndex=$('scope').selectedIndex=0;$('draft').value='';$('sample').selectedIndex=2;expanded=false;returnTarget=null;setScene(0);navigate(false);$('thread').scrollTop=$('thread').scrollHeight}
 });
 $('role').onchange=()=>{if(!access()&&!$('work').hidden)navigate(false);refresh()};
 $('scope').onchange=refresh;$('mark').onchange=()=>$('app').classList.toggle('show',$('mark').checked);
@@ -172,8 +197,18 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('shade').hidden&
 window.addEventListener('resize',()=>{if(!$('shade').hidden)card(true,false)});
 $('buttons').insertAdjacentHTML('beforeend','<select aria-label="正常阶段" id="normal"><option>等响应</option><option>准备中</option><option>生成中</option><option>用工具</option></select>');
 $('normal').onchange=()=>setScene([0,7,8,9][$('normal').selectedIndex]);
-$('buttons').append($('normal'));
-const updateControls=()=>{$('normal').disabled=![0,7,8,9].includes(state);$('normal').selectedIndex=state===7?1:state===8?2:state===9?3:0;if(state>=7&&state<=9)$('buttons').firstChild.setAttribute('aria-pressed','true');$('normal').style.visibility=$('normal').disabled?'hidden':'visible'};
+$('buttons').insertAdjacentHTML('beforeend','<select aria-label="模拟重试次数" id="sample" hidden><option>0 次</option><option>2 次</option><option selected>126 次</option><option>10 万次</option></select>');
+$('sample').onchange=()=>{
+ refresh();
+ if(!$('work').hidden&&expanded)$('phase').scrollIntoView({block:'nearest'});
+};
+function updateControls(){
+ const normal=[0,7,8,9].includes(state);
+ $('normal').hidden=!normal;
+ $('normal').selectedIndex=normal?[0,7,8,9].indexOf(state):0;
+ if(normal)$('buttons').firstChild.setAttribute('aria-pressed','true');
+ $('sample').hidden=![2,3,4,6,10].includes(state);
+}
 
 sidebar(false);refresh();$('thread').scrollTop=$('thread').scrollHeight;
 </script>
