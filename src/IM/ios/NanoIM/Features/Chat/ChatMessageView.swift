@@ -70,13 +70,16 @@ struct AgentProcessingFailedNoticeView: View {
             if state.showActions {
                 HStack(spacing: 12) {
                     if state.canRetry {
-                        Button(L("重试", "Retry"), action: retry)
-                            .fontWeight(.medium).foregroundStyle(NanoTheme.accent)
-                            .frame(minWidth: 44, minHeight: 44)
-                        Button(L("查看错误详情", "View error details")) { showDetails = true }
-                            .foregroundStyle(NanoTheme.accent).frame(minHeight: 44)
-                            .accessibilityIdentifier("chat.processing.details.\(message.id)")
-                            .sheet(isPresented: $showDetails) { ProcessingErrorSheet(state: state) }
+                        Button(action: retry) {
+                            Text(L("重试", "Retry")).fontWeight(.medium).foregroundStyle(NanoTheme.accent)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        Button { showDetails = true } label: {
+                            Text(L("查看错误详情", "View error details")).foregroundStyle(NanoTheme.accent)
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("chat.processing.details.\(message.id)")
+                        .sheet(isPresented: $showDetails) { ProcessingErrorSheet(state: state) }
                     }
                     more(state)
                 }
@@ -132,13 +135,14 @@ private struct ProcessingErrorSheet: View {
                     }
                     Text(verbatim: state.errorDetail ?? L("本次处理没有返回具体错误信息。", "No error details were returned."))
                         .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(NanoTheme.ink)
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(NanoTheme.muted)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
+            .foregroundStyle(NanoTheme.ink)
             .navigationTitle(L("错误详情", "Error details"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

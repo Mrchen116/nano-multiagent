@@ -137,6 +137,18 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
     expect((peerView.system_notice as Record<string, unknown>).detail).toBeUndefined();
     expect((peerView.system_notice as Record<string, unknown>).can_retry).toBe(false);
 
+    // A sibling Agent shares the human's owner_id, not the right to inspect or retry failures.
+    const sibling = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_health');
+    const preview = (id: string) => app.im.messaging.conversations(id).find(c => c.id === 'c_dm')?.last_message_system_notice;
+    for (const summary of [sibling.system_notice, preview('u_health'), preview('u_owner')]) {
+      expect(summary).toMatchObject({ failure_category: 'model_unavailable', can_retry: false });
+      expect(summary).not.toHaveProperty('detail');
+      expect(summary).not.toHaveProperty('failed_model');
+      expect(summary).not.toHaveProperty('turn_id');
+    }
+    const siblingUser = {kind:'user', ...one(db, "SELECT * FROM users WHERE id='u_health'")!};
+    expect(() => app.im.messaging.retryFailedProcessing(siblingUser, 'c_dm', noticeRow.notice_message_id)).toThrow();
+
     // Bounce relay: created ONLY for 'health', NEVER for 'pa', payload strictly desensitized
     const bounceRelays = db
       .prepare("SELECT * FROM relay_tasks WHERE idempotency_key LIKE 'failure-bounce:%'")

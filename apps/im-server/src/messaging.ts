@@ -449,11 +449,8 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
-      last_message_system_notice: projectFailureNoticeForViewer(
-        this.db,
-        JSON.parse(lastMessage?.system_notice_json ?? "null"),
-        readerId,
-      ),
+      // Conversation previews, including Personal Agent sources, only need the public summary.
+      last_message_system_notice: projectFailureNoticeForViewer(this.db, JSON.parse(lastMessage?.system_notice_json ?? "null")),
       run_state: lastMessage.running ? "running" : "idle",
       source_agent_id: c.config_agent_id ?? (agents.length === 1 ? agents[0]!.username.slice(6) : null),
       source_node_id: c.config_agent_id ? lastMessage.node_id : agents.length === 1 ? agents[0]!.node_id : null,
