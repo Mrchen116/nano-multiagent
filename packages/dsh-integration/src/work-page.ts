@@ -1,3 +1,4 @@
+import {runFirstTokenTime} from '@deepseek-ai/dsh-llm';
 import {hasModelOutput} from './stream-output.js';
 import { randomUUID } from 'node:crypto';
 import { RpcError } from './rpc.js';
@@ -12,10 +13,13 @@ export const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stri
 /** Retain the fields consumed by Work; the native log owns request reconstruction. */
 export function workEvent(event: SessionEvent): RuntimeEvent {
   const base = event as RuntimeEvent;
-  if (event.type==='assistant/attempt') {
-    const output=event.data.stream.some(record=>record.type==='chunk'?hasModelOutput(record.chunk)
-      :record.type==='tool-call-chunks'?record.args.some(Boolean):record.texts.some(Boolean));
-    if (output) return {...base,data:{...base.data,has_output:true}};
+  if (event.type==='assistant/attempt' || event.type==='assistant/message') {
+    for (const record of event.data.stream??[]) {
+      // Match the live stream, where a tool name alone does not confirm recovery.
+      const first=record.type==='chunk' ? (hasModelOutput(record.chunk)?record.time:undefined)
+        : runFirstTokenTime(record.type==='tool-call-chunks'?{...record,name:undefined}:record);
+      if (first!==undefined) return {...base,data:{...base.data,first_output_ms:first}};
+    }
   }
   if (event.type === 'request/header') return {...base, data:{header:{config:{model:event.data.header.config?.model}}}};
   if (event.type === 'request/context') return {...base, data:{model:event.data.model, contextWindow:event.data.contextWindow}};

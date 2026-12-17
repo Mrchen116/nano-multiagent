@@ -31,3 +31,8 @@ it.each([10,100000])('keeps a fixed checkpoint and archives once across %i start
   expect(consume([retry(2*n+3),event(2*n+4,'turn/end',{reason:{kind:'aborted'}})])[0].summary)
     .toMatchObject({segment_id:String(2*n+3),outcome:'interrupted',retry_count:0});
 });
+
+it('freezes recovered duration at the first output instead of the end of a long stream',()=>{
+  const page=foldRetries([event(0,'step/start'),retry(1),event(125100,'assistant/message',{first_output_ms:200})],[]);
+  expect(page.finished[0].summary.ended_ms).toBe(200);
+});

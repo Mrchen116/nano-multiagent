@@ -38,10 +38,11 @@ export function foldRetries(events:RuntimeEvent[], runs:ModelRunProjection[], pr
       next={...next,retry:{...retry,reason:reason(data.failure)}};
     } else if (type==='llm/retry-started' && next.retry) {
       next={...next,retry:{...next.retry,retry_count:next.retry.retry_count+1,last_retry_ms:time}};
-    } else if (type==='turn/end'||type==='assistant/message'||type==='tool/call'||(type==='assistant/attempt' && data.has_output===true)) {
+    } else if (type==='turn/end'||type==='assistant/message'||type==='tool/call'||(type==='assistant/attempt' && typeof data.first_output_ms==='number')) {
       const kind=(data.reason as {kind?:string}|undefined)?.kind;
       const outcome=type!=='turn/end'||kind==='completed'?'recovered':kind==='error'?'failed':'interrupted';
-      if (next.retry) finished.push({seq,turn:next.turn,summary:{...next.retry,ended_ms:time,outcome}});
+      const ended_ms=typeof data.first_output_ms==='number'?data.first_output_ms:time;
+      if (next.retry) finished.push({seq,turn:next.turn,summary:{...next.retry,ended_ms,outcome}});
       next=type==='turn/end'?undefined:{...next,retry:undefined,started:null};
     }
   }

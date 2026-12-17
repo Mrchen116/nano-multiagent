@@ -1,4 +1,4 @@
-import { retryReason, useWaitDuration, waitWorkLink } from "../../agent-wait";
+import { retryReason, useProgressConfirmed, useWaitDuration, waitWorkLink } from "../../agent-wait";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronDown, LoaderCircle, MessageSquare, Settings, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -469,7 +469,8 @@ function IdentityCardWorkSection({
       : activityDisplayStatus === "degraded"
         ? (zh ? "运行异常" : "Degraded")
         : label(mainStatus);
-  const progress = online && mainStatus === "running" && activityDisplayStatus === "online" && !activity.isError
+  const progressConfirmed = useProgressConfirmed(activity);
+  const progress = progressConfirmed && online && mainStatus === "running" && activityDisplayStatus === "online" && !activity.isError
     ? data.progress : undefined;
   const retry = progress?.phase === "retrying" ? progress.retry : undefined;
   const waiting = retry || progress?.quiet;

@@ -1087,6 +1087,20 @@ describe("main turn wait", () => {
   function changed() {
     mocks.subscribe.mock.calls[0][0].onEvent({eventType:"agent.work.updated",payload:{agent_id:"global"}});
   }
+  it("withdraws live controls offline and waits for fresh confirmation on reconnect",async()=>{
+    begin(true);
+    await screen.findByText("已重试 0 次");
+    fireEvent.click(screen.getByRole("button",{name:/查看详情/}));
+    expect(screen.getByText("停止本轮")).toBeVisible();
+    fireEvent(window,new Event("offline"));
+    expect(screen.queryByText("停止本轮")).toBeNull();
+    expect(screen.queryByText("已重试 0 次")).toBeNull();
+    view.progress = {...progress,retry:{...retry,retry_count:2,last_retry_ms:60000}};
+    fireEvent(window,new Event("online"));
+    expect(screen.queryByText("已重试 0 次")).toBeNull();
+    expect(await screen.findByText("已重试 2 次")).toBeVisible();
+    expect(screen.queryByText("停止本轮")).toBeNull();
+  });
   it("keeps one expanded summary across same-revision updates and final history", async () => {
     begin();
     expect(await screen.findByText("已重试 0 次")).toBeVisible();

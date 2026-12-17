@@ -2,6 +2,25 @@ import type { WorkRetrySummary } from "@nano/product-contracts/im-work-http";
 import { useEffect, useState } from "react";
 import { getCurrentLanguage } from "../i18n";
 
+/** Cached Work stays readable offline. Live claims require a successful read after reconnect. */
+export function useProgressConfirmed({dataUpdatedAt, refetch}: {dataUpdatedAt: number; refetch: () => Promise<unknown>}) {
+  const [since, setSince] = useState(() => navigator.onLine ? 0 : Infinity);
+  useEffect(() => {
+    function offline() { setSince(Infinity); }
+    function online() {
+      setSince(Date.now());
+      void refetch();
+    }
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, [refetch]);
+  return dataUpdatedAt >= since;
+}
+
 export function waitWorkLink(agentId: string, wait?: {session_id?: string; turn_id?: string}) {
   const query = new URLSearchParams({view: "work"});
   if (wait?.session_id && wait.turn_id) {

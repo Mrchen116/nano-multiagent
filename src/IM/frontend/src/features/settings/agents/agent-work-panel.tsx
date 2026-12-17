@@ -1,4 +1,5 @@
 import type { WorkProgress, WorkRetrySummary, WorkStopTarget } from "@nano/product-contracts/im-work-http";
+import { useProgressConfirmed } from "../../agent-wait";
 import { WorkPhase, RetrySummary, TurnStop } from "./agent-work-wait";
 import { History, ListChecks, Network, Route } from "lucide-react";
 import { chatRequest } from '@nano/product-contracts/im-chat-http';
@@ -357,6 +358,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
     : tr(sessionTitle(separate ? metadata.data : sessions.find(session => session.session_id === nativeSession)));
   const currentNativeTitle = activeNative?.base === nativeSession && activeNative.sessionId !== nativeSession
     ? activeNative.label || tr("子执行") : nativeTitle;
+  const confirmed = useProgressConfirmed(viewQuery);
   const online = view?.node_connection_state === "online";
   const mainHistory = useWorkHistory(agentId, separate ? view?.main_session_id ?? (continuous ? "combined" : null) : null, separate ? view : undefined,continuous);
   const childHistory = useWorkHistory(agentId, separate ? saved.selected : null, separate ? childQuery.data?.pages[0] : undefined);
@@ -515,7 +517,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
     const main = turn.session_id === view?.main_session_id;
     const head = main ? view : childQuery.data?.pages[0];
     const active = !nativeMode && head?.turns.some(item => item.turn_id === turn.turn_id) && ["running", "waiting_permission", "unknown"].includes(turn.status);
-    const progress = main && online && !viewQuery.isError && view?.main_execution === "running" && turn.status === "running"
+    const progress = main && confirmed && online && !viewQuery.isError && view?.main_execution === "running" && turn.status === "running"
       && !view.lifecycle_stopping && !view.lifecycle_disabled
       && view.progress?.session_id === turn.session_id && view.progress.turn_id === turn.turn_id ? view.progress : undefined;
     return <Turn progress={progress} agentName={agentName} key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}

@@ -113,7 +113,7 @@ it("hides the Subagents row for idle Native global agents while keeping Message 
 it.each(["current","catching_up"])("distinguishes a retry from a completed tool when sync is %s", async record_sync_state => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   setLanguage("zh");
-  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+  vi.mocked(authFetch).mockImplementation(async()=>new Response(JSON.stringify({
     revision: 1, main_session_id: "main", next_cursor: null, main_execution: "running",
     node_connection_state: "online", record_sync_state,
     latest_tool: {name:"pwsh", label:"出货表", status:"completed", turn_id:"t", item_id:"i", session_id:"main"},
@@ -130,5 +130,10 @@ it.each(["current","catching_up"])("distinguishes a retry from a completed tool 
     expect(screen.getByText("正在重试")).toBeVisible();
     expect(screen.getByText("模型响应超时，已等待 3 分钟")).toBeVisible();
     expect(screen.getByRole("link",{name:/工作记录/})).toHaveAttribute("href","/settings/agents/root?view=work&wait_session=main&wait_turn=t");
+    fireEvent(window,new Event("offline"));
+    expect(screen.queryByText("正在重试")).toBeNull();
+    expect(screen.getByText("pwsh")).toBeVisible();
+    fireEvent(window,new Event("online"));
+    expect(await screen.findByText("正在重试")).toBeVisible();
   } else expect(screen.queryByText(/重试/)).toBeNull();
 });

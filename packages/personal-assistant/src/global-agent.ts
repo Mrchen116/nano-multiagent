@@ -132,7 +132,7 @@ export class GlobalAgent {
         return;
       }
       if (method !== 'session.event' && method !== 'model.changed' && method !== 'session.status' && method !== 'session.work.changed') return;
-      const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean };
+      const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean; event?:{type:string} };
       const binding = options.store.bindingForSession(data.rootSessionId ?? data.sessionId);
       const config = options.agents.find(agent => agent.agentId === binding?.agentId && agent.mode === 'global');
       if (!binding || !config || binding.conversationId.startsWith('history:')) return;
@@ -143,7 +143,11 @@ export class GlobalAgent {
         this.childTargets.set(binding.sessionId,targets);
         this.drainChildren(binding).catch(options.onError);
       } else if ((method === 'session.event' || method === 'model.changed' || method === 'session.work.changed') && data.sessionId === binding.sessionId) {
-        this.reconcileRoot(binding).catch(options.onError);
+        // These events update a previously confirmed segment without moving the main Work cut.
+        const counterOnly = method==='session.event' &&
+          ['llm/retry-started','llm/retry','assistant/attempt'].includes(data.event?.type??'') &&
+          !!options.inbox.workCut(binding.sessionId)?.retryState?.retry;
+        this.reconcileRoot(binding,counterOnly).catch(options.onError);
       }
       if (method === 'session.status' && data.status === 'idle') {
         this.wake(config, binding).catch(options.onError);
@@ -2180,10 +2184,14 @@ export class GlobalAgent {
     await Promise.all([childrenOnly?this.drains.get(binding.sessionId):this.reconcileRoot(binding),this.drainChildren(binding).catch(this.options.onError)]);
   }
   // Separate drains let Work recover root and child histories independently.
-  private reconcileRoot(binding: SessionBinding): Promise<void> {
+  private reconcileRoot(binding: SessionBinding, counterOnly=false): Promise<void> {
     const root=binding.sessionId;
     this.dirty.add(root);
-    const prior = this.drains.get(root); if (prior) return prior;
+    const prior = this.drains.get(root);
+    if (prior) {
+      if (!counterOnly) this.updateWorkPending(root);
+      return prior;
+    }
     const task = (async () => {
       while (this.dirty.delete(binding.sessionId)) {
         const {inbox,runtime}=this.options;
@@ -2196,7 +2204,9 @@ export class GlobalAgent {
       if (this.options.store.lifecycle.allowed(binding.agentId)) {this.dirty.add(root);this.retryWork(binding);}
       throw error;
     }).finally(() => {this.drains.delete(root);this.updateWorkPending(root);});
-    this.drains.set(root, task);this.updateWorkPending(root);return task;
+    this.drains.set(root, task);
+    if (!counterOnly) this.updateWorkPending(root);
+    return task;
   }
   private async projectRootPage(binding: SessionBinding, result: RuntimeWorkPage, stoppedRevision?: number, read: Options['runtime']['request'] = (method, input) => this.options.runtime.request(method,input)): Promise<void> {
     const {store,inbox}=this.options;

@@ -384,3 +384,34 @@ it.each([10,100000])('archives one Work fact for %i retries after durable page r
     expect(inbox.workCut('main')?.retryState).toBeUndefined();
   } finally {await product.stop();inbox.close();store.close();}
 },45000);
+
+it('keeps a confirmed retry visible during counter updates and withdraws readiness for a real turn change',async()=>{
+  const {store,inbox}=agentSessionStores();
+  let notify!:(name:string,payload:unknown)=>void;
+  const reports:boolean[]=[];
+  let seq=0;
+  const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    onWork:()=>reports.push(inbox.workProcessingPending),
+    runtime:{onNotification:fn=>{notify=fn;return ()=>{};},request:async method=>{
+      if(method==='session.work.children')return {children:[]};
+      if (method!=='session.work.root') return {durable:true,events:[],status:'idle'};
+      const events=seq===0?['turn/start','step/start','llm/retry']:seq===3?['llm/retry-started']:seq===4?['assistant/attempt','llm/retry']:['turn/end'];
+      return {durable:true,throughSeq:seq+events.length,modelVersion:'m',modelRuns:[],
+        events:events.map(type=>({type,seq:++seq,time:seq,data:{turn:1,step:1,reason:{kind:'completed'}}}))};
+    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})}});
+  try {
+    await product.recover();
+    await expect.poll(()=>inbox.workCut('main')?.throughSeq).toBe(3);
+    await expect.poll(()=>inbox.workProcessingPending).toBe(false);
+    reports.length=0;
+    for(const [type,end] of [['llm/retry-started',4],['llm/retry',6]] as const){
+      notify('session.event',{sessionId:'main',event:{seq:end,type}});
+      await expect.poll(()=>inbox.workCut('main')?.throughSeq).toBe(end);
+      expect(reports).not.toContain(true);
+    }
+    expect(inbox.workCut('main')?.retryState?.retry?.retry_count).toBe(1);
+    notify('session.event',{sessionId:'main',event:{seq:7,type:'turn/end'}});
+    expect(reports).toContain(true);
+    await expect.poll(()=>inbox.workProcessingPending).toBe(false);
+  }finally{await product.stop();inbox.close();store.close();}
+});
