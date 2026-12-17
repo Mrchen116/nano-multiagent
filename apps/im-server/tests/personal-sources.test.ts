@@ -153,3 +153,51 @@ it('keeps card source and lifecycle in model history without wire constants',()=
  expect(model.interactive).toEqual({source:interactive.source});
  expect(ctx.messaging.message(card.id).interactive).toEqual(interactive);
 });
+
+it('uses earlier owner speech across the whole conversation, including threads, at message time', () => {
+  const {ctx, service, principal, args} = personalFixture();
+  const send = (sender: string, ms: number, thread_root_id?: string, chat = 'peer') =>
+    ctx.messaging.insertMessage(chat, sender, 'user', 'hello', [], null, 'completed',
+      {created_at: new Date(ms).toISOString(), thread_root_id});
+  const active = (id: string) => service.admitSource(principal,
+    {...args, conversation_id:'peer', source_message_id:id}).owner_recently_active === true;
+
+  send('u1', 0, undefined, 'chat');
+  const a = send('u2', 1);
+  const b = send('u2', 2);
+  send('u1', 2, a.id);
+  expect(active(a.id)).toBe(false);
+  expect(active(b.id)).toBe(false);
+  expect(active(send('u2', 2, b.id).id)).toBe(true);
+  expect(active(send('u2', 600001).id)).toBe(true);
+  const expired = send('u2', 600002);
+  send('u1', 600003);
+  expect(active(expired.id)).toBe(false);
+  expect(active(send('u2', 600004, a.id).id)).toBe(true);
+});
+
+it('does not mistake delegated sends or a different provider identity for the owner', () => {
+  const {ctx, db, service, principal, args} = personalFixture();
+  const delegated = ctx.messaging.insertMessage('peer','u1','user','On behalf of owner');
+  db.prepare(`INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,
+    conversation_id,audience_json,payload_json,payload_digest,evidence_json,created_at)
+    VALUES('op','binding','r',1,1,'peer','{}','{}','d','{}',?)`).run(delegated.created_at);
+  db.prepare("INSERT INTO pa_delegated_messages VALUES(?,'binding','a','u1','PA','op')").run(delegated.id);
+  ctx.messaging.insertMessage('peer','u1','user','shadow',[],null,'completed',{sender_source_id:'outside'});
+  const reply = ctx.messaging.insertMessage('peer','u2','user','For the owner');
+  const facts = service.admitSource(principal,{...args,conversation_id:'peer',source_message_id:reply.id});
+  expect(facts).toMatchObject({delivery:'observer', addressed_to_owner:true});
+  expect(facts.owner_recently_active).not.toBe(true);
+});
+
+it('only coalesces an owner mention while the PA is observing the group', () => {
+  const {ctx, db, service, principal, args} = personalFixture();
+  db.prepare("UPDATE conversations SET type='group' WHERE id='peer'").run();
+  ctx.messaging.insertMessage('peer','u1','user','I am here');
+  const mention = ctx.messaging.insertMessage('peer','u2','user','<mention type="user" target_id="u1"/> See this');
+  const admit = () => service.admitSource(principal,{...args,conversation_id:'peer',source_message_id:mention.id});
+  expect(admit()).toMatchObject({delivery:'observer', addressed_to_owner:true, owner_recently_active:true});
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  expect(admit()).toMatchObject({delivery:'participant', addressed_to_owner:true});
+  expect(admit().owner_recently_active).not.toBe(true);
+});

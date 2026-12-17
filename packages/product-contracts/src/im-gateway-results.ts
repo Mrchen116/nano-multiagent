@@ -66,7 +66,7 @@ const paResults = {
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
   'pa.source.admit':z.discriminatedUnion('allowed',[
     z.object({allowed:z.literal(false),scope_skipped:flag.optional()}),
-    sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer}),
+    sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer,owner_recently_active:flag.optional()}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
   'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
