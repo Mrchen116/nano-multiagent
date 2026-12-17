@@ -431,6 +431,8 @@ it('returns one handback through the CLI root, reuses its worker and releases on
   await waitFor(() => expect(prompts()).toHaveLength(3));
   const callback = prompts()[2].params.prompt[0].text;
   expect(callback).toContain('delivered already');
+  expect(callback).toMatch(/turns[^0-9]*1/);
+  expect(callback).toContain('tokens_partial');
   expect(callback).toContain(worker_id);
   expect(callback).not.toContain(canonical);
 

@@ -250,14 +250,14 @@ export default class NanoRuntime {
       return (toolName, args, signal) => reviewer.reviewWorkerPluginCall(dispatchCtx, toolName, args, signal);
     });
     let configurationService: ConfigurationScopes;
-    workers.onThreadTerminated = ({ rootId, workerId, threadTarget, state, reason }) => {
+    workers.onThreadTerminated = ({ rootId, workerId, threadTarget, bindingCreatedAt, state, reason }) => {
       const binding = this.bindings.get(rootId);
       if (!binding) return;
       this.peer.notify('worker.thread.terminated', {
         agentId: binding.agentId,
         sessionId: rootId,
         workerId,
-        threadTarget,
+        threadTarget, bindingCreatedAt,
         state,
         reason,
       });
@@ -1659,6 +1659,7 @@ export default class NanoRuntime {
           value.mode,
           value.text,
           value.images,
+          value.bindingCreatedAt,
         );
       },
       'worker.thread.stop': async value => {

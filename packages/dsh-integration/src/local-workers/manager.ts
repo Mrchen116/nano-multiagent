@@ -255,7 +255,7 @@ export class LocalWorkers {
   private readonly mutedThreadStop = new Set<string>();
   private readonly suppressNextSubagentSettled = new Set<string>();
   private readonly suppressNextCliTurnEnd = new Set<string>();
-  private readonly threadTargets = new Map<string, { rootId: string; target: string; shortTarget?: string; dispatchSummary?: string }>();
+  private readonly threadTargets = new Map<string, { rootId: string; target: string; bindingCreatedAt?: number; shortTarget?: string; dispatchSummary?: string }>();
   private readonly dshUsage = new Map<string, WorkerUsageSnapshot & { rootId: string }>();
   private readonly cold: Promise<Set<string>>;
   private workerCatalog: WorkerRuntimeCatalogItem[] = [];
@@ -265,7 +265,7 @@ export class LocalWorkers {
   readonly inspector: WorkerInspector;
   onPinDshModel?: (workerId: string, root: Agent, route: { provider: string; model: string; reasoningEffort?: string }) => Promise<void>;
   onModelsObserved?: (runtime: Exclude<WorkerRecord['runtime'], 'dsh'>, models: WorkerModelOption[], defaultModel: string | null) => void;
-  onThreadTerminated?: (event: { rootId: string; workerId: string; threadTarget: string; state: 'failed' | 'interrupted'; reason: string }) => void;
+  onThreadTerminated?: (event: { rootId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string }) => void;
   onThreadBindingChanged?: (rootId: string, workerId: string) => void;
   reviewThreadReply?: (
     actor: Agent,
@@ -332,7 +332,7 @@ export class LocalWorkers {
           this.onThreadTerminated?.({
             rootId: delegated.rootId,
             workerId: info.id,
-            threadTarget: delegated.target,
+            threadTarget: delegated.target, bindingCreatedAt: delegated.bindingCreatedAt,
             state: nextState,
             reason: info.stopReason,
           });
@@ -926,7 +926,7 @@ export class LocalWorkers {
       externalEvent: classified.externalEvent,
       unattended: classified.unattended,
     };
-    this.threadTargets.set(workerId, { rootId: root.id, target: canonical, shortTarget, dispatchSummary: threadDispatch.assignment });
+    this.threadTargets.set(workerId, { rootId: root.id, target: canonical, shortTarget, bindingCreatedAt: result.binding_created_at as number | undefined, dispatchSummary: threadDispatch.assignment });
     return { delegatedThreadTarget: canonical, delegatedThreadShortTarget: shortTarget, threadDispatch };
   }
 
@@ -1529,7 +1529,7 @@ export class LocalWorkers {
                 this.onThreadTerminated?.({
                   rootId: delegated.rootId,
                   workerId: row.workerId,
-                  threadTarget: delegated.target,
+                  threadTarget: delegated.target, bindingCreatedAt: delegated.bindingCreatedAt,
                   state,
                   reason: text.trim() || state,
                 });
@@ -1731,10 +1731,12 @@ export class LocalWorkers {
     mode: 'user_message' | 'fallback_notice',
     text: string,
     images?: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }>,
+    bindingCreatedAt?: number,
   ): Promise<{ delivered: boolean; state: WorkerRecord['state'] | 'missing' }> {
     return this.serialize(this.commands, root.id, async () => {
       const row = (await this.domain).table('workers').get(workerId);
-      if (!row || row.rootId !== root.id || row.delegatedThreadTarget !== threadTarget || !this.isThreadDelegated(workerId)) {
+      if (!row || row.rootId !== root.id || row.delegatedThreadTarget !== threadTarget || !this.isThreadDelegated(workerId) ||
+          (bindingCreatedAt !== undefined && this.threadTargets.get(workerId)?.bindingCreatedAt !== bindingCreatedAt)) {
         return { delivered: false, state: row?.state ?? 'missing' };
       }
       if (row.runtime === 'dsh') {

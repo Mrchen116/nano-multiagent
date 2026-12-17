@@ -197,6 +197,54 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
     }
   });
 
+  it.each(['attachment', 'delivery'])('ignores late %s work from a handed-back binding', async delay => {
+    const { store, inbox } = agentSessionStores();
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const target = 'conv-dm:root-1';
+    const args = { worker_id: 'w', label: 'Plan', runtime: 'dsh', thread_target: target };
+    const deliver = vi.fn(async () => {
+      started.resolve();
+      await resume.promise;
+      return { delivered: false, state: 'missing' };
+    });
+    const product = createGlobalAgent({
+      agents: [testAgent('global')], store, inbox, clockNow: () => 1700000000000,
+      downloadAttachment: async () => {
+        if (delay === 'attachment') {
+          started.resolve();
+          await resume.promise;
+        }
+        return { local_path: '/tmp/file.txt', file_name: 'file.txt', content_type:'text/plain', byte_size:1, sha256:'aa' };
+      },
+      runtime: { request: async method => method === 'worker.thread.deliver'
+        ? deliver() : { events: [], children: [], accepted: true, durable: true, acceptedSeq: 1 } },
+      relay: { request: async () => ({ type:'conversation.query.result', payload:{ok:true,result:{ type:'direct',channel:'web' }} }) },
+    });
+    try {
+      await product.call(callOf('thread_delegation.bind', args));
+      const pending = product.receive(makeInput({message: { id:'m-late', attachments:[
+        { url:'/im/v1/conversations/conv-dm/attachments/att2', content_type:'text/plain', file_name:'file.txt' },
+      ]}}));
+      await started.promise;
+      await product.call(callOf('worker.thread.handback', {worker_id:'w', summary:'Done', worth_remembering:'none'}, 'w'));
+      expect(inbox.hasUnreadTarget('a', target)).toBe(true);
+      const page = inbox.read('a', 'main', 'after-release', { target });
+      inbox.commitRead('main','after-release',[{type:'text',text:JSON.stringify(page)}],false,1);
+      expect(await product.call(callOf('thread_delegation.bind', { ...args, rebind:true }))).toMatchObject({ok:true});
+      resume.resolve();
+      await pending;
+      expect(deliver).toHaveBeenCalledTimes(delay === 'attachment' ? 0 : 1);
+      expect(store.threadDelegations.activeByTarget('a', target)?.workerId).toBe('w');
+      expect(inbox.hasUnreadTarget('a', target)).toBe(false);
+    } finally {
+      resume.resolve();
+      await product.stop();
+      inbox.close();
+      store.close();
+    }
+  });
+
   it('rechecks CLI main audience, unread input during follow, and the current holder before restoring', async () => {
     const { store, inbox } = agentSessionStores();
     const args = { worker_id: 'original', label: 'Plan', runtime: 'codex', thread_target: 'conv-dm:root-1' };

@@ -23,7 +23,7 @@ async function setup() {
     return { thread: {}, close: async () => {} } as Awaited<ReturnType<typeof workerReportBridge>>;
   });
   const product = vi.fn(async (method: string, args: Record<string, unknown>): Promise<unknown> => {
-    if (method === 'thread_delegation.bind') return binding;
+    if (method === 'thread_delegation.bind') return { ...binding, binding_created_at: args.rebind ? 2 : 1 };
     return { ...args, ok: true, released: true, thread_target: canonical, short_thread_target: target };
   });
   const callback = vi.fn();
@@ -35,7 +35,7 @@ async function setup() {
   });
   const delegate = (args: Record<string, unknown>) => workers.delegate(args, 'call', new AbortController().signal);
   const { worker_id } = await delegate({ action: 'start', prompt: 'begin', thread_target: target });
-  const end = (state: 'failed' | 'completed' = 'completed') => driverOptions.onEnd('turn', state, 'private result');
+  const end = (state: 'failed' | 'completed' = 'completed') => driverOptions.onEnd('turn', state, 'private result', 37);
   const tool = (name: Parameters<WorkerThreadBridge['callTool']>[0], args = {}) =>
     thread.callTool(name, args, 'tool', new AbortController().signal);
   const handback = () => tool('thread_handback', { summary: 'delivered', worth_remembering: 'none' });
@@ -51,6 +51,7 @@ it('reuses only the idle original driver and gates its thread bridge and callbac
   await expect(f.rebind()).rejects.toThrow(/already|active/i);
   await f.send();
   const response = await f.handback();
+  expect(f.callback).not.toHaveBeenCalled();
   expect(JSON.stringify(response)).not.toContain(canonical);
   await expect(f.tool('thread_reply')).rejects.toThrow(/not_delegated/i);
   await expect(f.handback()).rejects.toThrow(/not_delegated/i);
@@ -58,6 +59,7 @@ it('reuses only the idle original driver and gates its thread bridge and callbac
   await f.end();
   expect(f.callback).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(f.callback.mock.calls)).toContain('delivered');
+  expect(JSON.parse(f.callback.mock.calls[0][3]).usage).toMatchObject({total_tokens:74, tokens_partial:false});
   expect(JSON.stringify(f.callback.mock.calls)).not.toContain(canonical);
   await f.send();
   await expect(f.tool('thread_read')).rejects.toThrow(/not_delegated/i);
@@ -74,7 +76,8 @@ it('reuses only the idle original driver and gates its thread bridge and callbac
   expect(f.callback).toHaveBeenCalledTimes(2);
   expect(await f.workers.read({ worker_id: f.worker_id })).toMatchObject({ thread_target: target });
   expect(await f.workers.deliverThread({ workerId: String(f.worker_id), threadTarget: 'other:thread', text: 'wrong' })).toMatchObject({ delivered: false });
-  expect(await f.workers.deliverThread({ workerId: String(f.worker_id), threadTarget: canonical, text: 'follow-up' })).toMatchObject({ delivered: true });
+  expect(await f.workers.deliverThread({ workerId: String(f.worker_id), threadTarget: canonical, bindingCreatedAt: 1, text: 'late' })).toMatchObject({ delivered: false });
+  expect(await f.workers.deliverThread({ workerId: String(f.worker_id), threadTarget: canonical, bindingCreatedAt: 2, text: 'follow-up' })).toMatchObject({ delivered: true });
   await f.tool('thread_reply', { text: 'answer' });
   await f.handback();
   await f.end();

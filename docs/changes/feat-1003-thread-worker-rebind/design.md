@@ -37,7 +37,7 @@
 | Desktop (macOS) | shared | 同 Web，沿用聊天及轨迹 |
 | Desktop (Windows) | shared | 同 Web，沿用聊天及轨迹 |
 | iOS | platform-exempt | 无 IM 客户端协议或交互变化，沿用原话题 |
-| Node (macOS / Windows / Linux) | native-sync | 相同 TS 路由、运行时和工具契约，Air 实测并核对无平台分支 |
+| Node (macOS / Windows / Linux) | shared | 相同 TS 路由、运行时和工具契约，Air 实测并核对无平台分支 |
 
 ## 本次审查安排
 

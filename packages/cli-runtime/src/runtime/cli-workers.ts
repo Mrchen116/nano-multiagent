@@ -28,9 +28,12 @@ interface ManagedWorkerHandle {
   runtime: ExternalCliMainRuntime;
   runtimeDisplayName?: string;
   cwd: string;
-  thread?: { target: string; canonical: string };
+  thread?: { target: string; canonical: string; bindingCreatedAt?: number };
   // Keep the current turn silent even when handback or a stop has already cleared thread.
   threadTurn?: boolean;
+  pendingHandback?: Record<string, unknown>;
+  settledTokens?: number;
+  missingTokens?: boolean;
   switching?: boolean;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   activeCallId: string;
@@ -56,7 +59,7 @@ export interface LocalCliWorkersOptions {
     signal: AbortSignal,
   ) => Promise<unknown>;
   onWorkerCallback: (workerId: string, label: string, state: CliEndState, text: string, handedBack?: boolean) => void;
-  onThreadTerminated: (event: { workerId: string; threadTarget: string; state: 'failed' | 'interrupted'; reason: string }) => void;
+  onThreadTerminated: (event: { workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string }) => void;
   onPermission?: WorkerPermissionHandler;
   computer?: HostComputerExecutor;
   surfaceLock?: NodeSurfaceLockCoordinator;
@@ -131,7 +134,7 @@ export class LocalCliWorkers {
       await this.undelegate(worker, rebind ? 'rebind_failed' : 'undelegate', randomUUID(), new AbortController().signal);
       throw new Error('Invalid thread delegation receipt.');
     }
-    worker.thread = { target: short, canonical };
+    worker.thread = { target: short, canonical, bindingCreatedAt: result.binding_created_at as number | undefined };
     worker.threadTurn = true;
     return short;
   }
@@ -142,11 +145,20 @@ export class LocalCliWorkers {
     const clean = this.options.redact ? this.options.redact(text) : text;
     worker.lastSummary = clean;
     const totalTokens = typeof usage === 'number' ? usage : (usage?.total_tokens ?? null);
+    if (totalTokens !== null) worker.settledTokens = (worker.settledTokens ?? 0) + totalTokens;
+    else worker.missingTokens = true;
     this.emitWorkerChange(worker, worker.activeCallId, undefined, { id: randomUUID(), totalTokens });
-    if (worker.thread && state !== 'completed') {
-      const threadTarget = worker.thread.canonical;
+    if (worker.pendingHandback) {
+      const report = JSON.stringify({
+        ...worker.pendingHandback,
+        usage: { turns: worker.launchedTurns.size, total_tokens: worker.settledTokens ?? null, tokens_partial: !!worker.missingTokens },
+      });
+      worker.pendingHandback = undefined;
+      this.options.onWorkerCallback(worker.workerId, worker.label, state, this.options.redact ? this.options.redact(report) : report, true);
+    } else if (worker.thread && state !== 'completed') {
+      const { canonical: threadTarget, bindingCreatedAt } = worker.thread;
       worker.thread = undefined;
-      this.options.onThreadTerminated({ workerId: worker.workerId, threadTarget, state, reason: clean });
+      this.options.onThreadTerminated({ workerId: worker.workerId, threadTarget, bindingCreatedAt, state, reason: clean });
     } else if (!worker.threadTurn) {
       this.options.onWorkerCallback(worker.workerId, worker.label, state, clean);
     }
@@ -310,14 +322,13 @@ export class LocalCliWorkers {
             if (tool === 'thread_handback') {
               const receipt = res as Record<string, unknown>;
               if (receipt?.ok !== true || receipt.released !== true) throw new Error('Thread handback failed.');
-              const report = JSON.stringify({
-                worker_id: workerId, thread_target: thread.target, status: receipt.status,
-                summary: receipt.summary, worth_remembering: receipt.worth_remembering, replayed_count: receipt.replayed_count,
-              });
               if (handle.thread === thread) {
+                // Revoke immediately. Only turn_end knows the cost of this turn.
                 handle.thread = undefined;
-                const clean = this.options.redact ? this.options.redact(report) : report;
-                this.options.onWorkerCallback(workerId, label, 'completed', clean, true);
+                handle.pendingHandback = {
+                  worker_id: workerId, thread_target: thread.target, status: receipt.status,
+                  summary: receipt.summary, worth_remembering: receipt.worth_remembering, replayed_count: receipt.replayed_count,
+                };
               }
               return [{ type: 'text', text: JSON.stringify({ ok: true, released: true, thread_target: thread.target }) }];
             }
@@ -434,9 +445,10 @@ export class LocalCliWorkers {
   }
 
   /** Deliver a follow-up thread user message or fallback notice to a thread-bound worker. */
-  async deliverThread(params: { workerId: string; threadTarget: string; text: string }): Promise<{ delivered: boolean; state: ManagedWorkerHandle['state'] | 'missing' }> {
+  async deliverThread(params: { workerId: string; threadTarget: string; bindingCreatedAt?: number; text: string }): Promise<{ delivered: boolean; state: ManagedWorkerHandle['state'] | 'missing' }> {
     const worker = this.workers.get(params.workerId);
-    if (!worker?.driver || !worker.thread || worker.thread.canonical !== params.threadTarget) return { delivered: false, state: worker?.state ?? 'missing' };
+    if (!worker?.driver || !worker.thread || worker.thread.canonical !== params.threadTarget ||
+        (params.bindingCreatedAt !== undefined && worker.thread.bindingCreatedAt !== params.bindingCreatedAt)) return { delivered: false, state: worker?.state ?? 'missing' };
     try {
       worker.state = 'running';
       await worker.driver.send(params.text);

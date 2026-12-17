@@ -712,7 +712,7 @@ export class CliMainRuntime {
       case 'worker.thread.deliver': {
         const slot = this.sessions.get(String(params.sessionId));
         if (!slot?.workers || slot.agentId !== params.agentId || this.recovering.get(slot.agentId)) return { delivered: false, state: 'missing' };
-        return slot.workers.deliverThread({ workerId: String(params.workerId), threadTarget: String(params.threadTarget), text: String(params.text ?? '') });
+        return slot.workers.deliverThread({ workerId: String(params.workerId), threadTarget: String(params.threadTarget), bindingCreatedAt: params.bindingCreatedAt as number | undefined, text: String(params.text ?? '') });
       }
 
       case 'worker.thread.stop': {

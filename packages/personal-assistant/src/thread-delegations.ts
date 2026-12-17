@@ -247,6 +247,12 @@ export class ThreadDelegationStore {
     return row ? decodeDelegation(row) : undefined;
   }
 
+  /** Async work from a released binding must not reach a later binding of the same pair. */
+  isCurrent(binding: ThreadDelegationRecord): boolean {
+    const active = this.activeByTarget(binding.agentId, binding.threadTarget);
+    return active?.workerId === binding.workerId && active.createdAt === binding.createdAt;
+  }
+
   /** A failed delivery attempt must not erase the preceding voluntary handback. */
   canRebind(agentId: string, workerId: string, target: string): boolean {
     const last = this.db.prepare(`

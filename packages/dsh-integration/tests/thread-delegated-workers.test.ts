@@ -189,6 +189,7 @@ export function apply(ctx) {
             worker_id: boundWorkerId,
             thread_target: 'c_dm:m_root',
             canonical_thread_target: 'conv-dm:msg-root',
+            binding_created_at: req.args.rebind ? 2 : 1,
             conversation_id: 'conv-dm',
             conversation_name: 'Owner DM',
             conversation_type: 'direct',
@@ -279,7 +280,7 @@ export function apply(ctx) {
         sessionId: 'root-pa',
         workerId: boundWorkerId,
         threadTarget: 'conv-dm:msg-root',
-        messageId: 'm_u2',
+        bindingCreatedAt: 1, messageId: 'm_u2',
         mode: 'user_message',
         text: '[Thread message] Thanks, wrap it up!',
       });
@@ -316,6 +317,11 @@ export function apply(ctx) {
           }
         }, { timeout: 5000 });
       }
+      const stale = await client.rpc.request('worker.thread.deliver', {
+        agentId: 'pa-1', sessionId: 'root-pa', workerId: boundWorkerId, threadTarget: 'conv-dm:msg-root',
+        bindingCreatedAt: 1, messageId: 'old', mode: 'user_message', text:'Old delivery',
+      });
+      expect(stale.delivered).toBe(false);
       expect(productCalls.filter(c => c.method === 'thread_delegation.bind').map(c => c.args.rebind)).toEqual([undefined, true]);
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-pa' }).catch(e => String(e)) as any;
