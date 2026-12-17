@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
+import { DesktopDownloadNotices } from "./desktop-download";
 import { AttachmentChip } from "./attachment-chip";
 
 const api = vi.hoisted(() => ({
@@ -47,10 +48,12 @@ function showFile() {
 beforeEach(() => {
   setLanguage("en");
   useAuthStore.setState({ accessToken: "token", user: { id: "self" } as never });
+  render(<DesktopDownloadNotices />);
   api.actOnDesktopAttachment.mockResolvedValue(undefined);
   api.cancelDesktopAttachment.mockResolvedValue(undefined);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.resetAllMocks();
 });
 
@@ -58,7 +61,7 @@ test("only a committed save offers the actual destination and receipt-bound acti
   const pending = pendingSave();
   api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
   fireEvent.click(showFile());
-  expect(await screen.findByText(/Downloading/)).toBeVisible();
+  expect(screen.getByRole("button", { name: /Downloading/ })).toBeVisible();
   expect(screen.queryByText(saved.path)).toBeNull();
   await act(async () => pending.resolve(saved));
   expect(screen.getByText(saved.path)).toBeVisible();
@@ -82,7 +85,7 @@ test("preview saves original bytes through the host even with a cached preview, 
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Download report.txt" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(/disk|space/i);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText(saved.path)).toBeVisible();
+  expect(await within(screen.getByRole("dialog")).findByText(saved.path)).toBeVisible();
   expect(api.saveDesktopAttachment).toHaveBeenCalledWith(
     expect.objectContaining({ path, file_name: "report.txt" }),
   );
@@ -95,7 +98,7 @@ test("video download uses the original protected path and waits for terminal can
   render(<AttachmentChip attachment={{ url: path, content_type: "video/mp4", file_name: "demo.mp4" }} />);
   fireEvent.click(screen.getAllByRole("button", { name: /Download demo.mp4/ })[0]);
   expect(api.saveDesktopAttachment).toHaveBeenCalledWith(expect.objectContaining({ path, file_name: "demo.mp4" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Cancel download/ }));
   expect(api.cancelDesktopAttachment).toHaveBeenCalledWith(api.saveDesktopAttachment.mock.calls[0][0].request_id);
   expect(screen.queryByText(/cancelled/i)).toBeNull();
   await act(async () => pending.reject({ code: "download_cancelled" }));
@@ -108,7 +111,7 @@ test("a late cancel cannot hide a file already committed by the host", async () 
   const pending = pendingSave();
   api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
   fireEvent.click(showFile());
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Cancel download/ }));
   await act(async () => pending.resolve(saved));
   expect(screen.getByText(saved.path)).toBeVisible();
   expect(screen.queryByText(/cancelled/i)).toBeNull();
@@ -153,4 +156,75 @@ test.each([
   fireEvent.click(screen.getByRole("button", { name: "Download " + source }));
   expect(await screen.findByText("D:/Downloads/" + target)).toBeVisible();
   expect(api.saveDesktopAttachment).toHaveBeenCalledWith(expect.objectContaining({ path, file_name: target }));
+});
+
+test("keeps chat usable while saving and after the originating message unmounts", async () => {
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
+  const card = render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: "report.txt" }} />);
+  const chat = render(<input aria-label="Message" />);
+  const input = chat.getByLabelText("Message");
+  fireEvent.click(screen.getByRole("button", { name: "Download report.txt" }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  input.focus();
+  fireEvent.change(input, { target: { value: "Draft" } });
+  card.unmount();
+  act(() => window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c2" })));
+  expect(api.cancelDesktopAttachment).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  await act(async () => pending.resolve(saved));
+  expect(screen.getByText(saved.path)).toBeVisible();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("Draft");
+  act(() => vi.advanceTimersByTime(8000));
+  expect(screen.queryByText(saved.path)).toBeNull();
+  expect(input).toHaveFocus();
+});
+
+test("closing a preview keeps the original save running, with a single cancel control on the card", async () => {
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
+  showFile();
+  fireEvent.click(screen.getByRole("button", { name: /report.txt.*Preview/i }));
+  await screen.findByText("report body");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Download report.txt" }));
+  expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(screen.getByRole("button", { name: /Cancel download/ })).toBeEnabled();
+  expect(api.cancelDesktopAttachment).not.toHaveBeenCalled();
+  await act(async () => pending.resolve(saved));
+  expect(screen.getAllByText(saved.path)).toHaveLength(1);
+  expect(api.saveDesktopAttachment).toHaveBeenCalledOnce();
+});
+
+test("drops late results after sign out even when the message has gone away", async () => {
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
+  fireEvent.click(showFile());
+  act(() => useAuthStore.setState({ accessToken: null, user: null }));
+  expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
+  await act(async () => pending.resolve(saved));
+  act(() => useAuthStore.setState({ accessToken: "other", user: { id: "other" } as never }));
+  expect(screen.queryByText(saved.path)).toBeNull();
+});
+
+test("keeps independent downloads and pauses auto-dismiss while using a receipt", async () => {
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(saved);
+  fireEvent.click(showFile());
+  render(<AttachmentChip attachment={{ url: path.replace("c1", "c2"), content_type: "text/plain", file_name: "second.txt" }} />);
+  vi.useFakeTimers();
+  fireEvent.click(screen.getByRole("button", { name: "Download second.txt" }));
+  await act(async () => {});
+  act(() => window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c1" })));
+  await act(async () => pending.resolve(saved));
+  expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
+  const button = screen.getByRole("button", { name: "Open file" });
+  act(() => button.focus());
+  act(() => vi.advanceTimersByTime(8000));
+  expect(button).toHaveFocus();
+  act(() => button.blur());
+  act(() => vi.advanceTimersByTime(8000));
+  expect(screen.queryByText(saved.path)).toBeNull();
 });

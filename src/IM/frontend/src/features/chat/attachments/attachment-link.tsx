@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useDesktopDownload } from "./desktop-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
@@ -56,12 +57,16 @@ export function AttachmentLink({
     } catch { if (!controller.signal.aborted) setFailed(true); }
     finally { setBusy(false); }
   }
+  const cancelLabel = desktop.busy ? desktop.label : undefined;
+  const card = className === "chat-attachment-card-action";
   return (
     <span className={wrapperClassName} data-busy={busy || desktop.busy ? "true" : undefined}>
-      <button type="button" className={className} disabled={!self || busy || desktop.busy} title={title} aria-label={ariaLabel} onClick={() => void download()}>
-        {children}
+      <button type="button" className={className} disabled={!self || busy || desktop.cancelling}
+        title={cancelLabel ?? title} aria-label={cancelLabel ?? ariaLabel}
+        onClick={desktop.cancel ?? download}>
+        {(!desktop.busy || card) && children}
+        {desktop.busy && <span className="desktop-download-spinner" aria-hidden><X size={10} /></span>}
       </button>
-      {desktop.panel}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}
     </span>
   );

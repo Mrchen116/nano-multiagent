@@ -1,3 +1,4 @@
+import { setDownloadTarget } from "./desktop-download";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Download, Film, Maximize2, Play, RotateCcw, X } from "lucide-react";
@@ -461,7 +462,7 @@ function PrivateMessageVideo({
       >
         <Dialog.Portal>
           <Dialog.Overlay className="chat-image-preview-overlay" />
-          <Dialog.Content className="chat-video-modal" aria-describedby={undefined}>
+          <Dialog.Content ref={setDownloadTarget} className="chat-video-modal" aria-describedby={undefined}>
             <div className="chat-video-modal-header">
               <div className="chat-video-modal-title-group">
                 <Dialog.Title className="chat-video-modal-title">{name}</Dialog.Title>

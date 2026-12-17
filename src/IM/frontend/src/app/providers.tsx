@@ -1,3 +1,4 @@
+import { DesktopDownloadNotices } from "../features/chat/attachments/desktop-download";
 import { AvatarIdentities } from "../features/chat/components/avatar";
 import { clearAvatarBlobStore, resetFailedAvatarBlobs } from "../features/chat/components/avatar-blob-store";
 import { contactAvatarActor, listContacts } from "../features/chat/contacts-api";
@@ -115,6 +116,7 @@ export function AppProviders({ children }: PropsWithChildren) {
       <AccountAvatarDirectory>
         {children}
         <DesktopServerSwitchModal />
+        <DesktopDownloadNotices />
       </AccountAvatarDirectory>
     </QueryClientProvider>
   );

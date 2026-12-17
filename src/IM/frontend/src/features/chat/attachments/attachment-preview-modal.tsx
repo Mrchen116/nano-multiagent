@@ -1,4 +1,4 @@
-import { useDesktopDownload } from "./desktop-download";
+import { setDownloadTarget, useDesktopDownload } from "./desktop-download";
 import * as Dialog from "@radix-ui/react-dialog";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import { AlertCircle, Check, Copy, Download, X } from "lucide-react";
@@ -471,6 +471,7 @@ export function AttachmentPreviewModal({
       <Dialog.Portal>
         <Dialog.Overlay className="chat-file-preview-overlay" />
         <Dialog.Content
+          ref={setDownloadTarget}
           className={`chat-file-preview-dialog${wideDialog ? " chat-file-preview-dialog--wide" : ""}${fullHeightDialog ? " chat-file-preview-dialog--pdf" : ""}${kind === "html" ? " chat-file-preview-dialog--html" : ""}`}
           aria-describedby={undefined}
         >
@@ -521,13 +522,13 @@ export function AttachmentPreviewModal({
               <button
                 type="button"
                 className="chat-file-preview-btn chat-file-preview-btn--primary"
-                onClick={() => void handleDownload()}
-                disabled={downloading}
-                aria-label={downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
-                title={downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
+                onClick={desktop.cancel ?? handleDownload}
+                disabled={webDownloading || desktop.cancelling}
+                aria-label={desktop.busy ? desktop.label : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
+                title={desktop.busy ? desktop.label : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
               >
-                <Download size={15} strokeWidth={1.85} />
-                <span>{downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
+                {desktop.busy ? <span className="desktop-download-spinner" aria-hidden><X size={10} /></span> : <Download size={15} strokeWidth={1.85} />}
+                <span>{desktop.busy && !desktop.cancelling ? (zh ? "取消下载" : "Cancel download") : downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
               </button>
               <Dialog.Close
                 className="chat-file-preview-close"
@@ -549,7 +550,6 @@ export function AttachmentPreviewModal({
             </div>
           )}
 
-          {desktop.panel}
           {downloadFailed && (
             <div className="chat-file-preview-banner chat-file-preview-banner--error" role="alert">
               <AlertCircle size={15} strokeWidth={1.9} />
