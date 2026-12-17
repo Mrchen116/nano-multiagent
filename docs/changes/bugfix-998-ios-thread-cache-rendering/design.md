@@ -86,7 +86,7 @@
 - **`ThreadView.swift` 生命周期与单一渲染通道**：
   - 保持 `cachedWindow: CachedThreadWindow?` 与 `window: ThreadReplyWindow` 严格分离（`window.root != nil` 仅代表服务端已确认的在线页，绝不污染 `ThreadReplyWindow` 游标与范围）。
   - 自定义 `init` 同步初始化：`_acceptedCleanup = State(initialValue: store.threadCleanupRevision(conversation.id))`、`_cachedWindow = State(initialValue: initialCached)`、`_cacheChecked = State(initialValue: initialCached != nil)`，消除首帧 `acceptedCleanup == nil` 造成的空白闪帧。
-  - 删除原 `else` 分支里的裸文本 `VStack` 与 `.id(window.root != nil)` 整树重建键；单一 `LazyVStack` 始终通过 `row(message, showTimestamp: ..., cachedInteractiveSummary: ...)` 渲染。
+  - 删除原 `else` 分支里的裸文本 `VStack` 与 `.id(window.root != nil)` 整树重建键；单一按页有界 `VStack`（搭配 `InteractiveCardPresentations` 视口准入管理）始终通过 `row(message, showTimestamp: ..., cachedInteractiveSummary: ...)` 渲染，规避 iOS `LazyVStack` 动态高度回收循环，并通过 `onScrollGeometryChange(contentHeight, visibleHeight)` 与 `readEarlier()` 锚点保持尾随贴底及前翻读点稳定。
   - **展示源推导**：
     - `displayRoot`: `window.root ?? cachedWindow?.root?.toDisplayMessage() ?? store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root`
     - `displayReplies`: `window.root != nil ? items : cachedDisplayReplies`（实时过滤 `discarded`）

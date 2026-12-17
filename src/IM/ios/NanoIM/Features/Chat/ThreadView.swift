@@ -82,11 +82,16 @@ struct ThreadView: View {
         let requestID: UUID
     }
     @State private var destination: QuoteDestination?
+    @State private var prependAnchor: QuoteDestination?
     @State private var retry: Retry = .latest
     private enum Retry { case latest, earlier, quote(String) }
     private struct Tail: Equatable {
         let isLive: Bool
         let messageID: String?
+    }
+    private struct TailScrollSize: Equatable {
+        let contentHeight: Int
+        let visibleHeight: Int
     }
     private struct Load: Equatable {
         let revision: Int
@@ -500,10 +505,14 @@ struct ThreadView: View {
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
             if userScrolling { followsTail = near }
         }
-        .onScrollGeometryChange(for: Int.self) { geometry in
-            geometry.contentSize.height > geometry.visibleRect.height ? Int(round(geometry.contentSize.height)) : 0
-        } action: { _, height in
-            guard height > 0, followsTail, !userScrolling, (targetReply == nil || destination != nil),
+        .onScrollGeometryChange(for: TailScrollSize?.self) { geometry in
+            guard geometry.contentSize.height > geometry.visibleRect.height else { return nil }
+            return TailScrollSize(
+                contentHeight: Int(round(geometry.contentSize.height)),
+                visibleHeight: Int(round(geometry.visibleRect.height))
+            )
+        } action: { _, size in
+            guard size != nil, followsTail, !userScrolling, (targetReply == nil || destination != nil),
                   let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
             proxy.scrollTo(id, anchor: .bottom)
         }
@@ -534,11 +543,14 @@ struct ThreadView: View {
                 }
             }
         }
+        .onChange(of: prependAnchor) { _, target in
+            if let target { proxy.scrollTo(target.messageID, anchor: .top) }
+        }
         .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
             if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
         }
-        .task(id: followsTail && canMarkThreadRead ? window.tailID : nil) {
-            guard followsTail, canMarkThreadRead, let tailID = window.tailID else { return }
+        .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
+            guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
             await store.markRead(conversation.id, messageID: tailID)
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
@@ -1124,7 +1136,12 @@ struct ThreadView: View {
     private func readEarlier() {
         guard paging == nil else { return }
         followsTail = false
-        startPaging { _ = try await prepend() }
+        let anchorID = items.first?.id
+        startPaging {
+            if try await prepend(), let anchorID {
+                prependAnchor = QuoteDestination(messageID: anchorID, requestID: pageOwner)
+            }
+        }
     }
 
     private func prepend() async throws -> Bool {

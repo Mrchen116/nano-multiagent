@@ -335,6 +335,55 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         _ = host2
     }
 
+    // MARK: - 7. Viewport shrink (keyboard/composer resize) keeps tail pinned
+
+    func testViewportShrinkWhileFollowingTailKeepsLatestRepliesPinned() async throws {
+        let (store, transport) = try await makeStore(directory: rootDir)
+        defer { store.stop() }
+        let (convo, root, replies) = try makeRichFixture(conversationID: "c1", rootID: "r1")
+        try await seedConversation(store, conversation: convo, root: root)
+        store.connection = .online
+
+        // Build enough plain replies to overflow the 852pt viewport cleanly.
+        let extraReplies = (0..<6).map { i in
+            ChatMessage(
+                id: "reply-pad-\(i)",
+                conversation_id: "c1",
+                sender: replies[1].sender,
+                sender_user_id: "agent-zen",
+                sender_type: "agent",
+                content: "第 \(i + 1) 条较长的话题回复内容，用于确保话题列表超过视口高度以验证键盘弹出或输入框变高时仍紧贴最新回复底部。",
+                attachments: [],
+                delivery_status: "completed",
+                created_at: "2026-11-01T00:0\(i + 2):00Z",
+                thread_root_message_id: "r1"
+            )
+        }
+        let livePayload = try makeThreadPageData(root: root, replies: Array(replies.dropFirst()) + extraReplies)
+        await transport.setThreadResponse(livePayload)
+
+        let host = mountThreadView(store: store, conversation: convo, root: root)
+        let loaded = await waitUntil(timeout: 3.0) {
+            guard let sv = self.findPrimaryScrollView(in: host.view) else { return false }
+            return sv.contentSize.height > sv.bounds.height + 100
+        }
+        XCTAssertTrue(loaded, "Expected overflowing thread timeline")
+        await settleLayout(seconds: 0.25)
+
+        let sv = try XCTUnwrap(findPrimaryScrollView(in: host.view))
+        // Shrink viewport height (simulating keyboard appearance / multiline composer growth).
+        activeWindow?.frame = CGRect(x: 0, y: 0, width: 393, height: 560)
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 560)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        let stayedPinned = await waitUntil(timeout: 2.0) {
+            let maxOffsetY = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
+            return maxOffsetY - sv.contentOffset.y < 60
+        }
+        XCTAssertTrue(stayedPinned, "Shrinking viewport height while following tail must keep the latest reply pinned at the bottom")
+    }
+
     // MARK: - Helpers (100% synthetic local fixtures, zero real credentials)
 
     private func makeStore(directory: URL) async throws -> (ChatStore, ThreadViewStubTransport) {
