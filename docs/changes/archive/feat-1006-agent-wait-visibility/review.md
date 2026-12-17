@@ -42,3 +42,14 @@
 - 设计第二轮与实施第二轮均为 Approved。同步最新 develop 仅带来 bugfix-1007 的独立文档，与受审行为无交集。
 - 录屏 01-主助手重试与恢复-after.mp4 对应 704e7afeb，35.44 秒，真实 Web、Node 与模型，代理注入建连失败。无宿主专有分支。使用共享 Web、iOS 模拟器和 macOS 节点验证，未做 Windows、iOS 真机或客户现场验收。
 - 已回收两个隔离 daily 实例、专用模拟器、临时代理、客户端、私有运行数据与本轮临时构建。仅保留本地脱敏证据和专用开发分支。无一次性迁移。未发布、部署或合入远端。
+
+### 关键场景保留依据
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | im-chat-http 仅补一对一消息等待字段。联系人查询、同事目录和从成员进入助手的规则未变，核对目录与活动事件隔离用例。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 核对 testTeamSearchCreationAndPreferences。影响仅在已进入的私聊、助手名片和工作详情，找人搜索与团队成员入口不消费 agent_wait。 |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 随包帮助新增状态解释触发选路。更新的是工作记录查询和独立停止操作，助手设置的字段保存、返回与草稿确认未变。 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | 核对 nativeKeepsDormantWorkerSettingsAcrossRuntimeChange。工作进度不进入配置读写与引擎切换，既有设置契约仍适用。 |
+
+上述保留依据只覆盖原入口。Web 对应两文件另行复跑，iOS 两项为既有覆盖核对，未计入本单模拟器的 55 项。
