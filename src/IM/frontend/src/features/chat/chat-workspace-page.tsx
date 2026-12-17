@@ -2167,6 +2167,7 @@ export function ChatWorkspacePage() {
   const composerStore = composerStoreFor(selfUserId);
   const draftPreviews = useComposerDraftPreviews(composerStore, {
     image: i18n.language.startsWith("zh") ? "[图片]" : "[Image]",
+    video: i18n.language.startsWith("zh") ? "[视频]" : "[Video]",
     file: i18n.language.startsWith("zh") ? "[文件]" : "[File]",
   });
   useEffect(() => {

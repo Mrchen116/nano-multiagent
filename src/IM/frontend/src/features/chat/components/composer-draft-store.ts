@@ -1,3 +1,4 @@
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { useCallback, useSyncExternalStore } from "react";
 import { randomUuid } from "../../../random-uuid";
 import { desktopScopedKey, getDesktopBootContext, getDesktopStorageKey } from "../../../desktop/desktop-context";
@@ -522,7 +523,7 @@ export function useComposerDraft(store: DraftStore, id: string, membershipId = i
  */
 export function useComposerDraftPreviews(
   store: DraftStore,
-  labels: { image: string; file: string } = { image: "[图片]", file: "[文件]" },
+  labels: { image: string; video?: string; file: string } = { image: "[图片]", video: "[视频]", file: "[文件]" },
 ): ReadonlyMap<string, string> {
   const subscribe = useCallback(
     (notify: () => void) => subscribeComposerStore(store, () => notify()),
@@ -530,6 +531,7 @@ export function useComposerDraftPreviews(
   );
   const version = useSyncExternalStore(subscribe, () => storeVersions.get(store) ?? 0);
   const map = new Map<string, string>();
+  const videoLabel = labels.video ?? "[视频]";
   void version;
   for (const [key, snap] of store.entries()) {
     if (key.startsWith("thread/")) continue;
@@ -538,9 +540,14 @@ export function useComposerDraftPreviews(
       map.set(key, trimmed.replace(/\s+/g, " "));
       continue;
     }
-    if (snap.pending.length > 0) {
-      const hasImage = snap.pending.some((att) => att.content_type?.startsWith("image/"));
-      map.set(key, hasImage ? labels.image : labels.file);
+    const items: Array<{ name: string; contentType?: string | null }> = [
+      ...snap.pending.map((att) => ({ name: att.file_name ?? att.url, contentType: att.content_type })),
+      ...(snap.uploads ?? []).map((up) => ({ name: up.file.name, contentType: up.attachment?.content_type ?? up.file.type })),
+    ];
+    if (items.length > 0) {
+      const hasImage = items.some((item) => item.contentType?.startsWith("image/"));
+      const hasVideo = items.some((item) => isVideoAttachment(item.name, item.contentType));
+      map.set(key, hasImage ? labels.image : hasVideo ? videoLabel : labels.file);
     }
   }
   return map;

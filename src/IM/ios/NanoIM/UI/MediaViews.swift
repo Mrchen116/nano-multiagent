@@ -3,6 +3,8 @@ import QuickLook
 import UIKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVKit
+import AVFoundation
 
 /// Off-main-thread image preparation that keeps screenshots/tall images crisp while downsampling oversized photos.
 enum MediaImageDownsampler {
@@ -711,6 +713,8 @@ struct AttachmentView: View {
         VStack(alignment: .leading, spacing: 8) {
             if attachment.isRenderableRasterImage {
                 ProtectedImageView(client: client, source: attachment.url, label: attachment.file_name ?? "", contentType: attachment.content_type)
+            } else if attachment.isPlayableVideo && IMClient.protectedAttachmentTarget(attachment.url, base: client.baseURL) != nil {
+                ProtectedVideoCardView(client: client, attachment: attachment)
             } else {
                 HStack {
                     Button { download = Task { await prepare() } } label: { Label(attachment.file_name ?? L("附件", "Attachment"), systemImage: "paperclip").lineLimit(2) }.disabled(loading)
@@ -735,6 +739,400 @@ struct AttachmentView: View {
             if let local { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
             local = file; preview = file
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Ephemeral in-memory video poster cache (never writes protected media bytes to disk).
+@MainActor
+final class VideoCoverMemoryCache {
+    static let shared = VideoCoverMemoryCache()
+    private struct Entry {
+        let image: UIImage?
+        let duration: Double?
+        let conversationID: String
+    }
+    private var entries: [String: Entry] = [:]
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: ProtectedMediaCleanup.revokedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let cid = note.userInfo?[ProtectedMediaCleanup.conversationIDKey] as? String
+            Task { @MainActor in
+                self?.clear(conversationID: cid)
+            }
+        }
+    }
+
+    func lookup(_ key: String) -> (image: UIImage?, duration: Double?)? {
+        guard let entry = entries[key] else { return nil }
+        return (entry.image, entry.duration)
+    }
+
+    func store(_ key: String, image: UIImage?, duration: Double?, conversationID: String) {
+        if entries.count > 40 { entries.removeAll() }
+        entries[key] = Entry(image: image, duration: duration, conversationID: conversationID)
+    }
+
+    func clear(conversationID: String?) {
+        guard let conversationID else {
+            entries.removeAll()
+            return
+        }
+        entries = entries.filter { $0.value.conversationID != conversationID }
+    }
+}
+
+private func formatVideoDurationLabel(_ seconds: Double?) -> String? {
+    guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+    let total = max(1, Int(seconds.rounded()))
+    let hrs = total / 3600
+    let mins = (total % 3600) / 60
+    let secs = total % 60
+    return hrs > 0
+        ? String(format: "%d:%02d:%02d", hrs, mins, secs)
+        : String(format: "%d:%02d", mins, secs)
+}
+
+/// Compact rounded video card rendered inside chat bubbles; taps open full-screen streaming playback.
+struct ProtectedVideoCardView: View {
+    let client: IMClient
+    let attachment: ChatAttachment
+    @State private var poster: UIImage?
+    @State private var duration: Double?
+    @State private var showPlayer = false
+
+    private var displayName: String {
+        attachment.file_name ?? L("视频", "Video")
+    }
+
+    private var cacheKey: String {
+        "\(ObjectIdentifier(client))::\(attachment.url)"
+    }
+
+    var body: some View {
+        Button { showPlayer = true } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Color(red: 0.06, green: 0.09, blue: 0.16)
+                    if let poster {
+                        Image(uiImage: poster)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: 240, maxHeight: 152)
+                            .clipped()
+                    } else {
+                        Image(systemName: "film")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(.white.opacity(0.35))
+                    }
+                    Circle()
+                        .fill(Color.black.opacity(0.62))
+                        .frame(width: 48, height: 48)
+                        .overlay {
+                            Circle().strokeBorder(Color.white.opacity(0.42), lineWidth: 1.5)
+                        }
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .offset(x: 1.5)
+                        }
+                    if let durationText = formatVideoDurationLabel(duration) {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Text(durationText)
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.72), in: Capsule())
+                            }
+                        }
+                        .padding(8)
+                    }
+                }
+                .frame(width: 240, height: 146)
+                .clipped()
+
+                HStack(spacing: 6) {
+                    Image(systemName: "video.fill")
+                        .font(.caption2)
+                        .foregroundStyle(NanoTheme.muted)
+                    Text(displayName)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(width: 240, alignment: .leading)
+                .background(NanoTheme.surface)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(NanoTheme.border, lineWidth: 0.75)
+            }
+        }
+        .buttonStyle(.plain)
+        .id(attachment.url)
+        .id(ObjectIdentifier(client))
+        .accessibilityLabel(L("播放视频 \(displayName)", "Play video \(displayName)"))
+        .accessibilityIdentifier("chat.videoCard")
+        .task(id: cacheKey) {
+            await loadPosterIfAvailable()
+        }
+        .fullScreenCover(isPresented: $showPlayer) {
+            ProtectedVideoPlayerSheet(client: client, attachment: attachment)
+        }
+    }
+
+    private func loadPosterIfAvailable() async {
+        if let cached = VideoCoverMemoryCache.shared.lookup(cacheKey) {
+            poster = cached.image
+            duration = cached.duration
+            return
+        }
+        guard let stream = try? await client.videoStreamURL(attachment.url) else { return }
+        guard !Task.isCancelled else { return }
+        let asset = AVURLAsset(url: stream.url)
+        let loadedDuration = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        let cgImage = try? await generator.image(at: .zero).image
+        guard !Task.isCancelled else { return }
+        let image = cgImage.map { UIImage(cgImage: $0) }
+        let validDuration = loadedDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        VideoCoverMemoryCache.shared.store(
+            cacheKey,
+            image: image,
+            duration: validDuration,
+            conversationID: stream.conversationID
+        )
+        poster = image
+        duration = validDuration
+    }
+}
+
+/// Dark full-screen native AVPlayer sheet with Range streaming, failure recovery, on-demand share, and instant revocation stop.
+struct ProtectedVideoPlayerSheet: View {
+    let client: IMClient
+    let attachment: ChatAttachment
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var statusObservation: NSKeyValueObservation?
+    @State private var loading = true
+    @State private var errorMessage: String?
+    @State private var conversationID: String?
+    @State private var shareFile: URL?
+    @State private var sharing = false
+    @State private var attempt = 0
+    @State private var revoked = false
+
+    private var targetConversationID: String? {
+        conversationID ?? IMClient.protectedAttachmentTarget(attachment.url, base: client.baseURL)?.conversationID
+    }
+
+    private var displayName: String {
+        attachment.file_name ?? L("视频", "Video")
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let errorMessage {
+                VStack(spacing: 14) {
+                    Image(systemName: "film")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    HStack(spacing: 12) {
+                        Button(L("重试", "Retry")) {
+                            attempt += 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if let shareFile {
+                            ShareLink(item: shareFile) {
+                                Label(L("分享或保存", "Share or save"), systemImage: "square.and.arrow.up")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                        } else {
+                            Button {
+                                Task { await prepareShare() }
+                            } label: {
+                                Label(
+                                    sharing ? L("准备中…", "Preparing…") : L("下载或分享", "Download / Share"),
+                                    systemImage: "square.and.arrow.up"
+                                )
+                            }
+                            .disabled(sharing)
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                        }
+                    }
+                }
+            } else if let player {
+                VideoPlayer(player: player)
+                    .ignoresSafeArea()
+            } else if loading {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.2)
+            }
+        }
+        .overlay(alignment: .top) {
+            HStack(spacing: 12) {
+                Button {
+                    teardownPlayer()
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.58), in: Circle())
+                }
+                .accessibilityLabel(L("关闭视频播放", "Close video player"))
+
+                Text(displayName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                if let shareFile {
+                    ShareLink(item: shareFile) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.58), in: Circle())
+                    }
+                    .accessibilityLabel(L("分享或保存", "Share or save"))
+                } else {
+                    Button {
+                        Task { await prepareShare() }
+                    } label: {
+                        Group {
+                            if sharing {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.58), in: Circle())
+                    }
+                    .disabled(sharing)
+                    .accessibilityLabel(L("准备分享或保存", "Prepare share or save"))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+        .task(id: attempt) {
+            await loadStream()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProtectedMediaCleanup.revokedNotification)) { note in
+            let revokedID = note.userInfo?[ProtectedMediaCleanup.conversationIDKey] as? String
+            if revokedID == nil || revokedID == targetConversationID {
+                revoked = true
+                teardownPlayer()
+                dismiss()
+            }
+        }
+        .onDisappear {
+            teardownPlayer()
+        }
+    }
+
+    private func loadStream() async {
+        guard !revoked else { return }
+        teardownPlayer(keepShareFile: true)
+        loading = true
+        errorMessage = nil
+        do {
+            let stream = try await client.videoStreamURL(attachment.url)
+            try Task.checkCancellation()
+            guard !revoked else {
+                teardownPlayer()
+                return
+            }
+            conversationID = stream.conversationID
+            let asset = AVURLAsset(url: stream.url)
+            let item = AVPlayerItem(asset: asset)
+            let nextPlayer = AVPlayer(playerItem: item)
+            statusObservation = item.observe(\.status, options: [.new]) { observed, _ in
+                if observed.status == .failed {
+                    Task { @MainActor in
+                        teardownPlayer(keepShareFile: true)
+                        errorMessage = L(
+                            "当前设备无法直接播放此视频，可重试或通过其他应用打开。",
+                            "Unable to play this video on this device. Retry or share to open in another app."
+                        )
+                    }
+                }
+            }
+            player = nextPlayer
+            loading = false
+            nextPlayer.play()
+        } catch is CancellationError {
+            return
+        } catch {
+            loading = false
+            errorMessage = L("视频加载失败，请重试或下载后查看。", "Failed to load video. Please retry or download.")
+        }
+    }
+
+    private func prepareShare() async {
+        sharing = true
+        defer { sharing = false }
+        do {
+            let (data, _) = try await client.protectedResource(attachment.url)
+            try Task.checkCancellation()
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("nano-media-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let name = (attachment.file_name ?? "video.mp4").split(separator: "/").last.map(String.init) ?? "video.mp4"
+            let file = folder.appendingPathComponent(name)
+            try data.write(to: file, options: .atomic)
+            if let previous = shareFile {
+                try? FileManager.default.removeItem(at: previous.deletingLastPathComponent())
+            }
+            shareFile = file
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func teardownPlayer(keepShareFile: Bool = false) {
+        statusObservation?.invalidate()
+        statusObservation = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        if !keepShareFile, let shareFile {
+            try? FileManager.default.removeItem(at: shareFile.deletingLastPathComponent())
+            self.shareFile = nil
+        }
     }
 }
 

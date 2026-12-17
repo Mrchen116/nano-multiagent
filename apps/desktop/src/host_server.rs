@@ -4278,6 +4278,74 @@ fn verify_html_preview_origin_guard(
     Ok(())
 }
 
+/// Strict raw-path allowlist for single-attachment tokenized video stream requests.
+/// Never percent-decodes or normalizes `.`/`..` segments to prevent parser differentials.
+fn is_video_stream_proxy_path(raw_path: &str) -> bool {
+    let mut parts = raw_path.split('/');
+    matches!(
+        (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ),
+        (
+            Some(""),
+            Some("im"),
+            Some("v1"),
+            Some("conversations"),
+            Some(cid),
+            Some("attachments"),
+            Some(rid),
+            Some("video-stream"),
+            None,
+        ) if is_valid_im_id_segment(cid) && is_valid_im_id_segment(rid)
+    )
+}
+
+fn has_only_nonempty_query_param(raw_query: Option<&str>, name: &str) -> bool {
+    let Some(q) = raw_query else {
+        return false;
+    };
+    let mut total = 0usize;
+    let mut matched = false;
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        total += 1;
+        if total > 1 {
+            return false;
+        }
+        matched = k == name && !v.trim().is_empty();
+    }
+    total == 1 && matched
+}
+
+fn verify_video_stream_origin_guard(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let expected_origin = format!("http://127.0.0.1:{}", state.port);
+    for raw_origin in headers.get_all("origin") {
+        let Ok(origin) = raw_origin.to_str() else {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Invalid Origin header on Crewden loopback host",
+            ));
+        };
+        if origin != expected_origin {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Cross-origin access to Crewden loopback host is forbidden",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn handle_im_http_proxy(
     State(state): State<Arc<HostSharedState>>,
     method: Method,
@@ -4288,8 +4356,16 @@ async fn handle_im_http_proxy(
     let html_preview_cookie_exempt = method == Method::GET
         && is_html_preview_proxy_path(uri.path())
         && has_single_nonempty_preview_token(uri.query());
+    let video_stream_cookie_exempt = (method == Method::GET || method == Method::HEAD)
+        && is_video_stream_proxy_path(uri.path())
+        && has_only_nonempty_query_param(uri.query(), "media_token");
+    let cookie_exempt = html_preview_cookie_exempt || video_stream_cookie_exempt;
     if html_preview_cookie_exempt {
         if let Err(err) = verify_html_preview_origin_guard(&state, &headers) {
+            return err;
+        }
+    } else if video_stream_cookie_exempt {
+        if let Err(err) = verify_video_stream_origin_guard(&state, &headers) {
             return err;
         }
     } else if let Err(err) = verify_capability_guard(&state, &headers) {
@@ -4312,6 +4388,8 @@ async fn handle_im_http_proxy(
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
         &["accept", "accept-language", "if-none-match"]
+    } else if video_stream_cookie_exempt {
+        &["accept", "accept-language", "if-none-match", "range", "if-range"]
     } else {
         &[
             "authorization",
@@ -4322,6 +4400,8 @@ async fn handle_im_http_proxy(
             "x-crewden-usage-installation",
             "x-crewden-history-author",
             "if-none-match",
+            "range",
+            "if-range",
         ]
     };
     for header_name in forward_headers {
@@ -4331,7 +4411,7 @@ async fn handle_im_http_proxy(
             }
         }
     }
-    if !body.is_empty() && !html_preview_cookie_exempt {
+    if !body.is_empty() && !cookie_exempt {
         builder = builder.body(body);
     }
 
@@ -4359,10 +4439,13 @@ async fn handle_im_http_proxy(
         "content-type",
         "cache-control",
         "etag",
+        "last-modified",
         "retry-after",
         "content-disposition",
         "content-length",
         "content-encoding",
+        "accept-ranges",
+        "content-range",
         "content-security-policy",
         "x-content-type-options",
         "referrer-policy",
@@ -4375,7 +4458,9 @@ async fn handle_im_http_proxy(
         }
     }
     // Keep the last server-authoritative team name available while offline.
-    let body = if status.is_success() && method == Method::GET && uri.path() == "/im/v1/auth/me" {
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else if status.is_success() && method == Method::GET && uri.path() == "/im/v1/auth/me" {
         let Ok(bytes) = res.bytes().await else {
             return json_error(StatusCode::BAD_GATEWAY, "Incomplete response from IM server");
         };
@@ -8526,5 +8611,199 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(encoded_path.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn video_stream_proxy_path_and_query_allowlist_are_strict_raw_matchers() {
+        assert!(is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1-a/attachments/res_2-b/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/../attachments/res_2/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv%2F1/attachments/res_2/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1/attachments/res_2/video-stream/"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1/images/res_2/video-stream"
+        ));
+
+        assert!(has_only_nonempty_query_param(Some("media_token=abc.def"), "media_token"));
+        assert!(!has_only_nonempty_query_param(None, "media_token"));
+        assert!(!has_only_nonempty_query_param(Some("media_token="), "media_token"));
+        assert!(!has_only_nonempty_query_param(
+            Some("media_token=abc&extra=1"),
+            "media_token"
+        ));
+        assert!(!has_only_nonempty_query_param(
+            Some("media_token=a&media_token=b"),
+            "media_token"
+        ));
+    }
+
+    #[tokio::test]
+    async fn video_stream_proxy_forwards_range_head_and_enforces_isolation() {
+        let upstream_router = Router::new().route(
+            "/im/v1/conversations/:cid/attachments/:rid/video-stream",
+            axum::routing::get(|method: Method, headers: HeaderMap| async move {
+                let auth_present = headers.contains_key("authorization");
+                let idem_present = headers.contains_key("idempotency-key");
+                let range = headers
+                    .get("range")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let payload = format!("range={range};auth={auth_present};idem={idem_present}");
+                if method == Method::HEAD {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "video/mp4")
+                        .header("accept-ranges", "bytes")
+                        .header("content-length", payload.len().to_string())
+                        .header("cache-control", "private, no-store")
+                        .header("content-security-policy", "default-src 'none'; sandbox")
+                        .header("x-content-type-options", "nosniff")
+                        .header("referrer-policy", "no-referrer")
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                if !range.is_empty() {
+                    return Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header("content-type", "video/mp4")
+                        .header("accept-ranges", "bytes")
+                        .header("content-range", format!("bytes 0-3/{}", payload.len()))
+                        .header("content-length", "4")
+                        .header("cache-control", "private, no-store")
+                        .header("content-security-policy", "default-src 'none'; sandbox")
+                        .header("x-content-type-options", "nosniff")
+                        .header("referrer-policy", "no-referrer")
+                        .body(Body::from(payload[..4].to_string()))
+                        .unwrap();
+                }
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "video/mp4")
+                    .header("accept-ranges", "bytes")
+                    .header("cache-control", "private, no-store")
+                    .body(Body::from(payload))
+                    .unwrap()
+            })
+            .head(|headers: HeaderMap| async move {
+                let auth_present = headers.contains_key("authorization");
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "video/mp4")
+                    .header("accept-ranges", "bytes")
+                    .header("content-length", if auth_present { "999" } else { "42" })
+                    .header("cache-control", "private, no-store")
+                    .header("content-security-policy", "default-src 'none'; sandbox")
+                    .header("x-content-type-options", "nosniff")
+                    .header("referrer-policy", "no-referrer")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let _upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_router).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let upstream_origin = format!("http://127.0.0.1:{upstream_port}");
+        let host = start_host_server(paths, Some(&upstream_origin), None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let client = reqwest::Client::new();
+
+        // 1. Cookie-exempt Range GET forwards Range, returns 206 + Content-Range + Accept-Ranges, strips auth/idem.
+        let partial = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Range", "bytes=0-3")
+            .header("Authorization", "Bearer should-not-forward")
+            .header("Idempotency-Key", "idem-should-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert!(partial
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("bytes 0-3/")));
+        assert_eq!(
+            partial.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(partial.text().await.unwrap(), "rang");
+
+        // 2. Cookie-exempt HEAD returns empty body with Accept-Ranges and strips Authorization.
+        let head = client
+            .head(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Authorization", "Bearer should-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            head.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            head.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            Some("42")
+        );
+        assert!(head.bytes().await.unwrap().is_empty());
+
+        // 3. Full GET confirms auth and idempotency-key were stripped.
+        let full = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Authorization", "Bearer nope")
+            .header("Idempotency-Key", "idem-nope")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(full.status(), reqwest::StatusCode::OK);
+        assert_eq!(full.text().await.unwrap(), "range=;auth=false;idem=false");
+
+        // 4. Rejects Origin: null, cross-origin, and extra query parameters without cap cookie.
+        let null_origin = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let extra_param = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1&foo=bar"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(extra_param.status(), reqwest::StatusCode::FORBIDDEN);
     }
 }
