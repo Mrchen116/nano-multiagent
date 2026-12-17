@@ -5,7 +5,7 @@ import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -355,6 +355,22 @@ export class PersonalAgents {
     const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',b.agent_id,messageId);
     return entry?.projection_kind==='full' && taskContextEntryAllowed(this.db,entry);
   }
+  private ownerRecentlyActive(b: Row, message: Row, channel: string): boolean {
+    const at = Date.parse(message.created_at);
+    if (!Number.isFinite(at)) return false;
+    // Provider mirrors share the owner's local user id, even for other senders.
+    const external = channel === 'web' ? undefined : this.externalChannel(b,
+      one(this.db, 'SELECT * FROM conversations WHERE id=?', message.conversation_id)!);
+    const providerOwner = external ? externalChannelOwnerId(external) : null;
+    // Replaying an observation must not let a later owner reply suppress the original wake.
+    return !!one(this.db, `SELECT 1 FROM messages m
+      WHERE m.conversation_id=? AND m.sender_user_id=? AND m.sender_type='user'
+        AND m.created_at>? AND m.created_at<=? AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
+        AND (m.sender_source_id IS NULL OR m.sender_source_id=?)
+        AND NOT EXISTS (SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=m.id AND d.representation_operation_id IS NOT NULL)
+      LIMIT 1`, message.conversation_id, b.owner_user_id, new Date(at - CHAT_BACKGROUND_DELAY_MS).toISOString(),
+      message.created_at, message.id, providerOwner ?? null);
+  }
   admitSource(principal: Row, args: Row) {
     const b=this.authority(principal,args),m=one(this.db,'SELECT * FROM messages WHERE id=? AND conversation_id=?',args.source_message_id,args.conversation_id);
     if(!m || ownTaskNotice(m,b.agent_id) || this.representedBy(m.id)===b.agent_id || (m.sender_type==='agent' && m.sender_user_id===this.ctx.messaging.agentUser(b.agent_id).id) || !this.messageAllowed(b,m))
@@ -366,7 +382,9 @@ export class PersonalAgents {
     if(providerSkipped || eventSkipped || (facts.delivery==='participant' && !chatAllowed(this.db,b.agent_id,m.id)))
       return {allowed:false,scope_skipped:true};
     this.db.prepare('INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)').run(b.binding_id,m.id,m.conversation_id,this.policy(b.binding_id).revision);
-    return {allowed:true,...facts,...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,...(facts.trusted_system_notice?{}:{actor_risk:this.actorRisk(b,this.sourceActor(m))})};
+    const active = facts.delivery === 'observer' && facts.addressed_to_owner && m.sender_type !== 'system'
+      && this.ownerRecentlyActive(b, m, facts.channel);
+    return {allowed:true,...facts,...(active ? {owner_recently_active:true} : {}),...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,...(facts.trusted_system_notice?{}:{actor_risk:this.actorRisk(b,this.sourceActor(m))})};
   }
   updatePolicy(owner: string, input: Row) {
     const b = this.binding(owner); if (!b) fail(404, 'personal_agent_not_found');

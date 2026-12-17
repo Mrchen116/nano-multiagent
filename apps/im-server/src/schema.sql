@@ -508,6 +508,7 @@ CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(mes
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
 CREATE INDEX IF NOT EXISTS public_groups ON conversations(id) WHERE type='group' AND visibility='public';
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS messages_owner_activity ON messages(conversation_id,sender_user_id,created_at) WHERE sender_type='user';
 CREATE INDEX IF NOT EXISTS messages_running ON messages(id,conversation_id,created_at) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS messages_running_conversation ON messages(conversation_id) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS idx_conversations_external_identity

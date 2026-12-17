@@ -109,6 +109,7 @@ export class PersonalAssistant {
     input.metadata.personal_is_owner = source.is_owner;
     if (input.message.sender_type === 'system' && source.trusted_system_notice === true) input.metadata.personal_trusted_system_notice = true;
     input.metadata.personal_delivery = source.delivery;
+    input.metadata.personal_owner_recently_active = source.owner_recently_active === true;
     input.metadata.conversation_type = source.conversation_type;
     input.metadata.channel = source.channel;
     for (const key of ['owner_direct', 'owner_internal', 'addressed_to_owner', 'addressed_to_agent'] as const) {
