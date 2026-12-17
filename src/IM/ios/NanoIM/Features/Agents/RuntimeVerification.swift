@@ -109,11 +109,16 @@ func runtimeRecoveryReason(_ code: String?) -> String {
         exception = nil; issue = nil
         let id = UUID().uuidString
         active = (id, candidate.path)
-        let reply: RuntimeVerificationReply? = try? await client.send(candidate.path, body: candidate.request(id), timeout: 50)
+        let reply: RuntimeVerificationReply
+        do {
+            reply = try await client.send(candidate.path, body: candidate.request(id), timeout: 50)
+        } catch {
+            reply = RuntimeVerificationReply(status: "failed", ticket: nil, code: (error as? APIError)?.code)
+        }
         guard active?.id == id else { return nil }
         active = nil
         guard !Task.isCancelled else { return nil }
-        if let reply, let ticket = reply.ticket {
+        if let ticket = reply.ticket {
             if reply.status == "verified" {
                 applying = true
                 return .object(["ticket":.string(ticket)])
@@ -124,7 +129,7 @@ func runtimeRecoveryReason(_ code: String?) -> String {
                 return nil
             }
         }
-        issue = L("验证失败。","Verification failed. ") + runtimeRecoveryReason(reply?.code)
+        issue = L("验证失败。","Verification failed. ") + runtimeRecoveryReason(reply.code)
         return nil
     }
 }

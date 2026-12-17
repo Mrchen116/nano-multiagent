@@ -168,6 +168,21 @@ struct ModelServiceContractsTests {
         #expect(last["api_key"] == nil)
     }
 
+    @MainActor @Test func offlineVerificationExplainsTheRejectionWithoutOfferingBypass() async throws {
+        let transport = ModelServiceTestTransport(responses: [
+            Data(#"{"detail":{"code":"agent_node_offline","message":"private detail"}}"#.utf8)
+        ], status: 409)
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let check = RuntimeCheck()
+        let result = await check.authorize(IMClient(baseURL: origin, session: session),
+                                           candidate: RuntimeCandidate(node: "node", runtime: "dsh", model: "a"), allow: false)
+        #expect(result == nil && !check.canContinue && !check.busy)
+        #expect(check.issue?.contains(runtimeRecoveryReason("agent_node_offline")) == true)
+        #expect(check.issue?.contains("private detail") == false)
+    }
+
     @MainActor @Test func customEngineFailureAndTimeoutStayBoundToTheCandidate() async throws {
         let transport = ModelServiceTestTransport(responses: [
             Data(#"{"status":"failed","code":"model_not_found"}"#.utf8),
@@ -345,7 +360,8 @@ private actor ModelServiceTestTransport: HTTPTransport {
     var actions: [String] = []
     var lastInput: [String:JSONValue] = [:]
     private var operationID: String?
-    init(responses: [Data]) { self.responses = responses }
+    let status: Int
+    init(responses: [Data], status: Int = 200) { self.responses = responses; self.status = status }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
@@ -359,6 +375,6 @@ private actor ModelServiceTestTransport: HTTPTransport {
             let raw = responses.removeFirst()
             data = operationID.map { Data(String(decoding: raw, as: UTF8.self).replacingOccurrences(of: "own", with: $0).utf8) } ?? raw
         }
-        return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
+        return (data, HTTPURLResponse(url: request.url!, statusCode: request.url?.path == "/im/v1/auth/login" ? 200 : status, httpVersion: nil, headerFields: [:])!)
     }
 }

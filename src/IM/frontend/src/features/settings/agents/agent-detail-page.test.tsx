@@ -765,6 +765,13 @@ describe("agent behavior settings", () => {
     expect(apiMocks.verify).toHaveBeenLastCalledWith("node-1", {action:"cancel", verification_id:apiMocks.verify.mock.calls[0][1].verification_id});
     await act(async () => resolve({status:"verified", ticket:"stale"}));
     expect(apiMocks.reconnect).not.toHaveBeenCalled();
+    apiMocks.verify.mockRejectedValueOnce(new AgentConfigRequestError({
+      status:409, code:"agent_node_offline", detail:"private detail", method:"POST", path:"/runtime-verification",
+    }));
+    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    expect(await screen.findByText(/computer is offline/i)).toBeVisible();
+    expect(screen.queryByText(/private detail/i)).toBeNull();
+    expect(apiMocks.reconnect).not.toHaveBeenCalled();
     apiMocks.verify.mockResolvedValueOnce({status:"failed",code:"model_not_found"});
     await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
     expect(await screen.findByText(/Model not found/i)).toBeInTheDocument();

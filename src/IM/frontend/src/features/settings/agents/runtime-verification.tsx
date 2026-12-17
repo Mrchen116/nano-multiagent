@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { cliRuntimeLabel } from "./agent-model-field";
-import { verifyRuntime, type MainAgentRuntime, type RuntimeVerification, type WorkerRuntimeCatalogItem } from "./im-agent-config-api";
+import { AgentConfigRequestError, verifyRuntime, type MainAgentRuntime, type RuntimeVerification, type WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 
 type Candidate = {
   main_runtime?: MainAgentRuntime;
@@ -78,24 +78,28 @@ export function useRuntimeVerification(nodeId: string, draftKey: string) {
       action:"verify", verification_id:id, main_runtime:candidate.main_runtime ?? "dsh",
       default_model:candidate.default_model ?? null, reasoning_effort:candidate.reasoning_effort ?? null,
       setup_operation_id:candidate.setup_operation_id,
-    }).catch(() => null);
+    }).catch((error: unknown) => ({
+      status: "failed" as const,
+      code: error instanceof AgentConfigRequestError ? error.code : null,
+      ticket: undefined,
+    }));
     if (active.current !== id) return;
-    const ticket = result?.ticket;
+    const ticket = result.ticket;
     function commit(skipped: boolean) {
       if (active.current !== id || !ticket) return;
       active.current = null;
       setStatus({phase:"applying", skipped});
       apply(skipped ? {ticket, allow_unverified:true} : {ticket});
     }
-    if (result?.status === "verified" && ticket) return commit(false);
-    if (ticket && (result?.status === "timeout" || result?.status === "unsupported")) {
+    if (result.status === "verified" && ticket) return commit(false);
+    if (ticket && (result.status === "timeout" || result.status === "unsupported")) {
       setStatus({phase:"failed", proceed:() => commit(true), message:result.status === "timeout"
         ? text("验证超时。", "Verification timed out.")
         : text("此引擎不支持标准验证。", "This engine cannot verify replies.")});
       return;
     }
     active.current = null;
-    setStatus({phase:"failed",message:runtimeRecoveryReason(result?.code)});
+    setStatus({phase:"failed",message:runtimeRecoveryReason(result.code)});
   }
   return {status, start, cancel, busy: status?.phase === "checking" || status?.phase === "applying"};
 }
