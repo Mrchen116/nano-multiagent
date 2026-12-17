@@ -70,7 +70,7 @@ function splitDisplayMath(markdown: string): MathSegment[] {
   return segments;
 }
 
-function renderKatexHtml(expr: string, displayMode: boolean): string {
+function renderKatexHtml(expr: string, displayMode: boolean): string | null {
   try {
     return katex.renderToString(expr, {
       displayMode,
@@ -79,7 +79,7 @@ function renderKatexHtml(expr: string, displayMode: boolean): string {
       strict: "ignore",
     });
   } catch {
-    return expr;
+    return null;
   }
 }
 
@@ -100,13 +100,22 @@ function renderInlineMathInString(text: string): React.ReactNode {
     if (matchStart > lastIndex) {
       parts.push(text.slice(lastIndex, matchStart));
     }
-    parts.push(
-      <span
-        key={`math-${matchStart}`}
-        className="artifact-md-inline-math"
-        dangerouslySetInnerHTML={{ __html: renderKatexHtml(expr, false) }}
-      />,
-    );
+    const html = renderKatexHtml(expr, false);
+    if (html === null) {
+      parts.push(
+        <code key={`math-${matchStart}`} className="artifact-md-inline-math-fallback">
+          {expr}
+        </code>,
+      );
+    } else {
+      parts.push(
+        <span
+          key={`math-${matchStart}`}
+          className="artifact-md-inline-math"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />,
+      );
+    }
     lastIndex = match.index + match[0].length;
   }
   if (parts.length === 0) return text;
@@ -239,12 +248,21 @@ export function MarkdownArtifactView({
       <article className="im-md chat-file-preview-prose artifact-md-prose">
         {segments.map((seg, idx) =>
           seg.kind === "display-math" ? (
-            <div
-              key={idx}
-              className="artifact-md-math"
-              // KaTeX runs with `trust: false`, producing sanitized static MathML/HTML spans.
-              dangerouslySetInnerHTML={{ __html: renderKatexHtml(seg.content, true) }}
-            />
+            (() => {
+              const html = renderKatexHtml(seg.content, true);
+              return html === null ? (
+                <pre key={idx} className="artifact-md-math">
+                  <code>{seg.content}</code>
+                </pre>
+              ) : (
+                <div
+                  key={idx}
+                  className="artifact-md-math"
+                  // KaTeX runs with `trust: false`, producing sanitized static MathML/HTML spans.
+                  dangerouslySetInnerHTML={{ __html: html }}
+                />
+              );
+            })()
           ) : (
             <ReactMarkdown
               key={idx}

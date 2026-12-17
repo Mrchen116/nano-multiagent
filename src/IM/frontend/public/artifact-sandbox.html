@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="referrer" content="no-referrer" />
+<title>Crewden Artifact Sandbox</title>
+</head>
+<body>
+<script>
+(function () {
+  "use strict";
+  if (window.parent === window) return;
+  var params = new URLSearchParams(window.location.search);
+  var nonce = params.get("bridge_nonce") || "";
+  var parentOrigin = params.get("bridge_parent_origin") || "";
+  if (!nonce || !/^https?:\/\//i.test(parentOrigin)) return;
+  var rendered = false;
+  window.addEventListener("message", function (ev) {
+    if (rendered || ev.source !== window.parent || ev.origin !== parentOrigin) return;
+    var data = ev.data;
+    if (
+      !data ||
+      typeof data !== "object" ||
+      data.type !== "crewden:sandbox-render" ||
+      data.nonce !== nonce ||
+      typeof data.html !== "string"
+    ) {
+      return;
+    }
+    rendered = true;
+    document.open();
+    document.write(data.html);
+    document.close();
+    try {
+      window.parent.postMessage({ type: "crewden:sandbox-written", nonce: nonce }, parentOrigin);
+    } catch (_) {}
+  });
+  try {
+    window.parent.postMessage({ type: "crewden:sandbox-ready", nonce: nonce }, parentOrigin);
+  } catch (_) {}
+})();
+</script>
+</body>
+</html>

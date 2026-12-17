@@ -155,9 +155,11 @@ export function parseHtmlPreviewExternalLinks(
 export function useHtmlPreviewBridge({
   active,
   viewportRef,
+  sandboxHtml,
 }: {
   active: boolean;
   viewportRef: RefObject<HTMLDivElement | null>;
+  sandboxHtml?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [nonce] = useState(createNonce);
@@ -165,6 +167,11 @@ export function useHtmlPreviewBridge({
   const readyTimerRef = useRef<number | null>(null);
   const loadedOnceRef = useRef(false);
   const prevActiveRef = useRef(active);
+  const sandboxHtmlRef = useRef<string | undefined>(undefined);
+  sandboxHtmlRef.current =
+    typeof sandboxHtml === "string"
+      ? buildSandboxedHtmlSrcDoc(sandboxHtml, nonce, window.location.origin)
+      : undefined;
   const [linkState, setLinkState] = useState<{
     links: HtmlPreviewExternalLinkCandidate[];
     ready: boolean;
@@ -205,6 +212,20 @@ export function useHtmlPreviewBridge({
       const data = event.data;
       if (!data || typeof data !== "object") return;
       const payload = data as Record<string, unknown>;
+      if (payload.nonce === nonce && payload.type === "crewden:sandbox-ready") {
+        const prepared = sandboxHtmlRef.current;
+        if (typeof prepared === "string") {
+          frameWindow.postMessage(
+            { type: "crewden:sandbox-render", nonce, html: prepared },
+            "*",
+          );
+        }
+        return;
+      }
+      if (payload.nonce === nonce && payload.type === "crewden:sandbox-written") {
+        activateDocument();
+        return;
+      }
       if (
         payload[htmlPreviewBridgeMarker] !== 1 ||
         payload.nonce !== nonce ||
@@ -227,7 +248,7 @@ export function useHtmlPreviewBridge({
       window.removeEventListener("message", onMessage);
       clearReadyTimer();
     };
-  }, [clearReadyTimer, nonce, viewportRef]);
+  }, [activateDocument, clearReadyTimer, nonce, viewportRef]);
 
   useEffect(() => {
     const becameActive = !prevActiveRef.current && active;
@@ -261,6 +282,7 @@ export function useHtmlPreviewBridge({
 
   return {
     iframeRef,
+    nonce,
     externalLinks: linkState.links,
     ready: linkState.ready,
     activateDocument,
@@ -272,10 +294,14 @@ export function useHtmlPreviewBridge({
 const SRCDOC_META_CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">`;
 
+function escapeJsStringForScript(value: string): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
 function buildInlineSrcDocBridgeScript(nonce: string, parentOrigin: string): string {
-  const safeNonce = JSON.stringify(nonce);
-  const safeOrigin = JSON.stringify(parentOrigin);
-  const safeMarker = JSON.stringify(htmlPreviewBridgeMarker);
+  const safeNonce = escapeJsStringForScript(nonce);
+  const safeOrigin = escapeJsStringForScript(parentOrigin);
+  const safeMarker = escapeJsStringForScript(htmlPreviewBridgeMarker);
   return `<script>(function(){
 "use strict";
 try{
@@ -353,27 +379,83 @@ if(document.documentElement)observeRoot();else window.addEventListener("DOMConte
 })();<` + `/script>`;
 }
 
-/** Build a hardened `srcDoc` HTML document with defense-in-depth CSP and external-link reporting.
+function findTagEndOutsideComments(
+  rawHtml: string,
+  tagName: "head" | "html",
+): number | null {
+  const lower = rawHtml.toLowerCase();
+  const len = lower.length;
+  const openToken = `<${tagName}`;
+  const openLen = openToken.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = lower.indexOf("<", i);
+    if (lt < 0) return null;
+    if (lower.startsWith("<!--", lt)) {
+      const end = lower.indexOf("-->", lt + 4);
+      if (end < 0) return null;
+      i = end + 3;
+      continue;
+    }
+    if (lower.startsWith("<script", lt) && /[\s/>]/.test(lower[lt + 7] ?? "")) {
+      const end = lower.indexOf("</script", lt + 7);
+      if (end < 0) return null;
+      const gt = lower.indexOf(">", end + 8);
+      if (gt < 0) return null;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<style", lt) && /[\s/>]/.test(lower[lt + 6] ?? "")) {
+      const end = lower.indexOf("</style", lt + 6);
+      if (end < 0) return null;
+      const gt = lower.indexOf(">", end + 7);
+      if (gt < 0) return null;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith(openToken, lt) && /[\s/>]/.test(lower[lt + openLen] ?? "")) {
+      let quote: string | null = null;
+      let j = lt + openLen;
+      while (j < len) {
+        const ch = lower[j]!;
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === ">") {
+          return j + 1;
+        }
+        j += 1;
+      }
+      return null;
+    }
+    i = lt + 1;
+  }
+  return null;
+}
+
+/** Build a hardened HTML document with defense-in-depth CSP and external-link reporting.
  *
- * Used strictly for local-file or inline-snippet HTML inside `<iframe sandbox="allow-scripts">`
- * where there is no server URL or `location.search`.
+ * Used strictly for local-file or inline-snippet HTML rendered inside `/artifact-sandbox.html`
+ * with `<iframe sandbox="allow-scripts">` (opaque origin + HTTP sandbox CSP).
  */
 export function buildSandboxedHtmlSrcDoc(rawHtml: string, nonce: string, parentOrigin: string): string {
   const bridge = buildInlineSrcDocBridgeScript(nonce, parentOrigin);
+  const headEnd = findTagEndOutsideComments(rawHtml, "head");
+  if (headEnd !== null) {
+    return `${rawHtml.slice(0, headEnd)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(headEnd)}`;
+  }
+  const htmlEnd = findTagEndOutsideComments(rawHtml, "html");
+  if (htmlEnd !== null) {
+    return `${rawHtml.slice(0, htmlEnd)}<head>${SRCDOC_META_CSP}${bridge}</head>${rawHtml.slice(htmlEnd)}`;
+  }
   const trimmed = rawHtml.trim();
-  const hasDocShell = /<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed);
-  if (!hasDocShell) {
-    return `<!doctype html><html><head><meta charset="utf-8">${SRCDOC_META_CSP}${bridge}</head><body>${rawHtml}</body></html>`;
+  if (/^<!doctype\s+html/i.test(trimmed)) {
+    const gt = rawHtml.indexOf(">");
+    if (gt >= 0) {
+      return `${rawHtml.slice(0, gt + 1)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(gt + 1)}`;
+    }
   }
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(rawHtml);
-  if (headMatch) {
-    const insertAt = headMatch.index + headMatch[0].length;
-    return `${rawHtml.slice(0, insertAt)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(insertAt)}`;
-  }
-  const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(rawHtml);
-  if (htmlMatch) {
-    const insertAt = htmlMatch.index + htmlMatch[0].length;
-    return `${rawHtml.slice(0, insertAt)}<head>${SRCDOC_META_CSP}${bridge}</head>${rawHtml.slice(insertAt)}`;
-  }
-  return `${SRCDOC_META_CSP}${bridge}${rawHtml}`;
+  return `<!doctype html><html><head><meta charset="utf-8">${SRCDOC_META_CSP}${bridge}</head><body>${rawHtml}</body></html>`;
 }

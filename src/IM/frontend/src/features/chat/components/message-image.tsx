@@ -165,12 +165,27 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
   const openInArtifactPanel = () => {
     if (!artifactWorkspace) return;
     const params = parseProtectedAttachmentParams(url);
-    const fileName = alt.trim() || "image.png";
+    const fileName = alt.trim() || "image";
+    const ext = fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() : "";
+    const contentType =
+      ext === "jpg" || ext === "jpeg"
+        ? "image/jpeg"
+        : ext === "webp"
+          ? "image/webp"
+          : ext === "gif"
+            ? "image/gif"
+            : ext === "avif"
+              ? "image/avif"
+              : ext === "bmp"
+                ? "image/bmp"
+                : ext === "png"
+                  ? "image/png"
+                  : "image/*";
     artifactWorkspace.openArtifact({
       kind: "im_attachment",
       href: url,
       fileName,
-      contentType: "image/png",
+      contentType,
       conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
     });
   };

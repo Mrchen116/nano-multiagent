@@ -228,6 +228,22 @@
   color: var(--im-accent);
 }
 
+.artifact-tabstrip-files-btn {
+  position: relative;
+  margin-right: 4px;
+}
+
+.artifact-tabstrip-files-btn::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  right: -4px;
+  width: 1px;
+  background: var(--im-border);
+  pointer-events: none;
+}
+
 .artifact-tabstrip-count {
   font-size: 0.6875rem;
   font-variant-numeric: tabular-nums;
@@ -259,8 +275,8 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  min-width: 0;
-  flex: 1 1 180px;
+  min-width: min(100%, 230px);
+  flex: 1 1 230px;
 }
 
 .artifact-toolbar-title-block {
@@ -947,12 +963,21 @@
   align-items: center;
   gap: 4px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 120ms ease;
 }
 
 .im-code-block:hover .im-code-actions,
 .im-code-block:focus-within .im-code-actions {
   opacity: 1;
+  pointer-events: auto;
+}
+
+@media (any-hover: none) {
+  .im-code-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .im-code-actions .im-code-copy,
@@ -992,12 +1017,33 @@
   }
 }
 
-/* Keep attachment cards uncrowded inside the narrowed chat column on compact split viewports */
-@media (min-width: 1024px) and (max-width: 1260px) {
-  .chat-workspace--with-artifact .chat-bubble-attachment-files {
-    grid-template-columns: minmax(0, 1fr);
-    width: 100%;
-  }
+/* Keep attachment cards uncrowded inside narrowed split-view and thread chat panes */
+.chat-workspace--with-artifact .chat-bubble-attachment-files {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr));
+  width: 100%;
+}
+
+.chat-thread-column .chat-bubble-attachment-files {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+}
+
+.chat-attachment-chip--previewable .chat-attachment-card-action--preview {
+  min-width: 0;
+  overflow: hidden;
+  padding-right: 40px;
+}
+
+.chat-attachment-chip--previewable .chat-attachment-file-meta,
+.chat-attachment-chip--previewable .chat-attachment-file-sub {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-attachment-chip--previewable .chat-attachment-file-preview-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-workspace--artifact-expanded > .chat-pane {

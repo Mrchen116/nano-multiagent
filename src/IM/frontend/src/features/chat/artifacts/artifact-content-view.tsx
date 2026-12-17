@@ -268,7 +268,10 @@ export function ArtifactContentView({
 
   const { ext } = fileAttachmentMeta(effectiveFileName, effectiveContentType);
 
-  // Reset per-tab view controls when switching tabs.
+  const zhRef = useRef(zh);
+  zhRef.current = zh;
+
+  // Reset per-tab view controls only when switching tabs (not when Desktop meta refines effectiveKind).
   useEffect(() => {
     setViewMode("rich");
     setWordWrap(false);
@@ -277,7 +280,7 @@ export function ArtifactContentView({
     setCsvFilter("");
     setImageZoom("fit");
     setImageNaturalSize(null);
-    setCheckerboard(effectiveKind === "svg");
+    setCheckerboard(tab.artifactKind === "svg");
     setCopied(false);
     setQuoted(false);
     setAttachedNotice(false);
@@ -289,7 +292,14 @@ export function ArtifactContentView({
     htmlSourceAbortRef.current = null;
     htmlSourceLoadedRef.current = false;
     setHtmlSourceState({ status: "idle" });
-  }, [tab.key, effectiveKind]);
+  }, [tab.key, tab.artifactKind]);
+
+  // Default to checkerboard backdrop when an extensionless local file resolves to SVG.
+  useEffect(() => {
+    if (effectiveKind === "svg") {
+      setCheckerboard(true);
+    }
+  }, [effectiveKind]);
 
   // Main loader for all 4 ArtifactSource kinds.
   useEffect(() => {
@@ -360,8 +370,17 @@ export function ArtifactContentView({
               setState({ status: "too_large", totalBytes: file.size, limitBytes: HTML_PREVIEW_MAX_BYTES });
               return;
             }
-            const html = await file.text();
+            const buf = await blobToArrayBuffer(file);
             if (controller.signal.aborted) return;
+            const bytes = new Uint8Array(buf);
+            let html: string;
+            if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+              html = new TextDecoder("utf-16le").decode(bytes.subarray(2));
+            } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+              html = new TextDecoder("utf-16be").decode(bytes.subarray(2));
+            } else {
+              html = new TextDecoder("utf-8").decode(bytes);
+            }
             setState({ status: "html_srcdoc", html, byteLength: file.size });
             return;
           }
@@ -499,6 +518,10 @@ export function ArtifactContentView({
             if (controller.signal.aborted) return;
             if (readRes.status === "binary") {
               setState({ status: "binary", byteLength: readRes.byteLength });
+              return;
+            }
+            if (readRes.truncated) {
+              setState({ status: "too_large", totalBytes: meta.byte_size || readRes.totalBytes, limitBytes: SVG_PREVIEW_MAX_BYTES });
               return;
             }
             const svgBlob = new Blob([new Uint8Array(readRes.bytes)], { type: "image/svg+xml" });
@@ -648,6 +671,10 @@ export function ArtifactContentView({
             setState({ status: "binary", byteLength: readRes.byteLength });
             return;
           }
+          if (readRes.truncated) {
+            setState({ status: "too_large", totalBytes: readRes.totalBytes, limitBytes: SVG_PREVIEW_MAX_BYTES });
+            return;
+          }
           const svgBlob = new Blob([new Uint8Array(readRes.bytes)], { type: "image/svg+xml" });
           cachedBlobRef.current = svgBlob;
           setState({
@@ -682,7 +709,7 @@ export function ArtifactContentView({
       } catch (err) {
         if (controller.signal.aborted) return;
         if (tab.source.kind === "desktop_workspace") {
-          setState({ status: "error", message: localizeDesktopReadError(err, zh) });
+          setState({ status: "error", message: localizeDesktopReadError(err, zhRef.current) });
         } else {
           setState({ status: "error" });
         }
@@ -695,12 +722,13 @@ export function ArtifactContentView({
       controller.abort();
       for (const url of createdBlobUrls) URL.revokeObjectURL(url);
     };
-  }, [tab.key, tab.source, tab.title, self, reloadSeq, zh]);
+  }, [tab.key, tab.source, tab.title, self, reloadSeq]);
 
   // Lazy-load raw HTML source when switching an `html_url` tab to Source view.
   useEffect(() => {
     if (state.status !== "html_url" || viewMode !== "raw" || htmlSourceLoadedRef.current) return;
     htmlSourceLoadedRef.current = true;
+    let completed = false;
     const controller = new AbortController();
     htmlSourceAbortRef.current = controller;
     setHtmlSourceState({ status: "loading" });
@@ -728,12 +756,14 @@ export function ArtifactContentView({
         const res = await readBoundedTextPreview(response, TEXT_PREVIEW_MAX_BYTES);
         if (controller.signal.aborted) return;
         if (res.status === "binary") {
+          completed = true;
           setHtmlSourceState({ status: "binary" });
           return;
         }
         if (!res.truncated) {
           cachedBlobRef.current = new Blob([new Uint8Array(res.bytes)], { type: "text/html;charset=utf-8" });
         }
+        completed = true;
         setHtmlSourceState({
           status: "text",
           text: res.text,
@@ -748,6 +778,15 @@ export function ArtifactContentView({
     }
 
     void loadSource();
+    return () => {
+      controller.abort();
+      if (htmlSourceAbortRef.current === controller) {
+        htmlSourceAbortRef.current = null;
+      }
+      if (!completed) {
+        htmlSourceLoadedRef.current = false;
+      }
+    };
   }, [state.status, viewMode, tab.source]);
 
   // Throttled (>= 1500ms) freshness check on window focus / visibilitychange for Desktop local files.
@@ -896,6 +935,10 @@ export function ArtifactContentView({
     if (tab.source.kind === "im_attachment") {
       const privateUrl = protectedResourceUrl(tab.source.href);
       if (!privateUrl) {
+        if (!/^https?:\/\//i.test(tab.source.href)) {
+          setActionError(zh ? "不支持的链接协议" : "Unsupported link protocol");
+          return;
+        }
         if (isDesktopClient()) {
           void openDesktopExternal(tab.source.href).catch(() => setActionError(zh ? "打开失败" : "Failed to open"));
         } else {

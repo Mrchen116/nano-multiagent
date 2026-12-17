@@ -130,6 +130,8 @@ export function ArtifactWorkspaceProvider({
   const accountKey = `${userId ?? ""}:${desktopStorageKey}`;
 
   const [byConversation, setByConversation] = useState<Record<string, ConversationArtifactState>>({});
+  const byConversationRef = useRef(byConversation);
+  byConversationRef.current = byConversation;
   const [panelWidth, setPanelWidthState] = useState<number>(loadPersistedWidth);
   const [isExpanded, setIsExpanded] = useState(false);
   const composerBridgeRef = useRef<ConversationComposerBridge | null>(null);
@@ -147,18 +149,49 @@ export function ArtifactWorkspaceProvider({
     }
   }, [accountKey]);
 
-  // Clear affected conversation tabs (both active and backgrounded) on revocation/dissolution.
+  // Clear affected conversation tabs (both direct buckets and cross-conversation attachment refs) on revocation/dissolution.
   useEffect(() => {
     const onInvalidated = (event: Event) => {
       const revokedId = (event as CustomEvent<string>).detail;
       if (typeof revokedId !== "string" || !revokedId) return;
+      let closedActiveConv = false;
       setByConversation(prev => {
-        if (!(revokedId in prev)) return prev;
-        const next = { ...prev };
-        delete next[revokedId];
-        return next;
+        let changed = false;
+        const next: Record<string, ConversationArtifactState> = {};
+        for (const [convKey, convStateEntry] of Object.entries(prev)) {
+          if (convKey === revokedId) {
+            changed = true;
+            if (convKey === conversationId) closedActiveConv = true;
+            continue;
+          }
+          const remaining = convStateEntry.tabs.filter(
+            t => !(t.source.kind === "im_attachment" && t.source.conversationId === revokedId),
+          );
+          if (remaining.length === convStateEntry.tabs.length) {
+            next[convKey] = convStateEntry;
+            continue;
+          }
+          changed = true;
+          if (remaining.length === 0) {
+            if (convKey === conversationId) closedActiveConv = true;
+            next[convKey] = {
+              tabs: [],
+              activeKey: null,
+              isOpen: false,
+              view: "files",
+            };
+          } else {
+            const activeStillExists = remaining.some(t => t.key === convStateEntry.activeKey);
+            next[convKey] = {
+              ...convStateEntry,
+              tabs: remaining,
+              activeKey: activeStillExists ? convStateEntry.activeKey : remaining[0]!.key,
+            };
+          }
+        }
+        return changed ? next : prev;
       });
-      if (revokedId === conversationId) {
+      if (revokedId === conversationId || closedActiveConv) {
         setIsExpanded(false);
       }
     };
@@ -191,32 +224,41 @@ export function ArtifactWorkspaceProvider({
       const key = canonicalArtifactKey(source);
       const title = titleForSource(source);
       const artifactKind = artifactKindForSource(source);
-      const targetConvKey =
-        (source.kind === "im_attachment" || source.kind === "desktop_workspace" || source.kind === "inline_snippet") &&
-        source.conversationId
-          ? source.conversationId
-          : activeConvKey;
+      // Always open inside the currently viewed conversation so cross-conversation forwarded
+      // links/attachments open visibly, while keeping source.conversationId for revocation checks.
+      const targetConvKey = activeConvKey;
 
       setByConversation(all => {
         const current = all[targetConvKey] ?? EMPTY_CONV_STATE;
         const existingIdx = current.tabs.findIndex(t => t.key === key);
-        const nextTabs =
-          existingIdx >= 0
-            ? current.tabs.map((tab, idx) =>
-                idx === existingIdx
-                  ? { ...tab, title, source, artifactKind }
-                  : tab,
-              )
-            : [
-                ...current.tabs,
-                {
-                  key,
-                  title,
-                  source,
-                  artifactKind,
-                  openedAt: Date.now(),
-                },
-              ];
+        let nextTabs: ArtifactTab[];
+        if (existingIdx >= 0) {
+          const existing = current.tabs[existingIdx]!;
+          const sameInline =
+            existing.source.kind === "inline_snippet" &&
+            source.kind === "inline_snippet" &&
+            existing.source.content === source.content &&
+            existing.source.language === source.language;
+          const sameNonInline = existing.source.kind === source.kind && source.kind !== "inline_snippet";
+          // Preserve existing tab object identity on dedupe clicks so active viewers do not re-fetch/reset.
+          nextTabs =
+            existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameNonInline)
+              ? current.tabs
+              : current.tabs.map((tab, idx) =>
+                  idx === existingIdx ? { ...tab, title, source, artifactKind } : tab,
+                );
+        } else {
+          nextTabs = [
+            ...current.tabs,
+            {
+              key,
+              title,
+              source,
+              artifactKind,
+              openedAt: Date.now(),
+            },
+          ];
+        }
         return {
           ...all,
           [targetConvKey]: {
@@ -265,23 +307,28 @@ export function ArtifactWorkspaceProvider({
   }, [updateCurrent]);
 
   const togglePanel = useCallback(() => {
+    const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+    if (current.isOpen) {
+      setIsExpanded(false);
+      setByConversation(all => {
+        const cur = all[activeConvKey] ?? EMPTY_CONV_STATE;
+        return cur.isOpen ? { ...all, [activeConvKey]: { ...cur, isOpen: false } } : all;
+      });
+      return;
+    }
     setByConversation(all => {
-      const current = all[activeConvKey] ?? EMPTY_CONV_STATE;
-      if (current.isOpen) {
-        setIsExpanded(false);
-        return { ...all, [activeConvKey]: { ...current, isOpen: false } };
-      }
-      const nextView: "artifact" | "files" = current.tabs.length > 0 && current.activeKey ? "artifact" : "files";
-      onPanelOpenRef.current?.();
+      const cur = all[activeConvKey] ?? EMPTY_CONV_STATE;
+      const nextView: "artifact" | "files" = cur.tabs.length > 0 && cur.activeKey ? "artifact" : "files";
       return {
         ...all,
         [activeConvKey]: {
-          ...current,
+          ...cur,
           isOpen: true,
           view: nextView,
         },
       };
     });
+    onPanelOpenRef.current?.();
   }, [activeConvKey]);
 
   const selectTab = useCallback(
@@ -296,12 +343,16 @@ export function ArtifactWorkspaceProvider({
 
   const closeTab = useCallback(
     (key: string) => {
+      const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+      const idx = current.tabs.findIndex(t => t.key === key);
+      if (idx !== -1 && current.tabs.length <= 1) {
+        setIsExpanded(false);
+      }
       updateCurrent(prev => {
-        const idx = prev.tabs.findIndex(t => t.key === key);
-        if (idx === -1) return prev;
+        const prevIdx = prev.tabs.findIndex(t => t.key === key);
+        if (prevIdx === -1) return prev;
         const nextTabs = prev.tabs.filter(t => t.key !== key);
         if (nextTabs.length === 0) {
-          setIsExpanded(false);
           return {
             tabs: [],
             activeKey: null,
@@ -311,7 +362,7 @@ export function ArtifactWorkspaceProvider({
         }
         let nextActive = prev.activeKey;
         if (prev.activeKey === key) {
-          const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)]!;
+          const fallback = nextTabs[Math.min(prevIdx, nextTabs.length - 1)]!;
           nextActive = fallback.key;
         }
         return {
@@ -321,7 +372,7 @@ export function ArtifactWorkspaceProvider({
         };
       });
     },
-    [updateCurrent],
+    [activeConvKey, updateCurrent],
   );
 
   const setPanelWidth = useCallback((width: number) => {

@@ -42,29 +42,32 @@ export function HtmlPreviewFrame({
     };
   }, []);
 
+  const isLocalSandboxMode = !previewUrl && typeof srcDocHtml === "string";
   const {
     iframeRef,
     externalLinks,
     ready,
     activateDocument,
     buildFramedSrc,
-    buildFramedSrcDoc,
-  } = useHtmlPreviewBridge({ active, viewportRef: stageRef });
+  } = useHtmlPreviewBridge({
+    active,
+    viewportRef: stageRef,
+    sandboxHtml: isLocalSandboxMode ? srcDocHtml : undefined,
+  });
 
-  const framedSrc = useMemo(
-    () => (previewUrl ? buildFramedSrc(previewUrl) : undefined),
-    [buildFramedSrc, previewUrl],
-  );
-  const framedSrcDoc = useMemo(
-    () => (!previewUrl && typeof srcDocHtml === "string" ? buildFramedSrcDoc(srcDocHtml) : undefined),
-    [buildFramedSrcDoc, previewUrl, srcDocHtml],
-  );
+  const framedSrc = useMemo(() => {
+    if (previewUrl) return buildFramedSrc(previewUrl);
+    if (isLocalSandboxMode) return buildFramedSrc("/artifact-sandbox.html");
+    return undefined;
+  }, [buildFramedSrc, isLocalSandboxMode, previewUrl]);
 
   const handleLoad = useCallback(() => {
-    activateDocument();
+    if (!isLocalSandboxMode) {
+      activateDocument();
+    }
     dismissFailedLink();
     lastAttemptAtRef.current = Number.NEGATIVE_INFINITY;
-  }, [activateDocument, dismissFailedLink]);
+  }, [activateDocument, dismissFailedLink, isLocalSandboxMode]);
 
   const hotspots = useMemo(() => {
     if (!active || !ready) return [];
@@ -117,7 +120,6 @@ export function HtmlPreviewFrame({
       <iframe
         ref={iframeRef}
         src={framedSrc}
-        srcDoc={framedSrcDoc}
         title={zh ? `HTML 预览：${fileName}` : `HTML preview: ${fileName}`}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"

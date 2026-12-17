@@ -54,16 +54,24 @@ export function ArtifactPanel({ asDrawer, availableRowWidth }: ArtifactPanelProp
   const [inventoryQuery, setInventoryQuery] = useState("");
   const dragOriginRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
-  // Keep the active tab scrolled into view when opening, switching, or transitioning between inline/drawer modes.
+  // Keep the active tab scrolled into view when opening, switching, or resizing the panel/viewport.
   useEffect(() => {
     if (!isOpen || view !== "artifact" || !activeTab) return;
     const container = tabsScrollRef.current;
     if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>(".artifact-tab.is-active");
-    if (activeEl && typeof activeEl.scrollIntoView === "function") {
-      activeEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+    const scrollActiveIntoView = () => {
+      const activeEl = container.querySelector<HTMLElement>(".artifact-tab.is-active");
+      if (activeEl && typeof activeEl.scrollIntoView === "function") {
+        activeEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }
+    };
+    scrollActiveIntoView();
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(scrollActiveIntoView);
+      observer.observe(container);
+      return () => observer.disconnect();
     }
-  }, [isOpen, view, activeTab?.key, asDrawer, isExpanded]);
+  }, [isOpen, view, activeTab?.key, asDrawer, isExpanded, availableRowWidth, panelWidth]);
 
   // Narrow drawer mode supports Escape-to-close; wide split mode keeps the side panel open while chatting.
   useEffect(() => {
@@ -158,7 +166,7 @@ export function ArtifactPanel({ asDrawer, availableRowWidth }: ArtifactPanelProp
       <div className="artifact-tabstrip">
         <button
           type="button"
-          className={`artifact-tabstrip-btn${view === "files" ? " is-active" : ""}`}
+          className={`artifact-tabstrip-btn artifact-tabstrip-files-btn${view === "files" ? " is-active" : ""}`}
           data-testid="artifact-files-view-btn"
           onClick={() => setView(view === "files" && activeTab ? "artifact" : "files")}
           title={zh ? "本会话文件清单" : "Files in this conversation"}

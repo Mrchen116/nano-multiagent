@@ -145,9 +145,16 @@ describe("Artifact Workspace", () => {
     expect(classifyArtifactKind("doc.pdf", "application/pdf")).toBe("pdf");
   });
 
-  it("hardens srcDoc HTML with defense-in-depth CSP meta and inline bridge", () => {
-    const html = buildSandboxedHtmlSrcDoc("<html><head><title>Hi</title></head><body><a href='https://example.com'>Go</a></body></html>", "nonce-123", "http://localhost:5173");
-    expect(html).toContain('http-equiv="Content-Security-Policy"');
+  it("hardens sandboxed HTML with comment-safe CSP meta and inline bridge", () => {
+    const html = buildSandboxedHtmlSrcDoc(
+      "<!-- <head> --><html><head><title>Hi</title></head><body><a href='https://example.com'>Go</a></body></html>",
+      "nonce-123",
+      "http://localhost:5173",
+    );
+    const commentEnd = html.indexOf("-->");
+    const cspIdx = html.indexOf('http-equiv="Content-Security-Policy"');
+    expect(commentEnd).toBeGreaterThan(-1);
+    expect(cspIdx).toBeGreaterThan(commentEnd);
     expect(html).toContain("connect-src 'none'");
     expect(html).toContain("nanoHtmlPreviewBridge");
     expect(html).toContain("nonce-123");
@@ -233,7 +240,7 @@ describe("Artifact Workspace", () => {
     await waitFor(() => expect(screen.getByText(/<rect/)).toBeInTheDocument());
   });
 
-  it("supports HTML inline snippet in sandboxed srcDoc iframe without allow-same-origin", async () => {
+  it("supports HTML inline snippet via /artifact-sandbox.html handshake without allow-same-origin", async () => {
     render(<TestHarness />);
 
     openViaHarness({
@@ -245,11 +252,38 @@ describe("Artifact Workspace", () => {
       conversationId: "conv-1",
     });
 
-    const iframe = await screen.findByTitle(/HTML preview: demo\.html|HTML 预览：demo\.html/i);
+    const iframe = (await screen.findByTitle(/HTML preview: demo\.html|HTML 预览：demo\.html/i)) as HTMLIFrameElement;
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(iframe.getAttribute("srcdoc")).toContain("Hello Artifact");
-    expect(iframe.getAttribute("srcdoc")).toContain("connect-src 'none'");
+    const src = iframe.getAttribute("src") ?? "";
+    expect(src).toMatch(/^\/artifact-sandbox\.html\?/);
+    expect(src).toContain("bridge_nonce=");
+    expect(src).toContain("bridge_parent_origin=");
+
+    // Simulate `/artifact-sandbox.html` ready handshake and verify parent sends hardened HTML
+    const parsedSrc = new URL(src, window.location.origin);
+    const nonce = parsedSrc.searchParams.get("bridge_nonce")!;
+    const postMessageSpy = vi.fn();
+    Object.defineProperty(iframe, "contentWindow", {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: iframe.contentWindow as Window,
+          data: { type: "crewden:sandbox-ready", nonce },
+        }),
+      );
+    });
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "crewden:sandbox-render",
+        nonce,
+        html: expect.stringContaining("Hello Artifact"),
+      }),
+      "*",
+    );
   });
 
   it("supports CSV filtering, Diff coloring, and Code in-file search", async () => {
@@ -378,6 +412,53 @@ describe("Artifact Workspace", () => {
     await waitFor(() => expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument());
   });
 
+  it("preserves Desktop local file metadata and focus freshness when an extensionless file resolves to Markdown", async () => {
+    getDesktopWorkspaceFileMetaMock
+      .mockResolvedValueOnce({
+        ok: true,
+        file_name: "notes",
+        relative_path: "docs/notes",
+        resolved_path: "/workspace/docs/notes",
+        is_directory: false,
+        byte_size: 24,
+        mtime_ms: 1000,
+        mime_type: "text/markdown; charset=utf-8",
+        blocked_external_open: false,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        file_name: "notes",
+        relative_path: "docs/notes",
+        resolved_path: "/workspace/docs/notes",
+        is_directory: false,
+        byte_size: 32,
+        mtime_ms: 2500,
+        mime_type: "text/markdown; charset=utf-8",
+        blocked_external_open: false,
+      });
+    readDesktopWorkspaceFileMock.mockResolvedValueOnce(
+      new Response("# Extensionless Title\n", {
+        status: 200,
+        headers: { "content-type": "text/markdown; charset=utf-8", "x-crewden-total-bytes": "22", "x-crewden-truncated": "false" },
+      }),
+    );
+
+    render(<TestHarness />);
+    openViaHarness({
+      kind: "desktop_workspace",
+      agentId: "agent-local-1",
+      path: "docs/notes",
+      fileName: "notes",
+      conversationId: "conv-1",
+    });
+
+    await waitFor(() => expect(screen.getByText("Extensionless Title")).toBeInTheDocument());
+    expect(screen.getByTestId("artifact-local-open-external")).toBeInTheDocument();
+
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(screen.getByTestId("artifact-stale-banner")).toBeInTheDocument());
+  });
+
   it("hides quote and attach controls when chat is read-only and clears all tabs on account switch", async () => {
     render(<TestHarness canWrite={false} conversationId="conv-1" />);
     openViaHarness({
@@ -398,6 +479,31 @@ describe("Artifact Workspace", () => {
         accessToken: "token-user-2",
         user: { id: "user-2", username: "bob", display_name: "Bob" } as never,
       });
+    });
+    await waitFor(() => expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument());
+  });
+
+  it("opens cross-conversation attachments visibly and purges them when the source conversation is revoked", async () => {
+    authFetchMock.mockResolvedValueOnce(
+      new Response("Cross-conv notes", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "content-length": "16" },
+      }),
+    );
+    render(<TestHarness conversationId="conv-B" />);
+    openViaHarness({
+      kind: "im_attachment",
+      href: "/im/v1/conversations/conv-A/attachments/att-9",
+      fileName: "shared.txt",
+      contentType: "text/plain",
+      conversationId: "conv-A",
+    });
+
+    await waitFor(() => expect(screen.getByTestId("artifact-panel")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Cross-conv notes")).toBeInTheDocument());
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "conv-A" }));
     });
     await waitFor(() => expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument());
   });

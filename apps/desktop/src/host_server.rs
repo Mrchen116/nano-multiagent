@@ -3500,50 +3500,56 @@ fn is_workspace_html_file(path: &Path) -> bool {
     )
 }
 
-fn find_meta_csp_tag_index(html_latin1: &str) -> Option<usize> {
-    let lower = html_latin1.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn find_meta_csp_tag_index(raw: &[u8]) -> Option<usize> {
+    let bytes: Vec<u8> = raw.iter().map(|b| b.to_ascii_lowercase()).collect();
     let len = bytes.len();
     let mut i = 0usize;
     while i < len {
-        let Some(rel_lt) = lower[i..].find('<') else {
+        let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
             return None;
         };
         let lt = i + rel_lt;
-        if lower[lt..].starts_with("<!--") {
-            let Some(end_rel) = lower[lt + 4..].find("-->") else {
+        if bytes[lt..].starts_with(b"<!--") {
+            let Some(end_rel) = find_bytes(&bytes[lt + 4..], b"-->") else {
                 return None;
             };
             i = lt + 4 + end_rel + 3;
             continue;
         }
-        if lower[lt..].starts_with("<script")
+        if bytes[lt..].starts_with(b"<script")
             && matches!(bytes.get(lt + 7), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
         {
-            let Some(end_rel) = lower[lt + 7..].find("</script") else {
+            let Some(end_rel) = find_bytes(&bytes[lt + 7..], b"</script") else {
                 return None;
             };
             let end_pos = lt + 7 + end_rel + 8;
-            let Some(gt_rel) = lower[end_pos..].find('>') else {
+            let Some(gt_rel) = bytes[end_pos..].iter().position(|&b| b == b'>') else {
                 return None;
             };
             i = end_pos + gt_rel + 1;
             continue;
         }
-        if lower[lt..].starts_with("<style")
+        if bytes[lt..].starts_with(b"<style")
             && matches!(bytes.get(lt + 6), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
         {
-            let Some(end_rel) = lower[lt + 6..].find("</style") else {
+            let Some(end_rel) = find_bytes(&bytes[lt + 6..], b"</style") else {
                 return None;
             };
             let end_pos = lt + 6 + end_rel + 7;
-            let Some(gt_rel) = lower[end_pos..].find('>') else {
+            let Some(gt_rel) = bytes[end_pos..].iter().position(|&b| b == b'>') else {
                 return None;
             };
             i = end_pos + gt_rel + 1;
             continue;
         }
-        if lower[lt..].starts_with("<meta")
+        if bytes[lt..].starts_with(b"<meta")
             && matches!(bytes.get(lt + 5), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
         {
             let mut quote: Option<u8> = None;
@@ -3564,8 +3570,10 @@ fn find_meta_csp_tag_index(html_latin1: &str) -> Option<usize> {
             if j >= len {
                 return None;
             }
-            let tag = &lower[lt..=j];
-            if tag.contains("http-equiv") && tag.contains("content-security-policy") {
+            let tag = &bytes[lt..=j];
+            if find_bytes(tag, b"http-equiv").is_some()
+                && find_bytes(tag, b"content-security-policy").is_some()
+            {
                 return Some(lt);
             }
             i = j + 1;
@@ -3581,10 +3589,9 @@ fn inject_local_html_preview_bridge(raw: &[u8]) -> (Vec<u8>, bool) {
         return (raw.to_vec(), true);
     }
     let scan_len = raw.len().min(64 * 1024);
-    let head_latin1: String = raw[..scan_len].iter().map(|&b| b as char).collect();
     let bridge = LOCAL_HTML_PREVIEW_BRIDGE_SCRIPT.as_bytes();
     let mut out = Vec::with_capacity(raw.len() + bridge.len());
-    if let Some(idx) = find_meta_csp_tag_index(&head_latin1) {
+    if let Some(idx) = find_meta_csp_tag_index(&raw[..scan_len]) {
         out.extend_from_slice(&raw[..idx]);
         out.extend_from_slice(bridge);
         out.extend_from_slice(&raw[idx..]);
@@ -3706,17 +3713,14 @@ async fn authorize_and_resolve_workspace_read(
         let target_str = out.body["resolved_path"]
             .as_str()
             .ok_or_else(|| "Missing resolved_path".to_string())?;
-        let root_str = out.body["workspace_root"].as_str();
+        let root_str = out.body["workspace_root"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Missing workspace_root".to_string())?;
         let canonical_path = fs::canonicalize(Path::new(target_str))
             .map_err(|_| "Target file no longer exists on this computer".to_string())?;
-        let canonical_root = match root_str {
-            Some(r) => fs::canonicalize(Path::new(r))
-                .map_err(|_| "Local workspace directory does not exist".to_string())?,
-            None => canonical_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| canonical_path.clone()),
-        };
+        let canonical_root = fs::canonicalize(Path::new(root_str))
+            .map_err(|_| "Local workspace directory does not exist".to_string())?;
         if !canonical_path.starts_with(&canonical_root) {
             return Ok(Err(LocalAdminResult {
                 ok: false,
@@ -3766,7 +3770,8 @@ async fn handle_workspace_file_meta(
         Ok(v) => v,
         Err(err) => return err,
     };
-    let Ok(meta) = fs::metadata(&target.canonical_path) else {
+    let meta_path = target.canonical_path.clone();
+    let Ok(Ok(meta)) = tokio::task::spawn_blocking(move || fs::metadata(&meta_path)).await else {
         return json_error(StatusCode::NOT_FOUND, "Target file no longer exists on this computer");
     };
     let is_directory = meta.is_dir();
@@ -3967,8 +3972,16 @@ async fn handle_workspace_html_preview(
         if meta.len() > WORKSPACE_HTML_PREVIEW_MAX_BYTES {
             return Err((StatusCode::PAYLOAD_TOO_LARGE, "HTML file exceeds inline preview size limit".to_string()));
         }
-        let raw = fs::read(&verified_target)
+        let file = fs::File::open(&verified_target)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open HTML file: {e}")))?;
+        let mut raw = Vec::new();
+        use std::io::Read as _;
+        file.take(WORKSPACE_HTML_PREVIEW_MAX_BYTES + 1)
+            .read_to_end(&mut raw)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read HTML file: {e}")))?;
+        if (raw.len() as u64) > WORKSPACE_HTML_PREVIEW_MAX_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "HTML file exceeds inline preview size limit".to_string()));
+        }
         Ok(inject_local_html_preview_bridge(&raw))
     })
     .await;
@@ -5874,13 +5887,20 @@ async fn handle_static_or_spa(
             if candidate.is_file() {
                 if candidate.file_name().and_then(|n| n.to_str()) != Some("index.html") {
                     if let Ok(bytes) = fs::read(&candidate) {
-                        return Response::builder()
+                        let is_artifact_sandbox =
+                            candidate.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
+                        let mut builder = Response::builder()
                             .status(StatusCode::OK)
                             .header("content-type", mime_for_path(&candidate))
                             .header("cache-control", "no-store")
-                            .header("x-content-type-options", "nosniff")
-                            .body(Body::from(bytes))
-                            .unwrap();
+                            .header("x-content-type-options", "nosniff");
+                        if is_artifact_sandbox {
+                            builder = builder
+                                .header("content-security-policy", WORKSPACE_HTML_PREVIEW_CSP)
+                                .header("referrer-policy", "no-referrer")
+                                .header("x-frame-options", "SAMEORIGIN");
+                        }
+                        return builder.body(Body::from(bytes)).unwrap();
                     }
                 }
             }
@@ -9484,6 +9504,17 @@ process.stdin.on('end', () => {{
         let bridge_idx = text.find("nanoHtmlPreviewBridge").unwrap();
         let meta_idx = text.find("Content-Security-Policy").unwrap();
         assert!(bridge_idx < meta_idx);
+
+        // Non-ASCII UTF-8 bytes before <meta http-equiv="Content-Security-Policy"> must preserve exact byte offsets.
+        let non_ascii = "<!doctype html><html><head><title>中文标题与产物预览报告</title><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\"></head><body>你好世界</body></html>".as_bytes();
+        let (injected_cn, is_utf16_cn) = inject_local_html_preview_bridge(non_ascii);
+        assert!(!is_utf16_cn);
+        let text_cn = String::from_utf8(injected_cn).unwrap();
+        let bridge_cn = text_cn.find("nanoHtmlPreviewBridge").unwrap();
+        let meta_cn = text_cn.find("<meta http-equiv=\"Content-Security-Policy\"").unwrap();
+        assert!(bridge_cn < meta_cn);
+        assert!(text_cn.contains("中文标题与产物预览报告"));
+        assert!(text_cn.contains("你好世界"));
 
         let utf16_le = [0xffu8, 0xfe, b'<', 0, b'h', 0];
         let (untouched, utf16_flag) = inject_local_html_preview_bridge(&utf16_le);
