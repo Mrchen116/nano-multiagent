@@ -67,3 +67,42 @@ retained_from: Round 1。核对 `50938868d..125402e78` 只改动设计文档与�
 ### Issues 与 Recommendations
 
 无。
+
+## Round 3
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2。受审版本 `d2d0ed3b9`，目标 `origin/develop@9ec08526f`，共同祖先 `dc7ae86d2`。
+- review_mode 为 full。mode_reason 为 12 月 18 日用户纠正 #4，需求从新增故障类别变为查看本次处理错误原文，涉及终态回执、管理权限、重试和两端操作。旧版验收不能证明新目标。
+- started_at = 2026-12-18T01:24:48+09:00
+- completed_at = 2026-12-18T01:26:25+09:00
+- duration = 97s
+
+### Verdict
+
+Issues Found · 0 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- **目标与现状**。以 incident 末节为准，明确移除 memory_exhausted、对应建议及 PA 指引，保留既有管理权限。核对 `packages/personal-assistant/src/global-agent.ts:2265-2288`，健康与回执目前共用 classified.detail。`packages/product-contracts/src/agent-health.ts:85-106` 替换部分文本、合并空白并截到 240 字符。即使前端把隐藏入口移出菜单，也无法取回已丢失的原文。以本次终态或最后尝试为准、没有正文时用实际错误码、没有具体原因时明确说明，符合用户纠正；不承诺补回历史。
+- **职责与传输**。节点仍由 Global 处理已读和未读唤醒，`inbox.ts:551-563,667-680` 能保存分开的失败元数据，`im-chat-frames.ts:64-73` 已支持回执字段。IM `gateway.ts:1044-1074,1112-1170` 首次、重试两处均需解除对消息详情的摘要处理，健康记录仍可使用 `agent-health.ts:100` 的摘要。复用原系统提示、按同一次重试原地收敛，可防止其他成功请求覆盖本次原因。无需另建错误存储、历史迁移或新权限。
+- **权限与上下文**。核实历史 `message-records.ts:224-228,291-296`、实时推送和断线重放 `gateway.ts:418-442,520` 都可复用 `agent-health.ts:165-203` 的人类与协作投影。公共 relay.delivery_receipt 在 `gateway.ts:1106,1233,1247` 直接传入节点负载，设计要求只发布刷新字段，避免把原文混入共享事件。协作回流 `messaging.ts:1150`、PA 观察 `personal-agent.ts:239,449-451` 保留分类，模型无权读取本次原文。设计安排真实 PA 查询后的请求检查，适用前端、产品旅程及 Agent Context 能力均已选择。
+- **#5、#9**。复核 `update-worker.ts:473-491` 和 `node-updates.ts:21-26,167-188,206-210`，临时投递门禁与可见等待分开，仍保留重放及恢复优先。重连和应用拒绝沿用 `control-routes.ts:201-210`、`control.ts:282-290`、`apps/node/src/main.ts:985-1004,1669-1674` 的确定错误码。#4 的错误原文只属于入站处理失败，未改变 #9 设置拒绝、结果未知和草稿约束。
+- **契约和 M1**。逐段比对目标版本对应标题，五份 delta 中六条 MODIFIED 均可定位且保留既有场景。Web、iOS 的直接查看与复制是用户可观察动作，保留了不同展示实现的余地。目标分支新增的进行中等待信息没有改写本次终态场景。M1 单组跨包范围可行。Web 桌面与窄屏的前后对照及真实 Node + 受控上游能覆盖正文、刷新和重试。入口、主次、换行、关闭路径均已定义，不需另制原型。原生专项证据安排见下。此轮未执行产品验收。
+
+### 历史问题闭环
+
+- R1-C1 · closed。原 Author Resolution 已于 Round 2 核实。新目标取消该分类，design.md 第 47、57 行改为撤回工具与随包指引增量、核对真实 PA 输入，不再沿用旧分类的通过结论。
+- R1-C2 · closed。原 Author Resolution 的真实节点验收仍适用，第 55–58 行将受控故障置于上游，对照真实终态、IM 与页面，保留 #9 的真实节点设置路径。
+
+### Issues
+
+**R3-W1 · WARNING · 原生详情与复制交互缺少对应的验收步骤**（design.md 第 25、34、43、58、64 行）
+
+`src/IM/ios/NanoIM/Features/Chat/ChatMessageView.swift:62-103` 当前把详情入口放在更多菜单内，使用 alert。新设计移至失败行并改为可滚动、可选取的 sheet。矩阵与录屏计划仍只列原生展示模型、编译和测试，无法判断长错误是否可选取、复制是否保留完整换行、入口是否挤掉重试。请在原生矩阵和 Runbook 明确一次隔离模拟器操作，从真实失败行打开、滚动和复制多行长文，核对复制结果并关闭返回，确认重试仍可操作。保留可复查的原生画面与操作证据即可，无需重复整套 Web 用例。
+
+### Recommendations
+
+无其他建议。
+
+### Author Resolutions
+
+- R3-W1 · accepted。矩阵、证据计划与 Runbook 第 4 步补充独立模拟器操作，核对长文滚动、原样复制、关闭与重试，保存原生画面。
