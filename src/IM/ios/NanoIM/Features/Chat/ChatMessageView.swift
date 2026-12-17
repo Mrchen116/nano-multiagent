@@ -132,6 +132,8 @@ struct ChatMessageView: View {
     var suppressDeliveryMetadata = false
     var composerEditing = false
     var onCardFocus: (() -> Void)?
+    var cachedInteractiveSummary: CachedInteractiveCardSummary? = nil
+    var isOffline = false
     let refreshed: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var showProcess = false
@@ -140,7 +142,10 @@ struct ChatMessageView: View {
     @State private var suppressNextAvatarTap = false
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
-    private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
+    private var intelligentUI: Bool {
+        message.interactive?.catalog_version == "nano-iui-1"
+            || cachedInteractiveSummary?.catalog_version == "nano-iui-1"
+    }
     private var senderName: String { message.sender.display_name ?? participants.first { ($0.user_id ?? $0.id) == message.sender.id }?.display_name ?? message.sender.id }
     var body: some View {
         if message.system_notice?["kind"].stringValue == "task_graph" {
@@ -327,6 +332,10 @@ struct ChatMessageView: View {
                     .id(InteractiveCardIdentity(message))
                     .textSelection(.disabled)
             } else {
+                if let cachedInteractiveSummary {
+                    CachedInteractiveCardPlaceholderView(summary: cachedInteractiveSummary, isOffline: isOffline)
+                        .textSelection(.disabled)
+                }
                 if let optimisticPhotos, !optimisticPhotos.photos.isEmpty {
                     ChatOptimisticPhotoGrid(
                         presentation: optimisticPhotos,
@@ -1052,7 +1061,6 @@ struct ChatEventSourceProposalCard: View {
     }
 }
 
-
 /// Shared single-image and 2-column grid layout for confirmed raster image attachments.
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
@@ -1640,5 +1648,54 @@ struct ChatCredentialRequestCard: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Non-executable placeholder rendered for cached or offline interactive messages.
+struct CachedInteractiveCardPlaceholderView: View {
+    let summary: CachedInteractiveCardSummary
+    let isOffline: Bool
+
+    private var titleText: String {
+        if let title = summary.title, !title.isEmpty { return title }
+        return L("交互卡片", "Interactive card")
+    }
+
+    private var statusText: String {
+        if summary.read_only == true || summary.superseded_by != nil {
+            return L("历史交互卡片 · 仅供阅读", "Historical interactive card · read only")
+        }
+        if isOffline {
+            return L("离线缓存预览 · 联网后可交互", "Cached preview · Connect to interact")
+        }
+        return L("正在载入交互卡片…", "Loading interactive card…")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.accent)
+                    .accessibilityHidden(true)
+                Text(titleText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+            }
+            Text(statusText)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.cachedInteractiveCard")
     }
 }

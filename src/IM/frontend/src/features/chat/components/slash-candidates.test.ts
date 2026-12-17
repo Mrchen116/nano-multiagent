@@ -30,9 +30,9 @@ describe("buildSlashCommands (authoritative capability union)", () => {
     ]);
 
     expect(out).toEqual([
-      { kind: "command", name: "deep-research", description: "Run bundled research" },
-      { kind: "command", name: "project-review", description: "Run saved review" },
-      { kind: "command", name: "workflows", description: "Inspect Workflow runs" },
+      { kind: "command", name: "deep-research", description: "Run bundled research", agentIds: ["reviewer"] },
+      { kind: "command", name: "project-review", description: "Run saved review", agentIds: ["writer"] },
+      { kind: "command", name: "workflows", description: "Inspect Workflow runs", agentIds: ["reviewer", "writer"] },
     ]);
   });
 
@@ -62,6 +62,7 @@ describe("buildSlashCommands (authoritative capability union)", () => {
         description: "Set session reasoning effort: medium, max",
         fromAgents: ["Coder"],
         targetAgentId: "coder",
+        agentIds: ["coder"],
       },
       {
         kind: "command",
@@ -69,6 +70,7 @@ describe("buildSlashCommands (authoritative capability union)", () => {
         description: "Set session reasoning effort: low, high",
         fromAgents: ["Planner"],
         targetAgentId: "planner",
+        agentIds: ["planner"],
       },
     ]);
   });
@@ -152,6 +154,7 @@ describe("matchSlashTrigger", () => {
       prefix: "",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     });
     expect(matchSlashTrigger("/pr")).toEqual({
       start: 0,
@@ -160,6 +163,7 @@ describe("matchSlashTrigger", () => {
       prefix: "pr",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     });
   });
 
@@ -171,6 +175,7 @@ describe("matchSlashTrigger", () => {
       prefix: "d",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     });
     expect(matchSlashTrigger("/skill:")).toEqual({
       start: 0,
@@ -179,6 +184,7 @@ describe("matchSlashTrigger", () => {
       prefix: "",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     });
   });
 

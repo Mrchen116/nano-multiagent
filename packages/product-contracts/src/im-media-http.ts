@@ -3,7 +3,15 @@ import { z } from 'zod';
 import { accountProfile } from './im-settings-http.js';
 import {matchImHttpRoute, type imHttpRoutes, type ImHttpRouteTemplate} from './im-http-routes.js';
 import { imJsonOperation, imRequestPath, type PathArgs } from './im-json-operation.js';
-export { DENIED_HTML_PREVIEW_EXTENSIONS, DENIED_HTML_PREVIEW_MIMES, isHtmlAttachment } from './attachment-media.js';
+export {
+  DENIED_HTML_PREVIEW_EXTENSIONS,
+  DENIED_HTML_PREVIEW_MIMES,
+  PLAYABLE_VIDEO_EXTENSIONS,
+  PLAYABLE_VIDEO_MIME_TYPES,
+  isHtmlAttachment,
+  isVideoAttachment,
+  resolvePlayableVideoMime,
+} from './attachment-media.js';
 
 type Routes = typeof imHttpRoutes;
 type BinaryPath = { [P in ImHttpRouteTemplate]: 'binary' extends Routes[P]['requestBodies'][keyof Routes[P]['requestBodies']] ? P : never }[ImHttpRouteTemplate];
@@ -50,6 +58,13 @@ export const mediaHttp = {
     byte_size: z.number().int().nonnegative(),
   })),
   htmlPreview: { method:'GET', url:`${files}/:resource_id/html-preview` },
+  videoStreamUrl: imJsonOperation(`${files}/:resource_id/video-stream-url`,'GET',z.object({
+    url: text,
+    expires_at: text,
+    byte_size: z.number().int().nonnegative(),
+    content_type: text,
+  })),
+  videoStream: { method:'GET', url:`${files}/:resource_id/video-stream` },
   setAvatar: imUpload('/im/v1/me/avatar','PUT',accountProfile),
   deleteAvatar: imJsonOperation('/im/v1/me/avatar','DELETE',accountProfile),
   readAvatar: { method:'GET', url:avatar },

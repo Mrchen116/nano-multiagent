@@ -226,13 +226,16 @@ it('supports unified thread targets, thread_root, unfollow notice, reactivation,
     const mainRead = queryWork({ action: 'read', target: 'chat' });
     const rootItem = mainRead.messages.find((m: any) => m.message_id === root.id);
     expect(rootItem.thread).toEqual(expect.objectContaining({ target, reply_count: 12 }));
+    expect(rootItem.source.url).toBe(`http://im.test/chat/chat?message_id=${encodeURIComponent(root.id)}`);
     expect(mainRead.messages.map((m: any) => m.message_id)).not.toContain(replies[0]);
 
-    // Thread read includes thread_root on page 1 and reports unified target in source
+    // Thread read includes thread_root on page 1 and reports unified target & canonical thread URL in source
     const threadRead = queryWork({ action: 'read', target });
     expect(threadRead.target).toBe(target);
     expect(threadRead.thread_root?.message_id).toBe(root.id);
+    expect(threadRead.thread_root?.source.url).toBe(`http://im.test/chat/chat?message_id=${encodeURIComponent(root.id)}`);
     expect(threadRead.messages[0].source.target).toBe(target);
+    expect(threadRead.messages[0].source.url).toBe(`http://im.test/chat/chat?thread=${encodeURIComponent(root.id)}&message_id=${encodeURIComponent(threadRead.messages[0].message_id)}`);
     expect(threadRead.messages[0].source).not.toHaveProperty('reply_target');
 
     // Read single message by message_id without target
@@ -240,11 +243,13 @@ it('supports unified thread targets, thread_root, unfollow notice, reactivation,
     expect(singleRead.messages).toHaveLength(1);
     expect(singleRead.messages[0].message_id).toBe(replies[0]);
     expect(singleRead.messages[0].source.target).toBe(target);
+    expect(singleRead.messages[0].source.url).toBe(`http://im.test/chat/chat?thread=${encodeURIComponent(root.id)}&message_id=${encodeURIComponent(replies[0])}`);
 
-    // Search hits inside thread report unified thread target
+    // Search hits inside thread report unified thread target & canonical thread URL
     const searched = queryWork({ action: 'search', query: '第12条排查细节' });
     expect(searched.messages[0].message_id).toBe(replies[11]);
     expect(searched.messages[0].source.target).toBe(target);
+    expect(searched.messages[0].source.url).toBe(`http://im.test/chat/chat?thread=${encodeURIComponent(root.id)}&message_id=${encodeURIComponent(replies[11])}`);
     expect(searched.messages[0].source).not.toHaveProperty('reply_target');
 
     // List followed threads

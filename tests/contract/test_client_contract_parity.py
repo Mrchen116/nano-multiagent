@@ -391,8 +391,12 @@ def test_agent_status_single_source_of_truth_guardrails() -> None:
         f"Web UI must use resolveAgentDisplayStatus/agent-presence.ts instead of deprecated resolveAgentPresenceStatus: {deprecated_web_imports}"
     )
 
-    avatar_src = (web_root / "features/chat/components/avatar.tsx").read_text(encoding="utf-8")
-    assert '"running"' not in avatar_src, "AvatarStatus must not re-introduce 'running' (keep activity separate from availability dot)"
+    avatar_src = (web_root / "features/chat/components/avatar.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert '"running"' not in avatar_src, (
+        "AvatarStatus must not re-introduce 'running' (keep activity separate from availability dot)"
+    )
 
     ios_root = ROOT / "src/IM/ios/NanoIM"
     bool_avatar_calls = [
@@ -403,4 +407,3 @@ def test_agent_status_single_source_of_truth_guardrails() -> None:
     assert not bool_avatar_calls, (
         f"iOS UI must use AvatarView(presence:) from canonical AgentDisplayStatusContract instead of raw online Bool: {bool_avatar_calls}"
     )
-

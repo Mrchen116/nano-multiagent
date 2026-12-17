@@ -36,6 +36,44 @@ interface Catalog {
     source?: string;
   }[];
 }
+/** Pure in-memory node model & reasoning catalog projection without launching any inspection worker.
+ *
+ * Args:
+ *   node: Current trusted node configuration file.
+ *   workerRuntimesCatalog: Optional external CLI / worker runtime catalog snapshot.
+ *   modelReasoningFallback: Optional cached runtime reasoning descriptors keyed by `provider\0modelId`.
+ * Returns:
+ *   Model catalog payload safe for settings UIs and `node.models.catalog`.
+ */
+export function projectModelCatalog(
+  node: NodeConfigurationFile,
+  workerRuntimesCatalog?: readonly WorkerRuntimeCatalogItem[],
+  modelReasoningFallback?: Record<string, RuntimeModelReasoningFallback>,
+) {
+  return {
+    platform_default_model: node.llm.default_model,
+    tool_approval_model: node.llm.tool_approval_model ?? null,
+    ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
+    models: node.llm.providers.flatMap((provider) =>
+      provider.models.map((model) => {
+        const fallback = modelReasoningFallback?.[`${provider.name}\u0000${model.id ?? model.name}`];
+        const reasoning = resolveModelReasoning(model, fallback);
+        return {
+          name: model.name,
+          provider: provider.name,
+          display_name: model.display_name ?? model.id ?? model.name,
+          provider_display_name: provider.display_name ?? provider.name,
+          ...(reasoning?.kind === "selectable"
+            ? { reasoning: { kind: "selectable" as const, default: reasoning.default, levels: reasoning.levels } }
+            : reasoning?.kind === "fixed"
+              ? { reasoning: { kind: "fixed" as const } }
+              : {}),
+        };
+      }),
+    ),
+  };
+}
+
 /** Existing IM capability payload, populated from native names and node-owned models. */
 export function projectCapabilities(
   catalog: Catalog,
@@ -67,30 +105,13 @@ export function projectCapabilities(
   };
   const activeReasoning = resolvedEntry ? reasoningFor(resolvedEntry.provider.name, resolvedEntry.model) : undefined;
   const levels = activeReasoning?.kind === "selectable" ? activeReasoning.levels : [];
+  const modelCatalog = projectModelCatalog(node, workerRuntimesCatalog, catalog.model_reasoning);
   return {
     relay: true,
     send_message: true,
     config_sync: true,
     channel_bootstrap: true,
-    platform_default_model: node.llm.default_model,
-    tool_approval_model: node.llm.tool_approval_model ?? null,
-    ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
-    models: node.llm.providers.flatMap((provider) =>
-      provider.models.map((model) => {
-        const reasoning = reasoningFor(provider.name, model);
-        return {
-          name: model.name,
-          provider: provider.name,
-          display_name: model.display_name ?? model.id ?? model.name,
-          provider_display_name: provider.display_name ?? provider.name,
-          ...(reasoning?.kind === "selectable"
-            ? { reasoning: { kind: "selectable", default: reasoning.default, levels: reasoning.levels } }
-            : reasoning?.kind === "fixed"
-              ? { reasoning: { kind: "fixed" } }
-              : {}),
-        };
-      }),
-    ),
+    ...modelCatalog,
     tools: catalog.tools.filter(tool => tool.name !== 'memory').map((tool) => ({
       name: tool.name,
       description: tool.description,

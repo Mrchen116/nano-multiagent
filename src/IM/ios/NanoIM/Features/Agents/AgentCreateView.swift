@@ -795,6 +795,15 @@ func isAgentStateConflict(_ error: Error) -> Bool {
 func agentError(_ error: Error) -> String {
     if let error = error as? APIError {
         if error.code == "config_apply_pending" { return L("已提交，等待节点确认。请重读状态，勿重复保存。", "Submitted; waiting for the node. Reload status before saving again.") }
+        if error.code == "catalog_timeout" {
+            return L("节点响应超时，未能完成配置校验。修改未保存，请稍后重试。", "The node timed out while validating settings. Changes were not saved. Try again shortly.")
+        }
+        if error.code == "catalog_busy" {
+            return L("节点当前较忙，未能完成配置校验。修改未保存，请稍后重试。", "The node is busy validating capabilities. Changes were not saved. Try again shortly.")
+        }
+        if error.code == "capability_usage_unavailable" {
+            return L("暂时无法确认助手正在使用哪些功能。修改未保存，请稍后再试。", "Couldn’t check which features are in use. Changes not saved. Try saving again shortly.")
+        }
         if error.code == "agent_busy" {
             return L("仍在使用原配置，草稿已保留。请等待助手完成、结束后台工作或收回被接管的话题后再切换。", "The current configuration remains active and your draft is preserved. Wait for the assistant to finish, stop background work or take back delegated threads before switching.")
         }

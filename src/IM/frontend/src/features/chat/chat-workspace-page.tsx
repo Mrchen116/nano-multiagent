@@ -78,7 +78,7 @@ import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
-import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import { clearLocalUnreadFeedback, useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
@@ -130,7 +130,7 @@ import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
+import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
@@ -795,7 +795,7 @@ export function ChatWorkspacePage() {
     queryFn: async ({signal}) => {
       const agents = await getConversationCommands(conversationId!, signal);
       return {
-        skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
+        skills: buildSlashSkills(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))
       };
     }
@@ -1035,10 +1035,23 @@ export function ChatWorkspacePage() {
   // so resolve its location by identity before starting main-timeline pagination.
   const needsSourceLookup = Boolean(explicitLocator && !threadLocator &&
     !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator && !message.thread_root_message_id)));
+  const sourceLookupEnabled = needsSourceLookup && Boolean(isOnlineAuth && activeConversation && !messagesQuery.isLoading && hasMoreHistory !== null);
   const sourceLookup = useQuery({
     queryKey: ["chat", "work-source", selfUserId, conversationId, explicitLocator, location.key, cleanupRevision],
-    enabled: needsSourceLookup && Boolean(isOnlineAuth && activeConversation && !messagesQuery.isLoading && hasMoreHistory !== null),
-    queryFn: async ({signal}) => (await getMessageDetail(conversationId!, explicitLocator!, signal)).message.thread_root_message_id ?? null,
+    enabled: sourceLookupEnabled,
+    queryFn: async ({signal}) => {
+      try {
+        const detail = await getMessageDetail(conversationId!, explicitLocator!, signal);
+        signal.throwIfAborted();
+        observeExecutionCleanup(conversationId!, detail.execution_cleanup_revision);
+        return detail.message.thread_root_message_id ?? null;
+      } catch (error) {
+        if (!signal.aborted && isAccessDenied(error)) {
+          void queryClient.invalidateQueries({queryKey: ["chat", "conversation-detail", conversationId, selfUserId]});
+        }
+        throw error;
+      }
+    },
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -1053,11 +1066,19 @@ export function ChatWorkspacePage() {
   }, [sourceThreadRoot, selfUserId, location, navigate]);
   let sourceNotice = "";
   let retrySourceLookup = false;
+  const sourceMissing = Boolean(
+    needsSourceLookup &&
+    activeConversation &&
+    sourceLookup.isError &&
+    (sourceLookup.error as {status?: number}).status === 404,
+  );
   if (needsSourceLookup && activeConversation) {
-    if (sourceLookup.isFetching || sourceLookup.isPending || sourceThreadRoot) {
+    if (messagesQuery.isError && hasMoreHistory === null) {
+      sourceNotice = "无法读取此聊天";
+    } else if ((sourceLookupEnabled && (sourceLookup.isFetching || sourceLookup.isPending)) || sourceThreadRoot || (!sourceLookupEnabled && isOnlineAuth && messagesQuery.isLoading)) {
       sourceNotice = "正在定位原消息…";
     } else if (sourceLookup.isError) {
-      if ((sourceLookup.error as {status?: number}).status === 404) {
+      if (sourceMissing) {
         // The message lookup can return 404 even when the chat is still readable.
         sourceNotice = "聊天已打开，但原消息已不可定位";
       } else if (isAccessDenied(sourceLookup.error)) {
@@ -1148,14 +1169,13 @@ export function ChatWorkspacePage() {
   const contextKey = ["chat", "message-context", conversationId, cleanupRevision, selfUserId, contextTarget, location.key];
   const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
   const targetInLiveTimeline = !!contextTarget && visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget);
-  const showContext = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
+  const contextEnabled = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
     streamState.conversation_id === conversationId && (!messagesQuery.isError || visibleTimeline.length > 0) &&
     (queryClient.getQueryData(contextKey) || !targetInLiveTimeline));
   type ContextCursor = {id: string; direction: "around" | "before" | "after"};
-  const canTrackLiveReading = !explicitLocator || Boolean(threadLocator) || (targetInLiveTimeline && !showContext);
   const context = useInfiniteQuery({
     queryKey: contextKey,
-    enabled: Boolean(isOnlineAuth && showContext),
+    enabled: Boolean(isOnlineAuth && contextEnabled),
     initialPageParam: {id: contextTarget ?? "", direction: "around"} as ContextCursor,
     queryFn: async ({pageParam, signal}) => {
       try {
@@ -1176,18 +1196,29 @@ export function ChatWorkspacePage() {
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const contextStatus = (context.error as {status?:number} | null)?.status;
+  const contextForbidden = contextEnabled && contextStatus === 403;
+  const contextMissing = contextDiscarded || (contextEnabled && contextStatus === 404 && !context.data);
+  const contextPageMissing = contextEnabled && contextStatus === 404 && Boolean(context.data);
+  const hasContextWindow = Boolean(
+    contextEnabled &&
+    !contextMissing &&
+    context.data &&
+    !contextForbidden &&
+    !context.data.pages.some(page => page.execution_cleanup_revision !== cleanupRevision),
+  );
+  const canTrackLiveReading = !explicitLocator || Boolean(threadLocator) || sourceMissing || contextMissing || (targetInLiveTimeline && !hasContextWindow);
   const contextTimeline = useMemo(() => {
-    if (!showContext || !context.data || isAccessDenied(context.error) || context.data.pages.some(page => page.execution_cleanup_revision !== cleanupRevision)) return [];
+    if (!hasContextWindow || !context.data) return [];
     const live = new Map(visibleTimeline.flatMap(item => item.type === "message" ? [[item.message.id, item] as const] : []));
     return context.data.pages.flatMap(page => page.items)
       .filter(item => !visitDiscards.current.has(item.type === "message" ? item.message.id : item.before_message_id))
       .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
-  }, [showContext, context.data, context.error, cleanupRevision, visibleTimeline]);
-  const displayedTimeline = showContext ? contextTimeline : visibleTimeline;
-  const contextMissing = contextDiscarded || (showContext && (context.error as {status?:number} | null)?.status === 404 && !context.data);
-  const visibleLocatorNotice = sourceNotice || (contextMissing ? "聊天已打开，但原消息已不可定位"
-    : showContext && context.isError ? "无法定位原消息，请重试"
-    : showContext && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
+  }, [hasContextWindow, context.data, visibleTimeline]);
+  const displayedTimeline = hasContextWindow ? contextTimeline : visibleTimeline;
+  const visibleLocatorNotice = sourceNotice || (contextMissing || contextPageMissing ? "聊天已打开，但原消息已不可定位"
+    : contextEnabled && context.isError ? (contextForbidden ? "无法读取此聊天" : "无法定位原消息，请重试")
+    : isOnlineAuth && contextEnabled && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
 
   useEffect(() => {
     historyRequestRef.current?.controller.abort();
@@ -1862,9 +1893,21 @@ export function ChatWorkspacePage() {
   // These four feed GroupSettings via mutateAsync so a rejection propagates to the
   // panel, which renders the error inline (the global workspace error toast sits below
   // the panel's z-index and would be hidden by the scrim / mobile full-screen).
+  const syncConversationDetailCache = useCallback(
+    (updated: Conversation | undefined) => {
+      if (!updated) return;
+      queryClient.setQueriesData<Conversation>(
+        { queryKey: ["chat", "conversation-detail", updated.id] },
+        (previous) => (previous ? { ...previous, ...updated } : previous),
+      );
+    },
+    [queryClient],
+  );
+
   const renameMutation = useMutation({
     mutationFn: (title: string) => updateConversation(conversationId!, { title }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      syncConversationDetailCache(updated);
       invalidateConversations();
       void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] });
     }
@@ -2124,33 +2167,57 @@ export function ChatWorkspacePage() {
   const composerStore = composerStoreFor(selfUserId);
   const draftPreviews = useComposerDraftPreviews(composerStore, {
     image: i18n.language.startsWith("zh") ? "[图片]" : "[Image]",
+    video: i18n.language.startsWith("zh") ? "[视频]" : "[Video]",
     file: i18n.language.startsWith("zh") ? "[文件]" : "[File]",
   });
+  useEffect(() => {
+    for (const c of localConversations) {
+      if (c.can_write === false || Boolean(c.dissolved_at)) {
+        clearComposerConversationDraft(composerStore, c.id);
+      }
+    }
+    if (activeConversation && (activeConversation.can_write === false || Boolean(activeConversation.dissolved_at))) {
+      clearComposerConversationDraft(composerStore, activeConversation.id);
+    }
+  }, [composerStore, localConversations, activeConversation]);
+  const personalConversationId = personalBinding?.conversation_id ?? null;
   const handleSidebarTogglePin = useCallback(
     (target: Conversation) => {
-      if (!isOnlineAuth) return;
+      if (!isOnlineAuth || target.id === personalConversationId) return;
       void updateConversation(target.id, { is_pinned: !target.is_pinned })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, personalConversationId, queryClient, syncConversationDetailCache],
   );
   const handleSidebarToggleMute = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
       void updateConversation(target.id, { is_muted: !target.is_muted })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, queryClient, syncConversationDetailCache],
   );
   const handleSidebarMarkRead = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
+      clearLocalUnreadFeedback(target.id);
       void markConversationAllRead(target)
         .then(() => {
+          clearLocalUnreadFeedback(target.id);
+          if (target.id === conversationIdRef.current) {
+            setUnreadThreads([]);
+          }
           void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-          void queryClient.invalidateQueries({ queryKey: ["chat", "unread-threads", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "messages", target.id] });
         })
         .catch(() => undefined);
     },
@@ -2167,19 +2234,19 @@ export function ChatWorkspacePage() {
     <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
-      {(workReturnUrl || visibleLocatorNotice || showContext) && <div className="im-work-chat-navigation" role="status">
+      {(workReturnUrl || visibleLocatorNotice || hasContextWindow) && <div className="im-work-chat-navigation" role="status">
         {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
         {visibleLocatorNotice && <span>{t(`agents.work.${visibleLocatorNotice}`, {defaultValue:visibleLocatorNotice})}</span>}
-        {showContext && <>
+        {hasContextWindow && <>
           {context.hasPreviousPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchPreviousPage()}>{t("chat.messagePane.earlierContext")}</button>}
           {context.hasNextPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchNextPage()}>{t("chat.messagePane.laterContext")}</button>}
-          {context.isError && !contextMissing && <button type="button" onClick={() => {
-            if (context.isFetchPreviousPageError) void context.fetchPreviousPage();
-            else if (context.isFetchNextPageError) void context.fetchNextPage();
-            else void context.refetch();
-          }}>{t("common.retry")}</button>}
-          <button type="button" onClick={() => navigate(location.pathname, {replace: true, state: location.state})}>{t("chat.messagePane.latestContext")}</button>
         </>}
+        {contextEnabled && context.isError && !contextMissing && !contextPageMissing && !contextForbidden && <button type="button" onClick={() => {
+          if (context.isFetchPreviousPageError) void context.fetchPreviousPage();
+          else if (context.isFetchNextPageError) void context.fetchNextPage();
+          else void context.refetch();
+        }}>{t("common.retry")}</button>}
+        {hasContextWindow && <button type="button" onClick={() => navigate(location.pathname, {replace: true, state: location.state})}>{t("chat.messagePane.latestContext")}</button>}
         {retrySourceLookup && <button type="button" onClick={() => void sourceLookup.refetch()}>{t("common.retry")}</button>}
       </div>}
       {forkToast && (
@@ -2283,6 +2350,7 @@ export function ChatWorkspacePage() {
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           draftPreviews={draftPreviews}
+          personalConversationId={personalConversationId}
           onTogglePin={isOnlineAuth ? handleSidebarTogglePin : undefined}
           onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
           onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}
@@ -2308,7 +2376,7 @@ export function ChatWorkspacePage() {
             allowSavedHistory={showSavedHistory}
             saved={savedPage}
             isOffline={isOffline}
-            initialHistoryStatus={!activeConversation || showContext || !historyReady || historyError
+            initialHistoryStatus={!activeConversation || hasContextWindow || !historyReady || historyError
               ? <>{showSavedHistory ? pendingEmpty : historyStatus}</> : undefined}
             lifecycleNotice={activeConversation && isOnlineAuth
               ? activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
@@ -2348,7 +2416,7 @@ export function ChatWorkspacePage() {
             initialThreadId={activeConversation || showSavedHistory ? threadLocator : null}
             threadMessageId={explicitLocator}
             threadVisitKey={location.key}
-            unreadThreads={showContext ? undefined : unreadThreads}
+            unreadThreads={hasContextWindow ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={openThread}
             onCloseLocatedThread={closeThread}
@@ -2362,7 +2430,7 @@ export function ChatWorkspacePage() {
               <PersonalAgentCollaboration
                 agentId={headerAgentContext.agentId}
                 state={isPersonalConversation ? personalAgent.data : undefined}
-                status={!showContext && !isOffline && historyReady && selfUserId
+                status={!hasContextWindow && !isOffline && historyReady && selfUserId
                   ? directAgentStatus(
                       streamState.messages,
                       selfUserId,
@@ -2388,7 +2456,7 @@ export function ChatWorkspacePage() {
             manageableWorkAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId).map(a => a.agent_id!)}
             mentionCandidates={mentionCandidates}
             composerStore={composerStore}
-            onExitContext={showContext ? () => navigate(location.pathname, { replace: true, state: location.state }) : undefined}
+            onExitContext={hasContextWindow ? () => navigate(location.pathname, { replace: true, state: location.state }) : undefined}
             draftSeed={draftSeed}
             contacts={contactsQuery.data}
             teamDiscoveryEnabled={!soloState.isSoloPersonalOnly}
@@ -2435,10 +2503,10 @@ export function ChatWorkspacePage() {
               messageId
             }) : undefined}
             forkPending={forkMutation.isPending}
-            hasMoreHistory={showContext ? (context.data ? context.hasPreviousPage : null) : hasMoreHistory}
-            isLoadingHistory={showContext ? context.isFetchingPreviousPage : isLoadingHistory}
+            hasMoreHistory={hasContextWindow ? context.hasPreviousPage : hasMoreHistory}
+            isLoadingHistory={hasContextWindow ? context.isFetchingPreviousPage : isLoadingHistory}
             onLoadOlder={() => {
-              if (showContext) {
+              if (hasContextWindow) {
                 if (context.hasPreviousPage && !context.isFetching) void context.fetchPreviousPage();
               } else void loadOlderMessages();
             }}
@@ -2596,7 +2664,7 @@ export function ChatWorkspacePage() {
           onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
           isPinned={activeConversation.is_pinned}
           isMuted={activeConversation.is_muted}
-          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))}
+          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then((updated) => { syncConversationDetailCache(updated); return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); })}
           members={groupMembers}
           addableAgents={addableAgents}
           isMobile={isMobile}

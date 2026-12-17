@@ -44,7 +44,21 @@ export function useComposerHeight(ref: RefObject<HTMLTextAreaElement | null>, dr
       el.style.height = `${el.scrollHeight + 2}px`;
     };
     resize();
+    let lastWidth = el.clientWidth;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(() => {
+        if (el.clientWidth !== lastWidth) {
+          lastWidth = el.clientWidth;
+          resize();
+        }
+      });
+      observer.observe(el);
+    }
     window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+    };
   }, [ref, draft, visible]);
 }

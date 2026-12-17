@@ -181,6 +181,52 @@ struct ChatAttachment: Codable, Sendable, Hashable, Identifiable {
         let normalized = raw.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         return ChatMediaRoute.isRaster(normalized) || normalized == "image/heic" || normalized == "image/heif"
     }
+
+    /// Resolve a canonical safe `video/*` MIME type matching shared `@nano/product-contracts` rules.
+    static func canonicalVideoMime(fileName: String?, contentType: String?) -> String? {
+        let deniedExtensions: Set<String> = ["html", "htm", "svg", "svgz", "xhtml", "mhtml"]
+        let deniedMimes: Set<String> = ["text/html", "image/svg+xml", "application/xhtml+xml"]
+        let mimeAlias: [String: String] = [
+            "video/mp4": "video/mp4",
+            "video/x-m4v": "video/mp4",
+            "video/quicktime": "video/quicktime",
+            "video/webm": "video/webm",
+            "video/ogg": "video/ogg",
+            "video/3gpp": "video/3gpp",
+        ]
+        let extToMime: [String: String] = [
+            "mp4": "video/mp4",
+            "m4v": "video/mp4",
+            "mov": "video/quicktime",
+            "webm": "video/webm",
+            "ogv": "video/ogg",
+            "3gp": "video/3gpp",
+        ]
+        let mime = contentType?
+            .split(separator: ";").first.map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let rawName = fileName ?? ""
+        let base = rawName.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? rawName
+        let ext: String = {
+            guard let dot = base.lastIndex(of: "."), dot > base.startIndex, base.index(after: dot) < base.endIndex else {
+                return ""
+            }
+            return String(base[base.index(after: dot)...]).lowercased()
+        }()
+        if deniedExtensions.contains(ext) || deniedMimes.contains(mime) {
+            return nil
+        }
+        if !mime.isEmpty && mime != "application/octet-stream" {
+            return mimeAlias[mime]
+        }
+        return extToMime[ext]
+    }
+
+    /// True when the attachment is a supported playable video across Web, Desktop, and iOS.
+    var isPlayableVideo: Bool {
+        Self.canonicalVideoMime(fileName: file_name ?? url, contentType: content_type) != nil
+    }
 }
 struct DraftPhoto: Identifiable, Sendable, Equatable {
     let id: UUID
@@ -256,7 +302,13 @@ struct ChatReply: Codable, Sendable, Equatable {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
         let names = attachments.map { file in
-            file.file_name ?? (file.content_type?.hasPrefix("image/") == true ? L("图片", "Image") : L("文件", "File"))
+            file.file_name ?? (
+                file.isRenderableRasterImage
+                    ? L("图片", "Image")
+                    : file.isPlayableVideo
+                        ? L("视频", "Video")
+                        : L("文件", "File")
+            )
         }
         return names.isEmpty ? L("消息", "Message") : names.joined(separator: " · ")
     }
@@ -430,6 +482,8 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
+    /// Pre-computed single-pass wire content (preserving `@` inside task titles across deferred photo uploads).
+    var wireContent: String? = nil
     var attachments: [ChatAttachment]
     var requestBody: Data?
     var reply: ChatReply?

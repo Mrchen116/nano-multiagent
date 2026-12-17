@@ -315,3 +315,85 @@ it("tracks the ordinary read boundary when a search result is already on the liv
   expect(fetcher.mock.calls.some(([url]) => String(url).includes("/context?"))).toBe(false);
   view.unmount();client.clear();
 });
+
+it("keeps the main timeline visible on /context 404/503, preserves window on page 404, and resumes live reads", async () => {
+  await signIn();
+  let contextMode: "404" | "503" | "ok" = "404";
+  const reads: string[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/read")) { reads.push(JSON.parse(String(init?.body)).last_read_message_id); return response({}); }
+    if (url.pathname.endsWith("/messages/missing")) return response({ detail: "message not found" }, 404);
+    if (url.pathname.endsWith("/messages/older")) return response({ execution_cleanup_revision: 0, message: message("older") });
+    if (url.pathname.endsWith("/context")) {
+      if (url.searchParams.get("direction") === "before") return response({ detail: "message not found" }, 404);
+      if (contextMode === "404") return response({ detail: "message not found" }, 404);
+      if (contextMode === "503") return response({ detail: "temporarily unavailable" }, 503);
+      return response({ items: timeline(message("older")).items, execution_cleanup_revision: 0, previous_cursor: "older", next_cursor: null });
+    }
+    if (url.pathname.endsWith("/messages")) return response({ ...timeline(message("latest")), next_before_message_id: "latest" });
+    if (url.pathname.endsWith("/conversations")) return response({ items: [conversation] });
+    if (url.pathname.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const client = createTestQueryClient();
+  const router = createMemoryRouter([{ path: "/chat/:conversationId", element: <ChatWorkspacePage /> }], { initialEntries: ["/chat/room?message_id=missing"] });
+  const view = render(withDataRouter(client, router));
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+
+  reads.length = 0;
+  await act(async () => { await router.navigate("/chat/room?message_id=older"); });
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).not.toBeInTheDocument();
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+
+  contextMode = "503";
+  await act(async () => { await router.navigate("/chat/room?message_id=older", { state: { retry: 1 } }); });
+  expect(await screen.findByText("Could not locate the original message. Try again.")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).not.toBeInTheDocument();
+
+  contextMode = "ok";
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "older"));
+  expect(screen.queryByText("Message latest")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message older")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Back to latest" })).toBeVisible();
+  expect(screen.queryByText("Unable to read this chat")).not.toBeInTheDocument();
+  view.unmount(); client.clear();
+});
+
+it("opens canonical ?thread=&message_id= links directly and surfaces chat read error when history fails", async () => {
+  await signIn();
+  const root = message("root"), failingRoom = { ...conversation, id: "room-err", title: "Broken" };
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const p = new URL(String(input), "http://im.test").pathname;
+    if (p.endsWith("/room/threads/root")) return response({ root, following: false, items: timeline(message("reply", "root")).items });
+    if (p.endsWith("/room/messages")) return response(timeline(message("latest")));
+    if (p.endsWith("/room-err/messages")) return response({ detail: "boom" }, 500);
+    if (p.endsWith("/conversations")) return response({ items: [conversation, failingRoom] });
+    if (p.endsWith("/conversations/room")) return response(conversation);
+    if (p.endsWith("/conversations/room-err")) return response(failingRoom);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const client = createTestQueryClient();
+  client.setDefaultOptions({ queries: { retry: false, retryDelay: 0 } });
+  const router = createMemoryRouter([{ path: "/chat/:conversationId", element: <ChatWorkspacePage /> }], { initialEntries: ["/chat/room?thread=root&message_id=reply"] });
+  const view = render(withDataRouter(client, router));
+  const thread = await screen.findByRole("complementary", { name: "Thread" }, { timeout: 5000 });
+  await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/room/messages/reply"))).toBe(false);
+  await act(async () => { await router.navigate("/chat/room-err?message_id=reply"); });
+  expect(await screen.findByText("Unable to read this chat")).toBeVisible();
+  expect(screen.queryByText("Locating original message…")).not.toBeInTheDocument();
+  view.unmount(); client.clear();
+});

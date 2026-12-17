@@ -159,6 +159,8 @@ extension IMHTTPRoute {
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id": .init(required: [], optional: ["agent_id", "filename", "view"]),
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url": .init(required: [], optional: []),
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview": .init(required: ["preview_token"], optional: ["bridge_nonce", "bridge_parent_origin"]),
+        "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url": .init(required: [], optional: []),
+        "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream": .init(required: ["media_token"], optional: []),
         "POST /im/v1/uploads": .init(required: ["file_name", "conversation_id"], optional: ["agent_id", "lifecycle_revision", "external_incoming", "screenshot", "file"]),
         "GET /im/v1/users/:user_id/avatar": .init(required: [], optional: ["v"]),
         "GET /im/v1/sync": .init(required: [], optional: ["view"]),
@@ -373,6 +375,8 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/context", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing", ["POST": .json]),
@@ -590,6 +594,7 @@ extension IMNativeOperation {
     static let mediaTranscribeAudio = Self("media.transcribeAudio", "POST", "/im/v1/audio/transcriptions")
     static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")
     static let mediaReadFile = Self("media.readFile", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id")
+    static let mediaVideoStreamUrl = Self("media.videoStreamUrl", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url")
     static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")
     static let mediaDeleteAvatar = Self("media.deleteAvatar", "DELETE", "/im/v1/me/avatar")
     static let mediaReadAvatar = Self("media.readAvatar", "GET", "/im/v1/users/:user_id/avatar")

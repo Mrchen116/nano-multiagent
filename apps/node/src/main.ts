@@ -39,7 +39,7 @@ import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
-import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
+import { prepareProfile, RuntimeSupervisor, ConfigurationInspector, InspectionError, RpcError } from '@nano/dsh-integration/client';
 import {
   applyNodeInternals, nativeCliEnvironment,
   CliDreamingRunner,
@@ -1009,6 +1009,14 @@ const handlers:NodeHandlers = {
   'agent.config.get':input=>({agent_id:input.agent_id,agent:configuration.current(input.agent_id) ?? null}),
   'agent.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
   'node.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
+  'node.models.catalog':async ()=>{
+    try {
+      return await capabilityRequests.modelCatalog();
+    } catch (error) {
+      reportError(error);
+      return { error_code: 'model_catalog_unavailable', message: error instanceof Error ? error.message : String(error) };
+    }
+  },
   'node.workers.refresh':async()=>{
     try {
       return { worker_runtimes: await refreshWorkerCatalogAndBroadcast() };
@@ -1064,7 +1072,7 @@ const handlers:NodeHandlers = {
       if (!config.agents.some(agent=>agent.agent_id===input.agent_id)) throw new Error('Plugin request has no Agent on this node');
       const plugins = await runtime.request('plugins.manage',{agentId:input.agent_id,action:input.action,
         target:'target' in input ? input.target : undefined,enabled:'enabled' in input ? input.enabled : undefined}) as NonNullable<NodeReply<'node.plugins.request'>['plugins']>;
-      if (input.action !== 'list_bundles' && !plugins.pending) publishCatalogChange();
+      if (input.action !== 'list_bundles' && !plugins.pending) publishCatalogChange({ agentId: input.agent_id });
       return {plugins};
     } catch (error) {return {error:String(error)};}
   },
@@ -1271,14 +1279,24 @@ async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
 }
-function notifyImCapabilitiesChanged(modelRevision?: string) {
+function notifyImCapabilitiesChanged(options?: { modelRevision?: string; agentId?: string }) {
   if (relay.ready) void relay.request('node.capabilities.changed', {
-    node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
+    node_id: config.node.node_id,
+    ...(options?.modelRevision ? { model_revision: options.modelRevision } : {}),
+    ...(options?.agentId ? { agent_id: options.agentId } : {}),
   }).catch(reportError);
 }
-function publishCatalogChange(modelRevision?: string) {
+function publishCatalogChange(options?: string | { modelRevision?: string; agentId?: string }) {
+  const normalized = typeof options === 'string' ? { modelRevision: options } : options;
+  if (normalized?.agentId) {
+    const workspace = config.agents.find(agent => agent.agent_id === normalized.agentId)?.workspace_root;
+    inspector.invalidate({ agentId: normalized.agentId, ...(workspace ? { workspace } : {}) });
+    notifyImCapabilitiesChanged({ agentId: normalized.agentId });
+    return;
+  }
+  if (normalized?.modelRevision) capabilityRequests.invalidateModelReasoning();
   inspector.invalidate();
-  notifyImCapabilitiesChanged(modelRevision);
+  notifyImCapabilitiesChanged(normalized);
 }
 configuration.onModelsChanged = modelRevision => {
   publishCatalogChange(modelRevision);
@@ -1731,10 +1749,23 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       }
       return prepared;
     } catch (error) {
+      reportError(error);
       heartbeat.release(candidate.agent_id, intent.operation_id);
       proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
       // Initial ROLE may already be on disk when the runtime reply is lost. Keep the creation pending for the same intent.
       if (initialRole !== undefined) throw error;
+      const diagnostic = error instanceof InspectionError
+        ? error.code
+        : error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data
+          ? (error.data as { diagnostic_code?: unknown }).diagnostic_code
+          : undefined;
+      if (diagnostic === 'catalog_timeout' || diagnostic === 'catalog_busy') {
+        return {
+          ready: false,
+          error_code: diagnostic,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
       return {ready: false, error_code: 'capability_usage_unavailable', message: 'Unable to confirm capability usage'};
     }
   },
@@ -1913,7 +1944,12 @@ if (logicalClock) {
   cliDreamingRunner.useClock(readLogicalNow);
 }
 runtime.onNotification((method, value) => {
-  if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
+  if (method === 'configuration.catalog.changed') {
+    const agentId = typeof (value as { agentId?: unknown } | undefined)?.agentId === 'string'
+      ? (value as { agentId: string }).agentId
+      : undefined;
+    publishCatalogChange(agentId ? { agentId } : undefined);
+  }
   if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
 });
 // Desktop relocation and release updates share the runtime admission barrier.

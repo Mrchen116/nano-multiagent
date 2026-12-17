@@ -1,3 +1,4 @@
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import {
   Download,
   File,
@@ -14,6 +15,7 @@ import { MessageImage } from "../components/message-image";
 import { AttachmentLink } from "./attachment-link";
 import { attachmentPreviewKind } from "./attachment-preview";
 import { AttachmentPreviewModal } from "./attachment-preview-modal";
+import { MessageVideo } from "./message-video";
 import type { Attachment } from "../chat-types";
 
 export interface AttachmentChipProps {
@@ -41,7 +43,8 @@ const EXT_TONE: Record<string, FileAttachmentTone> = {
   zip: "archive", tar: "archive", gz: "archive", tgz: "archive", bz2: "archive", "7z": "archive", rar: "archive",
   svg: "code", html: "code", htm: "code", xml: "code", json: "code", yaml: "code", yml: "code", toml: "code",
   js: "code", mjs: "code", ts: "code", tsx: "code", py: "code", sh: "code", sql: "code", diff: "code", patch: "code", css: "code",
-  mp3: "media", wav: "media", ogg: "media", m4a: "media", flac: "media", mp4: "media", webm: "media", mov: "media",
+  mp3: "media", wav: "media", ogg: "media", m4a: "media", flac: "media",
+  mp4: "media", m4v: "media", webm: "media", mov: "media", ogv: "media", "3gp": "media", mkv: "media", avi: "media",
 };
 
 const MIME_LABEL: Record<string, { ext: string; tone: FileAttachmentTone }> = {
@@ -71,7 +74,7 @@ export function fileAttachmentMeta(fileName: string, contentType?: string | null
   const mimeEntry = MIME_LABEL[mime];
   const ext = (rawExt && rawExt.length <= 5 ? rawExt.toUpperCase() : mimeEntry?.ext) ?? "FILE";
   let tone: FileAttachmentTone = EXT_TONE[lowerExt] ?? mimeEntry?.tone ?? "generic";
-  const isVideo = mime.startsWith("video/") || ["mp4", "webm", "mov"].includes(lowerExt);
+  const isVideo = mime.startsWith("video/") || ["mp4", "m4v", "webm", "mov", "ogv", "3gp", "mkv", "avi"].includes(lowerExt);
   const isAudio = mime.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a", "flac"].includes(lowerExt);
   if (tone === "generic") {
     if (isVideo || isAudio) tone = "media";
@@ -116,6 +119,13 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
             ×
           </button>
         )}
+      </div>
+    );
+  }
+  if (!onRemove && isVideoAttachment(name, attachment.content_type)) {
+    return (
+      <div className="chat-attachment-chip chat-attachment-chip--video">
+        <MessageVideo attachment={attachment} name={name} />
       </div>
     );
   }

@@ -47,6 +47,7 @@ import { useTranslation } from "../../../i18n";
 import {
   getPublicImBaseUrl,
   remarkStripBareUrlTrailingPunctuation,
+  resolveInAppImRoute,
   splitBareUrls,
 } from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
@@ -62,6 +63,7 @@ import {
 import { AttachmentLink } from "../attachments/attachment-link";
 import { protectedResourceUrl } from "./message-image";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
@@ -77,7 +79,8 @@ import {
 import { Avatar, AvatarIdentities, ConversationAvatar, agentAvatarDot, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { useMentionDirectory } from "./mention-directory";
-import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName, resolveMentionSpans, trimDraftWithMentions } from "./mention-parser";
+import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName, resolveMentionSpans, trimDraftWithEntities } from "./mention-parser";
+import { resolveTaskLinkSpans } from "./composer-task-links";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
 import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
@@ -375,7 +378,7 @@ export function MessagePane({
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, replyTo, pending, slashDismissed } = snapshot;
+  const { draft, draftMentions, draftTaskLinks = [], replyTo, pending, slashDismissed } = snapshot;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -475,12 +478,13 @@ export function MessagePane({
     const start = prefix.length;
     const nextDraft = `${prefix}${label} `;
     const existingMentions = resolveMentionSpans(base.draft, base.draftMentions);
+    const existingTaskLinks = resolveTaskLinkSpans(base.draft, base.draftTaskLinks ?? []);
     const nextMentions = [
       ...existingMentions,
       { label, type: "user" as const, target_id: target.userId, start, end: start + label.length },
     ];
-    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, revision: randomUuid() }, conversation.id);
-    else editDraft({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, slashDismissed: false });
     requestAnimationFrame(() => {
       const el = rootId ? threadInputRef.current : composerRef.current;
       el?.focus();
@@ -492,7 +496,7 @@ export function MessagePane({
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      editDraft({ draft: draftSeed.text, draftMentions: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
+      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
     }
     const el = composerRef.current;
     if (el) {
@@ -563,7 +567,8 @@ export function MessagePane({
     setActiveMessageAction((current) => {
       if (!current) return null;
       const trigger = current.trigger;
-      const shouldRestoreFocus = reason !== "copy-success" || trigger?.isConnected === true;
+      const shouldRestoreFocus =
+        reason !== "branch" && (reason !== "copy-success" || trigger?.isConnected === true);
       if (shouldRestoreFocus && trigger?.isConnected) {
         requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
       }
@@ -650,7 +655,7 @@ export function MessagePane({
 
   const openForwardModal = useCallback((message: Message) => {
     if (!canShareMessage(message)) return;
-    closeActionSurface("dismiss");
+    closeActionSurface("branch");
     setForwardingMessage(message);
   }, [closeActionSurface]);
 
@@ -769,8 +774,8 @@ export function MessagePane({
     const submittedDraft = readDraft();
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
-    const trimmed = trimDraftWithMentions(submittedDraft.draft, submittedDraft.draftMentions);
-    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions);
+    const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? []);
+    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
@@ -782,6 +787,7 @@ export function MessagePane({
       text: wireContent,
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
+      draftTaskLinks: trimmed.taskLinks,
       attachments: submittedAttachments,
       replyTo: submittedDraft.replyTo,
       draftSnapshot: submittedDraft,
@@ -802,6 +808,7 @@ export function MessagePane({
       replyTo: undefined,
       draft: "",
       draftMentions: [],
+      draftTaskLinks: [],
       slashDismissed: false,
       revision: randomUuid(),
       pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
@@ -916,10 +923,59 @@ export function MessagePane({
 
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
-  const scrollingToBottomRef = useRef<{ active: boolean; lastScrollTop: number }>({
+  const scrollingToBottomRef = useRef<{
+    active: boolean;
+    lastScrollTop: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    cleanupScrollEnd: (() => void) | null;
+  }>({
     active: false,
     lastScrollTop: 0,
+    timer: null,
+    cleanupScrollEnd: null,
   });
+
+  const cancelScrollToBottomTracking = useCallback(() => {
+    const tracker = scrollingToBottomRef.current;
+    tracker.active = false;
+    if (tracker.timer !== null) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    if (tracker.cleanupScrollEnd) {
+      tracker.cleanupScrollEnd();
+      tracker.cleanupScrollEnd = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelScrollToBottomTracking();
+  }, [conversation.id, cancelScrollToBottomTracking]);
+
+  const settleScrollToBottomRef = useRef<() => void>(() => {});
+  settleScrollToBottomRef.current = () => {
+    if (!scrollingToBottomRef.current.active) return;
+    cancelScrollToBottomTracking();
+    updateNearBottom();
+    reportReadBoundary();
+  };
+
+  function scheduleScrollToBottomSettle(el: HTMLDivElement) {
+    const tracker = scrollingToBottomRef.current;
+    if (tracker.timer !== null) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    if (!tracker.cleanupScrollEnd) {
+      const onScrollEnd = () => settleScrollToBottomRef.current();
+      el.addEventListener("scrollend", onScrollEnd, { once: true });
+      tracker.cleanupScrollEnd = () => {
+        el.removeEventListener("scrollend", onScrollEnd);
+      };
+    }
+    tracker.timer = setTimeout(() => settleScrollToBottomRef.current(), 700);
+  }
+
   const seenTailRef = useRef<{
     conversationId: string;
     hydrated: boolean;
@@ -938,13 +994,14 @@ export function MessagePane({
     const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
     if (scrollingToBottomRef.current.active) {
       if (distanceFromBottom <= NEAR_BOTTOM_PX) {
-        scrollingToBottomRef.current.active = false;
+        cancelScrollToBottomTracking();
       } else if (el.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
-        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking.
-        scrollingToBottomRef.current.active = false;
+        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking immediately.
+        cancelScrollToBottomTracking();
       } else {
-        // Intermediate downward frame of smooth scroll-to-bottom: keep pill hidden and stay near-bottom.
+        // Intermediate downward frame of smooth scroll-to-bottom: renew fallback timer and keep pill hidden.
         scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
+        scheduleScrollToBottomSettle(el);
         return;
       }
     }
@@ -957,8 +1014,8 @@ export function MessagePane({
   }
 
   function scrollToLatestBottom() {
+    cancelScrollToBottomTracking();
     if (onExitContext) {
-      scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
       setUnseenWhileScrolledUp(0);
       setIsScrolledUp(false);
       nearBottomRef.current = true;
@@ -967,17 +1024,23 @@ export function MessagePane({
     }
     const el = messagesContainerRef.current;
     if (!el) return;
-    scrollingToBottomRef.current = { active: true, lastScrollTop: el.scrollTop };
-    nearBottomRef.current = true;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
+    scrollingToBottomRef.current.active = true;
+    scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
     if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
       el.scrollTop = el.scrollHeight;
-      scrollingToBottomRef.current.active = false;
     }
-    reportReadBoundary();
+    const distanceAfter = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (distanceAfter <= NEAR_BOTTOM_PX) {
+      cancelScrollToBottomTracking();
+      nearBottomRef.current = true;
+      reportReadBoundary();
+      return;
+    }
+    scheduleScrollToBottomSettle(el);
   }
 
   function reportReadBoundary() {
@@ -1027,7 +1090,8 @@ export function MessagePane({
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
-    scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
+    cancelScrollToBottomTracking();
+    scrollingToBottomRef.current.lastScrollTop = 0;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
     seenTailRef.current = {
@@ -1637,9 +1701,12 @@ export function MessagePane({
 
       {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
+      {(() => {
+        const showScrollBottomPill = isScrolledUp || unseenWhileScrolledUp > 0 || Boolean(onExitContext);
+        return (
       <div
         className={`chat-pane-messages-stage${
-          isScrolledUp || unseenWhileScrolledUp > 0 ? " chat-pane-messages-stage--has-scroll-bottom" : ""
+          showScrollBottomPill ? " chat-pane-messages-stage--has-scroll-bottom" : ""
         }`}
       >
       {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
@@ -1815,7 +1882,7 @@ export function MessagePane({
           {collaborationContent}
         </div>
       </div>
-      {(isScrolledUp || unseenWhileScrolledUp > 0) && (
+      {showScrollBottomPill && (
         <button
           type="button"
           className="chat-scroll-to-bottom-pill"
@@ -1844,6 +1911,8 @@ export function MessagePane({
         </button>
       )}
       </div>
+        );
+      })()}
 
       {readOnlyBanner}
       {conversation.can_write !== false && (
@@ -1861,6 +1930,7 @@ export function MessagePane({
           inputRef={composerRef}
           draft={draft}
           draftMentions={draftMentions}
+          draftTaskLinks={draftTaskLinks}
           replyTo={replyTo}
           pending={pending}
           uploads={uploads}
@@ -1906,106 +1976,6 @@ export function MessagePane({
           />
         );
       })()}
-      {/* feat-484-M1: single pane-level copy snackbar / live region. */}
-      {copyNotice && (
-        <div
-          className={`chat-copy-notice chat-copy-notice--${copyNotice.kind}`}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {copyNotice.message}
-        </div>
-      )}
-      {forwardBanner && (
-        <div
-          className="chat-forward-toast"
-          role="status"
-          aria-live="polite"
-          data-testid="forward-success-toast"
-        >
-          <span>{t("chat.forward.sentToast", { title: forwardBanner.targetTitle })}</span>
-          <Link
-            to={`/chat/${encodeURIComponent(forwardBanner.targetId)}`}
-            className="chat-forward-toast-link"
-            onClick={() => setForwardBanner(null)}
-          >
-            {t("chat.forward.openTarget")}
-          </Link>
-        </div>
-      )}
-      <ForwardMessageModal
-        open={Boolean(forwardingMessage)}
-        sourceConversation={conversation}
-        sourceMessage={forwardingMessage}
-        conversations={forwardTargets ?? [conversation]}
-        selfUserId={selfUserId ?? ""}
-        onClose={() => setForwardingMessage(null)}
-        onForwarded={handleForwarded}
-      />
-
-      {/* Message actions are shared by mouse, keyboard and touch across timeline & thread. */}
-      {activeSurface && activeMessage && (
-        <ContextMenu
-          anchor={activeSurface.anchor}
-          onClose={dismissActionSurface}
-        >
-          <MessageActionList
-            message={activeMessage}
-            workHref={workHrefFor(activeMessage)}
-            onOpenWork={dismissActionSurface}
-            onReply={
-              activeSurface.source === "thread"
-                ? activeSurface.onReply && canReplyMessage(activeMessage)
-                  ? () => {
-                      const handler = activeSurface.onReply!;
-                      closeActionSurface("branch");
-                      handler(activeMessage);
-                    }
-                  : undefined
-                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
-                  ? () => replyToMessage(activeMessage)
-                  : undefined
-            }
-            onOpenThread={
-              activeSurface.source === "timeline" && canStartThread(activeMessage)
-                ? () => { openThread(activeMessage.id); dismissActionSurface(); }
-                : undefined
-            }
-            copyAvailable={activeSurface.bodyElement !== null}
-            readOnly={conversation.can_write === false}
-            isDirectChat={isDirectChat}
-            allowFork={activeSurface.source !== "thread"}
-            agentOnline={agentOnline}
-            forkPending={forkPending}
-            surface="context-menu"
-            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
-            onCopy={() =>
-              requestCopy({
-                conversationId: activeSurface.conversationId,
-                messageId: activeSurface.messageId,
-                bodyElement: activeSurface.bodyElement ?? undefined,
-                surfaceToken: activeSurface.surfaceToken,
-              })
-            }
-            onCopyLink={
-              canShareMessage(activeMessage)
-                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
-                : undefined
-            }
-            onForward={
-              canShareMessage(activeMessage)
-                ? () => openForwardModal(activeMessage)
-                : undefined
-            }
-            onFork={() => {
-              closeActionSurface("branch");
-              onFork?.(activeSurface.messageId);
-            }}
-          />
-        </ContextMenu>
-      )}
-
       </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
@@ -2082,6 +2052,103 @@ export function MessagePane({
         onCancel={cancelReeditOptimistic}
         onConfirm={confirmReeditOptimistic}
       />
+      {/* Pane-level notices, forward modal and context menu live outside `.chat-pane-main` so mobile thread view keeps them visible. */}
+      {copyNotice && (
+        <div
+          className={`chat-copy-notice chat-copy-notice--${copyNotice.kind}`}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {copyNotice.message}
+        </div>
+      )}
+      {forwardBanner && (
+        <div
+          className="chat-forward-toast"
+          role="status"
+          aria-live="polite"
+          data-testid="forward-success-toast"
+        >
+          <span>{t("chat.forward.sentToast", { title: forwardBanner.targetTitle })}</span>
+          <Link
+            to={`/chat/${encodeURIComponent(forwardBanner.targetId)}`}
+            className="chat-forward-toast-link"
+            onClick={() => setForwardBanner(null)}
+          >
+            {t("chat.forward.openTarget")}
+          </Link>
+        </div>
+      )}
+      <ForwardMessageModal
+        open={Boolean(forwardingMessage)}
+        sourceConversation={conversation}
+        sourceMessage={forwardingMessage}
+        conversations={forwardTargets ?? [conversation]}
+        selfUserId={selfUserId ?? ""}
+        onClose={() => setForwardingMessage(null)}
+        onForwarded={handleForwarded}
+      />
+      {activeSurface && activeMessage && (
+        <ContextMenu
+          anchor={activeSurface.anchor}
+          onClose={dismissActionSurface}
+        >
+          <MessageActionList
+            message={activeMessage}
+            workHref={workHrefFor(activeMessage)}
+            onOpenWork={dismissActionSurface}
+            onReply={
+              activeSurface.source === "thread"
+                ? activeSurface.onReply && canReplyMessage(activeMessage)
+                  ? () => {
+                      const handler = activeSurface.onReply!;
+                      closeActionSurface("branch");
+                      handler(activeMessage);
+                    }
+                  : undefined
+                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
+                  ? () => replyToMessage(activeMessage)
+                  : undefined
+            }
+            onOpenThread={
+              activeSurface.source === "timeline" && canStartThread(activeMessage)
+                ? () => { openThread(activeMessage.id); closeActionSurface("branch"); }
+                : undefined
+            }
+            copyAvailable={activeSurface.bodyElement !== null}
+            readOnly={conversation.can_write === false}
+            isDirectChat={isDirectChat}
+            allowFork={activeSurface.source !== "thread"}
+            agentOnline={agentOnline}
+            forkPending={forkPending}
+            surface="context-menu"
+            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
+            onCopy={() =>
+              requestCopy({
+                conversationId: activeSurface.conversationId,
+                messageId: activeSurface.messageId,
+                bodyElement: activeSurface.bodyElement ?? undefined,
+                surfaceToken: activeSurface.surfaceToken,
+              })
+            }
+            onCopyLink={
+              canShareMessage(activeMessage)
+                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
+                : undefined
+            }
+            onForward={
+              canShareMessage(activeMessage)
+                ? () => openForwardModal(activeMessage)
+                : undefined
+            }
+            onFork={() => {
+              closeActionSurface("branch");
+              onFork?.(activeSurface.messageId);
+            }}
+          />
+        </ContextMenu>
+      )}
     </section>
     </AvatarIdentities>
   );
@@ -2144,7 +2211,13 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
   const text=plainQuoteText(reply.content,participants,zh,directory);
   return text ? text.slice(0,180)
-    : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
+    : reply.attachments.map(attachment=>attachment.file_name || (
+      isRasterImageMime(attachment.content_type)
+        ? (zh ? '[图片]' : '[Image]')
+        : isVideoAttachment(attachment.file_name ?? '', attachment.content_type)
+          ? (zh ? '[视频]' : '[Video]')
+          : (zh ? '[文件]' : '[File]')
+    )).join(' · ') || (zh?'[消息]':'[Message]');
 }
 
 function ConfigurationBoundaryDivider() {
@@ -2688,10 +2761,16 @@ function SystemNoticeBody({
             content={parsedOperator.restMarkdown}
             participants={participants}
             onMentionClick={onMentionClick}
+            inlineTaskTag={false}
           />
         </>
       ) : (
-        <MarkdownContent content={message.content} participants={participants} onMentionClick={onMentionClick} />
+        <MarkdownContent
+          content={message.content}
+          participants={participants}
+          onMentionClick={onMentionClick}
+          inlineTaskTag={false}
+        />
       )}
     </>
   );
@@ -2815,11 +2894,13 @@ const MarkdownContent = React.memo(function MarkdownContent({
   participants,
   onCopyCode,
   onMentionClick,
+  inlineTaskTag = true,
 }: {
   content: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
   onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
+  inlineTaskTag?: boolean;
 }) {
   const { t } = useTranslation();
   // CR-3: participantMap 和 components 用 useMemo，仅 participants 变化时重建，
@@ -2868,6 +2949,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
         <TaskGraphLink
           {...rest}
           href={href}
+          inlineTaskTag={inlineTaskTag}
           target={isExternal ? "_blank" : undefined}
           rel={isExternal ? "noopener noreferrer" : undefined}
           className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
@@ -2885,7 +2967,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
     pre: ({ node: _node, ...props }) => (
       <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
     ),
-  }), [participantMap, participants, onCopyCode, onMentionClick, t]);
+  }), [participantMap, participants, onCopyCode, onMentionClick, inlineTaskTag, t]);
 
   return (
     <div className="im-md">
@@ -2929,7 +3011,113 @@ function renderInlineContent(
   });
 }
 
-function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+function tryParseInlineMarkdownLinkAt(
+  text: string,
+  start: number,
+): { label: string; href: string; nextIndex: number } | null {
+  if (text[start] !== "[") return null;
+  if (start > 0 && text[start - 1] === "!") return null;
+
+  let label = "";
+  let i = start + 1;
+  let closedLabel = false;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "[" || ch === "\n" || ch === "\r") return null;
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[i + 1]!;
+      if (next === "\\" || next === "[" || next === "]") {
+        label += next;
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === "]") {
+      closedLabel = true;
+      i += 1;
+      break;
+    }
+    label += ch;
+    i += 1;
+  }
+  if (!closedLabel || !label.trim() || text[i] !== "(") return null;
+
+  i += 1;
+  const hrefStart = i;
+  let parenDepth = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (/\s/.test(ch)) return null;
+    if (ch === "(") {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth === 0) {
+        const href = text.slice(hrefStart, i);
+        if (!href) return null;
+        return { label, href, nextIndex: i + 1 };
+      }
+      parenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function isRenderableHumanMarkdownHref(href: string, desktopImOrigin: string | null): boolean {
+  if (protectedResourceUrl(href)) return true;
+  if (resolveInAppImRoute(href, window.location.href, desktopImOrigin) !== null) return true;
+  if (/^https?:\/\/[^/\s]+/i.test(href)) {
+    return classifyChatLink(href, window.location.href, desktopImOrigin) !== "unsupported";
+  }
+  return false;
+}
+
+function renderInlineLinkElement(
+  label: string,
+  href: string,
+  key: string,
+  linkOpensInNewTab: (url: string) => string,
+  desktopImOrigin: string | null,
+) {
+  if (protectedResourceUrl(href)) {
+    return <AttachmentLink key={key} href={href}>{label}</AttachmentLink>;
+  }
+  const disposition = classifyChatLink(href, window.location.href, desktopImOrigin);
+  if (disposition === "unsupported") {
+    return <span key={key} className="im-md-link-unsupported">{label}</span>;
+  }
+  const isExternal = disposition === "external";
+  const publicBase = getPublicImBaseUrl(window.location.href, desktopImOrigin);
+  const isNamedExternal =
+    isExternal &&
+    !isLabelJustUrl(label, href, window.location.href) &&
+    !isLabelJustUrl(label, href, publicBase);
+  return (
+    <TaskGraphLink
+      key={key}
+      href={href}
+      target={isExternal ? "_blank" : undefined}
+      rel={isExternal ? "noopener noreferrer" : undefined}
+      className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
+      aria-label={isExternal ? linkOpensInNewTab(label || href) : undefined}
+    >
+      {label}
+      {isNamedExternal && <span className="im-md-link-indicator" aria-hidden="true" />}
+    </TaskGraphLink>
+  );
+}
+
+function renderInlineBareUrls(
+  text: string,
+  keyPrefix: string,
+  linkOpensInNewTab: (url: string) => string,
+  desktopImOrigin: string | null,
+) {
   if (!text.includes("://")) {
     return <span key={keyPrefix}>{text}</span>;
   }
@@ -2937,49 +3125,123 @@ function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInN
   if (segments.length === 1 && segments[0]?.kind === "text") {
     return <span key={keyPrefix}>{text}</span>;
   }
-  const desktopImOrigin = getDesktopImOrigin();
   return segments.map((seg, i) => {
     const key = `${keyPrefix}-${i}`;
     if (seg.kind === "text") {
       return <React.Fragment key={key}>{seg.text}</React.Fragment>;
     }
-    if (protectedResourceUrl(seg.url)) {
-      return <AttachmentLink key={key} href={seg.url}>{seg.url}</AttachmentLink>;
-    }
-    const disposition = classifyChatLink(seg.url, window.location.href, desktopImOrigin);
-    if (disposition === "unsupported") {
-      return <span key={key} className="im-md-link-unsupported">{seg.url}</span>;
-    }
-    const isExternal = disposition === "external";
-    return (
-      <TaskGraphLink
-        key={key}
-        href={seg.url}
-        target={isExternal ? "_blank" : undefined}
-        rel={isExternal ? "noopener noreferrer" : undefined}
-        className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
-        aria-label={isExternal ? linkOpensInNewTab(seg.url) : undefined}
-      >
-        {seg.url}
-      </TaskGraphLink>
-    );
+    return renderInlineLinkElement(seg.url, seg.url, key, linkOpensInNewTab, desktopImOrigin);
   });
 }
 
+function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+  const desktopImOrigin = getDesktopImOrigin();
+  if (!text.includes("](")) {
+    return renderInlineBareUrls(text, keyPrefix, linkOpensInNewTab, desktopImOrigin);
+  }
+  const nodes: React.ReactNode[] = [];
+  let plainStart = 0;
+  let i = 0;
+  let partIdx = 0;
+
+  const flushPlain = (end: number) => {
+    if (end <= plainStart) return;
+    const chunk = text.slice(plainStart, end);
+    nodes.push(
+      <React.Fragment key={`${keyPrefix}-p-${partIdx++}`}>
+        {renderInlineBareUrls(chunk, `${keyPrefix}-u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+      </React.Fragment>,
+    );
+  };
+
+  while (i < text.length) {
+    if (text[i] === "[") {
+      const parsed = tryParseInlineMarkdownLinkAt(text, i);
+      if (parsed && isRenderableHumanMarkdownHref(parsed.href, desktopImOrigin)) {
+        flushPlain(i);
+        nodes.push(
+          renderInlineLinkElement(
+            parsed.label,
+            parsed.href,
+            `${keyPrefix}-l-${partIdx++}`,
+            linkOpensInNewTab,
+            desktopImOrigin,
+          ),
+        );
+        i = parsed.nextIndex;
+        plainStart = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  flushPlain(text.length);
+  return nodes;
+}
+
 function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return <code key={idx}>{part.slice(1, -1)}</code>;
+  const desktopImOrigin = getDesktopImOrigin();
+  const nodes: React.ReactNode[] = [];
+  let plainStart = 0;
+  let i = 0;
+  let partIdx = 0;
+
+  const flushPlain = (end: number) => {
+    if (end <= plainStart) return;
+    const chunk = text.slice(plainStart, end);
+    nodes.push(
+      <React.Fragment key={`t-${partIdx++}`}>
+        {renderInlineBareUrls(chunk, `u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+      </React.Fragment>,
+    );
+  };
+
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "`") {
+      const close = text.indexOf("`", i + 1);
+      if (close > i + 1) {
+        flushPlain(i);
+        nodes.push(<code key={`c-${partIdx++}`}>{text.slice(i + 1, close)}</code>);
+        i = close + 1;
+        plainStart = i;
+        continue;
+      }
+    } else if (ch === "*" && text[i + 1] === "*") {
+      const close = text.indexOf("**", i + 2);
+      if (close > i + 2 && !text.slice(i + 2, close).includes("*")) {
+        flushPlain(i);
+        nodes.push(
+          <strong key={`b-${partIdx++}`}>
+            {renderInlineTextWithLinks(text.slice(i + 2, close), `bi-${partIdx}`, linkOpensInNewTab)}
+          </strong>,
+        );
+        i = close + 2;
+        plainStart = i;
+        continue;
+      }
+    } else if (ch === "[") {
+      const parsed = tryParseInlineMarkdownLinkAt(text, i);
+      if (parsed && isRenderableHumanMarkdownHref(parsed.href, desktopImOrigin)) {
+        flushPlain(i);
+        nodes.push(
+          renderInlineLinkElement(
+            parsed.label,
+            parsed.href,
+            `l-${partIdx++}`,
+            linkOpensInNewTab,
+            desktopImOrigin,
+          ),
+        );
+        i = parsed.nextIndex;
+        plainStart = i;
+        continue;
+      }
     }
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={idx}>{renderInlineTextWithLinks(part.slice(2, -2), `b-${idx}`, linkOpensInNewTab)}</strong>;
-    }
-    if (!part.includes("://")) {
-      return <span key={idx}>{part}</span>;
-    }
-    return <React.Fragment key={idx}>{renderInlineTextWithLinks(part, `t-${idx}`, linkOpensInNewTab)}</React.Fragment>;
-  });
+    i += 1;
+  }
+  flushPlain(text.length);
+  return nodes;
 }
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */
@@ -3081,12 +3343,22 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
     </details>}
     {!!fallbackAttachments?.length && (() => {
       const imageItems = fallbackAttachments.filter(({ attachment }) => isRasterImageMime(attachment.content_type));
-      const fileItems = fallbackAttachments.filter(({ attachment }) => !isRasterImageMime(attachment.content_type));
+      const videoItems = fallbackAttachments.filter(({ attachment }) =>
+        !isRasterImageMime(attachment.content_type) && isVideoAttachment(attachment.file_name ?? attachment.url, attachment.content_type));
+      const fileItems = fallbackAttachments.filter(({ attachment }) =>
+        !isRasterImageMime(attachment.content_type) && !isVideoAttachment(attachment.file_name ?? attachment.url, attachment.content_type));
       return (
         <div className="chat-bubble-attachments">
           {imageItems.length > 0 && (
             <div className="chat-bubble-attachment-images">
               {imageItems.map(({ attachment, index }) => (
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+              ))}
+            </div>
+          )}
+          {videoItems.length > 0 && (
+            <div className="chat-bubble-attachment-videos">
+              {videoItems.map(({ attachment, index }) => (
                 <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
               ))}
             </div>

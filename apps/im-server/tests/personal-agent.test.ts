@@ -231,8 +231,8 @@ it('reuses warmed CatalogReads without a second cold resolve and maps pre-persis
  registerPersonalAgentRoutes(app, ctx);
  await app.ready();
  try {
-   // Simulate background warmup via node.capabilities.changed, then create PA + ordinary agent with omitted skills:
-   // ALL THREE must share the single CatalogReads cache entry (1 resolve call total!).
+   // Onboarding node with zero existing agents: background warmup via node.capabilities.changed shares 1 resolve call across PA + ordinary agent creation.
+   db.prepare("DELETE FROM agent_profiles WHERE node_id='n'").run();
    await (gateway as any).handleFrame(connection, 'node.capabilities.changed', {node_id: 'n'});
    await new Promise(resolve => setImmediate(resolve));
    expect(capResolveCalls).toBe(1);
@@ -244,6 +244,14 @@ it('reuses warmed CatalogReads without a second cold resolve and maps pre-persis
    const agentRes = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'warm-helper', display_name: '助手'}});
    expect(agentRes.statusCode, agentRes.body).toBe(201);
    expect(agentRes.json()).toMatchObject({skills: [], skills_selection_mode: 'explicit_denylist'});
+   expect(capResolveCalls).toBe(1);
+
+   // Established node with existing agents must NOT trigger unsolicited background preview storms on node.capabilities.changed.
+   await (gateway as any).handleFrame(connection, 'node.capabilities.changed', {node_id: 'n', agent_id: 'warm-helper'});
+   await new Promise(resolve => setImmediate(resolve));
+   expect(capResolveCalls).toBe(1);
+   await (gateway as any).handleFrame(connection, 'node.capabilities.changed', {node_id: 'n'});
+   await new Promise(resolve => setImmediate(resolve));
    expect(capResolveCalls).toBe(1);
 
    // Online node capability inspection failure (`catalog_failed` -> 503 on NodeRpc) must NOT be misreported as `node_offline`,
