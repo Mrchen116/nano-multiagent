@@ -215,7 +215,8 @@ it('keeps preferences private and still broadcasts a combined title and preferen
   expect(broadcast.mock.calls).toMatchObject([[['u1'],{event_type:'conversation.preference_updated',data:{is_muted:true,is_pinned:true}}]]);
   broadcast.mockClear();
   expect((await patch({title:'New title',is_muted:false})).statusCode).toBe(200);
-  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.membership_changed','conversation.preference_updated']));
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).toEqual(expect.arrayContaining(['conversation.updated','conversation.preference_updated']));
+  expect(broadcast.mock.calls.map(([,f])=>f.event_type)).not.toContain('conversation.membership_changed');
 });
 
 it('keeps ownership and shared-project visibility separate without querying once per reader', () => {
@@ -299,9 +300,11 @@ it('bounds replay and live status queries as both the team and its assistants gr
   gateway.validBrowserSessionIds = ids => new Set(ids);
   const single = [...gateway.browsers][0]!;
   const replay = readsDuring(() => gateway.replay(single,0));
+  const replaySent = sent.splice(0);
   const live = readsDuring(() => gateway.publishAgentHealth('helper-0','n',{state:'degraded',detail:'private'}));
+  expect(replaySent).toHaveLength(61);
   expect(sent).toHaveLength(60);
-  expect(sent.join('')).not.toContain('private');
+  expect([...replaySent, ...sent].join('')).not.toContain('private');
   expect(live.length).toBeLessThanOrEqual(10);
   expect(replay.length).toBeLessThanOrEqual(10);
 });

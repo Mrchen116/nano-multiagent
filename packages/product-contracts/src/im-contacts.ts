@@ -6,9 +6,9 @@ const string = z.string(), number = z.number(), bool = z.boolean(), text = strin
 export const contactKind = z.enum(['human','agent']);
 const contactBase = z.object({
   user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
-  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
+  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),lifecycle_stopping:bool.optional(),runtime_unavailable:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
   owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
-  status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
+  status:z.enum(['online','offline','degraded']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
   collaboration_scope:z.enum(['team','project','owner_only']).optional(),
   health:agentHealthSummarySchema.nullish(),
 });

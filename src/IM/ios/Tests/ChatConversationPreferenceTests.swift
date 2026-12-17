@@ -100,4 +100,30 @@ extension ChatLocalFirstTests {
         store.resetProjection()
         try await store.repository?.close()
     }
+
+    func testConversationUpdatedPatchesListInspectedConversationAndRepositoryInPlace() async throws {
+        let (store, _) = try await seededStore(conversations: ["a", "b"], messages: 0)
+        store.selectedID = "a"
+        store.inspectedConversation = store.conversations.first { $0.id == "a" }
+
+        let originalBTitle = store.conversations.first { $0.id == "b" }?.title
+        let renameFrame = #"{"op":"event","event_type":"conversation.updated","conversation_id":"a","data":{"conversation_id":"a","title":"Renamed Group"}}"#
+        let resyncFrame = #"{"op":"resync_required","reason":"cursor_ahead_of_event_store"}"#
+        _ = try IMNativeValidator.shared.userFrame(renameFrame, outgoing: false)
+        _ = try IMNativeValidator.shared.userFrame(resyncFrame, outgoing: false)
+
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(renameFrame.utf8)))
+        // Give the fire-and-forget persistConversation Task a brief turn to write to SQLite.
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(store.conversations.first { $0.id == "a" }?.title, "Renamed Group")
+        XCTAssertEqual(store.inspectedConversation?.title, "Renamed Group")
+        XCTAssertEqual(store.conversations.first { $0.id == "b" }?.title, originalBTitle)
+        XCTAssertFalse(store.checkingAccess.contains("a"))
+        let stored = try await store.repository?.conversations()
+        XCTAssertEqual(stored?.first { $0.id == "a" }?.title, "Renamed Group")
+
+        store.resetProjection()
+        try await store.repository?.close()
+    }
 }

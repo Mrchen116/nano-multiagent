@@ -1573,18 +1573,33 @@ final class ChatStore {
     }
 
     func applyAgentStatusEvent(_ data: JSONValue) {
-        guard let agentID = data["agent_id"].stringValue, !agentID.isEmpty else { return }
-        guard var contact = agentContacts[agentID] else { return }
-        if let status = data["status"].stringValue { contact.status = status }
-        if case let .object(map) = data, let rawHealth = map["health"] {
-            contact.health = AgentHealthSummary.decode(from: rawHealth)
+        guard let map = data.objectValue,
+              let agentID = map["agent_id"]?.stringValue, !agentID.isEmpty else { return }
+        guard let contact = agentContacts[agentID] else {
+            if agentContactRead == nil && agentContactRefresh == nil {
+                agentContactRefresh = Task {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    agentContactRefresh = nil
+                    await loadAgentHealthContacts()
+                }
+            }
+            return
         }
-        agentContacts[agentID] = contact
+        agentContacts[agentID] = contact.applyingStatusEvent(map)
     }
 
-    func agentPresence(for agentID: String?) -> AgentPresenceStatus? {
+    func agentDisplayStatus(for agentID: String?) -> AgentDisplayStatusContract? {
         guard let agentID, let contact = agentContacts[agentID] else { return nil }
-        return contact.presenceStatus
+        return contact.displayStatus
+    }
+
+    func agentAvatarDot(for agentID: String?) -> AgentPresenceDot? {
+        guard let status = agentDisplayStatus(for: agentID) else { return nil }
+        return resolveAgentAvatarDot(status)
+    }
+
+    func agentPresence(for agentID: String?) -> AgentPresenceDot? {
+        agentAvatarDot(for: agentID)
     }
 
     func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
@@ -1622,7 +1637,7 @@ final class ChatStore {
         if event.event_type == "node.status_changed", let id = data["node_id"].stringValue, let status = data["status"].stringValue {
             NotificationCenter.default.post(name: .crewdenNodeStatusChanged, object: client, userInfo: ["node_id": id, "status": status])
         }
-        if ["agent.work.updated", "agent.status_changed"].contains(event.event_type),
+        if ["agent.work.updated", "agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type),
            let id = data["agent_id"].stringValue {
             NotificationCenter.default.post(name: .crewdenWorkUpdated, object: client, userInfo: ["agent_id": id])
         }
@@ -1710,6 +1725,21 @@ final class ChatStore {
                 update.apply(to: &agentContacts[id]!)
             }
             NotificationCenter.default.post(name: UserProfileUpdate.notification, object: client, userInfo: ["update": update])
+            return
+        }
+        if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
+            if let index = conversations.firstIndex(where: { $0.id == chat }) {
+                conversations[index].title = nextTitle
+                let updated = conversations[index]
+                Task {
+                    if let request = try? await readRequest() {
+                        _ = try? await persistConversation(updated, request: request)
+                    }
+                }
+            }
+            if inspectedConversation?.id == chat {
+                inspectedConversation?.title = nextTitle
+            }
             return
         }
         if event.event_type == "conversation.read" || event.event_type == "conversation.preference_updated" {

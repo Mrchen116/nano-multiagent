@@ -275,7 +275,17 @@ export function applyWsEvent(
       );
     }
     case "message.delta": {
-      return patchMessage(state, ev.message_id, (m) => ({ ...m, content: m.content + ev.delta_text }));
+      return patchMessage(state, ev.message_id, (m) => {
+        if (m.delivery_status !== "running") return m;
+        if (typeof ev.offset === "number") {
+          const currentLen = m.content.length;
+          if (currentLen >= ev.offset + ev.delta_text.length) return m;
+          if (currentLen >= ev.offset) {
+            return { ...m, content: m.content + ev.delta_text.slice(currentLen - ev.offset) };
+          }
+        }
+        return { ...m, content: m.content + ev.delta_text };
+      });
     }
     case "message.completed": {
       return patchMessage(state, ev.message_id, (m) => ({

@@ -610,6 +610,7 @@ struct CrewdenSegmentControl<Value: Hashable>: View {
 /// Compact feedback banner replacing stock `Form`-based `SettingsFeedback` on migrated pages.
 struct CrewdenFeedbackBanner: View {
     var error: String? = nil
+    var warning: String? = nil
     var notice: String? = nil
     var retryTitle: String? = nil
     var onRetry: (() -> Void)? = nil
@@ -640,6 +641,25 @@ struct CrewdenFeedbackBanner: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
+            }
+        }
+        if let warning, !warning.isEmpty {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(NanoTheme.warmText)
+                    .padding(.top, 1)
+                Text(warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(NanoTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NanoTheme.warmBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(NanoTheme.warmText.opacity(0.26), lineWidth: 1)
             }
         }
         if let notice, !notice.isEmpty {

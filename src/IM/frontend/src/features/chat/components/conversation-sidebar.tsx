@@ -9,6 +9,7 @@ import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
 import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
+import { resolveContactStatus, type AgentDisplayStatus } from "../agent-presence";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -22,7 +23,8 @@ import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-conte
 interface SidebarAgent {
   agent_id: string;
   display_name?: string;
-  status: "online" | "degraded" | "offline";
+  status: AvatarStatus | null;
+  displayStatus?: AgentDisplayStatus;
 }
 
 type FilterKey = "all" | ConversationKind;
@@ -123,8 +125,8 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
 }
 
 // Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, draftPreview, query, reason, hasFailedSend}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
 }) {
   const {t, i18n} = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -135,6 +137,7 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
     title={query ? highlightMatch(chat.title,query) : chat.title}
     titleSuffix={
       <>
+        {agentDisabled && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
         {chat.is_pinned && <Pin size={12} className="chat-sidebar-pin-icon" aria-hidden="true" data-testid={`conv-pin-${chat.id}`} />}
         <ConversationMutedIcon muted={chat.is_muted} />
       </>
@@ -434,6 +437,7 @@ export function ConversationSidebar({
 
   function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
     const match = source === "contact";
+    const isDisabledAgent = match && contact.kind === "agent" && resolveContactStatus(contact) === "disabled";
     const itemKey = match ? `contact:${contact.user_id}` : undefined;
     const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
     return (
@@ -449,6 +453,7 @@ export function ConversationSidebar({
           <SidebarRowContents
             avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
+            titleSuffix={isDisabledAgent ? <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span> : undefined}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}
           />
@@ -600,12 +605,13 @@ export function ConversationSidebar({
             const agentStatus = kind === "direct-agent" && agentParticipant
               ? (agentRow?.status ?? null)
               : null;
+            const agentDisabled = kind === "direct-agent" && agentRow?.displayStatus === "disabled";
             const preview = previews.get(c.id) ?? "";
             const highlight = searchActive && !distillMode;
             const draftPreview = !active && !highlight ? draftPreviews?.get(c.id) : undefined;
             const itemKey = search.trim() && !distillMode ? `conv:${c.id}` : undefined;
             const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
-            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
+            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus} agentDisabled={agentDisabled}
               preview={preview} draftPreview={draftPreview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
               hasFailedSend={failedSendConversationIds.has(c.id)} />;
             return (

@@ -2,6 +2,7 @@ import { contactMatcher } from '@nano/product-contracts/im-chat-http';
 import { directoryAccess, directoryAgents } from './agent-directory.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { projectAgentHealthForViewer, readContactHealth } from './agent-health.js';
+import { lifecycleDisabledSql, lifecycleStoppingSql, nodeStatusSql, paRuntimeUnavailableSql } from './agent-status.js';
 import { all, fail, type Row } from './context.js';
 import { allowsAgentCollaboration, canAccessSpace, humanUserSql, sharedProjectsByReader } from './identity.js';
 
@@ -13,8 +14,10 @@ function candidates(db: DatabaseSync, where: string, args: string[], limit = bat
       COALESCE(ap.display_name,u.display_name) AS display_name,ap.avatar_variant,ap.agent_id,ap.owner_id,ap.space_id,
       ap.collaboration_scope,ap.is_stale,CASE WHEN ap.agent_id IS NULL THEN u.signature ELSE s.signature END AS signature,
       owner.display_name AS owner_display_name,COALESCE(NULLIF(n.alias,''),n.node_name) AS node_name,
-      COALESCE(n.status,'offline') AS status,ap.work_mode,pb.binding_id,pb.status AS personal_status,
-      l.desired='disabled' AND l.observed='disabled' AND l.applied_revision=l.revision AS lifecycle_disabled
+      ${nodeStatusSql('n')} AS status,ap.work_mode,pb.binding_id,pb.status AS personal_status,
+      ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
+      ${lifecycleStoppingSql('l')} AS lifecycle_stopping,
+      ${paRuntimeUnavailableSql('pb', 'prs')} AS runtime_unavailable
     FROM users u
     LEFT JOIN agent_profiles ap ON ap.agent_id=CASE WHEN substr(u.username,1,6)='agent:' THEN substr(u.username,7) END
     LEFT JOIN users owner ON owner.id=ap.owner_id
@@ -22,6 +25,7 @@ function candidates(db: DatabaseSync, where: string, args: string[], limit = bat
     LEFT JOIN nodes n ON n.node_id=ap.node_id
     LEFT JOIN agent_lifecycle l ON l.agent_id=ap.agent_id
     LEFT JOIN personal_agent_bindings pb ON pb.agent_id=ap.agent_id
+    LEFT JOIN pa_runtime_status prs ON prs.binding_id=pb.binding_id AND prs.node_epoch=pb.node_epoch
     WHERE ((${humanUserSql('u')} AND ap.agent_id IS NULL)
       OR (ap.agent_id IS NOT NULL AND ap.is_stale=0)) AND ${where}
     ORDER BY u.id LIMIT ?`, ...args, limit);
@@ -48,17 +52,23 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[], namesOnly = false):
   if (namesOnly) return permitted.map(({user_id, display_name}) => ({user_id, display_name}));
   const healthByAgent = readContactHealth(db, permitted.filter(row => row.kind === 'agent').map(row => row.agent_id));
   return permitted.map(row => {
-    const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, signature, ...contact} = row;
+    const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, signature, lifecycle_stopping, runtime_unavailable, ...contact} = row;
     if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null,...(signature ? {signature} : {})};
     const owner = owners.get(row.owner_id);
     const owner_display_name = row.owner_display_name ?? owner?.display_name ?? null;
     const owner_user_id = owner?.id;
     const collaboration_scope = row.collaboration_scope ?? 'team';
     const health = projectAgentHealthForViewer(healthByAgent.get(row.agent_id), row.owner_id === viewer.owner_id);
+    const statusExtras = {
+      lifecycle_disabled: !!row.lifecycle_disabled,
+      lifecycle_stopping: !!lifecycle_stopping,
+      ...(runtime_unavailable ? { runtime_unavailable: true } : {}),
+      ...(health ? { health } : {}),
+    };
     if (binding_id) return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,agent_id:row.agent_id,
       owner_id:row.owner_id,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,avatar_variant:row.avatar_variant,role:'personal',
-      collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
-    return {...contact,...(signature ? {signature} : {}),collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
+      collaboration_scope,status:row.status,work_mode:row.work_mode,...statusExtras};
+    return {...contact,...(signature ? {signature} : {}),collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,...statusExtras};
   });
 }
 

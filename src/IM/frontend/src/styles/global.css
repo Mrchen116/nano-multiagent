@@ -2990,10 +2990,6 @@ a.im-md-link--in-app:hover {
   background: #94a3b8;
 }
 
-.chat-avatar-status--running {
-  background: oklch(0.70 0.18 60);
-}
-
 /* Diagonal pair avatar for 1v1 AI collaborations and read-only observer chats */
 .chat-pair-avatar {
   position: relative;
@@ -6612,9 +6608,26 @@ a.im-md-link--in-app:hover {
   .chat-composer-attachment-spinner { animation: none; }
 }
 
-/* Reply previews stay single-line and surface-adapted so the new message leads. */
+/* Reply previews stay single-line and surface-adapted so the new message leads.
+   User bubbles shrink-to-fit by default; give quoted user rows (both persisted
+   and optimistic) a definite column width so min(100%, 15rem) applies
+   symmetrically with agent bubbles without widening ordinary short replies. */
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote),
+.chat-bubble--user:has(> .chat-bubble-column > .chat-optimistic-bubble-row > .chat-bubble-card > .chat-message-quote) {
+  width: 100%;
+}
+.chat-bubble--user:has(> .chat-bubble-column > .chat-bubble-card > .chat-message-quote) > .chat-bubble-column,
+.chat-bubble--user:has(> .chat-bubble-column > .chat-optimistic-bubble-row > .chat-bubble-card > .chat-message-quote) > .chat-bubble-column {
+  flex: 1;
+}
+.chat-optimistic-bubble-row:has(> .chat-bubble-card > .chat-message-quote) {
+  width: 100%;
+}
 .chat-bubble-card:has(> .chat-message-quote) {
   min-width: min(100%, 15rem);
+}
+.chat-optimistic-bubble-row > .chat-bubble-card:has(> .chat-message-quote) {
+  min-width: min(calc(100% - 28px), 15rem);
 }
 .chat-composer-reply {
   display: flex;
@@ -6749,10 +6762,9 @@ button.chat-message-quote {
 .im-language-option svg { display: block; width: 14px; height: 14px; }
 @media (pointer: coarse) { .im-language-select { min-height: 44px; } .im-language-option { min-height: 44px; } }
 
-.desktop-history-rows { display: flex; flex-direction: column; min-width: 0; gap: 10px; }
 .desktop-history-topics { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; }
 .desktop-history-topics time { color: var(--im-text-muted); font-size: 12px; }
-.desktop-history-row .chat-bubble-card { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-read-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .desktop-history-topics .chat-thread-entry { min-width: 0; max-width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: start; }
 .desktop-history-topics .chat-thread-entry time { flex: none; margin-inline-start: auto; }
 .desktop-history-topics .chat-thread-entry span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

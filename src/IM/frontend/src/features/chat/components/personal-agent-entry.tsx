@@ -14,6 +14,7 @@ export function PersonalAgentEntry({
   name,
   agentId,
   status,
+  disabled = false,
   pending = false,
   conversation,
   active,
@@ -26,6 +27,7 @@ export function PersonalAgentEntry({
   name?: string;
   agentId?: string;
   status?: AvatarStatus | null;
+  disabled?: boolean;
   pending?: boolean;
   conversation?: Conversation;
   active: boolean;
@@ -70,6 +72,7 @@ export function PersonalAgentEntry({
       <span className="chat-sidebar-row-body">
         <span className="chat-sidebar-row-title-line">
           <span className="chat-sidebar-row-title">{title}</span>
+          {disabled && !pending && <span className="im-agent-lifecycle-badge">{zh ? "已停用" : "Disabled"}</span>}
           <Pin className="pa-entry-pin" aria-hidden="true" />
           {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
           {time && <span className="chat-sidebar-row-time">{time}</span>}

@@ -2,6 +2,7 @@ import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { jsonRouteOptions } from './json-response.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
+import { markContactsChanged } from './contact-changes.js';
 import type { FastifyInstance } from 'fastify';
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
@@ -119,6 +120,7 @@ export class AgentLifecycles {
       this.ctx.gateway.tasks.freezeAgent(agentId,userId,state.revision);
     }
     this.publish(state);
+    markContactsChanged(this.ctx.db);
     return state;
   }
   private interruptMessages(agentId:string):void {
@@ -150,7 +152,7 @@ export class AgentLifecycles {
     if(state.observed==='disabled'&&input.observed!=='disabled')return state;
     if(state.desired==='enabled'&&input.process_instance_id===null)fail(422,'process_instance_id_required');
     this.ctx.db.prepare('UPDATE agent_lifecycle SET observed=?,applied_revision=?,process_instance_id=?,confirmed_at=?,error_code=?,error_detail=? WHERE agent_id=?').run(input.observed,['enabled','disabled'].includes(input.observed)?state.revision:state.applied_revision,input.process_instance_id,['enabled','disabled'].includes(input.observed)?now():null,input.error_code??null,input.error_detail??null,agentId);
-    const saved=lifecycle(this.ctx.db,agentId);this.publish(saved);return saved;
+    const saved=lifecycle(this.ctx.db,agentId);markContactsChanged(this.ctx.db);this.publish(saved);return saved;
   }
 }
 /** Register independent lifecycle resources using existing human identity and ACLs.

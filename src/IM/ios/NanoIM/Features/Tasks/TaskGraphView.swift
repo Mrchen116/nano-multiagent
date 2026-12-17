@@ -637,8 +637,17 @@ struct TaskNodeView: View {
     @State private var mutationError: String?
     @State private var copiedReference = false
     @State private var pushedGraph: TaskNodeGraphTarget?
+    @State private var assigneeContact: Contact?
 
     private var currentGraph: TaskGraph { updatedGraph ?? graph }
+    private var currentAssignee: ActorRef? {
+        currentGraph.nodes.first(where: { $0.id == nodeID })?.assignee
+    }
+    private var assigneeDisplayStatus: AgentDisplayStatusContract? {
+        guard let assignee = currentAssignee, assignee.type == "agent" else { return nil }
+        if assignee.is_deleted == true { return .deleted }
+        return assigneeContact?.displayStatus
+    }
 
     private func openGraph(graphID: String, scopeID: String?) {
         if let onOpenGraph {
@@ -692,7 +701,11 @@ struct TaskNodeView: View {
 
                         HStack(spacing: 12) {
                             TaskStatusBadge(status: node.status)
-                            TaskActorLabel(actor: node.assignee)
+                            TaskActorLabel(
+                                actor: node.assignee,
+                                agentDisplayStatus: assigneeDisplayStatus,
+                                agentAvatarDot: assigneeDisplayStatus.flatMap(resolveAgentAvatarDot)
+                            )
                         }
 
                         if !graph.conversation.can_write {
@@ -989,6 +1002,37 @@ struct TaskNodeView: View {
                 scopeID: target.scopeID,
                 onReference: onReference
             )
+        }
+        .task(id: "\(currentAssignee?.type ?? ""):\(currentAssignee?.id ?? ""):\(scenePhase == .active)") {
+            guard scenePhase == .active,
+                  let assignee = currentAssignee,
+                  assignee.type == "agent",
+                  assignee.is_deleted != true else {
+                assigneeContact = nil
+                return
+            }
+            assigneeContact = try? await client.agentContact(id: assignee.id, userID: assignee.user_id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  let map = data.objectValue,
+                  let agentID = map["agent_id"]?.stringValue,
+                  let current = assigneeContact,
+                  current.agent_id == agentID else { return }
+            assigneeContact = current.applyingStatusEvent(map)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+            guard note.object as? IMClient === client,
+                  let assignee = currentAssignee,
+                  assignee.type == "agent" else { return }
+            if let delta = note.contactDelta {
+                if let replacement = delta.upserts.first(where: { $0.kind == "agent" && $0.agent_id == assignee.id }) {
+                    assigneeContact = replacement
+                }
+            } else {
+                Task { assigneeContact = try? await client.agentContact(id: assignee.id, userID: assignee.user_id) }
+            }
         }
     }
 

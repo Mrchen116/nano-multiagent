@@ -110,7 +110,7 @@ struct PersonalAgentManagementView: View {
             }
             if ready && !current && error == nil {
                 CrewdenFeedbackBanner(
-                    notice: L("运行节点当前离线或助手暂不可用，以下配置仅供查看。", "Node is offline or assistant is unavailable. Settings are read-only.")
+                    warning: L("运行节点当前离线或助手暂不可用，以下配置仅供查看。", "Node is offline or assistant is unavailable. Settings are read-only.")
                 )
             }
             if !ready && error == nil {
@@ -148,9 +148,22 @@ struct PersonalAgentManagementView: View {
     }
 
     private func profile(_ binding: PersonalSettings.Binding) -> some View {
-        CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.75)) {
+        let paDisplayStatus: AgentDisplayStatusContract? = {
+            if let savedRuntime {
+                return resolveAgentDisplayStatus(
+                    nodeStatus: savedRuntime.node?.state,
+                    healthState: savedRuntime.config.health?.state,
+                    lifecycleDisabled: savedRuntime.config.lifecycle_disabled == true,
+                    lifecycleStopping: savedRuntime.config.lifecycle_stopping == true,
+                    isDeleted: false,
+                    runtimeUnavailable: savedRuntime.config.runtime_unavailable == true || binding.status == "unavailable"
+                )
+            }
+            return binding.status == "unavailable" ? .offline : nil
+        }()
+        return CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.75)) {
             HStack(spacing: 12) {
-                AvatarView(id: .personal(binding), size: 56)
+                AvatarView(id: .personal(binding), size: 56, presence: paDisplayStatus.flatMap(resolveAgentAvatarDot))
                 VStack(alignment: .leading, spacing: 5) {
                     Label(L("助手名称", "Assistant name"), systemImage: "pencil")
                         .font(.caption.weight(.medium))

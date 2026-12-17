@@ -1,5 +1,5 @@
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
-import { captureContactChanges } from './contact-changes.js';
+import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
@@ -589,9 +589,17 @@ export class PersonalAgents {
         return result;
       }
       case 'pa.authorization': return this.authorization(principal,args);
-      case 'pa.runtime.status':
+      case 'pa.runtime.status': {
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
-        this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,Number(args.available));return {recorded:true};
+        const prev=one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',b.binding_id,b.node_epoch);
+        const nextAvailable=Number(args.available);
+        this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,nextAvailable);
+        if(!prev || Number(prev.available)!==nextAvailable) {
+          markContactsChanged(this.db);
+          this.ctx.gateway?.publishPersonalRuntimeAvailability?.(b.agent_id,b.node_id,args.available);
+        }
+        return {recorded:true};
+      }
       case 'pa.input.context': {
         const context = Array.isArray(args.source_message_ids)
           ? personalInputBatchContext(this.db, args.conversation_id, args.source_message_ids, cid => this.sourceAllowed(b, cid), m => this.messageAllowed(b, m), chat => this.batchConversationMeta(b, chat), (m, needsDecision) => this.compactMessageEvidence(b, m, needsDecision))

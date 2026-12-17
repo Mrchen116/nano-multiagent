@@ -165,6 +165,10 @@ struct ConversationView: View {
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
     private func handlingLabel(_ items: [TimelineItem], agentID: String) -> String? {
+        let agentStatus = store.agentDisplayStatus(for: agentID)
+        if agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted {
+            return nil
+        }
         guard history == nil, store.connection == .online,
               let index = items.lastIndex(where: { $0.message?.sender_type == "user" }),
               let message = items[index].message, message.sender_user_id == store.user.id,
@@ -173,11 +177,12 @@ struct ConversationView: View {
             if let reply = item.message, reply.sender_type == "agent",
                reply.reply_to?.message_id == message.id { return nil }
         }
+        let isOffline = agentStatus == .offline || store.agentContacts[agentID]?.status == "offline"
         switch status {
-        case "waiting" where store.agentContacts[agentID]?.status == "offline":
+        case "waiting" where isOffline:
             return L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect.")
         case "waiting": return L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…")
-        case "thinking" where store.agentContacts[agentID]?.status != "offline": return L("正在思考…", "Thinking…")
+        case "thinking" where !isOffline: return L("正在思考…", "Thinking…")
         case "accepted", "thinking": return L("消息已接收，等待处理…", "Message received. Waiting for processing…")
         default: return nil
         }
@@ -887,14 +892,19 @@ struct ConversationView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if completion.kind == .mention {
                         ForEach(members, id: \.id) { actor in
+                            let mentionContact = contactForMention(actor)
+                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
                             Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
                                 HStack(spacing: 10) {
-                                    AvatarView(id: .actor(actor), size: 32)
+                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
                                     Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
+                                    if actor.type == "agent", mentionContact?.displayStatus == .disabled {
+                                        CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                                    }
                                     Spacer()
                                     Text(ChatIdentityPresentation.mentionCandidateSubtitle(
                                         actor: actor,
-                                        contact: contactForMention(actor),
+                                        contact: mentionContact,
                                         user: store.user
                                     )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
                                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

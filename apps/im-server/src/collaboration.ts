@@ -4,7 +4,7 @@ import { all, fail, now, one, transaction, type ImContext, type Row } from './co
 import { agentAvailable, canCollaborateWithAgent, ownerAccount } from './identity.js';
 import { lifecycleAllows } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import { discardThreadUnread } from './threads.js';
+import { discardMessageProjectionInTx } from './message-records.js';
 
 /** Target facts from the channel's authenticated original-event mirror. */
 export interface ProviderFacts {
@@ -290,15 +290,7 @@ function cleanupRevokedConversationsInTx(
         ['pending', 'submitted'].includes(perm.status) ? { ...perm, status: 'invalidated', reason: 'collaboration_scope_restricted' } : perm);
       const hasVisibleContent = Boolean(String(msg.content ?? '').trim()) || JSON.parse(msg.attachments_json ?? '[]').length > 0;
       if (!hasVisibleContent && msg.delivery_status === 'running') {
-        if (msg.thread_root_id) {
-          discardThreadUnread(db, cid, msg.thread_root_id, msg.id);
-          db.prepare('DELETE FROM messages WHERE id=?').run(msg.id);
-        } else {
-          db.prepare('DELETE FROM messages WHERE id=?').run(msg.id);
-          const latest = one(db, 'SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1', cid);
-          const preview = latest ? String(latest.content ?? '').trim().slice(0, 120) || JSON.parse(latest.attachments_json ?? '[]')[0]?.file_name || '' : null;
-          db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview, latest?.created_at ?? null, cid);
-        }
+        discardMessageProjectionInTx(db, msg.id);
         effects.discardedEvents.push({
           conversationId: cid,
           messageId: msg.id,
