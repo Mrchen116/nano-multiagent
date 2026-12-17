@@ -72,9 +72,15 @@ test('browser resume includes current owner presence when registration happened 
   const owner = await f.browser('alice', () => relay.start());
   expect((await owner.next(status('online'))).data.last_error).toBeNull();
   expect((await owner.next(frame => frame.event_type === 'agent.status_changed')).data).toMatchObject({ agent_id: 'assistant', status: 'online' });
+  // Mark a second agent on Alice's node as owner_only so replay enforces per-agent visibility:
+  // non-owner teammates never receive node.status_changed or owner_only agent status, while
+  // feat-989 intentionally replays team-scoped agent status on resume.
+  f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,node_id,collaboration_scope,is_stale,created_at,updated_at) VALUES('private-assistant','alice','Private','node','owner_only',0,datetime('now'),datetime('now'))").run();
   const outsider = await f.browser('admin');
+  expect((await outsider.next(frame => frame.event_type === 'agent.status_changed' && frame.data.agent_id === 'assistant')).data).toMatchObject({ agent_id: 'assistant', status: 'online' });
   await pause(50);
-  expect(outsider.queue.some(frame => /^(node|agent)\.status_changed$/.test(frame.event_type))).toBe(false);
+  expect(outsider.queue.some(frame => frame.event_type === 'node.status_changed')).toBe(false);
+  expect(outsider.queue.some(frame => frame.event_type === 'agent.status_changed' && frame.data.agent_id === 'private-assistant')).toBe(false);
 });
 
 test('real IM heartbeat guard persists offline, notifies the owner and lets the Relay re-register for new traffic', async () => {
