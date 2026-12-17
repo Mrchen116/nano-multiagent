@@ -110,12 +110,28 @@ pub(super) struct Action {
     action: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Status {
+    context_epoch: u64,
+    paths: Vec<String>,
+}
+
+struct Transfer {
+    token_hash: String,
+    cancel: watch::Sender<bool>,
+    source: String,
+    received: u64,
+    total: Option<u64>,
+}
+
 type RequestKey = (u64, String);
 #[derive(Default)]
 pub(super) struct Downloads {
-    pending: HashMap<RequestKey, (String, watch::Sender<bool>)>,
+    pending: HashMap<RequestKey, Transfer>,
     early_cancel: VecDeque<(RequestKey, Instant)>,
-    saved: VecDeque<Arc<Receipt>>,
+    // Only needed if the file was committed but its local index could not be written.
+    unsynced: HashMap<PathBuf, Record>,
 }
 
 struct Pending<'a> {
@@ -152,17 +168,17 @@ pub(super) async fn cancel(
     let key = (body.context_epoch, body.request_id);
     // A caller can abandon its own pending request even if IM has stopped responding.
     let hash = bearer_hash(&headers)?;
-    if let Some((original, cancel)) = state.downloads.lock().unwrap().pending.get(&key) {
-        if hash == *original {
-            cancel.send_replace(true);
+    if let Some(transfer) = state.downloads.lock().unwrap().pending.get(&key) {
+        if hash == transfer.token_hash {
+            transfer.cancel.send_replace(true);
             return Ok(Json(json!({"ok": true})));
         }
     }
     // An early cancel or a refreshed token must independently prove the current identity.
     session.authenticate(&state, &headers).await?;
     let mut downloads = state.downloads.lock().unwrap();
-    if let Some((_, cancel)) = downloads.pending.get(&key) {
-        cancel.send_replace(true);
+    if let Some(transfer) = downloads.pending.get(&key) {
+        transfer.cancel.send_replace(true);
     } else {
         // A separate cancellation POST may arrive before the original save.
         if downloads.early_cancel.len() >= 64 {
@@ -233,16 +249,23 @@ pub(super) async fn save(
         if downloads.pending.len() >= 16 || downloads.pending.contains_key(&key) {
             return Err(error("download_busy"));
         }
-        downloads
-            .pending
-            .insert(key.clone(), (bearer_hash(&headers)?, tx));
+        downloads.pending.insert(
+            key.clone(),
+            Transfer {
+                token_hash: bearer_hash(&headers)?,
+                cancel: tx,
+                source: body.path.clone(),
+                received: 0,
+                total: None,
+            },
+        );
     }
     let _pending = Pending { state: &state, key };
     let file = tokio::select! {
         biased;
         _ = epoch.changed() => return Err(changed()),
         _ = cancel.changed() => return Err(error("download_cancelled")),
-        result = transfer(&state, &session, &headers, &body.path) => result?,
+        result = transfer(&state, &session, &headers, &body.path, &_pending.key) => result?,
     };
     session.current(&state, || {
         // Once this lock is held a later cancellation cannot change the outcome.
@@ -250,25 +273,32 @@ pub(super) async fn save(
         if *cancel.borrow() {
             return Err(error("download_cancelled"));
         }
+        let key = sha256_hex(body.path.as_bytes());
+        let index = record_path(&state.paths, &session, &key);
+        let identity =
+            file_identity(file.identity.as_file()).map_err(|_| error("download_write"))?;
         let path = publish(file.temp, &body.file_name).map_err(|_| error("download_write"))?;
-        let saved = Receipt {
-            session: session.clone(),
-            path,
-            identity: file.identity,
+        let record = Record {
+            id: format!("{key}{}", random_hex_token(16)),
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            identity,
             modified: file.modified,
-            id: random_hex_token(24),
-            created: Instant::now(),
         };
-        let reply = json!({
-            "download_id": saved.id, "path": saved.path,
-            "file_name": saved.path.file_name().unwrap().to_string_lossy(),
-            "can_open": saved.can_open(),
-        });
-        if downloads.saved.len() >= 64 {
-            downloads.saved.pop_front();
+        let remembered = write_private_json(&index, &record).is_ok();
+        if remembered {
+            downloads.unsynced.remove(&index);
+        } else {
+            downloads.unsynced.insert(index, record.clone());
         }
-        downloads.saved.push_back(Arc::new(saved));
-        Ok(Json(reply))
+        Ok(Json(
+            Receipt {
+                record,
+                path,
+                identity: file.identity,
+                remembered,
+            }
+            .reply(),
+        ))
     })
 }
 
@@ -292,6 +322,7 @@ async fn transfer(
     session: &Session,
     headers: &HeaderMap,
     path: &str,
+    key: &RequestKey,
 ) -> Result<Staged, Response> {
     let token = session.authenticate(state, headers).await?;
     let network = |_| error("download_network");
@@ -334,6 +365,10 @@ async fn transfer(
     {
         file.write_all(&chunk).await.map_err(write)?;
         total += chunk.len() as u64;
+        if let Some(active) = state.downloads.lock().unwrap().pending.get_mut(key) {
+            active.received = total;
+            active.total = expected;
+        }
     }
     if expected.is_some_and(|len| len != total) {
         return Err(error("download_interrupted"));
@@ -378,30 +413,92 @@ fn publish(mut temp: TempPath, name: &str) -> std::io::Result<PathBuf> {
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
-struct Receipt {
+#[derive(Clone, serde::Serialize, Deserialize)]
+struct Record {
     id: String,
-    session: Session,
-    created: Instant,
-    path: PathBuf,
-    identity: Handle,
+    name: String,
+    identity: (u64, u64),
     modified: SystemTime,
 }
 
+fn record_path(paths: &DesktopPaths, session: &Session, key: &str) -> PathBuf {
+    let scope = sha256_hex(format!("{}\0{}", session.key, session.user).as_bytes());
+    paths.desktop_home.join("downloads").join(scope).join(key)
+}
+
+#[cfg(unix)]
+fn file_identity(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The borrowed file stays open throughout the call.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(|_| std::io::Error::last_os_error())?;
+    Ok((
+        info.dwVolumeSerialNumber as u64,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
+}
+
+struct Receipt {
+    record: Record,
+    path: PathBuf,
+    identity: Handle,
+    remembered: bool,
+}
+
 impl Receipt {
-    fn unchanged(&self) -> bool {
-        let Ok(meta) = fs::symlink_metadata(&self.path) else {
-            return false;
-        };
+    fn load(state: &HostSharedState, session: &Session, key: &str) -> Option<Self> {
+        let index = record_path(&state.paths, session, key);
+        let unsynced = state
+            .downloads
+            .lock()
+            .unwrap()
+            .unsynced
+            .get(&index)
+            .cloned();
+        let remembered = unsynced.is_none();
+        let record = unsynced.or_else(|| serde_json::from_slice(&fs::read(index).ok()?).ok())?;
+        if !valid_name(&record.name) {
+            return None;
+        }
+        let path = download_dir(&state.paths)?.join(&record.name);
+        let meta = fs::symlink_metadata(&path).ok()?;
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
             if meta.file_attributes() & 0x400 != 0 {
-                return false;
+                return None;
             }
         }
-        meta.is_file()
-            && meta.modified().ok() == Some(self.modified)
-            && Handle::from_path(&self.path).is_ok_and(|h| h == self.identity)
+        if !meta.is_file() || meta.modified().ok()? != record.modified {
+            return None;
+        }
+        let identity = Handle::from_path(&path).ok()?;
+        if file_identity(identity.as_file()).ok()? != record.identity {
+            return None;
+        }
+        Some(Self {
+            record,
+            path,
+            identity,
+            remembered,
+        })
+    }
+
+    fn reply(&self) -> Value {
+        json!({"download_id":self.record.id, "file_name":self.record.name,
+            "path":self.path,"can_open":self.can_open(),"remembered":self.remembered})
     }
 
     fn can_open(&self) -> bool {
@@ -431,6 +528,46 @@ impl Receipt {
     }
 }
 
+pub(super) async fn status(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Status>,
+) -> Reply {
+    let session = Session::snapshot(&state, &headers, body.context_epoch)?;
+    if body.paths.len() > 128 || body.paths.iter().any(|p| !valid_source(p)) {
+        return Err(error("download_invalid"));
+    }
+    session.authenticate(&state, &headers).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut items = Vec::new();
+        for source in body.paths {
+            let mut item = json!({"source":source});
+            let progress = state
+                .downloads
+                .lock()
+                .unwrap()
+                .pending
+                .iter()
+                .find(|((epoch, _), t)| *epoch == session.epoch && t.source == source)
+                .map(|(_, t)| (t.received, t.total));
+            if let Some((received, total)) = progress {
+                item["received"] = json!(received);
+                if let Some(total) = total {
+                    item["total"] = json!(total);
+                }
+            } else if let Some(receipt) =
+                Receipt::load(&state, &session, &sha256_hex(source.as_bytes()))
+            {
+                item["file"] = receipt.reply();
+            }
+            items.push(item);
+        }
+        session.current(&state, || Ok(Json(json!({"items":items}))))
+    })
+    .await
+    .map_err(|_| error("download_changed"))?
+}
+
 pub(super) async fn act(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
@@ -443,24 +580,14 @@ pub(super) async fn act(
         "reveal" => true,
         _ => return Err(error("download_invalid")),
     };
-    let receipt = state
-        .downloads
-        .lock()
-        .unwrap()
-        .saved
-        .iter()
-        .find(|r| {
-            r.id == body.download_id
-                && r.session == session
-                && r.created.elapsed() < Duration::from_secs(1800)
-        })
-        .cloned()
-        .ok_or_else(|| error("download_changed"))?;
+    if body.download_id.len() != 96 || !body.download_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(error("download_changed"));
+    }
     tokio::task::spawn_blocking(move || {
+        let receipt = Receipt::load(&state, &session, &body.download_id[..64])
+            .filter(|r| r.record.id == body.download_id)
+            .ok_or_else(|| error("download_changed"))?;
         session.current(&state, || {
-            if !receipt.unchanged() {
-                return Err(error("download_changed"));
-            }
             if !reveal && !receipt.can_open() {
                 return Err(error("download_open_blocked"));
             }
@@ -663,6 +790,30 @@ fn launch(target: &str, reveal: bool) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_records_follow_team_and_account_across_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(root.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut session = Session {
+            key: "team-a".into(),
+            user: "person".into(),
+            epoch: 1,
+            origin: "localhost".into(),
+        };
+        let original = record_path(&paths, &session, "resource");
+        session.epoch += 1;
+        assert_eq!(record_path(&paths, &session, "resource"), original);
+        session.user = "other".into();
+        assert_ne!(record_path(&paths, &session, "resource"), original);
+        session.user = "person".into();
+        session.key = "team-b".into();
+        assert_ne!(record_path(&paths, &session, "resource"), original);
+    }
 
     #[test]
     fn only_original_im_resources_and_safe_basenames() {

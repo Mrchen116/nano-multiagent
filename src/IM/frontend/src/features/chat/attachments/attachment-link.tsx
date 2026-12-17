@@ -1,5 +1,4 @@
-import { X } from "lucide-react";
-import { useDesktopDownload } from "./desktop-download";
+import { CancelIcon, DownloadActions, useDesktopDownload } from "./desktop-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
@@ -24,7 +23,7 @@ export function AttachmentLink({
   title?: string;
   ariaLabel?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const self = useAuthStore(s => s.accessToken ? s.user?.id : undefined);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -57,6 +56,12 @@ export function AttachmentLink({
     } catch { if (!controller.signal.aborted) setFailed(true); }
     finally { setBusy(false); }
   }
+  if (desktop.file || desktop.failed) {
+    return <span className={wrapperClassName}>
+      {!ariaLabel && children}
+      <DownloadActions download={desktop} />
+    </span>;
+  }
   const cancelLabel = desktop.busy ? desktop.label : undefined;
   const card = className === "chat-attachment-card-action";
   return (
@@ -65,8 +70,9 @@ export function AttachmentLink({
         title={cancelLabel ?? title} aria-label={cancelLabel ?? ariaLabel}
         onClick={desktop.cancel ?? download}>
         {(!desktop.busy || card) && children}
-        {desktop.busy && <span className="desktop-download-spinner" aria-hidden><X size={10} /></span>}
+        {desktop.busy && <CancelIcon />}
       </button>
+      {desktop.cancelled && className !== "chat-message-video-fallback-dl" && <span role="status">{i18n.language.startsWith("zh") ? "已取消" : "Cancelled"}</span>}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}
     </span>
   );

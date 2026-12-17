@@ -139,6 +139,11 @@ export type DesktopHistoryWrite = {generation:string} & (
   | {action:'clear'|'forget_origin'}
 );
 
+const savedAttachment = z.object({
+  download_id: z.string().min(1), file_name: z.string().min(1), path: z.string().min(1),
+  can_open: z.boolean(), remembered: z.boolean().optional(),
+});
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -187,8 +192,11 @@ export const desktopHttp = {
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
   openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
-  attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', z.object({
-    download_id: z.string().min(1), file_name: z.string().min(1), path: z.string().min(1), can_open: z.boolean(),
+  attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', savedAttachment),
+  attachmentStatus: jsonRoute('POST', '/desktop/v1/attachment/status', 'json', z.object({
+    items: z.array(z.object({
+      source: z.string(), file: savedAttachment.optional(), received: z.int().nonnegative().optional(), total: z.int().nonnegative().optional(),
+    })),
   })),
   attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
   attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
@@ -295,6 +303,7 @@ interface Bodies {
   openExternal: {url: string};
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
+  attachmentStatus: {context_epoch: number; paths: string[]};
   attachmentCancel: {context_epoch: number; request_id: string};
   attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
   localImportSoloModels: DesktopImportSoloModelsInput;

@@ -1,10 +1,10 @@
-import { AlertCircle, CheckCircle2, FolderOpen, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect } from "react";
+import { Check, FolderOpen, X } from "lucide-react";
 import { create } from "zustand";
 import { useAuthStore } from "../../auth/auth-store";
 import {
   actOnDesktopAttachment,
+  desktopAttachmentStatus,
   cancelDesktopAttachment,
   saveDesktopAttachment,
 } from "../../../desktop/desktop-api";
@@ -15,10 +15,10 @@ import "./desktop-download.css";
 
 type Saved = Awaited<ReturnType<typeof saveDesktopAttachment>>;
 type Result =
-  | { phase: "pending"; cancelFailed?: boolean }
+  | { phase: "pending"; cancelFailed?: boolean; received?: number; total?: number }
   | { phase: "cancelling" | "cancelled" }
   | { phase: "failed"; error: unknown }
-  | { phase: "saved"; file: Saved };
+  | { phase: "saved"; file: Saved; error?: unknown; opening?: boolean };
 
 function explain(error: unknown, zh: boolean) {
   const { code, status } = (error ?? {}) as { code?: string; status?: number };
@@ -45,8 +45,8 @@ function explain(error: unknown, zh: boolean) {
       return zh ? "当前下载过多，请稍后重试。" : "Too many downloads. Try again shortly.";
     case "download_changed":
       return zh
-        ? "文件已移动、已更改或操作已过期，请重新下载。"
-        : "The file moved, changed, or expired. Download it again.";
+        ? "文件已移动、已更改或已被删除，请重新下载。"
+        : "The file moved, changed, or was removed. Download it again.";
     case "download_open_blocked":
       return zh ? "此类型的文件不能直接打开。" : "This file type cannot be opened directly.";
     case "desktop_launch_failed":
@@ -73,11 +73,15 @@ function portableDownloadName(name: string) {
 
 type Task = { id: string; path: string; name: string; result: Result };
 
-// A card may be virtualized away and a preview may close while the host is still writing.
-const useDownloads = create<{ tasks: Task[]; target: HTMLElement | null }>(() => ({ tasks: [], target: null }));
+// Tasks outlive message virtualization and the preview, but only mounted controls
+// need progress updates or a local file check when the window regains focus.
+const useDownloads = create<{ tasks: Task[] }>(() => ({ tasks: [] }));
+const visible = new Map<string, number>();
+let queued = false;
+let generation = 0;
 
-function busy(task: Task) {
-  return task.result.phase === "pending" || task.result.phase === "cancelling";
+function busy(task?: Task) {
+  return task?.result.phase === "pending" || task?.result.phase === "cancelling";
 }
 
 function update(id: string, result: Result) {
@@ -88,6 +92,46 @@ function update(id: string, result: Result) {
 
 function dismiss(id: string) {
   useDownloads.setState(({ tasks }) => ({ tasks: tasks.filter(task => task.id !== id) }));
+}
+
+async function refresh(paths: string[]) {
+  const epoch = generation;
+  const before = useDownloads.getState().tasks;
+  for (let offset = 0; offset < paths.length; offset += 128) {
+    const { items } = await desktopAttachmentStatus(paths.slice(offset, offset + 128));
+    if (epoch !== generation) return;
+    const tasks = [...useDownloads.getState().tasks];
+    for (const item of items) {
+      const index = tasks.findIndex(t => t.path === item.source);
+      const task = tasks[index];
+      if (task !== before.find(t => t.path === item.source) || !visible.has(item.source)) continue;
+      if (task?.result.phase === "pending" && item.received !== undefined) {
+        tasks[index] = { ...task, result: { ...task.result, received: item.received, total: item.total } };
+      } else if (!task || (task.result.phase === "saved" && !task.result.opening)) {
+        if (item.file) {
+          const file = item.file;
+          const next: Task = { path: item.source, name: file.file_name, id: file.download_id, result: { phase: "saved", file } };
+          if (task) tasks[index] = next;
+          else tasks.push(next);
+        } else if (task) tasks.splice(index, 1);
+      }
+    }
+    useDownloads.setState({ tasks });
+  }
+}
+
+const checks = new Set<string>();
+function scheduleCheck(path: string) {
+  checks.add(path);
+  if (queued) return;
+  queued = true;
+  queueMicrotask(() => {
+    queued = false;
+    const paths = [...checks].filter(p => visible.has(p));
+    checks.clear();
+    // An unavailable host must not disable the ordinary download button.
+    void refresh(paths).catch(() => {});
+  });
 }
 
 async function start(path: string, name: string) {
@@ -106,7 +150,7 @@ async function start(path: string, name: string) {
 
 async function cancel(id: string) {
   update(id, { phase: "cancelling" });
-  // The final rename may win the race. Only the save response decides the outcome.
+  // Only the save response decides whether cancellation beat the final rename.
   try {
     await cancelDesktopAttachment(id);
   } catch {
@@ -116,29 +160,8 @@ async function cancel(id: string) {
   }
 }
 
-/** Share one transfer between the message, preview and original video controls. */
-export function useDesktopDownload(url: string | null, name: string, owner?: string) {
-  const { i18n } = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const path = url && isDesktopClient() ? new URL(url).pathname : null;
-  const task = useDownloads(state => path && owner ? state.tasks.find(t => t.path === path && busy(t)) : undefined);
-  const cancelling = task?.result.phase === "cancelling";
-  return {
-    start: path && owner ? () => start(path, name) : null,
-    cancel: task ? () => cancel(task.id) : null,
-    busy: !!task,
-    cancelling,
-    label: cancelling ? (zh ? "正在取消…" : "Cancelling…") :
-      (zh ? `下载中，取消下载 ${name}` : `Downloading… Cancel download of ${name}`),
-  };
-}
-
-/** Keep the same receipt inside the active preview's focus and pointer boundary. */
-export function setDownloadTarget(target: HTMLElement | null) {
-  useDownloads.setState({ target });
-}
-
 function clearDownloads(conversation?: string) {
+  generation++;
   for (const task of useDownloads.getState().tasks) {
     if (conversation && !task.path.startsWith(`/im/v1/conversations/${conversation}/`)) continue;
     dismiss(task.id);
@@ -146,90 +169,110 @@ function clearDownloads(conversation?: string) {
   }
 }
 
-/** Keep download results alive across routes, never across sign-ins or teams. */
-export function DesktopDownloadNotices() {
-  const { tasks, target } = useDownloads();
+/** Scope background transfers to the signed-in team, independently of chat navigation. */
+export function DesktopDownloadSession() {
   const session = useAuthStore(s => s.accessToken && s.user
     ? JSON.stringify([s.user.id, s.user.membership_status, getDesktopBootContext()?.contextEpoch]) : null);
+  const pending = useDownloads(s => s.tasks.some(busy));
   useLayoutEffect(() => {
     const invalidate = (event: Event) => clearDownloads((event as CustomEvent<string>).detail);
+    const check = () => visible.forEach((_, path) => scheduleCheck(path));
     window.addEventListener("im:conversation-invalidated", invalidate);
+    window.addEventListener("focus", check);
     return () => {
       window.removeEventListener("im:conversation-invalidated", invalidate);
+      window.removeEventListener("focus", check);
       clearDownloads();
     };
   }, [session]);
-  const notices = tasks.filter(t => !busy(t) || (t.result.phase === "pending" && t.result.cancelFailed));
-  if (!session || notices.length === 0) return null;
-  return createPortal(
-    <div className="desktop-download-notices">
-      {notices.map(task => <DownloadNotice key={task.id} task={task} />)}
-    </div>,
-    target ?? document.body,
-  );
+  useEffect(() => {
+    if (!pending) return;
+    let running = false;
+    const timer = window.setInterval(async () => {
+      if (running) return;
+      running = true;
+      const paths = useDownloads.getState().tasks.filter(t => busy(t) && visible.has(t.path)).map(t => t.path);
+      await refresh(paths).catch(() => {});
+      running = false;
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [pending]);
+  return null;
 }
 
-function DownloadNotice({ task }: { task: Task }) {
-  const { id, name, path, result } = task;
+/** Share the original transfer and its local file across all views of this attachment. */
+export function useDesktopDownload(url: string | null, name: string, owner?: string) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const [problem, setProblem] = useState("");
-  const [opening, setOpening] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const saved = result.phase === "saved" ? result.file : null;
-  const cancelled = result.phase === "cancelled";
-  const transient = (saved || cancelled) && !problem && !opening && !hovered && !focused;
-
+  const path = url && owner && isDesktopClient() ? new URL(url).pathname : null;
+  const task = useDownloads(state => path ? state.tasks.find(t => t.path === path) : undefined);
   useEffect(() => {
-    if (!transient) return;
-    const timer = window.setTimeout(() => dismiss(id), cancelled ? 2500 : 5500);
-    return () => window.clearTimeout(timer);
-  }, [id, transient, cancelled]);
-
-  async function open(file: Saved, action: "open" | "reveal") {
-    setOpening(true);
-    setProblem("");
+    if (!path) return;
+    visible.set(path, (visible.get(path) ?? 0) + 1);
+    scheduleCheck(path);
+    return () => {
+      const count = visible.get(path)! - 1;
+      if (count) visible.set(path, count);
+      else {
+        visible.delete(path);
+        const saved = useDownloads.getState().tasks.find(t => t.path === path && t.result.phase === "saved");
+        if (saved) dismiss(saved.id);
+      }
+    };
+  }, [path, owner]);
+  const result = task?.result;
+  const cancelling = result?.phase === "cancelling";
+  const file = result?.phase === "saved" ? result.file : null;
+  const progress = result?.phase === "pending" ? result : null;
+  const error = result?.phase === "failed" || result?.phase === "saved" ? result.error : undefined;
+  const problem = progress?.cancelFailed ? (zh ? "取消失败，仍在下载。" : "Could not cancel. Still downloading.")
+    : error ? explain(error, zh)
+    : file?.remembered === false ? (zh ? "已保存，重启后请到下载目录查找。" : "Saved. After restart, find it in Downloads.") : "";
+  async function act(action: "open" | "reveal") {
+    if (!task || result?.phase !== "saved" || result.opening) return;
+    update(task.id, { ...result, opening: true, error: undefined });
     try {
-      await actOnDesktopAttachment(file.download_id, action);
+      await actOnDesktopAttachment(result.file.download_id, action);
+      update(task.id, { ...result, error: undefined });
     } catch (error) {
-      setProblem(explain(error, zh));
-    } finally {
-      setOpening(false);
+      if ((error as { code?: string })?.code === "download_changed") update(task.id, { phase: "failed", error });
+      else update(task.id, { ...result, error });
     }
   }
+  return {
+    start: path ? () => start(path, name) : null,
+    cancel: task && busy(task) ? () => cancel(task.id) : null,
+    busy: busy(task), cancelling, progress, file, act, problem,
+    opening: result?.phase === "saved" && result.opening,
+    failed: result?.phase === "failed",
+    cancelled: result?.phase === "cancelled",
+    reveal: file && getDesktopPlatform() === "win32-x64"
+      ? (zh ? "在文件资源管理器中显示" : "Show in File Explorer")
+      : (zh ? "在访达中显示" : "Show in Finder"),
+    label: cancelling ? (zh ? "正在取消…" : "Cancelling…") :
+      (zh ? `下载中，取消下载 ${name}` : `Downloading… Cancel download of ${name}`),
+  };
+}
 
-  const reveal = getDesktopPlatform() === "win32-x64"
-    ? (zh ? "在文件资源管理器中显示" : "Show in File Explorer")
-    : (zh ? "在访达中显示" : "Show in Finder");
-  const error = result.phase === "failed" ? explain(result.error, zh) : busy(task)
-    ? (zh ? "取消请求失败，仍在下载。" : "Could not cancel. Still downloading.") : problem;
-  const title = saved ? (zh ? "已下载" : "Downloaded") : cancelled
-    ? (zh ? "已取消下载" : "Download cancelled") : result.phase === "failed"
-      ? (zh ? "下载失败" : "Download failed") : (zh ? "下载中" : "Downloading");
-  return (
-    <div className="desktop-download-notice" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
-      {saved ? <CheckCircle2 size={16} aria-hidden /> : !cancelled && <AlertCircle size={16} aria-hidden />}
-      <div className="desktop-download-details" role="status">
-        <div title={saved?.file_name ?? name}>{title} · {saved?.file_name ?? name}</div>
-        {saved && <div className="desktop-download-path" title={saved.path}><bdi dir="ltr">{saved.path}</bdi></div>}
-        {error && <div role="alert">{error}</div>}
-      </div>
-      {saved && (
-        <>
-          {saved.can_open && <button disabled={opening} onClick={() => void open(saved, "open")}>
-            {zh ? "打开文件" : "Open file"}
-          </button>}
-          <button disabled={opening} aria-label={reveal} title={reveal} onClick={() => void open(saved, "reveal")}>
-            <FolderOpen size={16} />
-          </button>
-        </>
-      )}
-      {result.phase === "failed" && <button onClick={() => void start(path, name)}>{zh ? "重试" : "Retry"}</button>}
-      <button aria-label={zh ? "关闭" : "Close"} onClick={() => busy(task) ? update(id, { phase: "pending" }) : dismiss(id)}>
-        <X size={15} />
-      </button>
-    </div>
-  );
+export type DesktopDownload = ReturnType<typeof useDesktopDownload>;
+
+/** Local actions replace the download button in previews and video toolbars. */
+export function DownloadActions({ download: d }: { download: DesktopDownload }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  return <span className="desktop-download-actions">
+    {d.file && <>
+      <span className="desktop-download-done" role="status" title={d.file.path}><Check size={13} />{zh ? "已下载" : "Downloaded"}</span>
+      {d.file.can_open && <button type="button" disabled={d.opening} onClick={() => void d.act("open")}>
+        {zh ? "打开文件" : "Open file"}
+      </button>}
+      <button type="button" disabled={d.opening} aria-label={d.reveal} title={d.file.path} onClick={() => void d.act("reveal")}><FolderOpen size={16} /></button>
+    </>}
+    {d.problem && <span role="alert">{d.problem}</span>}
+    {d.failed && <button type="button" onClick={() => void d.start?.()}>{zh ? "重试" : "Retry"}</button>}
+  </span>;
+}
+
+export function CancelIcon() {
+  return <span className="desktop-download-spinner" aria-hidden><X size={10} /></span>;
 }

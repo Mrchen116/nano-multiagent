@@ -248,12 +248,17 @@ export async function saveDesktopAttachment(
   return systemAction((context_epoch) => desktopRequest("attachmentSave", { ...input, context_epoch }));
 }
 
+/** Resolve local file receipts and active transfer progress for visible IM resources. */
+export function desktopAttachmentStatus(paths: string[]): Promise<DesktopReply<"attachmentStatus">> {
+  return systemAction((context_epoch) => desktopRequest("attachmentStatus", { paths, context_epoch }));
+}
+
 /** Request cancellation. Only the original save response determines the final outcome. */
 export async function cancelDesktopAttachment(requestId: string): Promise<void> {
   await systemAction((context_epoch) => desktopRequest("attachmentCancel", { request_id: requestId, context_epoch }));
 }
 
-/** Use a session-scoped receipt instead of supplying a local file path. */
+/** Use an account-scoped receipt instead of supplying a local file path. */
 export async function actOnDesktopAttachment(downloadId: string, action: "open" | "reveal"): Promise<void> {
   await systemAction((context_epoch) => desktopRequest("attachmentAction", { download_id: downloadId, action, context_epoch }));
 }

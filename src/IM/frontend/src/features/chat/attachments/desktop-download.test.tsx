@@ -2,11 +2,12 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
-import { DesktopDownloadNotices } from "./desktop-download";
+import { DesktopDownloadSession } from "./desktop-download";
 import { AttachmentChip } from "./attachment-chip";
 
 const api = vi.hoisted(() => ({
   saveDesktopAttachment: vi.fn(),
+  desktopAttachmentStatus: vi.fn(),
   openDesktopMail: vi.fn(),
   cancelDesktopAttachment: vi.fn(),
   actOnDesktopAttachment: vi.fn(),
@@ -47,8 +48,9 @@ function showFile() {
 
 beforeEach(() => {
   setLanguage("en");
+  api.desktopAttachmentStatus.mockResolvedValue({items: []});
   useAuthStore.setState({ accessToken: "token", user: { id: "self" } as never });
-  render(<DesktopDownloadNotices />);
+  render(<DesktopDownloadSession />);
   api.actOnDesktopAttachment.mockResolvedValue(undefined);
   api.cancelDesktopAttachment.mockResolvedValue(undefined);
 });
@@ -62,9 +64,9 @@ test("only a committed save offers the actual destination and receipt-bound acti
   api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
   fireEvent.click(showFile());
   expect(screen.getByRole("button", { name: /Downloading/ })).toBeVisible();
-  expect(screen.queryByText(saved.path)).toBeNull();
+  expect(screen.queryByTitle(saved.path)).toBeNull();
   await act(async () => pending.resolve(saved));
-  expect(screen.getByText(saved.path)).toBeVisible();
+  expect(screen.getByTitle(saved.path)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Show in File Explorer" }));
   expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "reveal");
   const open = await screen.findByRole("button", { name: "Open file" });
@@ -85,7 +87,7 @@ test("preview saves original bytes through the host even with a cached preview, 
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Download report.txt" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(/disk|space/i);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await within(screen.getByRole("dialog")).findByText(saved.path)).toBeVisible();
+  expect(await within(screen.getByRole("dialog")).findByText("Downloaded")).toBeVisible();
   expect(api.saveDesktopAttachment).toHaveBeenCalledWith(
     expect.objectContaining({ path, file_name: "report.txt" }),
   );
@@ -113,7 +115,7 @@ test("a late cancel cannot hide a file already committed by the host", async () 
   fireEvent.click(showFile());
   fireEvent.click(await screen.findByRole("button", { name: /Cancel download/ }));
   await act(async () => pending.resolve(saved));
-  expect(screen.getByText(saved.path)).toBeVisible();
+  expect(screen.getByTitle(saved.path)).toBeVisible();
   expect(screen.queryByText(/cancelled/i)).toBeNull();
 });
 
@@ -126,7 +128,7 @@ test("invalidating a conversation cancels the transfer and discards a stale rece
   });
   await act(async () => pending.resolve(saved));
   expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
-  expect(screen.queryByText(saved.path)).toBeNull();
+  expect(screen.queryByTitle(saved.path)).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -154,7 +156,7 @@ test.each([
   api.saveDesktopAttachment.mockResolvedValueOnce({ ...saved, file_name: target, path: "D:/Downloads/" + target });
   render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: source }} />);
   fireEvent.click(screen.getByRole("button", { name: "Download " + source }));
-  expect(await screen.findByText("D:/Downloads/" + target)).toBeVisible();
+  expect(await screen.findByTitle("D:/Downloads/" + target)).toBeVisible();
   expect(api.saveDesktopAttachment).toHaveBeenCalledWith(expect.objectContaining({ path, file_name: target }));
 });
 
@@ -173,12 +175,13 @@ test("keeps chat usable while saving and after the originating message unmounts"
   expect(api.cancelDesktopAttachment).not.toHaveBeenCalled();
   vi.useFakeTimers();
   await act(async () => pending.resolve(saved));
-  expect(screen.getByText(saved.path)).toBeVisible();
+  expect(screen.queryByTitle(saved.path)).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(input).toHaveFocus();
   expect(input).toHaveValue("Draft");
   act(() => vi.advanceTimersByTime(8000));
-  expect(screen.queryByText(saved.path)).toBeNull();
+  const returned = render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: "report.txt" }} />);
+  expect(within(returned.container).getByText("Downloaded")).toBeVisible();
   expect(input).toHaveFocus();
 });
 
@@ -194,7 +197,7 @@ test("closing a preview keeps the original save running, with a single cancel co
   expect(screen.getByRole("button", { name: /Cancel download/ })).toBeEnabled();
   expect(api.cancelDesktopAttachment).not.toHaveBeenCalled();
   await act(async () => pending.resolve(saved));
-  expect(screen.getAllByText(saved.path)).toHaveLength(1);
+  expect(screen.getAllByTitle(saved.path)).toHaveLength(1);
   expect(api.saveDesktopAttachment).toHaveBeenCalledOnce();
 });
 
@@ -206,10 +209,10 @@ test("drops late results after sign out even when the message has gone away", as
   expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
   await act(async () => pending.resolve(saved));
   act(() => useAuthStore.setState({ accessToken: "other", user: { id: "other" } as never }));
-  expect(screen.queryByText(saved.path)).toBeNull();
+  expect(screen.queryByTitle(saved.path)).toBeNull();
 });
 
-test("keeps independent downloads and pauses auto-dismiss while using a receipt", async () => {
+test("keeps independent downloads on the matching card until its own conversation is revoked", async () => {
   const pending = pendingSave();
   api.saveDesktopAttachment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(saved);
   fireEvent.click(showFile());
@@ -226,5 +229,48 @@ test("keeps independent downloads and pauses auto-dismiss while using a receipt"
   expect(button).toHaveFocus();
   act(() => button.blur());
   act(() => vi.advanceTimersByTime(8000));
-  expect(screen.queryByText(saved.path)).toBeNull();
+  expect(screen.getByTitle(saved.path)).toBeVisible();
+  act(() => window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c2" })));
+  expect(screen.queryByTitle(saved.path)).toBeNull();
+});
+test("restores a saved file on mount without starting a new transfer, and checks for removal on focus", async () => {
+  api.desktopAttachmentStatus.mockResolvedValueOnce({ items: [{ source: path, file: saved }] });
+  const { container } = render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: "report.txt" }} />);
+  expect(await within(container).findByText("Downloaded")).toBeVisible();
+  fireEvent.click(within(container).getByRole("button", { name: /Open file/ }));
+  expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
+  expect(api.saveDesktopAttachment).not.toHaveBeenCalled();
+  api.desktopAttachmentStatus.mockResolvedValueOnce({ items: [{ source: path }] });
+  fireEvent(window, new Event("focus"));
+  expect(await screen.findByRole("button", { name: "Download report.txt" })).toBeEnabled();
+  expect(screen.queryByText("Downloaded")).toBeNull();
+});
+
+test("the saved card keeps preview, reveal and explicit re-download in its context menu", async () => {
+  api.saveDesktopAttachment.mockResolvedValue(saved);
+  fireEvent.click(showFile());
+  const card = await screen.findByTitle(saved.path);
+  fireEvent.contextMenu(card);
+  expect(screen.getByRole("menuitem", { name: "Show in File Explorer" })).toBeVisible();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Preview" }));
+  expect(await screen.findByText("report body")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(api.saveDesktopAttachment).toHaveBeenCalledOnce();
+  fireEvent.contextMenu(card);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Download again" }));
+  expect(api.saveDesktopAttachment).toHaveBeenCalledTimes(2);
+});
+
+test("shows actual byte progress without treating receipt of the body as a committed save", async () => {
+  vi.useFakeTimers();
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
+  api.desktopAttachmentStatus.mockResolvedValue({ items: [{ source: path, received: 32, total: 64 }] });
+  fireEvent.click(showFile());
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+  expect(screen.getByRole("progressbar")).toHaveValue(50);
+  expect(screen.queryByText("Downloaded")).toBeNull();
+  await act(async () => pending.resolve(saved));
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText("Downloaded")).toBeVisible();
 });

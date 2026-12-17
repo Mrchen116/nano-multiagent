@@ -321,6 +321,11 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("CREWDEN_TEST_DOWNLOAD_DIR", dir.path());
     let epoch = fixture.host.state.host_config.read().unwrap().context_epoch;
+    let status = || {
+        fixture
+            .request(Method::POST, "/desktop/v1/attachment/status")
+            .json(&json!({"context_epoch":epoch,"paths":[ATTACHMENT]}))
+    };
     let save = tokio::spawn(fixture.save("interrupted").send());
     fixture.profile("member").await;
     let mut socket = fixture.accept("GET", ATTACHMENT).await;
@@ -394,6 +399,24 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
     })
     .await
     .unwrap();
+    timeout(WAIT, async {
+        loop {
+            let snapshot = status()
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            if snapshot["items"][0]["received"] == 4 {
+                assert_eq!(snapshot["items"][0]["total"], 8);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     fixture.cancel("cancel").await;
     assert_eq!(
         save.await.unwrap().unwrap().json::<Value>().await.unwrap()["code"],
@@ -435,10 +458,26 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
     assert_eq!(reply["file_name"], "sample 你好 (1).pdf");
     #[cfg(any(windows, target_os = "macos"))]
     assert_eq!(reply["can_open"], true);
+    let snapshot = status()
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"][0]["file"], reply, "{snapshot:?}");
     fixture.cancel("ok").await;
     assert_eq!(std::fs::read(&existing).unwrap(), b"old");
     assert_eq!(std::fs::read(&actual).unwrap(), b"1234");
     std::fs::rename(&actual, dir.path().join("moved.pdf")).unwrap();
+    let missing = status()
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(missing["items"][0].get("file").is_none());
     std::fs::write(&actual, b"1234").unwrap();
     assert_eq!(
         action(&reply)
@@ -477,6 +516,30 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
             .unwrap()["code"],
         "download_open_blocked"
     );
+    let index = fixture._root.path().join("desktop/downloads");
+    std::fs::rename(&index, index.with_extension("bak")).unwrap();
+    std::fs::write(&index, b"not a directory").unwrap();
+    let save = tokio::spawn(fixture.save("index-failure").send());
+    fixture
+        .accept("GET", ATTACHMENT)
+        .await
+        .write_all(complete)
+        .await
+        .unwrap();
+    let result = save.await.unwrap().unwrap().json::<Value>().await.unwrap();
+    assert_eq!(result["remembered"], false);
+    assert_eq!(
+        std::fs::read(result["path"].as_str().unwrap()).unwrap(),
+        b"1234"
+    );
+    let recovered = status()
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(recovered["items"][0]["file"], result);
     std::env::remove_var("CREWDEN_TEST_DOWNLOAD_DIR");
 }
 
