@@ -63,6 +63,7 @@ export interface MessageRelayRecord {relay_task_id:string; target_node_id:string
 interface Ports {
   interactions:{message(id:string):MessageInteractive|null|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
   agentUserId(agentId:string):string;
+  agentWait?(root:string,session:string,turn:string,viewer:string):ChatMessage['agent_wait'];
   messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
   sanitizePreview?(text:string):string;
   publish(frame:MessageEventFrame, enabled:boolean):void;
@@ -244,7 +245,7 @@ export class MessageRecords {
     const recipient = receipts.length === 1 ? receipts[0]?.recipient : undefined;
     if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id && !isAgentDisableRequested(this.db, recipient.id)) {
       const relay = this.db.prepare(`
-        SELECT r.receipt_status, json_extract(t.payload,'$.status') AS turn_status
+        SELECT r.receipt_status,d.session_id,d.turn_id, json_extract(t.payload,'$.status') AS turn_status
         FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
         LEFT JOIN direct_message_turns d ON d.message_id=r.message_id
         LEFT JOIN agent_work_turns t USING(session_id,turn_id)
@@ -254,7 +255,8 @@ export class MessageRecords {
           AND json_extract(r.payload_json,'$.agent_id')=?
       `).get(next.id, recipient.id);
       if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {
-        next = {...next, agent_handling: relay.turn_status === 'running' ? 'thinking'
+        const wait=relay.turn_status==='running' ? this.ports.agentWait?.(recipient.id,String(relay.session_id),String(relay.turn_id),viewerId) : undefined;
+        next = {...next, ...(wait && {agent_wait:wait}), agent_handling: relay.turn_status === 'running' ? 'thinking'
           : relay.receipt_status || relay.turn_status ? 'accepted' : 'waiting'};
       }
     }

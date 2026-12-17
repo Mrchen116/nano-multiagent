@@ -1,3 +1,5 @@
+import type { WorkProgress, WorkRetrySummary, WorkStopTarget } from "@nano/product-contracts/im-work-http";
+import { WorkPhase, RetrySummary, TurnStop } from "./agent-work-wait";
 import { History, ListChecks, Network, Route } from "lucide-react";
 import { chatRequest } from '@nano/product-contracts/im-chat-http';
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -230,12 +232,16 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   const search = new URLSearchParams(location.search);
   const nativeMode = search.get('work_view') === 'trajectory';
   const messageId = search.get('message_id');
+  const waitSession = search.get("wait_session");
+  const waitTurn = search.get("wait_turn");
+  const waiting = Boolean(waitSession && waitTurn);
+  const focusId = waiting ? JSON.stringify([waitSession, waitTurn]) : messageId;
   const graphMode = search.get('work_view') === 'delegation';
   const sessionLink = search.get('work_session');
-  const replyNavigation = useRef({agentId, messageId, token: location.key});
+  const replyNavigation = useRef({agentId, focusId, token: location.key});
   // Internal record/trajectory switches replace the URL too, but must not apply
   // the same reply anchor again over the reader's folding and scroll position.
-  if (replyNavigation.current.agentId !== agentId || replyNavigation.current.messageId !== messageId) replyNavigation.current = {agentId, messageId, token: location.key};
+  if (replyNavigation.current.agentId !== agentId || replyNavigation.current.focusId !== focusId) replyNavigation.current = {agentId, focusId, token: location.key};
   const replyFocusToken = replyNavigation.current.token;
   const focusedNavigation = useRef<string | null>(null);
   const recordScroll = useRef(0);
@@ -267,12 +273,14 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   const separate = view?.catalog === "separate";
   const continuous = view?.timeline === "combined";
   const focusPrefix = ["agent-work", agentId, "focus"];
+  const waitAnchor = waiting && view?.turns.find(turn => turn.session_id === waitSession && turn.turn_id === waitTurn);
   const focusQuery = useQuery({
-    queryKey: [...focusPrefix, messageId], enabled: Boolean(messageId && view), staleTime: 1000, retry: false,
+    queryKey: [...focusPrefix, focusId], enabled: Boolean(focusId && view && !waitAnchor), staleTime: 1000, retry: false,
     refetchOnWindowFocus: !separate, refetchOnReconnect: !separate,
-    queryFn: async ({signal}) => (await workRequest(workReads.focus(agentId,messageId!,separate), signal)).focus,
+    queryFn: async ({signal}) => waiting ? workRequest(workReads.turn(agentId, waitSession!, waitTurn!), signal)
+      : (await workRequest(workReads.focus(agentId,messageId!,separate), signal)).focus,
   });
-  const focus = focusQuery.isSuccess ? focusQuery.data?.turn : undefined;
+  const focus = waitAnchor || (focusQuery.isSuccess ? focusQuery.data?.turn : undefined);
   // The ordinary pages own their cursors. Visited reply summaries share the
   // account's query cache and supplement those pages until pagination reaches them.
   const anchors = (viewQuery.isSuccess ? client.getQueriesData<WorkFocus | null>({queryKey: focusPrefix}) : []).flatMap(([key, data]) =>
@@ -371,7 +379,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
     }
     void viewQuery.refetch({cancelRefetch: false});
     if (saved.selected && !nativeMode && !graphMode) void childQuery.refetch({cancelRefetch: false});
-    if (messageId && !focus && !(focusQuery.error instanceof AgentExecutionDeletedError)) void focusQuery.refetch({cancelRefetch: false});
+    if (focusId && !focus && !(focusQuery.error instanceof AgentExecutionDeletedError)) void focusQuery.refetch({cancelRefetch: false});
   };
   useEffect(() => {
     let timer: number | undefined;
@@ -507,7 +515,10 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
     const main = turn.session_id === view?.main_session_id;
     const head = main ? view : childQuery.data?.pages[0];
     const active = !nativeMode && head?.turns.some(item => item.turn_id === turn.turn_id) && ["running", "waiting_permission", "unknown"].includes(turn.status);
-    return <Turn key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}
+    const progress = main && online && !viewQuery.isError && view?.main_execution === "running" && turn.status === "running"
+      && !view.lifecycle_stopping && !view.lifecycle_disabled
+      && view.progress?.session_id === turn.session_id && view.progress.turn_id === turn.turn_id ? view.progress : undefined;
+    return <Turn progress={progress} agentName={agentName} key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}
       sessions={sessions} expanded={saved.expanded} expand={expand} onChild={selectChild} refresh={refresh} onNative={showNative}
       activity={active} executionLinksRevision={view?.execution_links_revision} workerRecordsRevision={view?.worker_records_revision} preview={continuous ? loadPreview : undefined} visible={!nativeMode && !graphMode} headUpdate={nativeMode || graphMode ? 0 : main ? viewQuery.dataUpdatedAt : childQuery.dataUpdatedAt}
       focusToken={!nativeMode && saved.selected === turn.session_id && focusedTurnId === turn.turn_id ? JSON.stringify(executionFocus) : !nativeMode && focus?.session_id === turn.session_id && focus?.turn_id === turn.turn_id ? replyFocusToken : undefined} />;
@@ -570,10 +581,13 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
         {continuous && <WorkDelegation agentId={agentId} agentName={agentName} visible={graphMode} openSession={openGraphSession} />}
         <div hidden={nativeMode || graphMode}>
         {graphReturn.current && !saved.selected && <button type="button" className="im-work-child-link" onClick={backToGraph}>{tr("← 返回派工关系")}</button>}
+        {waiting && !focus && focusQuery.isError && <p className="im-work-callout" role="status">{zh ? "本轮工作记录尚未同步或不可用。" : "This turn is unavailable or still syncing."}</p>}
         {messageId && (focusQuery.isError || focusQuery.data === null) && <p className="im-work-callout" role="status">{focusQuery.error instanceof AgentExecutionDeletedError ? focusQuery.error.message : tr("该回复的工作记录尚未同步或不可用。")}</p>}
-        {focus && <button type="button" onClick={() => {
+        {focus && !waitAnchor && <button type="button" onClick={() => {
           const next = new URLSearchParams(location.search);
           next.delete('message_id');
+          next.delete('wait_session');
+          next.delete('wait_turn');
           navigate({search: next.toString()});
           setSaved(current => ({...current, selected: null}));
           const scroller = root.current?.closest(".im-agent-panel");
@@ -625,13 +639,14 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   </WorkNavigationContext.Provider></WorkspaceAgentContext.Provider>;
 }
 
-function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative}: {
-  turn: WorkTurn; agentId: string; online?: boolean; sessions: WorkSession[]; expanded: Record<string, boolean>;
+function Turn({turn, agentId, progress, agentName, online, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative}: {
+  turn: WorkTurn; agentId: string; progress?: WorkProgress; agentName?: string; online?: boolean; sessions: WorkSession[]; expanded: Record<string, boolean>;
   expand(key: string, open: boolean): void; onChild(id: string, turnId?: string): void; onNative(id: string): void; refresh(): void; focusToken?: string;
   separate: boolean; activity?: boolean; headUpdate: number; executionLinksRevision?: number; workerRecordsRevision?: number; preview?: PreviewLoader; visible: boolean;
 }) {
   const key = `${turn.session_id}:${turn.turn_id}`;
   const failure = obj(turn.error);
+  const [stopTarget, setStopTarget] = useState<WorkStopTarget>();
   const client = useQueryClient();
   const queryKey = ["agent-work", agentId, "items", turn.session_id, turn.turn_id, separate, Boolean(preview)];
   const row = useRef<HTMLElement>(null);
@@ -751,8 +766,22 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
       sessions={sessions} lookup={separate} revision={executionLinksRevision} onChild={onChild} />;
     return <WorkBackground key={backgroundKey} value={value as unknown as BackgroundReturn} expanded={expanded[backgroundKey] ?? false} onExpandedChange={open => expand(backgroundKey, open)} detailFooter={link} />;
   })}</ul>;
+  const retry = progress?.phase === "retrying" ? progress.retry : undefined;
+  const archived = retry && items.some(item => item.kind === "retry_summary" && item.payload.segment_id === retry.segment_id);
+  const showPhase = progress && !archived && !(progress.phase === "tool" && items.some(item => item.kind === "tool" && item.payload.status === "running"));
+  const renderRetry = (summary: WorkRetrySummary, live?: WorkProgress) => {
+    const id = `${key}:retry:${summary.segment_id}`;
+    const start = summary.started_ms;
+    return <li key={id}>
+      {preview && start != null && <WorkEventTime value={new Date(start).toISOString()} />}
+      <RetrySummary summary={summary} server={live?.server_ms} expanded={Boolean(expanded[id])}
+        toggle={() => expand(id, !expanded[id])}
+        onStop={live?.stop_target && stopTarget?.segment_id !== summary.segment_id ? () => setStopTarget(live.stop_target) : undefined} />
+    </li>;
+  };
   const renderItem = (item: WorkItem, deferredDetail?: ReactNode, detailRef?: Ref<HTMLLIElement>) => {
         const p = item.payload;
+        if (item.kind === "retry_summary") return renderRetry(p as unknown as WorkRetrySummary);
         const linkUpdate = refreshedLinks.get(item.item_id);
         const eventTime = preview && item.observed_at && <WorkEventTime value={item.observed_at} />;
         if (!item.detail_deferred && ["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind) && !str(p.reasoning_content) && !str(p.text) && !str(p.content) && !str(p.delta) && !str(linkUpdate?.payload.source_session_id || p.source_session_id) && !(Array.isArray(p.background_returns) && p.background_returns.length)) return null;
@@ -872,7 +901,15 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
       <ul className="im-work-items">{items.map(item => item.detail_deferred ?
         <DeferredWorkItem key={item.item_id} item={item} target={target} agentId={agentId} visible={visible} linkRevision={item.execution_links_pending ? executionLinksRevision : 0}
           expanded={item.kind === "tool" && Boolean(str(item.payload.name)) && Boolean(expanded[`${key}:${item.item_id}`])}
-          reveal={() => expand(`${key}:${item.item_id}`, true)} render={renderItem} /> : renderItem(item))}</ul>
+          reveal={() => expand(`${key}:${item.item_id}`, true)} render={renderItem} /> : renderItem(item))}
+        {showPhase && (retry ? renderRetry(retry, progress) : <li>
+          {preview && <WorkEventTime value={new Date(progress.since_ms).toISOString()} />}
+          <WorkPhase progress={progress} />
+        </li>)}
+      </ul>
+      {stopTarget && <TurnStop key={stopTarget.segment_id} target={stopTarget} agentId={agentId} name={agentName || agentId}
+        stoppedInHistory={items.some(item => item.kind === "retry_summary" && item.payload.segment_id === stopTarget.segment_id && item.payload.outcome === "interrupted")}
+        close={() => setStopTarget(undefined)} refresh={refresh} />}
       {str(failure.message) && <p className="im-work-error">{str(failure.code) && `${str(failure.code)}: `}{str(failure.message)}</p>}
       <footer className="im-work-turn-footer">{(!dreaming || typeof turn.usage?.context_used === "number" && typeof turn.usage.output === "number") &&
         <Usage value={turn.usage} label="本轮统计" compact={Boolean(preview)} showCompactTotal={!dreaming} />}

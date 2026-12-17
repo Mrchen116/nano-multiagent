@@ -134,6 +134,7 @@ const gatewayResults = {
   'event_source.proposal.create':z.object({proposal_id:id,message_id:id,conversation_id:id,status:z.enum(EVENT_SOURCE_PROPOSAL_STATUSES)}),
   'node.register':z.lazy(()=>nodeRegistrationAck.received),
   'node.heartbeat':z.object({node_id:id}),
+  'node.work.progress':z.object({}),
   // These operations return a plain acknowledgement after their side effects commit.
   'agent.deletion.work':z.object({}), 'agent.deletion.report':z.object({}),
   'agent.lifecycle.report':z.object({}), 'node.capabilities.changed':z.object({}),

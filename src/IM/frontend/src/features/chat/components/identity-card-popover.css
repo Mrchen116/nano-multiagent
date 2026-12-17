@@ -579,3 +579,6 @@
     font-size: 13.5px;
   }
 }
+
+.chat-identity-retry { color: #925314; }
+.chat-identity-quiet { color: var(--im-text-muted); }

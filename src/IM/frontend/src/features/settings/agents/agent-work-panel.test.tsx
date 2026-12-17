@@ -1072,3 +1072,85 @@ it("refreshes 32 loaded delegations in two reads and defers hidden events until 
   expect(reads).toHaveLength(2);
   expect(screen.getByText("Job 1")).toBeVisible();
 });
+
+describe("main turn wait", () => {
+  const target = {session_id:"main",turn_id:"turn",native_turn:42,node_epoch:2,segment_id:"seg"};
+  const retry = {segment_id:"seg",started_ms:1000,retry_count:0,last_retry_ms:null,reason:"timeout" as const};
+  const progress = {session_id:"main",turn_id:"turn",phase:"retrying" as const,since_ms:1000,server_ms:181000,quiet:false,retry};
+  function begin(owner = false) {
+    view.record_sync_state = "current";
+    view.turns[0].items[0].payload.status = "completed";
+    view.progress = owner ? {...progress,stop_target:target} : progress;
+    Element.prototype.scrollIntoView = vi.fn();
+    renderWork("/settings/agents/global?view=work&wait_session=main&wait_turn=turn");
+  }
+  function changed() {
+    mocks.subscribe.mock.calls[0][0].onEvent({eventType:"agent.work.updated",payload:{agent_id:"global"}});
+  }
+  it("keeps one expanded summary across same-revision updates and final history", async () => {
+    begin();
+    expect(await screen.findByText("已重试 0 次")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:/查看详情/}));
+    expect(screen.getByText("尚未开始")).toBeVisible();
+    expect(screen.queryByText("停止本轮")).toBeNull();
+    const many = {...retry,retry_count:100000,last_retry_ms:170000};
+    view.progress = {...progress,retry:many};
+    changed();
+    expect(await screen.findByText("已重试 100,000 次")).toBeVisible();
+    expect(document.querySelectorAll("dt")).toHaveLength(3);
+    view.turns[0].items.push({kind:"retry_summary",item_id:"final",seq:2,payload:{...many,ended_ms:121000,outcome:"recovered"}});
+    changed();
+    expect(await screen.findByText("模型已恢复响应")).toBeVisible();
+    expect(screen.getByText("共等待 2 分钟")).toBeVisible();
+    expect(screen.getAllByText("最近错误")).toHaveLength(1);
+    expect(screen.queryByText(/正在重试/)).toBeNull();
+  });
+
+  it("checks an uncertain stop with the same operation id", async () => {
+    begin(true);
+    fireEvent.click(await screen.findByRole("button",{name:/查看详情/}));
+    fireEvent.click(screen.getByText("停止本轮"));
+    const requests: string[] = [];
+    mocks.fetch.mockImplementation(async (url:string,init:RequestInit)=>{
+      if (url.endsWith("/stop")) {
+        requests.push(String(init.body));
+        if (requests.length === 1) throw new Error("lost response");
+        return new Response(JSON.stringify({status:"stopped",paused:1}));
+      }
+      return new Response(JSON.stringify(view));
+    });
+    fireEvent.click(screen.getByText("确认停止"));
+    expect(await screen.findByText("停止结果待确认")).toBeVisible();
+    expect(screen.queryByText("本轮已停止")).toBeNull();
+    fireEvent.click(screen.getByText("查询结果"));
+    expect(await screen.findByText("本轮已停止")).toBeVisible();
+    expect(requests).toEqual([requests[0],requests[0]]);
+    expect(screen.queryByText("停止本轮")).toBeNull();
+    view.progress = undefined;
+    view.turns[0].items.push({kind:"retry_summary",item_id:"final",seq:2,payload:{...retry,ended_ms:181000,outcome:"interrupted"}});
+    changed();
+    await screen.findByText("共等待 3 分钟");
+    expect(screen.getAllByText("本轮已停止")).toHaveLength(1);
+  });
+
+  it("cancels safely and submits only the originally confirmed target after a segment change", async () => {
+    begin(true);
+    fireEvent.click(await screen.findByRole("button",{name:/查看详情/}));
+    const stop = await screen.findByText("停止本轮");
+    fireEvent.click(stop);
+    expect(screen.getByRole("dialog")).toHaveTextContent(/各个可写聊天.*进行中和等待中任务.*本轮未处理的任务/);
+    expect(screen.getByText("继续等待")).toHaveFocus();
+    fireEvent.click(screen.getByText("继续等待"));
+    expect(mocks.fetch.mock.calls.some(([url])=>url.endsWith("/stop"))).toBe(false);
+    fireEvent.click(screen.getByText("停止本轮"));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    view.progress = {...progress,phase:"generating",retry:undefined};
+    changed();
+    await screen.findByText("正在生成回复");
+    mocks.fetch.mockImplementation(async (url:string)=>new Response(JSON.stringify(url.endsWith("/stop") ? {status:"stale"} : view)));
+    fireEvent.click(screen.getByText("确认停止"));
+    expect(await screen.findByText("重试状态已变化，未停止")).toBeVisible();
+    const [,request] = mocks.fetch.mock.calls.find(([url])=>url.endsWith("/work/stop"))!;
+    expect(JSON.parse(request.body)).toEqual({target,operation_id:expect.any(String)});
+  });
+});

@@ -1,3 +1,5 @@
+import {workProgress, workStopTarget} from './work-progress.js';
+export {workStopTarget, type WorkProgress, type WorkRetrySummary, type WorkStopTarget} from './work-progress.js';
 import { z } from 'zod';
 import { imJsonOperation } from './im-json-operation.js';
 import { workerRuntimeSchema } from './worker-runtimes.js';
@@ -30,6 +32,7 @@ const session = z.looseObject({
 });
 const items = z.looseObject({items:z.array(item),next_cursor:str.nullable(),revision:num.optional()});
 const turns = z.looseObject({
+  progress:workProgress.optional(),
   turns:z.array(turn),next_cursor:str.nullable(),next_turn_id:text,next_turn_seq:num.nullish(),control_items:z.array(item).optional(),
 });
 const focus = z.looseObject({turn,newer_turn_id:str.nullable(),older_turn_id:text});
@@ -46,7 +49,7 @@ const activitySession = z.looseObject({
   session_id:str,parent_session_id:text,scope:str.optional(),...worker,title:text,status:str,turn_id:text,last_active_at:text,latest_tool:latest.nullish(),
 });
 const connection = {revision:num,node_connection_state:str,record_sync_state:sync,main_session_id:str.nullable(),next_cursor:str.nullable()};
-const activity = z.looseObject({...connection,execution_mode:z.enum(['native','super']).optional(),main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
+const activity = z.looseObject({...connection,progress:workProgress.optional(),execution_mode:z.enum(['native','super']).optional(),main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
   running_count:num.nullable(),waiting_permission_count:num.nullable(),sessions:z.array(activitySession),
   health:agentHealthSummarySchema.nullish(),lifecycle_disabled:flag.optional(),lifecycle_stopping:flag.optional()});
 const graphNode = activitySession.extend({ancestor_only:flag.optional(),usage:z.object({total_tokens:num.nullable(),reported_turns:num,missing_turns:num}).optional()});
@@ -72,6 +75,9 @@ export const workHttp = {
   controls: imJsonOperation(`${one}/controls`,'GET',items),
   items: imJsonOperation(`${execution}/items`,'GET',items),
   item: imJsonOperation(`${execution}/items/:item_id`,'GET',item),
+  stop: imJsonOperation(`${root}/stop`,'POST',
+    z.object({status:z.enum(['stopped','stale','ended','pending']),paused:z.int().nonnegative().optional()}),
+    z.strictObject({operation_id:str.trim().min(1).max(128),target:workStopTarget})),
   permission: imJsonOperation(`${root}/permissions/:request_id`,'POST',z.object({ok:z.literal(true),request_id:str}),z.object({decision:str,reason:str.optional()})),
 };
 export type WorkExecutionLink = z.output<typeof link>;

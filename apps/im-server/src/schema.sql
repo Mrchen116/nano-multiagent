@@ -744,6 +744,11 @@ CREATE TABLE IF NOT EXISTS pa_reply_drafts (
  field_name TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_work_stops (
+  operation_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+  actor_user_id TEXT NOT NULL, owner_id TEXT NOT NULL, node_id TEXT NOT NULL, lifecycle_revision INTEGER NOT NULL,
+  target_json TEXT NOT NULL, confirmed_at TEXT NOT NULL, result_json TEXT
+);
 CREATE TABLE IF NOT EXISTS task_execution_stops (agent_id TEXT NOT NULL, request_key TEXT NOT NULL, conversation_id TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(agent_id,request_key));
 
 CREATE TABLE IF NOT EXISTS agent_settings_snapshots (

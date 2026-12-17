@@ -50,6 +50,7 @@ export interface PersonalAssistantRuntimeOptions<
   uploadAttachment?: AttachmentUploader;
   downloadAttachment?: AttachmentDownloader;
   onWork?(): void;
+  onProgress?(agentId:string,value?:Omit<import('@nano/product-contracts').NodeProgress,'revision'>):void;
   authorityEpoch?(): number | undefined;
   eventSources?: {
     eventInbox: EventInboxStore;
@@ -144,6 +145,7 @@ export function assemblePersonalAssistantRuntime(
     ...(options.uploadAttachment ? { uploadAttachment: options.uploadAttachment } : {}),
     ...(options.downloadAttachment ? { downloadAttachment: options.downloadAttachment } : {}),
     onError: options.onError,
+    onProgress:options.onProgress,
     ...(options.onWork ? { onWork: options.onWork } : {}),
     ...(options.authorityEpoch ? { authorityEpoch: options.authorityEpoch } : {}),
     onProactiveActivity: agentId => proactive?.recordActivity(agentId),
@@ -172,6 +174,7 @@ export function assemblePersonalAssistantRuntime(
   }
 
   tasks = new TaskExecution({
+    authorityEpoch: options.authorityEpoch,
     nodeId: options.nodeId,
     ownerId: options.ownerId,
     agents: options.agents,

@@ -122,6 +122,7 @@ export interface WorkCallFactFields extends WorkCommonFields {
   text?: string;
 }
 export interface WorkPayloads {
+  retry_summary: WorkCommonFields & import('zod').z.output<typeof import('./work-progress.js').retryResult>;
   worker_state: WorkWorkerFields;
   session_registered: WorkSessionFields & {scope: Exclude<WorkScope, 'worker'>};
   session_linked: WorkLinkFields;

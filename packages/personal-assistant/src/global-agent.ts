@@ -19,6 +19,7 @@ import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } f
 import type { ManagedEventSources } from './event-sources.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 import { argumentsObject, logicalEvents } from './presentation.js';
+import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
@@ -30,6 +31,7 @@ interface Options {
   downloadAttachment?: AttachmentDownloader;
   onError(error: unknown): void;
   onWork?(): void;
+  onProgress?(agentId:string,value?:Omit<import('@nano/product-contracts').NodeProgress,'revision'>):void;
   onProactiveActivity?(agentId: string): void;
   clockNow?(): number;
   authorityEpoch?(): number | undefined;
@@ -239,6 +241,7 @@ export class GlobalAgent {
     const cut = Symbol('runtime outage');
     for (const binding of this.options.store.bindings()) {
       if (binding.conversationId?.startsWith('history:') || !agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
+      this.options.onProgress?.(binding.agentId);
       this.coldRoots.set(binding.sessionId, cut);
       this.options.inbox.workPending(binding.sessionId, true);
     }
@@ -246,6 +249,7 @@ export class GlobalAgent {
 
   /** Close queued wakes and abort this Agent's product calls without waiting for runtime teardown. */
   cancelAgent(agentId:string):void {
+    this.options.onProgress?.(agentId);
     this.options.inbox.cancelAgent(agentId,this.options.store.bindings().filter(b=>b.agentId===agentId).map(b=>b.sessionId));
     const now = this.clockNow();
     const endedDelegations = this.options.store.threadDelegations.releaseAllForAgent(agentId, 'agent_disabled', now);
@@ -2207,6 +2211,25 @@ export class GlobalAgent {
     }
     const prior=inbox.workCut(binding.sessionId);
     const throughSeq=result.throughSeq ?? store.cursor(binding.sessionId);
+    const main=this.options.agents.find(agent=>agent.agentId===binding.agentId);
+    const dsh=(main?.mainRuntime??'dsh')==='dsh';
+    const retries=dsh?foldRetries(result.events,result.modelRuns??[],prior?.retryState,prior?.throughSeq,result.progress):undefined;
+    const publishProgress=()=>{
+      if (!dsh || stopped || result.more || !this.options.onProgress) return;
+      if (result.progress) {
+        const value=liveProgress(binding.sessionId,result.progress,result.modelRuns??[],retries?.next);
+        if (value) this.options.onProgress(binding.agentId,value);
+      } else if (result.events.some(e=>e.type==='turn/end')) this.options.onProgress(binding.agentId);
+    };
+    // Retry and stream-only updates do not change any other Work fact. Do not replay
+    // the entire open turn on each attempt or publish a duplicate model notice.
+    if (prior && retries && (result.progress || retries.next?.retry) && prior.modelVersion===result.modelVersion && !result.workerChanges?.length &&
+        !result.inboxDelivered?.length && !retries.finished.length && !stopped &&
+        result.events.every(e=>['assistant/attempt','llm/retry','llm/retry-started'].includes(e.type))) {
+      inbox.commitWork(binding.sessionId,{...prior,throughSeq,retryState:retries.next},[]);
+      publishProgress();
+      return;
+    }
     const events=logicalEvents(workSuffix(store.events(binding.sessionId,(prior?.replayFrom??0)-1,throughSeq),prior),result.modelRuns ?? [],true);
     const facts=this.modelNotices(binding, result.modelRuns ?? []);
     for (const change of result.workerChanges ?? []) {
@@ -2295,7 +2318,15 @@ export class GlobalAgent {
         positioned.push({seq: event.seq, event: this.workEvent(binding, `runtime:${event.seq}`, fact, turn, event.time)});
       }
     }
-    inbox.commitWork(binding.sessionId,workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion),facts,undefined,positioned);
+    for (const {seq,turn,summary} of retries?.finished??[]) {
+      const event=this.workEvent(binding,'retry:'+summary.segment_id,{type:'retry_summary',payload:summary},turn,summary.ended_ms);
+      positioned.push({seq,event});
+    }
+    if (retries?.finished.length) positioned.sort((a,b)=>a.seq-b.seq || Number(b.event.type==='retry_summary')-Number(a.event.type==='retry_summary'));
+    const checkpoint=workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion);
+    if(retries?.next)checkpoint.retryState=retries.next;
+    inbox.commitWork(binding.sessionId,checkpoint,facts,undefined,positioned);
+    publishProgress();
     if (result.workerChanges?.length) await read('session.work.workers.confirm',{
       sessionId:binding.sessionId, stoppedRevision, changes:result.workerChanges.map(({workerId,id})=>({workerId,id})),
     });

@@ -109,3 +109,26 @@ it("hides the Subagents row for idle Native global agents while keeping Message 
   expect(screen.getByRole("link", { name: "工作记录" })).toHaveAttribute("href", "/settings/agents/native-idle?view=work");
   expect(screen.queryAllByText(/子 Agent|0 个执行中/)).toHaveLength(0);
 });
+
+it.each(["current","catching_up"])("distinguishes a retry from a completed tool when sync is %s", async record_sync_state => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  setLanguage("zh");
+  vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({
+    revision: 1, main_session_id: "main", next_cursor: null, main_execution: "running",
+    node_connection_state: "online", record_sync_state,
+    latest_tool: {name:"pwsh", label:"出货表", status:"completed", turn_id:"t", item_id:"i", session_id:"main"},
+    running_count: 0, waiting_permission_count: 0, sessions: [],
+    progress: record_sync_state === "current" ? {session_id:"main",turn_id:"t",phase:"retrying",since_ms:0,server_ms:180000,quiet:false,
+      retry:{segment_id:"1",started_ms:0,retry_count:1,last_retry_ms:120000,reason:"timeout"}} : undefined,
+  })));
+  const actor = { type: "agent" as const, id: "root", display_name: "Global" };
+  const anchor = { actor, element: document.createElement("button") };
+  const subject = resolveIdentitySubject({actor,globalAgentIds:["root"]});
+  renderRouter({initialEntries:["/"],routes:[{path:"/",element:<IdentityCardPopover anchor={anchor} subject={subject} onClose={()=>{}}/>}]});
+  expect(await screen.findByText("pwsh")).toBeVisible();
+  if (record_sync_state === "current") {
+    expect(screen.getByText("正在重试")).toBeVisible();
+    expect(screen.getByText("模型响应超时，已等待 3 分钟")).toBeVisible();
+    expect(screen.getByRole("link",{name:/工作记录/})).toHaveAttribute("href","/settings/agents/root?view=work&wait_session=main&wait_turn=t");
+  } else expect(screen.queryByText(/重试/)).toBeNull();
+});

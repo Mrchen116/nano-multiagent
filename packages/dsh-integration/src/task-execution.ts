@@ -48,7 +48,7 @@ function projectWaitFields(wait: TaskWait) {
 
 interface State {
   dirty:boolean;stoppedAt?:number;
-  blocked:boolean;contextUnavailable?:boolean;shown?:TaskExecutionSnapshot;
+  blocked:boolean;workOperationId?:string;contextUnavailable?:boolean;shown?:TaskExecutionSnapshot;
   unavailableInputs?:{inputId:string;conversationId:string}[];
   recoveredCheckpointSeq?:number;
   eventDays:Map<number,string>;
@@ -84,18 +84,20 @@ export class TaskExecutionDriver {
       }
       return next();
     },{prepend:true});
-    ctx.on('agent/disposed',({agent})=>{this.states.delete(agent.id);});
+    ctx.on('agent/disposed',({agent})=>{
+      if(!this.states.get(agent.id)?.workOperationId)this.states.delete(agent.id);
+    });
     ctx.on('agent/pre-step',async({agent,messages,signal},next)=>{
       if(!options.bindings.has(agent.id))return next();
       const state=this.state(agent.id);
-      if(state.blocked){this.restore(agent,messages);return {kind:'reject'};}
+      if(state.blocked||state.workOperationId){this.restore(agent,messages);return {kind:'reject'};}
       if(state.stoppedAt!==undefined&&messages.some(message=>freshWake(message,state.stoppedAt)))state.stoppedAt=undefined;
       if(!this.enabled(agent)&&!state.contextUnavailable)return next();
       if(!messages.length&&!state.dirty&&!state.contextUnavailable)return next();
       // Clear before awaiting so a racing invalidation survives to the next boundary.
       state.dirty=false;
       const snapshot=await this.snapshot(agent);
-      if(state.blocked){this.restore(agent,messages);return {kind:'reject'};}
+      if(state.blocked||state.workOperationId){this.restore(agent,messages);return {kind:'reject'};}
       signal.throwIfAborted();
       if(snapshot.kind==='unavailable'){
         const limitation=this.limitation(agent,state,snapshot);
@@ -313,7 +315,7 @@ export class TaskExecutionDriver {
     for(const message of messages.toReversed())if(!agent.inbox.nextTurn.some(m=>m.id===message.id)&&!agent.inbox.nextStep.some(m=>m.id===message.id))agent.inbox.prepend(channel(message)==='task-human-control'?'next-step':'next-turn',message);
   }
   /** Notifications do not override the stop fence or an explicit cancellation. */
-  passive(sessionId:string):boolean {const state=this.state(sessionId);return state.blocked||state.stoppedAt!==undefined;}
+  passive(sessionId:string):boolean {const state=this.state(sessionId);return state.blocked||!!state.workOperationId||state.stoppedAt!==undefined;}
   /** Observe bound native sessions without loading or waking them. */
   observe(agentId:string):{state:'running'|'idle'} {
     for(const [id,binding] of this.options.bindings)if(binding.agentId===agentId&&this.ctx.agents.get(id as Agent['id'])?.status==='running')return {state:'running'};
@@ -324,8 +326,14 @@ export class TaskExecutionDriver {
     for(const [id,binding] of this.options.bindings)if(binding.agentId===agentId)this.state(id).dirty=true;
   }
   /** Fence all native admission while a durable stop is unresolved, retaining queued input. */
-  block(sessionId:string,blocked:boolean):void {
-    const state=this.state(sessionId);state.blocked=blocked;
+  block(sessionId:string,blocked:boolean,workOperationId?:string):void {
+    const state=this.state(sessionId);
+    // A concurrent chat /stop cannot release the Work operation's fence.
+    if(!workOperationId)state.blocked=blocked;
+    else if(blocked)state.workOperationId=workOperationId;
+    else if(state.workOperationId===workOperationId)delete state.workOperationId;
   }
+  /** Identify a live claim without loading or waking the session. */
+  workStop(sessionId:string):string|undefined {return this.states.get(sessionId)?.workOperationId;}
   interrupt(sessionId:string,stoppedAt?:string):void {const state=this.state(sessionId);const at=stoppedAt?Date.parse(stoppedAt):NaN;state.stoppedAt=Math.max(state.stoppedAt??-Infinity,Number.isFinite(at)?at:Date.now());}
 }

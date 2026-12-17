@@ -72,6 +72,7 @@ export function projectWorkEvent(sessionId: string, event: RuntimeEvent, events:
 
 /** Product processing progress, deliberately separate from the WorkSync ACK. */
 export interface WorkCheckpoint {
+  retryState?: import('./work-retry-summary.js').RetryCheckpoint;
   rootSessionId: string;
   throughSeq: number;
   replayFrom: number;

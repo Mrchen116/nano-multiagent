@@ -30,6 +30,7 @@ import { ColdLifecycleBarrier, type RuntimeLifecycle } from './runtime-lifecycle
 import { UpdateBarrier } from './update-barrier.js';
 import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { RpcError, RpcPeer } from './rpc.js';
+import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
@@ -213,6 +214,9 @@ export default class NanoRuntime {
       }
       return session?.id ?? sessionId;
     });
+    const progress = new MainProgress(sessionId =>
+      this.peer.notify('session.work.changed',{sessionId,rootSessionId:sessionId},'main-progress:'+sessionId));
+    ctx.on('agent/disposed',({agent})=>progress.clear(agent.id));
     const inboxDelivery = new InboxDelivery(ctx, sessionId => this.bindings.get(sessionId)?.agentId, sessionId => {
       this.peer.notify('session.work.changed', {sessionId,rootSessionId:sessionId});
     });
@@ -603,6 +607,10 @@ export default class NanoRuntime {
       await (await workflow).recordWorkChild(agent);
       liveAgents.add(agent);
     });
+    ctx.on('agent/pre-step', ({agent,step},next) => {
+      progress.preparing(agent.id,step);
+      return next();
+    },{prepend:true});
     const toolViews = recordToolPresentations(ctx, process.env.DSH_HOME!, value => {
       const creds = ctx.get('nanoCredentials');
       return creds ? creds.redaction.redactJson(value).value : value;
@@ -614,6 +622,8 @@ export default class NanoRuntime {
       }
       const rootSessionId = boundRoot(session.id);
       if (rootSessionId) {
+        if (rootSessionId===session.id && session.isOwnSeq(event.seq) &&
+            this.configurations.get(session.header.agentPreset??'')?.mode==='global') progress.event(rootSessionId,event);
         const discovered = descendantReader.remember(session,event,rootSessionId);
         if (discovered) workChanged(rootSessionId,discovered);
       }
@@ -632,7 +642,10 @@ export default class NanoRuntime {
     liveness.unref();
     ctx.effect(() => () => clearInterval(liveness));
     ctx.on('agent/status', ({ agent, status }) => this.peer.notify('session.status', { sessionId: agent.id, status }));
-    ctx.on('agent/assistant-stream', ({ agent, frame }) => this.peer.notify('session.stream', { sessionId: agent.id, frame }));
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      progress.stream(agent.id,frame);
+      this.peer.notify('session.stream', { sessionId: agent.id, frame });
+    });
     ctx.on('approval/request', async request => {
       if (disabled(request.agent.id)) return 'cancelled';
       const config = configurationService.forAgent(request.agent);
@@ -670,7 +683,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string;workOperationId?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels) || Array.isArray(config.acpWorkers)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels, config.acpWorkers);
       }
@@ -782,6 +795,7 @@ export default class NanoRuntime {
       }
       for(const stop of config.taskStopFences??[]) {
         const id=typeof stop==='string'?stop:stop.sessionId;
+        if(typeof stop!=='string'&&stop.workOperationId)this.tasks.block(id,true,stop.workOperationId);
         this.tasks.interrupt(id,typeof stop==='string'?undefined:stop.stoppedAt);this.interruptedWork.stop(id,typeof stop==='string'?undefined:stop.stoppedAt);
       }
       for(const sessionId of config.taskStops??[])this.tasks.block(sessionId,true);
@@ -1524,7 +1538,8 @@ export default class NanoRuntime {
         const page = await projectPage(input, session.inheritedEventCount, head,
           seq => session.snapshotEvents(SessionLogOffset(seq), SessionLogOffset(seq + 1))[0], policy);
         const inboxDelivered = await inboxDelivery.pending(input.sessionId);
-        return withWorkers({...page,inboxDelivered,more:page.more || inboxDelivered.length === 256});
+        const stage=progress.snapshot(id);
+        return withWorkers({...page, ...(stage && stage.seq<=page.throughSeq ? {progress:stage} : {}),inboxDelivered,more:page.more || inboxDelivered.length === 256});
       },
       'session.work.children': async input => {
         await workBinding(input);
@@ -1580,7 +1595,35 @@ export default class NanoRuntime {
         return (await models).command(await this.agent(request.sessionId), request);
       },
       'task.execution.changed': value=>{this.tasks.changed(value.agentId);return {ok:true};},
-      'task.execution.block': value=>{const {sessionId,blocked}=value;this.tasks.block(sessionId,blocked);return {ok:true};},
+      'task.execution.block': value=>{this.tasks.block(value.sessionId,value.blocked,value.workOperationId);return {ok:true};},
+      'session.cancelRetry': ({sessionId,agentId,target,operationId,stoppedAt,lifecycle_revision}) => {
+        const agent=ctx.agents.get(SessionId(sessionId));
+        const state=lifecycle.current(agentId);
+        const policy=updateServices?.models;
+        if (!agent || !policy || agent.status!=='running' || agent.session.header.parentSession ||
+            this.bindings.get(sessionId)?.agentId!==agentId || configurationService.forAgent(agent)?.mode!=='global' ||
+            state.disabled || state.revision!==lifecycle_revision || this.tasks.workStop(sessionId) ||
+            sessionId!==target.session_id || !progress.matches(sessionId,target.native_turn,target.segment_id) ||
+            String(policy.fallback.workModel(sessionId,target.native_turn)?.turn ?? target.native_turn)!==target.turn_id)
+          return {claimed:false};
+        // No suspension between matching the live retry, fencing admission and cancelling this exact Agent.
+        this.tasks.block(sessionId,true,operationId);
+        agent.cancel({kind:'user'},{keepInbox:true});
+        this.interruptedWork.stop(sessionId,stoppedAt);
+        this.tasks.interrupt(sessionId,stoppedAt);
+        policy.cancelCommands(sessionId);
+        policy.fallback.interrupt(agent);
+        return {claimed:true};
+      },
+      'session.settleRetryStop': async ({sessionId,operationId}) => {
+        // Only this part can run after restart. Never resend cancellation to a successor.
+        if(this.tasks.workStop(sessionId)!==operationId)throw new RpcError(-32003,'No matching stop fence');
+        await workers.stopRoot(sessionId,{keepThreadDelegated:true});
+        await (await workflow).stopSession(sessionId);
+        const agent=ctx.agents.get(SessionId(sessionId));
+        if(agent){await agent.whenIdle();await this.flush(agent);}
+        return {ok:true};
+      },
       'session.cancel': async value => {
         const { sessionId,stoppedAt,settleTaskContext } = value;
         this.interruptedWork.stop(sessionId,stoppedAt);
@@ -1893,6 +1936,10 @@ export default class NanoRuntime {
       if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
       // Admission closes before the first await; shared services and B remain alive.
       lifecycle.configure(agentId, {revision, disabled: true, disabledThroughRevision: revision});
+      for(const [id,binding] of this.bindings) {
+        const operationId=this.tasks.workStop(id);
+        if(binding.agentId===agentId&&operationId)this.tasks.block(id,false,operationId);
+      }
       this.cron.block(agentId, true);
       for (const agent of ctx.agents.list()) if (this.ownerOf(agent.id) === agentId) agent.cancel({kind: 'user'});
       let task = disabling.get(agentId);
@@ -2093,6 +2140,9 @@ export default class NanoRuntime {
           content = [{ type: 'text', text: injected }, ...content.slice(1)];
         }
       }
+      // A pending Work stop only admits passive Task context. Inbox wakes retain their
+      // durable producer and can retry once the authenticated pause has been applied.
+      if (this.tasks.workStop(input.sessionId) && input.mode!=='inject') return {accepted:false,busy:true};
       fallback.interrupt(agent);
       this.lifecycle.assertEnabled(agentId);
       if (this.lifecycle.current(agentId).revision !== revision) throw new Error('stale_lifecycle');

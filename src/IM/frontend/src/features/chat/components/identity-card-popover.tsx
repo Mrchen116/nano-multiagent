@@ -1,3 +1,4 @@
+import { retryReason, useWaitDuration, waitWorkLink } from "../../agent-wait";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronDown, LoaderCircle, MessageSquare, Settings, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -378,7 +379,7 @@ function IdentityCardWorkSection({
   agentId: string;
   nodeName?: string | null;
   fallbackRuntimeState?: "running" | "idle" | "offline" | "unknown";
-  onReadyState?(hasData: boolean): void;
+  onReadyState?(link: string | undefined): void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -400,10 +401,6 @@ function IdentityCardWorkSection({
   });
   const client = useQueryClient();
   const refresh = activity.refetch;
-
-  useEffect(() => {
-    onReadyState?.(Boolean(activity.data));
-  }, [activity.data, onReadyState]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -472,6 +469,14 @@ function IdentityCardWorkSection({
       : activityDisplayStatus === "degraded"
         ? (zh ? "运行异常" : "Degraded")
         : label(mainStatus);
+  const progress = online && mainStatus === "running" && activityDisplayStatus === "online" && !activity.isError
+    ? data.progress : undefined;
+  const retry = progress?.phase === "retrying" ? progress.retry : undefined;
+  const waiting = retry || progress?.quiet;
+  const duration = useWaitDuration(retry ? retry.started_ms : progress?.quiet ? progress.since_ms : undefined, progress?.server_ms);
+  const reason = retryReason(retry?.reason);
+  const link = data ? waitWorkLink(agentId, waiting ? progress : undefined) : undefined;
+  useEffect(() => { onReadyState?.(link); }, [link, onReadyState]);
   const active = countsKnown && data.running_count! > 0;
   const rows = expanded
     ? [
@@ -525,8 +530,12 @@ function IdentityCardWorkSection({
           <div className="chat-identity-card-work-section">
             <div className="chat-identity-card-work-row">
               <span>{label("main")}</span>
-              {mainSyncing ? spinner : <strong>{mainHeadline}</strong>}
+              {mainSyncing ? spinner : retry ? <strong className="chat-identity-retry">{zh ? "正在重试" : "Retrying"}</strong> : <strong>{mainHeadline}</strong>}
             </div>
+            {waiting && <p className={retry ? "chat-identity-retry" : "chat-identity-quiet"}>
+              {retry ? (reason ? reason + (zh ? "，" : ". ") : "") + (zh ? `已等待 ${duration}` : `Waiting for ${duration}`)
+                : zh ? `${duration}未收到新进展` : `No new progress for ${duration}`}
+            </p>}
             {online && ["running", "waiting_permission"].includes(mainStatus) && data?.latest_tool && (
               <p className="chat-identity-card-tool">
                 <span>{label("latestTool")}</span> <code>{data.latest_tool.name}</code> {data.latest_tool.label}
@@ -620,7 +629,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
   const cardRef = useRef<HTMLDivElement>(null);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmError, setDmError] = useState(false);
-  const [workHasData, setWorkHasData] = useState(false);
+  const [workLink, setWorkLink] = useState<string>();
 
   useLayoutEffect(
     () =>
@@ -713,7 +722,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
     return t("chat.identityCard.agentRole");
   }
 
-  const showWorkLink = Boolean(inRouter && subject.showWork && subject.agentId && workHasData);
+  const showWorkLink = inRouter && subject.showWork && subject.agentId && workLink;
   const showAccountLink = Boolean(inRouter && subject.isSelf);
   const showDmButton = Boolean(subject.canMessage && onMessage && subject.contact);
   const hasFooter = showDmButton || showWorkLink || showAccountLink;
@@ -801,7 +810,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
             agentId={subject.agentId}
             nodeName={subject.nodeName}
             fallbackRuntimeState={anchor.fallbackRuntimeState}
-            onReadyState={setWorkHasData}
+            onReadyState={setWorkLink}
           />
         )}
 
@@ -824,10 +833,10 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
                 {dmBusy ? t("chat.identityCard.openingChat") : t("chat.personPopover.message")}
               </button>
             )}
-            {showWorkLink && subject.agentId && (
+            {showWorkLink && (
               <Link
                 className="chat-identity-card-btn"
-                to={`/settings/agents/${encodeURIComponent(subject.agentId)}?view=work`}
+                to={showWorkLink}
                 onClick={onClose}
               >
                 {t("chat.identityCard.workRecords")}
