@@ -1,6 +1,40 @@
+import { isDeepStrictEqual } from 'node:util';
 import { definitionsForRole, effectiveCapabilityFeatures, fixedTools, isComputerUseSkillActive, validateCapabilities, type CapabilityBlock, type CapabilityCatalog, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { cordisInspectTools } from './capabilities.js';
 import type { AgentConfiguration } from './index.js';
+
+/** Exhaustive classification of AgentConfiguration keys for configuration.prepare short-circuiting.
+ * Unknown future keys default fail-closed to full capability preparation.
+ */
+export const CAPABILITY_SENSITIVE_FIELDS = new Set<string>([
+  'agentId', 'features', 'toolAllowlist', 'skillSelection', 'skillRoots',
+  'workspace', 'agentHome', 'extensions', 'knowledge', 'executionMode', 'mode', 'personal',
+]);
+export const LIGHTWEIGHT_CONFIGURATION_FIELDS = new Set<string>([
+  'displayName', 'revision', 'provider', 'model', 'reasoningEffort', 'maxTokens', 'modelFallbacks',
+  'workerRuntime', 'workerRuntimes', 'workerPolicy', 'workflow', 'approval', 'collaborationScope',
+  'executionNode', 'modelRouteFrozen', 'pinnedWorkerModel', 'freshDefaultWorkspace',
+]);
+
+/** Decide whether a configuration change requires full capability catalog & usage preparation.
+ *
+ * Args:
+ *   previous: Currently active configuration for the Agent, or undefined on creation.
+ *   next: Candidate configuration being prepared.
+ * Returns:
+ *   True when creating an Agent or changing any capability/environment-sensitive field.
+ */
+export function requiresCapabilityPreparation(previous: AgentConfiguration | undefined, next: AgentConfiguration): boolean {
+  if (!previous) return true;
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  for (const key of keys) {
+    if (LIGHTWEIGHT_CONFIGURATION_FIELDS.has(key)) continue;
+    const prevVal = (previous as unknown as Record<string, unknown>)[key];
+    const nextVal = (next as unknown as Record<string, unknown>)[key];
+    if (!isDeepStrictEqual(prevVal, nextVal)) return true;
+  }
+  return false;
+}
 
 /** Convert the runtime projection without inventing a second dependency graph. */
 export function capabilityDraft(config: AgentConfiguration) {
@@ -44,6 +78,17 @@ export class CapabilityState {
   matches(agentId: string, operationId: string, fingerprint: string, config: AgentConfiguration): boolean {
     const reservation = this.reservations.get(agentId);
     return reservation?.operationId === operationId && reservation.fingerprint === fingerprint && reservation.candidate === JSON.stringify(config);
+  }
+  /** Reserve an in-flight lightweight mutation without scanning capability catalogs or usage. */
+  prepareLightweight(input: { operationId: string; fingerprint: string; config: AgentConfiguration }): Preparation {
+    const {config, operationId, fingerprint} = input;
+    const candidate = JSON.stringify(config);
+    const existing = this.reservations.get(config.agentId);
+    if (existing && (existing.operationId !== operationId || existing.fingerprint !== fingerprint || existing.candidate !== candidate)) {
+      return {ready: false, error_code: 'capability_in_use', message: 'Capability configuration cannot be applied', blocks: [{code: 'capability_busy', target: {kind: 'feature', name: 'configuration'}}]};
+    }
+    if (!existing) this.reservations.set(config.agentId, {operationId, fingerprint, candidate, targets: []});
+    return {ready: true};
   }
   async prepare(input: { operationId: string; fingerprint: string; config: AgentConfiguration }, previous: AgentConfiguration | undefined,
     catalog: CapabilityCatalog, usage: () => Promise<{active_schedules: number; busy: CapabilityTarget[]; toolSelectionBusy?: CapabilityTarget[]}>): Promise<Preparation> {

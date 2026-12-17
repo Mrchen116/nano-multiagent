@@ -740,16 +740,24 @@ export class Gateway {
     }
     if (type === 'node.capabilities.changed') {
       const catalogs = catalogReads(this.ctx);
+      if (typeof p.agent_id === 'string' && p.agent_id) {
+        const agentRow = one(this.ctx.db, 'SELECT workspace_root FROM agent_profiles WHERE owner_id=? AND node_id=? AND agent_id=?', c.owner_id, c.node_id, p.agent_id);
+        catalogs.invalidateAgentScope(c.node_id, p.agent_id, typeof agentRow?.workspace_root === 'string' ? agentRow.workspace_root : null);
+        return ack();
+      }
       if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
       else catalogs.invalidateNode(c.node_id);
-      setImmediate(() => {
-        try {
-          if (!this.ctx.db.isOpen) return;
-          if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
-            void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
-          }
-        } catch { /* Server may have closed during test teardown. */ }
-      });
+      const hasAgents = Boolean(one(this.ctx.db, 'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1', c.owner_id, c.node_id));
+      if (!hasAgents) {
+        setImmediate(() => {
+          try {
+            if (!this.ctx.db.isOpen) return;
+            if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
+              void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
+            }
+          } catch { /* Server may have closed during test teardown. */ }
+        });
+      }
       return ack();
     }
     if (this.rpc.accept(c, type, p)) return ack({request_id:p.request_id});
