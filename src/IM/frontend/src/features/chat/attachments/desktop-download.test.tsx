@@ -6,6 +6,7 @@ import { AttachmentChip } from "./attachment-chip";
 
 const api = vi.hoisted(() => ({
   saveDesktopAttachment: vi.fn(),
+  openDesktopMail: vi.fn(),
   cancelDesktopAttachment: vi.fn(),
   actOnDesktopAttachment: vi.fn(),
 }));
@@ -16,7 +17,10 @@ vi.mock("../../../desktop/desktop-context", async (original) => ({
   getDesktopPlatform: () => "win32-x64",
 }));
 vi.mock("../../auth/auth-fetch", () => ({
-  authFetch: async () => new Response("report body", { headers: { "Content-Type": "text/plain" } }),
+  authFetch: async (url: string) =>
+    new Response(url.includes("mail-note") ? "[Contact](mailto:team@example.org)" : "report body", {
+      headers: { "Content-Type": "text/plain" },
+    }),
 }));
 
 const path = "/im/v1/conversations/c1/attachments/report";
@@ -121,4 +125,32 @@ test("invalidating a conversation cancels the transfer and discards a stale rece
   expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
   expect(screen.queryByText(saved.path)).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a mail link in a Markdown attachment uses the restricted mail action", async () => {
+  api.openDesktopMail.mockResolvedValueOnce(undefined);
+  render(
+    <AttachmentChip
+      attachment={{
+        url: "/im/v1/conversations/c1/attachments/mail-note",
+        content_type: "text/markdown",
+        file_name: "mail.md",
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /mail.md.*Preview/i }));
+  fireEvent.click(await screen.findByRole("link", { name: "Contact" }));
+  expect(api.openDesktopMail).toHaveBeenCalledWith("mailto:team@example.org");
+});
+
+test.each([
+  ["Q&A?.pdf", "Q&A_.pdf"],
+  ["CON.txt", "_CON.txt"],
+  [".gitignore", "_.gitignore"],
+])("downloads the real attachment %s under a portable file name", async (source, target) => {
+  api.saveDesktopAttachment.mockResolvedValueOnce({ ...saved, file_name: target, path: "D:/Downloads/" + target });
+  render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: source }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Download " + source }));
+  expect(await screen.findByText("D:/Downloads/" + target)).toBeVisible();
+  expect(api.saveDesktopAttachment).toHaveBeenCalledWith(expect.objectContaining({ path, file_name: target }));
 });

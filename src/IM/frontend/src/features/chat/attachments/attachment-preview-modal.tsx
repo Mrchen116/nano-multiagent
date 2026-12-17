@@ -15,6 +15,7 @@ import { isCurrentImOrigin, remarkStripBareUrlTrailingPunctuation } from "../../
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { classifyChatLink } from "../components/message-content-policy";
 import { protectedResourceUrl } from "../components/message-image";
+import { DesktopMailLink } from "../components/desktop-mail-link";
 import { FileTypeBadge, fileAttachmentMeta } from "./attachment-chip";
 import {
   type AttachmentPreviewKind,
@@ -82,12 +83,15 @@ type HtmlSourceState =
 
 function createMarkdownComponents(onClose: () => void): Components {
   return {
-    a({ href, children, ...props }) {
+    a({ href, children, node: _node, ...props }) {
       const disposition = classifyChatLink(href ?? "", window.location.href, getDesktopImOrigin());
       if (disposition === "unsupported") {
         return <span className="im-md-link-unsupported">{children}</span>;
       }
       if (disposition === "system") {
+        if (href && isDesktopClient()) {
+          return <DesktopMailLink key={href} {...props} href={href} className="im-md-link-system">{children}</DesktopMailLink>;
+        }
         return <a href={href} className="im-md-link-system" {...props}>{children}</a>;
       }
       const isExternal = disposition === "external";

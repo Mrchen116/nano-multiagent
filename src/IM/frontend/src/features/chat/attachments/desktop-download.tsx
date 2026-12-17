@@ -57,6 +57,17 @@ function explain(error: unknown, zh: boolean) {
   }
 }
 
+// IM keeps the sender's file name, including names reserved on another platform.
+// The host still validates the leaf name and chooses the final non-overwriting path.
+function portableDownloadName(name: string) {
+  const leaf = name.trim().replace(/[:*?"<>|]/g, "_").replace(/[. ]+$/, "");
+  const stem = leaf.split(".", 1)[0].trimEnd();
+  if (!leaf || leaf.startsWith(".") || /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])$/i.test(stem)) {
+    return "_" + leaf;
+  }
+  return leaf;
+}
+
 /** Use the host receipt for protected files, including when the preview has a cached copy. */
 export function useDesktopDownload(url: string | null, name: string, owner?: string) {
   const { i18n } = useTranslation();
@@ -90,7 +101,11 @@ export function useDesktopDownload(url: string | null, name: string, owner?: str
     setProblem("");
     setResult({ phase: "pending" });
     try {
-      const file = await saveDesktopAttachment({ request_id: id, path: new URL(url).pathname, file_name: name });
+      const file = await saveDesktopAttachment({
+        request_id: id,
+        path: new URL(url).pathname,
+        file_name: portableDownloadName(name),
+      });
       if (active.current === id) setResult({ phase: "saved", file });
     } catch (error) {
       if (active.current !== id) return;
