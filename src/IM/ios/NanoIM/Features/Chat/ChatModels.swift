@@ -363,6 +363,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var interaction_reply: JSONValue?
     var pa_agent_id: String?
     var agent_handling: String?
+    var agent_wait: ChatAgentWait?
     var receipts_requested: Bool?
     var receipts: [MessageReceipt]?
     var delegation: JSONValue?

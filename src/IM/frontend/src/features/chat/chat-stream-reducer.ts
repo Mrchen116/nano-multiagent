@@ -217,7 +217,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
     ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
     // A delayed WS echo has no sender-only projection.
-    ...(current?.agent_handling ? { agent_handling: current.agent_handling, receipts: current.receipts } : {}),
+    ...(current?.agent_handling ? { agent_handling: current.agent_handling, agent_wait: current.agent_wait, receipts: current.receipts } : {}),
     delivery_status: ev.delivery_status,
     created_at: ev.created_at,
     tool_calls: ev.tool_calls,

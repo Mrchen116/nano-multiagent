@@ -1,0 +1,142 @@
+# 设计审查
+
+## Round 1
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: full
+- mode_reason: 首轮独立审查，覆盖受审的首文档、staged design、delta-spec、骨架与产品组装链路。
+- base: `390694678c442bdeaa585edc503d49b111ca5ef5`
+- started_at: `2026-12-17T22:24:00+09:00`
+- completed_at: `2026-12-17T22:28:21+09:00`
+- duration: 约 4 分钟
+
+### Verdict
+
+Issues Found · 3 CRITICAL / 3 WARNING
+
+### Coverage 与证据
+
+- **草稿与界面设计。** `chat-workspace-page.tsx:2143–2154,2464,2537` 确认卡片与 PA 小任务共享目标会话的草稿入口。`interactive-card.tsx:96–109` 在调用前保存交互草稿并核查可交互性。应用内弹框适合放在共享入口，保留卡片流程，同时确保只有明确确认才写入目标草稿。设计中的取消焦点、Esc、展示目标、快照重验和独立发送已表达必要体验决定，无需另做原型。下载反馈需要回到操作所在界面可见，尤其是视频、预览和卡片图标场景，实施后需要画面走查。
+- **下载和协议落点。** `attachment-link.tsx:39–54`、`attachment-preview-modal.tsx:424–451` 证实卡片和预览只观察到读取完成及触发保存，原视频下载复用 `AttachmentLink`。`message-image.tsx:13–42` 已对两个受保护资源路由做严格归一化。Rust 层负责持有下载目录、完成提交和系统打开动作合适，IM 继续鉴定资源读取资格。`tray.rs:389–429` 的产品主窗口拒绝 `mailto:`，额外的聊天专用入口可保留普通外链与 HTML 沙箱边界。没有一次性数据迁移，也没有模型可见状态或运行时工具变更。
+- **复制、粘贴与平台。** `remote-access-page.tsx:237–244,339,543,554,597,615,763` 和 `solo-docker-export-dialog.tsx:364–374` 对应全部复制入口。`chat-composer.tsx:952–953` 复用 `use-attachment-upload.ts:49–62` 的事件取值与上传逻辑，现有 Web 测试有构造 PDF 粘贴夹具（`message-pane.test.tsx:1621`）。用 Finder 及资源管理器查实际输入的顺序合理，在证实缺口前无需增加系统剪贴板读取权限。矩阵对 Web、iOS 和 Node 的判定与组装入口一致。Windows 构建、合同测试和打包可以补足工程验证，产品实测仍按用户要求逐项记录缺口。
+- **审查编组、骨架与主线范围。** 已选择产品旅程与前端体验专项，并有 1280×840 macOS 录屏条目。设计阶段没有执行产品 UAT。四个里程碑骨架只有 `.gitkeep`。拖放修复仍属 bugfix-1007，本单的流程门禁会覆盖以后同类原生变更。
+
+### Issues
+
+#### R1-C1 · 保存的原始资源、权限和完整性接口未定
+
+`design.md:19` 把正文来源留为“复用已登记传输或经本地受保护代理”，也未说明验证长度依赖的字段。`host_server.rs:4349–4413,4502–4507` 的通用代理需要 capability，转发调用方授权并沿用团队 epoch。独立的保存 POST 不会自动继承这套授权和中断语义。真实 `media.ts:106–140` 两条原文件路由先做 IM 访问检查，再直接发送 `createReadStream`，这里没有显式设置 `Content-Length`。有的预览分支还持有缓存 Blob，旧路径会跳过新的原文件读取（`attachment-preview-modal.tsx:424–429`）。按现在的描述实现，正常分块响应可能全部被拒绝，也可能将缺少可信长度的短流提交为完整文件。
+
+请选定一条权威的产品路径并闭合接口。写清受保护原文件 ID 与已验证会话如何绑定，正文完整性来自哪里，以及取消、会话失效和提交在哪一侧裁定。对正常无长度头的响应作出明确决定。设计应保证预览缓存或 tokenized 播放流不会代替用户所下载的原文件，并交代现有外部预览链接继续走浏览器或纳入何种可追踪范围。无需提供实现级状态图。
+
+#### R1-C2 · 原生实测 Runbook 无法到达复制入口，也缺候选桌面包运行路径
+
+`design.md:41,53–60` 选择 product-journey-review，唯一写出的入口是 `cargo build` 后运行 debug 主程序，再以 `--im-origin` 连接 `identity-im-fixture.mjs`。`host_server.rs:6684` 的测试确认该参数初始化 Remote 模式。默认 fixture 只启动普通 IM，未建立用户或双人会话（`identity-im-fixture.mjs:4–31`）。`solo-mode.ts:10–22` 与 `remote-access-page.tsx:274–280,882–904` 表明远程访问页需要 Solo 所有者，导出入口要求桌面宿主 Solo。这条路径无法验收用户指定的配对和导出复制。调试宿主可用于开发定位，真实桌面交付物的验收入口也应可运行。
+
+请交接同一受审版本的候选包或 `Crewden.app` 生成及隔离运行入口。分别说明怎样建立可操作的双人聊天（包含话题、只读、卡片和故障附件）和可用的隔离 Solo 所有者工作区（包含可复制的配对、邀请与导出命令）。故障可由隔离 fixture 制造，动作仍应从实际主窗口和系统输入发起。Windows 缺 GUI 时保留逐项缺口，候选包和 CI 继续作为工程证据。
+
+#### R1-C3 · 系统打开结果和下载安全标记缺少平台落点
+
+`design.md:18–19,67` 承诺邮件无默认处理器可恢复、文件打开失败可反馈，并保留系统安全标记。`local_node.rs:1520–1556,1564–1609` 已有助手仅检查命令调用或进程创建，macOS 两处均忽略子进程的非零退出状态，Windows 仅等待 `spawn`。同时，新宿主直写下载目录绕过了现有 WebView 保存链。设计尚未说明这条自写链如何取得隔离标记，以及失败后是否还显示直接打开。直接复用现有助手，会把系统拒绝当成成功。直写后无标记仍提供打开，也可能放宽系统对下载文件的限制。
+
+请明确两个平台可依赖的系统返回值及最小文件安全策略。成功反馈以系统接受打开请求为界，失败回到当前操作可恢复。下载文件沿用系统适用的来源安全标记，或明确无法保障时只提供文件管理器定位。可执行、脚本和关联可启动类型的规则由宿主执行，前端仅投影能力。保持通用 http(s) 与沙箱策略独立。
+
+#### R1-W1 · Delta 缺归并操作和正确的既有条款锚点
+
+`specs/im/desktop-client.md` 仅有 `### Requirement`，缺 `ADDED` 或 `MODIFIED` 归并段。保存已在 `docs/specs/im/desktop-client.md:117–152` 覆盖断流、大文本预览、HTML 安全响应和视频 Range。应明确保存反馈的归并方式，保留现有适用场景。既有草稿契约位于 `docs/specs/im/conversations-messages.md:780–795`，其中写权限、取消、未发送和与明确提交区分均适用。请用它锚定共享 UI 变化，必要时由客户端 spec 补充应用内明确确认。粘贴 `docs/specs/im/web-chat-ux.md:566–590` 已承诺真实系统文件和截图的行为，实测发现偏差才修改相应实现或适用条款。
+
+#### R1-W2 · 并行里程碑缺邮箱接口交接，消息与预览的链接边界需明确
+
+M1 的邮箱 UI 调用 M2 持有的产品合同、Rust route 和 generated 客户端，而 `design.md:64–69` 标二者无依赖并把邮箱端到端退出条件放给 M1。聊天正文 `message-pane.tsx:2939–2941` 与 `interactive-card.tsx:195–198` 另有独立 system 链接支路，人类消息的 Markdown 过滤在 `message-pane.tsx:3071–3077`。请界定本单覆盖的既有聊天链接表面，再写明唯一绑定和联调归属。可以把狭窄的邮箱组件、宿主和端到端测试放同一里程碑，或固定共享接口并把联调退出条件放到依赖二者的 M4。保持普通外链、HTML 沙箱和未承诺的自动识别行为边界。
+
+#### R1-W3 · 门禁的证据来源和持久回归缺明确退出项
+
+`design.md:21,68–69` 已有两端状态和证据字段。现有 `ci.yml:17–30,78–107` 可接 PR 归档检查或 tooling step，当前 `desktop-contracts` 和 `frontend` 不会提供原生系统输入到最终结果的配对证据。设计没有指定当前 PR 的哪份记录供检查读取、何时验证归档报告，M3 只列判定脚本正反例。M4 也未指出后续可重复运行的产品回归入口，容易让本单留下录屏和格式检查后就结束。
+
+请选定一个现有的 PR/CI 检查入口和一份持久证据位置。说明可从 diff 确定的影响项如何合并显式申报，以及 CI 校验完结构后由 reviewer 核对真实输入与结果。至少交付一个可复用的本机 Desktop 回归入口，写明能自动化的原生关键段和须人工完成的动作。两个平台各行缺失或用 Web、mock、构建代充实测应有负例，明确写出的 GUI 缺口依用户要求保留。
+
+### Author Resolutions
+
+- R1-C1 accepted。桌面接口与验收细节明确鉴权、内部代理、完整流、无长度边界、取消与提交裁定。
+- R1-C2 accepted。补充同版 .app、隔离 Remote 双人环境与 Solo 本机所有者的运行入口和边界。
+- R1-C3 accepted。明确系统调用结果、安全标记和只定位降级。
+- R1-W1 accepted。桌面增量为 ADDED，既有断流与安全约束保留。共享会话条款按 MODIFIED 归并。
+- R1-W2 accepted。明确 M1 组件与 M2 接口绑定，M4 承接联调。
+- R1-W3 accepted。指定 PR tooling 与 review.md，补持续原生输入或真实收件结果校验。
+
+## Round 2
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: delta
+- mode_reason: 下载认证及保存协议、平台系统副作用、产品验收 Runbook 和契约归并均有变动。检查修订和其产品入口，保留第 1 轮未受影响的草稿、粘贴入口与架构职责判断。
+- retained_from: Round 1
+- base: `390694678c442bdeaa585edc503d49b111ca5ef5`
+- started_at: `2026-12-17T22:30:03+09:00`
+- completed_at: `2026-12-17T22:31:15+09:00`
+- duration: 约 1 分钟
+
+### Verdict
+
+Issues Found · 2 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+| Issue | Author Resolution | 本轮证据 | 判定 |
+|---|---|---|---|
+| R1-C1 | accepted | `design.md:74` 指定两个原文件资源类型、HTTP 200 完整流、分块无长度的行为、三条操作接口及取消裁定。授权与代理会话快照仍缺共享边界。 | still-open |
+| R1-C2 | accepted | `design.md:77–78` 已有同版 `.app` 打包或组装要求、隔离 Remote 双人 fixture 与真实 Solo 所有者的启动方式。关闭 LAN 后无法生成若干待验证复制值。 | still-open |
+| R1-C3 | accepted | `design.md:75` 指定 macOS 命令退出结果、Windows ShellExecuteW 及平台下载标记，缺标记或类型不适合时宿主仅允许定位。实施验收仍需观察真实系统反馈。 | closed |
+| R1-W1 | accepted | 桌面 delta 明确 ADDED，共享聊天 delta 明确 MODIFIED 且完整保留原三条 Scenario。已有桌面预览、HTML、Range 及 Web 粘贴条款与新增承诺无冲突。 | closed |
+| R1-W2 | accepted | `design.md:66–69,73` 明确 M2 拥有生成合同和 `openDesktopMail`，M1 负责两种现有渲染面，M4 联调。普通用户消息原有过滤和沙箱边界明确。 | closed |
+| R1-W3 | accepted | `design.md:76` 指定 tooling PR 检查、关联 unit 的 `review.md`、高置信 diff 与显式申报、人工审查原始证据和可重复系统输入/文件校验。计划保留 Windows 缺口。 | closed |
+
+### Issues
+
+#### R1-C1 still-open · 授权对象与原文件代理需要使用同一上下文
+
+`design.md:19,74` 指定调用 `handle_im_http_proxy`，通过 `authenticate_caller` 绑定用户与 epoch。现有 `authenticate_caller` 构造的 `VerifiedAuthIdentity` 只返回 `owner_id` 而未保留实际 `user_id`（`host_server.rs:62,853–911`）。通用代理再次自行从当前配置取 origin、storage key 和 epoch，再将原始 Authorization 转发（`host_server.rs:4380–4413`）。切服位于两次配置读取之间时，直接串接既有助手会让旧团队凭据被送往新团队，即使最后拒绝落盘也无法撤销这次转发。
+
+请明确三条操作绑定实际当前用户身份，原文件获取复用代理的请求和传输逻辑，用同一个已鉴权、已快照的 origin、storage key 与 epoch 发起 GET 并控制终止。可以沿用现有 `handle_workspace_open` 在异步身份检查前取快照、检查后重新验证 epoch 的分工（`host_server.rs:3234–3247`），并将已验证快照交给发送侧，不需要新增代理服务。
+
+#### R1-C2 still-open · Solo 验收配置会遮蔽配对和邀请复制
+
+`design.md:77` 要求 Solo 关闭 LAN、禁用真实公网，同段要求在产品里生成测试配对和邀请。`local_im.rs:942–951` 显示没有 LAN 或有效 Tailscale Serve 后，`active_share_origin` 为 `None`。`remote-access-page.tsx:90–101,121–128,268–271,470–495` 以此值决定地址复制、生成配对及邀请链接入口。即便候选 `.app` 进入正确 Solo 工作区，也只可验收未开启时的提示或独立导出复制，用户指定的地址、配对、命令、唤醒和邀请路径仍不可达。
+
+请写出能通过主窗口正常生成本地测试分享地址的受控网络条件和清理步骤，例如在隔离私网按授权临时开启 LAN。没有相应网络条件时应将这些具体操作记作缺口。候选包运行写入主 Runbook，去掉或明确标记前面只用于诊断的 debug 运行表。标准打包脚本在 `--skip-dmg` 时只生成种子（`scripts/package-macos-desktop.py:114–158`），如采用当前的独立 `.app` 组装方案，需要随实施交付实际入口和受审版本校验，也可直接使用已有完整打包入口。
+
+### Author Resolutions
+
+- R1-C1 accepted。固定 origin/key/epoch/user_id 快照贯穿认证、读取与提交，传输复用 im_proxy_request，不重新读目标地址。
+- R1-C2 accepted。主表改用同版打包 .app。补充受控 LAN 条件和清理，无隔离网络时显式标注六项原生缺口并以受控组件测，单独验收可达的导出入口。
+
+## Round 3
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: closure
+- mode_reason: 修订限于上一轮未关闭的认证/发送上下文及候选应用和 Solo 验收条件。
+- retained_from: Round 1（未变动的产品入口、职责和平台范围）、Round 2（R1-C3 与 R1-W1 至 W3 的关闭判断）
+- base: `390694678c442bdeaa585edc503d49b111ca5ef5`
+- started_at: `2026-12-17T22:32:14+09:00`
+- completed_at: `2026-12-17T22:32:42+09:00`
+- duration: 约 30 秒
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+| Issue | Author Resolution | 本轮证据 | 判定 |
+|---|---|---|---|
+| R1-C1 | accepted | `design.md:19,74` 移除了直接调用会重新读取目的地的完整代理 handler。三动作检查客户端 epoch 和 capability，固定宿主 runtime origin、storage key、当前登录实际 user ID 与 epoch。用固定目的地的身份验证保留并对照实际 user ID，取原文件复用 `im_proxy_request` 的请求/网络路径，切换终止，提交前持锁复核。核对 `host_server.rs:62–65,4124–4135,4380–4387`，新增设计弥补了旧验证只返回 owner 与通用代理另取目的地两处缺口。 | closed |
+| R1-C2 | accepted | `design.md:57–60,77–80` 主验收入口为同版 `.app`，Remote 使用双人 fixture，Solo 在独立根目录以本机所有者运行。核对 `$T/bundle.py` 确实从 seed 输出复制四项资源与已构建 Rust 宿主，独立检查基线 `.app` 的 `codesign --verify --deep` 通过，平台描述的 `source_commit` 是 `390694678c442bdeaa585edc503d49b111ca5ef5`。隔离 fixture 有真实 IM 的双账号与聊天初始化。`local_im.rs:942–951` 与受控 LAN 前置一致，Runbook 核实实际分享地址后才生成测试值，并关闭邀请和 LAN、检查回环监听及清理。在现有未确认隔离网络的情况下，六项分别记原生缺口，Solo 导出仍有可运行入口。 | closed |
+
+### Evidence boundary
+
+本轮检查的是设计、基线包的静态签名和版本元数据及真实入口的可达条件。实施后须对同版候选包执行操作并保存结果。Windows GUI 和需受控私网的复制场景缺口应在交付时继续逐项注明。

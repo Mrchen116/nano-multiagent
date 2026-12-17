@@ -25,7 +25,8 @@ import { AgentLifecycles, lifecycle, lifecycleAllows, requireLifecycle } from '.
 import { conversationAccess, conversationReaderIds, conversationRowAccess, directAgentOwners, qualifiedUser, readableConversationIds } from './conversation-access.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
-import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
+import { isDeepStrictEqual } from 'node:util';
+import { canViewAgentWork, accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
 import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
@@ -182,6 +183,7 @@ export class Gateway {
   send(nodeId: string, frame: ToNodeRequest): boolean;
   send(nodeId: string, frame: Row): boolean {
     const c = this.nodes.get(nodeId);
+    if(frame.type==='agent.work.stop'&&!lifecycleAllows(this.ctx.db,frame.payload.agent_id,frame.payload.lifecycle_revision))return false;
     if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
     if (frame.type === "relay.message") {
       if (this.ctx.updates?.gate(nodeId)) return false;
@@ -214,6 +216,7 @@ export class Gateway {
     this.trajectory.closeDevice(connection);
     if (this.nodes.get(connection.node_id) !== connection) return;
     this.nodes.delete(connection.node_id);
+    this.work.disconnect(connection);
     this.ctx.messaging.delivery.disconnect(connection.node_id);
     this.ctx.db.prepare("UPDATE nodes SET status='offline',last_error=? WHERE node_id=?")
       .run(reason, connection.node_id);
@@ -591,6 +594,7 @@ export class Gateway {
     c.agent_lifecycle_v1=p.capabilities?.agent_lifecycle_v1===true;
     c.agent_deletion_v1=p.capabilities?.agent_deletion_v1===true;
     this.nodes.set(c.node_id, c);
+    if (old && old!==c) this.work.disconnect(old);
     db.prepare(
       `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version,created_at) VALUES(?,?,?,'online',?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version,created_at=COALESCE(nodes.created_at,excluded.created_at)`,
     ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "", now());
@@ -738,6 +742,11 @@ export class Gateway {
       const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
     }
+    if (type==='node.work.progress') {
+      this.requireAgent(c,p.agent_id);
+      this.work.live.receive(c,p.agent_id,p.progress);
+      return ack();
+    }
     if (type === 'node.capabilities.changed') {
       const catalogs = catalogReads(this.ctx);
       if (typeof p.agent_id === 'string' && p.agent_id) {
@@ -832,7 +841,7 @@ export class Gateway {
     }
     if(['task.execution.snapshot','task.execution.pause','task.execution.expire_waiting'].includes(type)) {
       try {
-        this.requireAgent(c,p.agent_id);
+        const agent=this.requireAgent(c,p.agent_id);
         const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
         if(type==='task.execution.expire_waiting') {
           const allowLogicalClock = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1';
@@ -845,10 +854,27 @@ export class Gateway {
           const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
           return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
         }
-        if(type==='task.execution.pause'&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
+        if(type==='task.execution.pause'&&!p.work_stop&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
         const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
         const policy=binding?{ownerUserId:binding.owner_user_id,sourceAllowed:(id:string)=>this.ctx.personal!.sourceAllowed(binding,id)}:undefined;
-        const result=type==='task.execution.snapshot'?this.tasks.executionSnapshot(actor,p.conversation_id,policy):this.tasks.pauseExecution(actor,p.conversation_id,p.request_key,policy,{messageId:p.control_message_id,nodeId:c.node_id});
+        let result;
+        if(type==='task.execution.snapshot')result=this.tasks.executionSnapshot(actor,p.conversation_id,policy);
+        else if(p.work_stop) {
+          const {operation_id,target,claimed}=p.work_stop;
+          requireLifecycle(db,p.agent_id,p.lifecycle_revision);
+          const intent=one(db,`SELECT * FROM agent_work_stops WHERE operation_id=? AND node_id=?
+            AND owner_id=? AND agent_id=? AND lifecycle_revision=?`,operation_id,c.node_id,c.owner_id,p.agent_id,p.lifecycle_revision);
+          const user=intent&&this.ctx.identity.user(intent.actor_user_id);
+          if(!intent||!user||user.owner_id!==agent.owner_id||agent.work_mode!=='global'||!canViewAgentWork(db,user,agent)||
+              !isDeepStrictEqual(JSON.parse(intent.target_json),target)||target.node_epoch!==c.node_epoch||
+              claimed!==true||p.conversation_id!==undefined||p.control_message_id!==undefined||
+              (intent.result_json&&JSON.parse(intent.result_json).status!=='stopped'))
+            throw new TaskGraphError('invalid_human_control','Missing authenticated Work stop');
+          result=this.tasks.pauseExecution(actor,undefined,'work-stop:'+operation_id,policy,{workStopUserId:user.id});
+        } else {
+          if(p.request_key?.startsWith('work-stop:'))throw new TaskGraphError('invalid_human_control','Reserved Work operation');
+          result=this.tasks.pauseExecution(actor,p.conversation_id,p.request_key,policy,{messageId:p.control_message_id,nodeId:c.node_id});
+        }
         return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
       } catch(error) {return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:error instanceof TaskGraphError?error.asDict():{code:'source_unavailable',message:String(error)}}};}
     }

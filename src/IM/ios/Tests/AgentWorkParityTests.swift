@@ -204,3 +204,67 @@ struct AgentWorkParityTests {
         #expect(store.image(for: "/u/2") == nil)
     }
 }
+
+extension AgentWorkParityTests {
+    @Test func retryReplacesActivityOnlyWhileConfirmed() throws {
+        let fixture = """
+        {"revision":9,"node_connection_state":"online","record_sync_state":"current","main_execution":"running","sessions":[],
+         "latest_tool":{"name":"pwsh","status":"completed"},
+         "progress":{"session_id":"main","turn_id":"t","phase":"retrying","since_ms":2000,"server_ms":12000,"quiet":false,
+          "retry":{"segment_id":"one","started_ms":2000,"retry_count":0,"last_retry_ms":null,"reason":"timeout"}}}
+        """
+        let page: AgentActivityPage = try decode(fixture)
+        #expect(AgentActivityPresentation.headline(for: page) == L("正在重试", "Retrying"))
+        #expect(page.latest_tool?.status == "completed")
+        for invalid in [("online", "offline"), ("running", "waiting_permission")] {
+            let stale: AgentActivityPage = try decode(fixture.replacingOccurrences(of: invalid.0, with: invalid.1))
+            #expect(AgentActivityPresentation.headline(for: stale) != L("正在重试", "Retrying"))
+        }
+    }
+}
+
+extension AgentWorkParityTests {
+    @Test func retryHistorySupersedesTheSameLiveSegmentAndFreezesElapsedTime() throws {
+        let live: AgentWorkPage = try decode("""
+        {"node_connection_state":"online","turns":[{"session_id":"main","turn_id":"t","status":"running","items":[]}],
+         "progress":{"session_id":"main","turn_id":"t","phase":"retrying","since_ms":2000,"server_ms":12000,"quiet":false,
+         "retry":{"segment_id":"one","started_ms":2000,"retry_count":0,"last_retry_ms":null,"reason":"unknown"},
+         "stop_target":{"session_id":"main","turn_id":"t","segment_id":"one","native_turn":1,"node_epoch":11}}}
+        """)
+        var turn = try #require(live.turns.first)
+        let progress = try #require(live.confirmedProgress(for: turn))
+        #expect(progress.liveRetry(items: [])?.lastLabel == L("尚未开始", "Not started"))
+        #expect(progress.liveRetry(items: [])?.retry_count == 0)
+        turn.turn_id = "different"
+        #expect(live.confirmedProgress(for: turn) == nil)
+        let saved: AgentWorkItem = try decode("""
+        {"item_id":"result","kind":"retry_summary","seq":11,"payload":{"segment_id":"one","started_ms":2000,
+         "retry_count":100000,"last_retry_ms":9000,"reason":"connection","outcome":"recovered","ended_ms":12000}}
+        """)
+        #expect(progress.liveRetry(items: [saved]) == nil)
+        let summary = try #require(saved.retrySummary)
+        #expect(summary.duration(now: 86400000) == L("10 秒", "10 s"))
+        #expect(summary.retry_count == 100000)
+        #expect(summary.title == L("模型已恢复响应", "Model response resumed"))
+        var other = saved
+        other.payload["segment_id"] = .string("different")
+        #expect(progress.liveRetry(items: [other]) != nil)
+        let target = try #require(progress.stop_target)
+        let request = WorkStopRequest(target: target)
+        let sent = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
+        #expect(sent["operation_id"].stringValue == request.operation_id)
+        #expect(sent["target"]["segment_id"].stringValue == "one")
+        #expect(sent["target"]["node_epoch"].intValue == 11)
+        #expect(Set(["stopped", "ended", "stale", "pending"].map { WorkStopReply(status: $0).feedback }).count == 4)
+    }
+
+    @Test func ordinaryWaitNeverInventsAnErrorOrDuplicatesAnActiveTool() throws {
+        let progress: AgentWorkProgress = try decode(#"{"session_id":"main","turn_id":"t","phase":"tool","since_ms":0,"server_ms":180000,"quiet":true}"#)
+        let item: AgentWorkItem = try decode(#"{"item_id":"tool","seq":1,"kind":"tool","payload":{"status":"running"}}"#)
+        #expect(progress.step(items: [item]) == nil)
+        #expect(progress.activityDetail(now: progress.server_ms) == L("3 分钟未收到新进展", "No new progress for 3 min"))
+        let wait: ChatAgentWait = try decode(#"{"kind":"quiet","since_ms":0,"server_ms":61000}"#)
+        #expect(wait.label(now: wait.server_ms + 60000) == L("仍在处理，已等待 2 分钟", "Still working. Waited 2 min"))
+        #expect(wait.session_id == nil && wait.turn_id == nil)
+    }
+}

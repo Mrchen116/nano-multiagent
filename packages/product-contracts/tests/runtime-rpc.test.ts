@@ -7,7 +7,7 @@ import { checkProductCall } from '../src/runtime-product-call.js';
 
 // Product methods registered in the parent of refactor-783, including the direct stopped-host Work reader.
 const baseline = [
-  'session.ensure', 'session.lookup', 'session.submit', 'session.cancel', 'session.command', 'session.observe',
+  'session.ensure', 'session.lookup', 'session.submit', 'session.cancel', 'session.cancelRetry', 'session.settleRetryStop', 'session.command', 'session.observe',
   'session.recovery.probe', 'session.export', 'session.fork', 'session.publication', 'session.inbox-delivered.confirm',
   'session.work.check', 'session.work.root', 'session.work.children', 'session.work.child', 'session.work.targets',
   'session.work.workers.confirm', 'worker.thread.deliver', 'worker.thread.stop', 'worker.thread.release',

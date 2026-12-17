@@ -1,9 +1,9 @@
+import {hasModelOutput} from './stream-output.js';
 import type { Context } from '@deepseek-ai/cordis';
 import {
   freezeMessage,
   isAgentLoopRequest,
   type Message,
-  type StreamChunk,
   type UserMessage
 } from '@deepseek-ai/dsh-llm';
 import { SessionId, type Session } from '@deepseek-ai/dsh-session';
@@ -42,17 +42,6 @@ function replacement(row: Decision) {
   ];
   return content;
 }
-function accepted(chunk: StreamChunk): boolean {
-  return (
-    ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && !!chunk.text) ||
-    (chunk.type === 'tool-call-delta' && !!chunk.argumentsDelta) ||
-    (chunk.type === 'block-end' &&
-      (chunk.block.type === 'tool-call'
-        ? !!chunk.block.name
-        : (chunk.block.type === 'text' || chunk.block.type === 'reasoning') && !!chunk.block.text))
-  );
-}
-
 /** Order scope changes with the first provider handoff and project undelivered history on replay. */
 export class ChatScope {
   private readonly rows = new Map<string, Decision>();
@@ -161,7 +150,7 @@ export class ChatScope {
         let seen = false;
         try {
           for await (const chunk of next()) {
-            if (!seen && accepted(chunk) && !options.signal?.aborted) {
+            if (!seen && hasModelOutput(chunk) && !options.signal?.aborted) {
               seen = true;
               await Promise.all(fresh.map((row) => scope.save({ ...row, delivered: true })));
               confirm();

@@ -3,9 +3,12 @@ import type { ControlIntent } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentConfiguration, RelayInput, RuntimePort, SessionBinding, TaskExecutionSnapshot, TaskResponsibility, TaskWaitInspection } from '@nano/product-contracts';
 import type { ProtocolFrame } from '@nano/channels';
-import type { NodeStore } from './store.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
+import type { NodeStore, WorkStopClaim } from './store.js';
 
 interface Options {
+  authorityEpoch?:()=>number|undefined;
   nodeId:string;ownerId:string;agents:AgentConfiguration[];store:NodeStore;runtime:RuntimePort;
   relay:{request(type:string,payload:Record<string,unknown>):Promise<ProtocolFrame>};
   drain(sessionId:string):Promise<void>;
@@ -41,7 +44,7 @@ export class TaskExecution {
     if(!this.options.store.lifecycle.allowed(binding.agentId))return {kind:'quiescent',...empty,reason:'agent_disabled'};
     if(this.options.store.bindingFor(binding.agentId,binding.conversationId)?.sessionId!==binding.sessionId)return {kind:'quiescent',...empty,reason:'session_superseded'};
     if(config.features?.task_graph===false||config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'))return {kind:'quiescent',...empty};
-    if(this.options.store.controls().some(i=>i.action==='task-stop'&&i.binding.sessionId===binding.sessionId&&!i.text))return {kind:'unavailable',...empty,reason:'stop_pending'};
+    if(this.options.store.recoveryStopped(binding.sessionId))return {kind:'unavailable',...empty,reason:'stop_pending'};
     const conversation=this.scope(binding);
     if(config.mode==='single_thread'&&!conversation)return {kind:'quiescent',...empty};
     try {
@@ -116,29 +119,79 @@ export class TaskExecution {
     await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:true});
     await this.options.runtime.request('session.ensure',(({conversationId,...value})=>value)(binding));
     const cancelled=await this.options.runtime.request('session.cancel',{sessionId:binding.sessionId,stoppedAt:intent.stoppedAt});
+    const paused=await this.pause(binding,taskGraphDisabled,{request_key:id,control_message_id:input.message.id});
+    const result={...cancelled,paused};
+    intent.text=JSON.stringify(result);intent.delivered=true;this.options.store.saveControl(intent);
+    await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:false});
+    return result;
+  }
+  private async pause(binding:SessionBinding,disabled:boolean,credential:Record<string,unknown>):Promise<number> {
     await this.options.drain(binding.sessionId);
-    if(taskGraphDisabled) {
-      const result={...cancelled,paused:0};
-      intent.text=JSON.stringify(result);intent.delivered=true;this.options.store.saveControl(intent);
-      await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:false});
-      return result;
-    }
-    const frame=await this.options.relay.request('task.execution.pause',{node_id:this.options.nodeId,agent_id:binding.agentId,conversation_id:this.scope(binding),request_id:randomUUID(),request_key:id,control_message_id:input.message.id});
+    if(disabled)return 0;
+    const frame=await this.options.relay.request('task.execution.pause',{
+      node_id:this.options.nodeId,agent_id:binding.agentId,conversation_id:this.scope(binding),request_id:randomUUID(),...credential,
+    });
     if(!frame.payload.ok)throw new Error('Stop is pending until Task state can be confirmed');
-    const pauseResult=frame.payload.result as {paused:number;offline_unmirrored?:boolean};
-    const result={...cancelled,paused:Number(pauseResult.paused)};
-    if(!pauseResult.offline_unmirrored) {
+    const result=frame.payload.result as {paused:number;offline_unmirrored?:boolean};
+    if(!result.offline_unmirrored) {
       // Keep the stop fence until the authenticated control is durable.
       const prepared=await this.options.context(binding);
       if(prepared.unavailable)throw new Error('Task context synchronization unavailable');
       await this.options.runtime.request('task.context.passive',{sessionId:binding.sessionId,agentId:binding.agentId,...prepared});
     }
-    intent.text=JSON.stringify(result);intent.delivered=true;this.options.store.saveControl(intent);
-    await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:false});
-    return result;
+    return Number(result.paused);
+  }
+
+  private readonly activeStops=new Map<string,Promise<NodeReply<'agent.work.stop'>>>();
+  /** Match the current authorized main session and resume only claims already held by this node. */
+  async stopWork(request:NodeParams<'agent.work.stop'>):Promise<NodeReply<'agent.work.stop'>> {
+    const {agent_id,owner_id,lifecycle_revision,target,operation_id}=request;
+    const {store,agents,authorityEpoch}=this.options;
+    const binding=store.bindingFor(agent_id,'global:'+agent_id);
+    const config=agents.find(a=>a.agentId===agent_id);
+    if(config?.mode!=='global'||!binding||binding.sessionId!==target.session_id||binding.ownerId!==owner_id||
+       owner_id!==this.options.ownerId||authorityEpoch?.()!==target.node_epoch||!store.lifecycle.allowed(agent_id,lifecycle_revision))
+      return {status:'stale'};
+    const claim=store.workStop(operation_id);
+    if(claim&&(!isDeepStrictEqual(claim.target,target)||claim.agent_id!==agent_id||claim.lifecycle_revision!==lifecycle_revision))
+      return {status:'stale'};
+    const active=this.activeStops.get(operation_id);
+    if(active)return active;
+    if(claim?.paused!==undefined)return {status:'stopped',paused:claim.paused};
+    if(request.check_only&&!claim)return {status:'pending'};
+    const task=store.lifecycle.run(agent_id,lifecycle_revision,()=>this.finishWorkStop(binding,config,request,claim));
+    this.activeStops.set(operation_id,task);
+    try{return await task;}finally{this.activeStops.delete(operation_id);}
+  }
+  private async finishWorkStop(binding:SessionBinding,config:AgentConfiguration,request:NodeParams<'agent.work.stop'>,claim?:WorkStopClaim):Promise<NodeReply<'agent.work.stop'>> {
+    const {runtime,store}=this.options;
+    const {sessionId,agentId}=binding;
+    const {target,operation_id:operationId,lifecycle_revision}=request;
+    if(!claim) {
+      const stoppedAt=new Date(this.now()).toISOString();
+      const result=await runtime.request('session.cancelRetry',{sessionId,agentId,target,operationId,stoppedAt,lifecycle_revision});
+      if(!result.claimed)return {status:'stale'};
+      store.lifecycle.assert(agentId,lifecycle_revision);
+      claim={...request,stoppedAt};
+      store.saveWorkStop(claim);
+    }
+    if(!claim.settled) {
+      await runtime.request('session.settleRetryStop',{sessionId,operationId});
+      store.lifecycle.assert(agentId,lifecycle_revision);
+      claim.settled=true;
+      store.saveWorkStop(claim);
+    }
+    const disabled=config.features?.task_graph===false||!!(config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'));
+    claim.paused=await this.pause(binding,disabled,{work_stop:{operation_id:operationId,target,claimed:true}});
+    await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId});
+    store.lifecycle.assert(agentId,lifecycle_revision);
+    store.saveWorkStop(claim);
+    return {status:'stopped',paused:claim.paused};
   }
   /** Restore pending stop fences before any runtime session is recovered. */
   async recoverStops(agentIds?:string[]):Promise<void> {
+    for(const claim of this.options.store.workStops(true))
+      if(!agentIds||agentIds.includes(claim.agent_id))await this.stopWork({...claim,check_only:true});
     const intents=agentIds ? agentIds.flatMap(id=>this.options.store.pendingControls(id)) : this.options.store.pendingControls();
     for(const intent of intents)
       if(this.options.store.lifecycle.allowed(intent.binding.agentId,intent.input.lifecycle_revision??1)&&intent.action==='task-stop'&&!intent.text)
