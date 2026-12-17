@@ -66,12 +66,15 @@ struct ThreadView: View {
     @State private var card: ChatCardTarget?
     @State private var peer: Contact?
     @State private var mentionDirectory = ContactDirectoryPages(allPages: true)
+    @State private var cardPresentations = InteractiveCardPresentations()
     @State private var window = ThreadReplyWindow()
-    @State private var cached: [CachedThreadReply] = []
-    @State private var acceptedCleanup: Int?
+    @State private var cachedWindow: CachedThreadWindow?
+    @State private var cacheChecked: Bool
+    @State private var acceptedCleanup: Int
     @State private var confirmed = false
+    @State private var latestLoadToken: UUID?
+    @State private var pendingReconnectRefresh = false
     @State private var denied = false
-    @State private var visibleID: String?
     @State private var paging: Task<Void, Never>?
     @State private var pageOwner = UUID()
     private struct QuoteDestination: Equatable {
@@ -79,11 +82,16 @@ struct ThreadView: View {
         let requestID: UUID
     }
     @State private var destination: QuoteDestination?
+    @State private var prependAnchor: QuoteDestination?
     @State private var retry: Retry = .latest
     private enum Retry { case latest, earlier, quote(String) }
     private struct Tail: Equatable {
         let isLive: Bool
         let messageID: String?
+    }
+    private struct TailScrollSize: Equatable {
+        let contentHeight: Int
+        let visibleHeight: Int
     }
     private struct Load: Equatable {
         let revision: Int
@@ -115,6 +123,19 @@ struct ThreadView: View {
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
     @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
     private static let maxDraftPhotos = 9
+    init(store: ChatStore, conversation: Conversation, root: ChatMessage, targetReply: String?, openChat: @escaping (String) -> Void) {
+        self.store = store
+        self.conversation = conversation
+        self.root = root
+        self.targetReply = targetReply
+        self.openChat = openChat
+        let initialCleanup = store.threadCleanupRevision(conversation.id)
+        let initialCached = store.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
+        _acceptedCleanup = State(initialValue: initialCleanup)
+        _cachedWindow = State(initialValue: initialCached)
+        _cacheChecked = State(initialValue: initialCached != nil)
+    }
+
     private var draftPhotos: [DraftPhoto] { store.threadDraftPhotos[threadScopeKey] ?? [] }
     private var uploadedFiles: [ChatAttachment] { store.threadUploadedFiles[threadScopeKey] ?? [] }
     private var threadUploads: [AttachmentUpload] { store.threadUploadDrafts[threadScopeKey] ?? [] }
@@ -137,13 +158,29 @@ struct ThreadView: View {
         if case .offline = store.connection { return true }
         return false
     }
-    private var writable: Bool {
-        // Keep an opened thread writable offline so users can enqueue optimistic replies (matching Web & iOS main chat).
-        (confirmed || window.root != nil) && !unavailable && acceptedCleanup == cleanup && liveConversation.can_write != false
+    private var isOfflineLike: Bool {
+        switch store.connection {
+        case .offline, .localOnly, .unavailable: return true
+        default: return false
+        }
     }
+    private var canCompose: Bool {
+        // Keep writable threads ready on Frame 0 (matching main chat) so cached/offline opens do not jump when confirmed.
+        !unavailable && acceptedCleanup == cleanup
+            && liveConversation.can_write != false
+            && liveConversation.dissolved_at == nil
+            && liveConversation.is_observer != true
+            && liveConversation.is_member != false
+    }
+    private var isConfirmedLive: Bool {
+        confirmed && window.root != nil && !unavailable && acceptedCleanup == cleanup
+    }
+    private var loadingLatest: Bool { latestLoadToken != nil }
     private var canMarkThreadRead: Bool {
-        (confirmed || window.root != nil) && !unavailable && acceptedCleanup == cleanup
-            && liveConversation.is_observer != true && liveConversation.is_member != false
+        isConfirmedLive && !offline && liveConversation.is_observer != true && liveConversation.is_member != false
+    }
+    private var canFollow: Bool {
+        isConfirmedLive && canCompose && !offline && conversation.type == "group"
     }
     private var hasActiveAgent: Bool {
         liveConversation.participants.contains { $0.type == "agent" && $0.is_deleted != true }
@@ -152,23 +189,62 @@ struct ThreadView: View {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
         return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
     }
+    private var activeCachedWindow: CachedThreadWindow? {
+        guard !unavailable, acceptedCleanup == cleanup, let cachedWindow else { return nil }
+        if let cachedRoot = cachedWindow.root, store.isThreadMessageDiscarded(cachedRoot.id) { return nil }
+        let kept = cachedWindow.replies.filter { !store.isThreadMessageDiscarded($0.id) }
+        guard cachedWindow.root != nil || !kept.isEmpty else { return nil }
+        return CachedThreadWindow(root: cachedWindow.root, replies: kept, replyCount: cachedWindow.replyCount)
+    }
+    private var hasUsableCache: Bool { activeCachedWindow != nil }
+    private var displayRootAndSummary: (message: ChatMessage, interactiveSummary: CachedInteractiveCardSummary?) {
+        if let liveRoot = window.root, acceptedCleanup == cleanup {
+            return (liveRoot, nil)
+        }
+        if let cachedRoot = activeCachedWindow?.root {
+            return (cachedRoot.toDisplayMessage(), cachedRoot.interactive_summary)
+        }
+        let fallback = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root
+        if fallback.interactive != nil, let sanitized = CachedThreadMessage(root: fallback) {
+            return (sanitized.toDisplayMessage(), sanitized.interactive_summary)
+        }
+        return (fallback, nil)
+    }
+    private var cachedSummariesByID: [String: CachedInteractiveCardSummary] {
+        guard window.root == nil, let activeCachedWindow else { return [:] }
+        var map: [String: CachedInteractiveCardSummary] = [:]
+        for reply in activeCachedWindow.replies {
+            if let summary = reply.interactive_summary {
+                map[reply.id] = summary
+            }
+        }
+        return map
+    }
+    private var displayReplies: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        if window.root != nil { return items }
+        return activeCachedWindow?.replies.map { $0.toDisplayMessage() } ?? []
+    }
     private var tailOptimistic: [OptimisticMessage] {
-        guard !unavailable, acceptedCleanup == cleanup, window.root != nil else { return [] }
-        return store.optimisticTail(conversationID: conversation.id, threadRootID: root.id, confirmedMessages: items)
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        return store.optimisticTail(conversationID: conversation.id, threadRootID: root.id, confirmedMessages: displayReplies)
     }
     private var visibleMessages: [ChatMessage] {
-        guard !unavailable, acceptedCleanup == cleanup, let liveRoot = window.root else { return [] }
-        return [liveRoot] + items
-    }
-    private var cachedItems: [CachedThreadReply] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
-        return cached.filter { !store.isThreadMessageDiscarded($0.id) }
+        return [displayRootAndSummary.message] + displayReplies
+    }
+    private func cardIdentities(in messages: [ChatMessage]) -> Set<InteractiveCardIdentity> {
+        Set(messages.filter { $0.interactive?.catalog_version == "nano-iui-1" }
+            .map(InteractiveCardIdentity.init))
+    }
+    private var shouldSuppressTopError: Bool {
+        window.root == nil && hasUsableCache && !store.connection.isOnline
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                if let error, !(offline && window.root == nil && !cachedItems.isEmpty) {
+                if let error, !shouldSuppressTopError {
                     VStack {
                         ErrorNotice(message: error)
                         if !unavailable {
@@ -208,7 +284,7 @@ struct ThreadView: View {
             if inaccessible { work.activity = nil; work.destination = nil }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if writable {
+            if canCompose {
                 composer
             } else if !unavailable && !store.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
                 readOnlyFooter
@@ -276,7 +352,7 @@ struct ThreadView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if writable && conversation.type == "group" {
+            if canFollow {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(window.following == true ? L("关注中", "Following") : L("关注", "Follow")) {
                         Task { await toggle() }
@@ -284,16 +360,37 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: offline) { _, disconnected in
-            if !disconnected && !confirmed { store.threadRevision += 1 }
+        .onChange(of: store.connection.isOnline) { _, isOnline in
+            if isOnline && !confirmed {
+                if loadingLatest {
+                    pendingReconnectRefresh = true
+                } else {
+                    pendingReconnectRefresh = false
+                    store.threadRevision += 1
+                }
+            }
         }
         .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
             let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
             guard !updates.isEmpty else { return }
-            for msg in updates {
-                window.upsertLiveReply(msg)
+            if window.root != nil {
+                for msg in updates {
+                    window.upsertLiveReply(msg)
+                }
+                window.following = true
+            } else {
+                var merged = cachedWindow?.replies ?? []
+                for msg in updates {
+                    guard let sanitized = CachedThreadMessage(reply: msg) else { continue }
+                    if let idx = merged.firstIndex(where: { $0.id == sanitized.id }) {
+                        merged[idx] = sanitized
+                    } else {
+                        merged.append(sanitized)
+                    }
+                }
+                let nextCount = max((cachedWindow?.replyCount ?? 0), merged.count)
+                cachedWindow = CachedThreadWindow(root: cachedWindow?.root, replies: merged, replyCount: nextCount)
             }
-            window.following = true
         }
         .confirmationDialog(L("替换当前输入框中的草稿？", "Replace the current composer draft?"), isPresented: Binding(get: { confirmReeditKey != nil }, set: { if !$0 { confirmReeditKey = nil } }), titleVisibility: .visible) {
             Button(L("替换草稿", "Replace draft"), role: .destructive) {
@@ -319,6 +416,7 @@ struct ThreadView: View {
         }
         .onDisappear {
             paging?.cancel()
+            cardPresentations.clear()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
         }
         .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
@@ -327,76 +425,77 @@ struct ThreadView: View {
     }
 
     private func timeline(_ proxy: ScrollViewProxy) -> some View {
-        let replies = items
+        let rootPair = displayRootAndSummary
+        let replies = displayReplies
+        let summaryByID = cachedSummariesByID
         let timestampIDs = ChatTimelinePresentation.timestampMessageIDs(in: replies.map { TimelineItem(type: "message", message: $0) })
+        let dividerCount = window.root?.thread?.reply_count
+            ?? activeCachedWindow?.replyCount
+            ?? rootPair.message.thread?.reply_count
+            ?? replies.filter { $0.system_notice == nil }.count
+        let showDivider = window.root != nil || hasUsableCache || dividerCount > 0 || !tailOptimistic.isEmpty
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if let liveRoot = window.root, acceptedCleanup == cleanup {
-                    row(liveRoot, showTimestamp: true)
+            // Threads are page-bounded (15-20 replies per page via "Earlier replies"); eager VStack avoids
+            // iOS LazyVStack recycling/height-estimation feedback loops with dynamic Markdown, task cards, and WebViews.
+            VStack(alignment: .leading, spacing: 14) {
+                row(rootPair.message, showTimestamp: true, cachedInteractiveSummary: rootPair.interactiveSummary)
+                if showDivider {
                     HStack {
                         line
-                        let count = liveRoot.thread?.reply_count ?? replies.filter { $0.system_notice == nil }.count
-                        Text(L("\(count) 条回复", "\(count) replies")).font(.caption).foregroundStyle(NanoTheme.muted)
+                        Text(L("\(dividerCount) 条回复", "\(dividerCount) replies")).font(.caption).foregroundStyle(NanoTheme.muted)
                         line
                     }
-                    if window.nextBefore != nil {
-                        Button(L("更早的回复", "Earlier replies")) { readEarlier() }
-                            .buttonStyle(.crewdenChip)
-                            .disabled(paging != nil)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("thread.earlier")
-                    }
-                    ForEach(replies) { message in
-                        row(message, showTimestamp: timestampIDs.contains(message.id))
-                            .id(store.visualKey(for: message))
-                            .onScrollVisibilityChange(threshold: 0.2) { visible in
-                                if visible, canMarkThreadRead, message.id == window.tailID {
-                                    Task { await store.markRead(conversation.id, messageID: message.id) }
-                                }
-                            }
-                    }
-                    ForEach(tailOptimistic) { opt in
-                        OptimisticBubbleView(
-                            store: store,
-                            item: opt,
-                            participants: liveConversation.participants,
-                            showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
-                            onRetry: { store.retryOptimistic(opt.key) },
-                            onReedit: {
-                                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty || !threadUploads.isEmpty || quote != nil {
-                                    confirmReeditKey = opt.key
-                                } else {
-                                    applyReedit(opt.key)
-                                }
-                            },
-                            onDelete: { store.cancelOptimistic(opt.key) }
-                        )
-                        .id(opt.key)
-                    }
-                } else {
-                    if let localRoot = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message,
-                       !localRoot.content.isEmpty {
-                        Text(ChatText.display(localRoot.content, participants: liveConversation.participants))
-                    }
-                    if !cachedItems.isEmpty {
-                        Text(L("已缓存 \(cachedItems.count) 条回复", "\(cachedItems.count) cached replies"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        ForEach(cachedItems) { reply in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(reply.senderName).font(.caption).foregroundStyle(.secondary)
-                                Text(verbatim: reply.text.isEmpty ? L("附件", "Attachment") : reply.text)
-                            }.id(reply.id)
-                        }
-                    } else if error != nil || (offline && acceptedCleanup == cleanup) {
-                        Text(L("这个话题还没有已缓存的回复。", "No replies have been saved on this device."))
-                    } else { ProgressView() }
                 }
-            }.scrollTargetLayout().padding().id(window.root != nil)
+                if window.root != nil, acceptedCleanup == cleanup, window.nextBefore != nil {
+                    Button(L("更早的回复", "Earlier replies")) { readEarlier() }
+                        .buttonStyle(.crewdenChip)
+                        .disabled(paging != nil)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("thread.earlier")
+                }
+                if !replies.isEmpty {
+                    ForEach(replies) { message in
+                        row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
+                            .id(store.visualKey(for: message))
+                    }
+                } else if window.root == nil {
+                    if !hasUsableCache && !loadingLatest && cacheChecked && (error != nil || isOfflineLike) {
+                        Text(L("这个话题还没有已缓存的回复。", "No replies have been saved on this device."))
+                            .font(.callout)
+                            .foregroundStyle(NanoTheme.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                            .accessibilityIdentifier("thread.offlineEmpty")
+                    } else if !hasUsableCache {
+                        ProgressView(L("正在加载回复…", "Loading replies…"))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                            .accessibilityIdentifier("thread.loading")
+                    }
+                }
+                ForEach(tailOptimistic) { opt in
+                    OptimisticBubbleView(
+                        store: store,
+                        item: opt,
+                        participants: liveConversation.participants,
+                        showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
+                        onRetry: { store.retryOptimistic(opt.key) },
+                        onReedit: {
+                            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty || !threadUploads.isEmpty || quote != nil {
+                                confirmReeditKey = opt.key
+                            } else {
+                                applyReedit(opt.key)
+                            }
+                        },
+                        onDelete: { store.cancelOptimistic(opt.key) }
+                    )
+                    .id(opt.key)
+                }
+            }.padding()
         }
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
-        .scrollPosition(id: $visibleID, anchor: .top)
+        .defaultScrollAnchor(.top, for: .alignment)
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
@@ -405,6 +504,17 @@ struct ThreadView: View {
         }
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
             if userScrolling { followsTail = near }
+        }
+        .onScrollGeometryChange(for: TailScrollSize?.self) { geometry in
+            guard geometry.contentSize.height > geometry.visibleRect.height else { return nil }
+            return TailScrollSize(
+                contentHeight: Int(round(geometry.contentSize.height)),
+                visibleHeight: Int(round(geometry.visibleRect.height))
+            )
+        } action: { _, size in
+            guard size != nil, followsTail, !userScrolling, (targetReply == nil || destination != nil),
+                  let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
+            proxy.scrollTo(id, anchor: .bottom)
         }
         .overlay(alignment: .bottomTrailing) {
             if !followsTail, let tailID = tailOptimistic.last?.key ?? replies.last?.id {
@@ -433,8 +543,20 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id ?? cachedItems.last?.id)) { _, tail in
+        .onChange(of: prependAnchor) { _, target in
+            if let target { proxy.scrollTo(target.messageID, anchor: .top) }
+        }
+        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
             if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+        }
+        .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
+            guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
+            await store.markRead(conversation.id, messageID: tailID)
+        }
+        .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
+        .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            cardPresentations.releaseOffscreen()
         }
     }
 
@@ -475,7 +597,7 @@ struct ThreadView: View {
     }
 
     private func quickMentionAction(_ message: ChatMessage) -> (() -> Void)? {
-        guard writable,
+        guard canCompose,
               let actor = ChatIdentityPresentation.canQuickMention(
                   message: message,
                   in: liveConversation,
@@ -494,7 +616,7 @@ struct ThreadView: View {
         return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
     }
 
-    private func row(_ message: ChatMessage, showTimestamp: Bool) -> some View {
+    private func row(_ message: ChatMessage, showTimestamp: Bool, cachedInteractiveSummary: CachedInteractiveCardSummary? = nil) -> some View {
         VStack(spacing: 10) {
             if showTimestamp, let date = nanoDate(message.created_at) {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
@@ -502,11 +624,13 @@ struct ThreadView: View {
             }
             ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id,
                             participants: liveConversation.participants, showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
-                            readOnly: !writable, locateQuote: locate,
+                            readOnly: !isConfirmedLive || !canCompose, presentations: cardPresentations, locateQuote: locate,
                             openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
                             openCard: cardAction(message),
                             onLongPressMention: quickMentionAction(message),
                             contextMenuActions: { AnyView(threadMessageActions(message)) },
+                            cachedInteractiveSummary: cachedInteractiveSummary,
+                            isOffline: isOfflineLike || (!store.connection.isOnline && error != nil) || (!loadingLatest && error != nil),
                             refreshed: { store.threadRevision += 1 })
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
@@ -536,7 +660,7 @@ struct ThreadView: View {
                 forwardingMessage = message
             }
         }
-        if writable, let available = message.availableReply {
+        if canCompose, let available = message.availableReply {
             Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") {
                 quote = available
                 focusRequest = ComposerFocusRequest(selection: selection)
@@ -934,18 +1058,23 @@ struct ThreadView: View {
     }
 
     private func load() async {
+        let loadToken = UUID()
+        latestLoadToken = loadToken
+        defer { if latestLoadToken == loadToken { latestLoadToken = nil } }
         if acceptedCleanup != cleanup {
             paging?.cancel()
             window = ThreadReplyWindow()
-            cached = []
+            cachedWindow = nil
+            cacheChecked = false
             confirmed = false
+            acceptedCleanup = cleanup
         }
-        if window.root == nil && !denied {
-            let saved = await store.cachedThreadReplies(conversationID: conversation.id, rootID: root.id)
+        if window.root == nil && !denied && !cacheChecked {
+            let saved = await store.cachedThreadWindow(conversationID: conversation.id, rootID: root.id)
             guard !Task.isCancelled else { return }
-            cached = saved
+            cachedWindow = saved
+            cacheChecked = true
         }
-        acceptedCleanup = cleanup
         do {
             let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
             repeat {
@@ -964,11 +1093,16 @@ struct ThreadView: View {
                     window.upsertLiveReply(msg)
                 }
             }
-            confirmed = true; denied = false; cached = []
+            confirmed = true; pendingReconnectRefresh = false; denied = false; cachedWindow = nil; cacheChecked = true
             if case .latest = retry { error = nil }
         } catch {
             guard !Task.isCancelled else { return }
             confirmed = false
+            if pendingReconnectRefresh && store.connection.isOnline {
+                pendingReconnectRefresh = false
+                store.threadRevision += 1
+                return
+            }
             readFailed(error, retry: .latest)
         }
     }
@@ -991,7 +1125,7 @@ struct ThreadView: View {
     private func readFailed(_ failure: Error, retry action: Retry) {
         if let api = failure as? APIError, api.isThreadUnavailable {
             paging?.cancel()
-            denied = true; confirmed = false; window = ThreadReplyWindow(); cached = []
+            denied = true; confirmed = false; window = ThreadReplyWindow(); cachedWindow = nil; cacheChecked = true
             error = nil
             return
         }
@@ -1002,7 +1136,12 @@ struct ThreadView: View {
     private func readEarlier() {
         guard paging == nil else { return }
         followsTail = false
-        startPaging { _ = try await prepend() }
+        let anchorID = items.first?.id
+        startPaging {
+            if try await prepend(), let anchorID {
+                prependAnchor = QuoteDestination(messageID: anchorID, requestID: pageOwner)
+            }
+        }
     }
 
     private func prepend() async throws -> Bool {
@@ -1015,6 +1154,15 @@ struct ThreadView: View {
 
     private func locate(_ id: String) {
         followsTail = false
+        if id == root.id || displayReplies.contains(where: { $0.id == id }) {
+            destination = QuoteDestination(messageID: id, requestID: UUID())
+            return
+        }
+        guard isConfirmedLive else {
+            retry = .latest
+            error = L("更早的原文需要联网后查看。", "Connect to load an earlier quoted reply.")
+            return
+        }
         window.retainReadingPosition()
         startPaging(retry: .quote(id)) {
             while id != root.id && !items.contains(where: { $0.id == id }) {
@@ -1047,7 +1195,7 @@ struct ThreadView: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let photos = textOnly ? [] : draftPhotos
         let files = textOnly ? [] : uploadedFiles
-        guard writable, !uploadingFiles, (textOnly || threadUploads.isEmpty),
+        guard canCompose, !uploadingFiles, (textOnly || threadUploads.isEmpty),
               (!text.isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
         let selectedQuote = quote
         guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
@@ -1077,7 +1225,7 @@ struct ThreadView: View {
     }
 
     private func toggle() async {
-        guard writable, let following = window.following, !changingFollow else { return }
+        guard canFollow, let following = window.following, !changingFollow else { return }
         changingFollow = true
         defer { changingFollow = false }
         do {

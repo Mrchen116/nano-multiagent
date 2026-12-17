@@ -223,6 +223,14 @@ final class ChatStore {
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     private var discardReadRevision = UUID()
     @ObservationIgnored private var threadAccessGeneration = UUID()
+    private struct CachedThreadMemoryEntry {
+        var window: CachedThreadWindow
+        let cleanupRevision: Int
+        let accessGeneration: UUID
+    }
+    @ObservationIgnored private var recentThreadWindows: [String: CachedThreadMemoryEntry] = [:]
+    @ObservationIgnored private var recentThreadOrder: [String] = []
+    private static let recentThreadMemoryLimit = 16
     @ObservationIgnored private var readSequence: UInt64 = 0
     @ObservationIgnored private var latestReadResult: [ChatReadScope: UInt64] = [:]
 
@@ -432,7 +440,10 @@ final class ChatStore {
     func bind(storage next: ChatStorageState, seed: ChatBootstrapSeed? = nil) {
         let previous = repository
         storage = next
-        if previous !== repository { projectionRevision = UUID() }
+        if previous !== repository {
+            projectionRevision = UUID()
+            evictAllThreadCache()
+        }
         guard case .ready = next else {
             if case .degraded = next { scheduleAttemptRestore() }
             return
@@ -782,20 +793,121 @@ final class ChatStore {
         cancelContinuityDeadline()
         executionCleanupRevisions = [:]; knownDeletedActorIDs = []; readingPositions = [:]; pendingReadingPositions = [:]; restoreReadingPositions = [:]
         taskCardsRevision = 0
+        evictAllThreadCache()
     }
 
     func isThreadMessageDiscarded(_ id: String) -> Bool { discarded.contains(id) }
 
     func threadCleanupRevision(_ conversationID: String) -> Int { executionCleanupRevisions[conversationID] ?? 0 }
 
-    func cachedThreadReplies(conversationID: String, rootID: String) async -> [CachedThreadReply] {
-        guard !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID), !discarded.contains(rootID),
-              let request = try? await readRequest(), let repository = request.repository else { return [] }
+    private func isEligibleForThreadCache(_ conversationID: String) -> Bool {
+        let chat = (inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID })
+        guard let chat else { return false }
+        let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
+        return isMember && chat.dissolved_at == nil && chat.is_observer != true
+    }
+
+    private func threadCacheKey(_ conversationID: String, _ rootID: String) -> String {
+        "\(conversationID)::\(rootID)"
+    }
+
+    private func storeInMemoryThreadWindow(_ window: CachedThreadWindow, conversationID: String, rootID: String, cleanupRevision: Int, generation: UUID) {
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              cleanupRevision == threadCleanupRevision(conversationID),
+              generation == threadAccessGeneration,
+              let cleaned = window.filteringDiscarded(discarded), !cleaned.isEmpty else { return }
+        let key = threadCacheKey(conversationID, rootID)
+        recentThreadWindows[key] = CachedThreadMemoryEntry(window: cleaned, cleanupRevision: cleanupRevision, accessGeneration: generation)
+        recentThreadOrder.removeAll { $0 == key }
+        recentThreadOrder.append(key)
+        while recentThreadOrder.count > Self.recentThreadMemoryLimit {
+            let oldest = recentThreadOrder.removeFirst()
+            recentThreadWindows.removeValue(forKey: oldest)
+        }
+    }
+
+    private func evictThreadCache(conversationID: String) {
+        let prefix = "\(conversationID)::"
+        recentThreadWindows = recentThreadWindows.filter { !$0.key.hasPrefix(prefix) }
+        recentThreadOrder.removeAll { $0.hasPrefix(prefix) }
+    }
+
+    private func evictThreadCache(conversationID: String, rootID: String) {
+        let key = threadCacheKey(conversationID, rootID)
+        recentThreadWindows.removeValue(forKey: key)
+        recentThreadOrder.removeAll { $0 == key }
+    }
+
+    private func evictAllThreadCache() {
+        recentThreadWindows.removeAll()
+        recentThreadOrder.removeAll()
+    }
+
+    private func pruneIneligibleThreadCaches(for chats: [Conversation]) {
+        for chat in chats {
+            let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
+            if !isMember || chat.dissolved_at != nil || chat.is_observer == true {
+                evictThreadCache(conversationID: chat.id)
+            }
+        }
+    }
+
+    private func removeDiscardedMessageFromThreadCache(conversationID: String?, messageID: String) {
+        for key in Array(recentThreadWindows.keys) {
+            if let conversationID, !key.hasPrefix("\(conversationID)::") { continue }
+            guard let entry = recentThreadWindows[key] else { continue }
+            if entry.window.root?.id == messageID || key.hasSuffix("::\(messageID)") {
+                recentThreadWindows.removeValue(forKey: key)
+                recentThreadOrder.removeAll { $0 == key }
+            } else if let filtered = entry.window.filteringDiscarded([messageID]), !filtered.isEmpty {
+                recentThreadWindows[key] = CachedThreadMemoryEntry(
+                    window: filtered,
+                    cleanupRevision: entry.cleanupRevision,
+                    accessGeneration: entry.accessGeneration
+                )
+            } else {
+                recentThreadWindows.removeValue(forKey: key)
+                recentThreadOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
+    /// Synchronously returns a sanitized, authorized in-memory thread window for Frame-0 painting.
+    func inMemoryThreadWindow(conversationID: String, rootID: String) -> CachedThreadWindow? {
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID) else { return nil }
+        let key = threadCacheKey(conversationID, rootID)
+        guard let entry = recentThreadWindows[key],
+              entry.cleanupRevision == threadCleanupRevision(conversationID),
+              entry.accessGeneration == threadAccessGeneration else { return nil }
+        return entry.window.filteringDiscarded(discarded)
+    }
+
+    /// Loads the structured cached window from local SQLite (and warms in-memory LRU if authorized).
+    func cachedThreadWindow(conversationID: String, rootID: String) async -> CachedThreadWindow? {
+        if let memory = inMemoryThreadWindow(conversationID: conversationID, rootID: rootID) {
+            return memory
+        }
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              let request = try? await readRequest(), let repository = request.repository else { return nil }
         let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
-        let rows = (try? await repository.cachedThreadReplies(conversationID, rootID: rootID)) ?? []
+        let loaded = try? await repository.cachedThreadWindow(conversationID, rootID: rootID)
         guard await isCurrent(request), generation == threadAccessGeneration, revision == threadCleanupRevision(conversationID),
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID) else { return [] }
-        return rows.filter { !discarded.contains($0.id) }
+              !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              let filtered = loaded?.filteringDiscarded(discarded), !filtered.isEmpty else { return nil }
+        storeInMemoryThreadWindow(filtered, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
+        return filtered
     }
 
     func readThreadPage(conversationID: String, rootID: String, before: String? = nil,
@@ -820,8 +932,11 @@ final class ChatStore {
             // The thread route checks conversation access first, then looks up the root.
             if error.status == 403 || (error.status == 404 && error.detail == "conversation_id not found") {
                 await revokeConversation(conversationID, reason: .detailForbidden)
-            } else if let repository = request.repository, let context = request.context {
-                try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
+            } else {
+                evictThreadCache(conversationID: conversationID, rootID: rootID)
+                if let repository = request.repository, let context = request.context {
+                    try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
+                }
             }
             throw error
         }
@@ -830,15 +945,41 @@ final class ChatStore {
         guard page.root.id == rootID, page.root.conversation_id == conversationID else {
             throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
         }
-        if before == nil, let repository = request.repository, let context = request.context {
-            let participants = conversations.first { $0.id == conversationID }?.participants ?? []
-            do {
-                try await repository.saveThreadReplies(conversationID, rootID: rootID, replies: page.replies, participants: participants,
-                                                       replyCount: page.root.thread?.reply_count, cleanupRevision: revision, write: context)
-            } catch ChatRepositoryError.staleWrite { throw CancellationError() }
-            catch { /* Online reading survives local storage failures. */ }
-            guard await isCurrent(request) else { throw CancellationError() }
-            try checkAccess()
+        // Only persist full latest windows; a short retained-range (`fromCursor != nil`) refresh must not overwrite a 15-reply cache.
+        let isCacheableLatestWindow = before == nil && (fromCursor == nil || page.replies.count >= 15)
+        if isCacheableLatestWindow {
+            let sanitizedRoot = CachedThreadMessage(root: page.root)
+            let sanitizedReplies = page.replies.suffix(15).compactMap { message -> CachedThreadMessage? in
+                guard message.conversation_id == conversationID,
+                      message.thread_root_message_id == rootID,
+                      !discarded.contains(message.id) else { return nil }
+                return CachedThreadMessage(reply: message)
+            }
+            let cachedWindow = CachedThreadWindow(
+                root: sanitizedRoot,
+                replies: sanitizedReplies,
+                replyCount: page.root.thread?.reply_count
+            )
+            if let repository = request.repository, let context = request.context {
+                do {
+                    try await repository.saveThreadWindow(
+                        conversationID,
+                        rootID: rootID,
+                        root: page.root,
+                        replies: page.replies,
+                        replyCount: page.root.thread?.reply_count,
+                        cleanupRevision: revision,
+                        write: context
+                    )
+                } catch ChatRepositoryError.staleWrite { throw CancellationError() }
+                catch { /* Online reading survives local storage failures. */ }
+                guard await isCurrent(request) else { throw CancellationError() }
+                try checkAccess()
+            }
+            // Populate in-memory LRU only after the durable write fence and post-await access checks pass.
+            if !cachedWindow.isEmpty {
+                storeInMemoryThreadWindow(cachedWindow, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
+            }
         }
         return page
     }
@@ -1259,6 +1400,7 @@ final class ChatStore {
             for chat in result.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
             for (id, revision) in sync.execution_cleanup_revisions ?? [:] { observeExecutionCleanup(id, revision: revision) }
             conversations = normalizingDeletedActors(result.conversations)
+            pruneIneligibleThreadCaches(for: conversations)
             revokedChats.subtract(Set(result.conversations.map(\.id)))
             pendingCount = result.pendingCount
             lastFullAt = (try? await repository.connectionSeed())?.lastFullAt ?? lastFullAt
@@ -1322,7 +1464,10 @@ final class ChatStore {
         revokedChats.formUnion(checkingAccess.subtracting(allowed))
         revokedChats.subtract(allowed)
         let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
-        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        let cachedThreadConversationIDs = Set(recentThreadWindows.keys.compactMap { key in
+            key.components(separatedBy: "::").first
+        })
+        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
@@ -1333,6 +1478,7 @@ final class ChatStore {
         guard token == epoch, discardRevision == discardReadRevision else { return }
         checkingAccess = Set([pendingDetail].compactMap { $0 })
         conversations = values
+        pruneIneligibleThreadCaches(for: conversations)
         listPhase = values.isEmpty ? .empty : .loaded
     }
 
@@ -1403,6 +1549,7 @@ final class ChatStore {
             }
         }
         conversations = normalizingDeletedActors(values)
+        pruneIneligibleThreadCaches(for: conversations)
         listPhase = values.isEmpty && pendingCount == 0 ? .empty : (values.isEmpty ? .loadingFirst : .loaded)
         return true
     }
@@ -1456,6 +1603,7 @@ final class ChatStore {
         if let index = updated.firstIndex(where: { $0.id == projection.id }) { updated[index] = projection }
         updated = normalizingDeletedActors(updated, including: [projection])
         if updated != conversations { conversations = updated }
+        pruneIneligibleThreadCaches(for: [projection])
         if projection.can_write == false || projection.dissolved_at != nil {
             clearReadOnlyDrafts(for: projection.id)
         }
@@ -1946,6 +2094,7 @@ final class ChatStore {
             if !checkingAccess.isEmpty { scheduleAccessRecovery() }
             discarded.insert(id)
             if let chat { timelines[chat]?.removeAll { $0.id == id } }
+            removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
         }
         if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
             invalidateMessagePreviews(conversationID: chat, messageID: id)
@@ -2079,6 +2228,7 @@ final class ChatStore {
     private func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
         if id == selectedID { cancelThreadRefresh() }
         checkingAccess.insert(id)
+        evictThreadCache(conversationID: id)
         if !preserveTimeline {
             timelines[id] = nil; before[id] = nil; olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
             readSucceeded(.earlier(id))
@@ -2182,6 +2332,7 @@ final class ChatStore {
         guard revision > (executionCleanupRevisions[id] ?? 0) else { return false }
         if id == selectedID { cancelThreadRefresh() }
         executionCleanupRevisions[id] = revision
+        evictThreadCache(conversationID: id)
         pendingReadingPositions[id] = readingPositions[id] ?? pendingReadingPositions[id]
         timelines[id] = nil
         before[id] = nil
@@ -2947,6 +3098,11 @@ final class ChatStore {
                 if let threadRootID, api.isThreadUnavailable {
                     await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
                     unavailableThreadRoots.insert(threadRootID)
+                    threadAccessGeneration = UUID()
+                    evictThreadCache(conversationID: conversationID, rootID: threadRootID)
+                    if let req = try? await readRequest(), let repository = req.repository, let context = req.context {
+                        try? await repository.clearThreadReplies(conversationID, rootID: threadRootID, write: context)
+                    }
                     return
                 }
 
@@ -3533,6 +3689,7 @@ final class ChatStore {
 
     private func clearConversationState(_ id: String) {
         if id == selectedID { cancelThreadRefresh() }
+        evictThreadCache(conversationID: id)
         unreadThreads[id] = nil
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
         cancelAllPhotoUploads(for: id)
