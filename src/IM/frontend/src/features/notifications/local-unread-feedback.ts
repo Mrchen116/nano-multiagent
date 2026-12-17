@@ -2,9 +2,10 @@ import { useSyncExternalStore } from "react";
 
 import type { Conversation } from "../chat/chat-types";
 
-const locallyUnreadConversationIds = new Set<string>();
+const locallyUnreadConversationIds = new Map<string, number>();
 const listeners = new Set<() => void>();
 let revision = 0;
+let writeGeneration = 0;
 
 function emitChange(): void {
   revision += 1;
@@ -12,14 +13,33 @@ function emitChange(): void {
 }
 
 export function markLocalUnreadFeedback(conversationId: string): void {
-  if (locallyUnreadConversationIds.has(conversationId)) return;
-  locallyUnreadConversationIds.add(conversationId);
+  writeGeneration += 1;
+  locallyUnreadConversationIds.set(conversationId, writeGeneration);
   emitChange();
 }
 
 export function clearLocalUnreadFeedback(conversationId: string): void {
   if (!locallyUnreadConversationIds.delete(conversationId)) return;
   emitChange();
+}
+
+export function snapshotLocalUnreadFeedback(): Map<string, number> {
+  return new Map(locallyUnreadConversationIds);
+}
+
+/**
+ * Remove only entries whose local unread generation did not advance after `snapshot` was captured,
+ * so a new live message arriving during an async recovery refetch is never erased.
+ */
+export function clearLocalUnreadFeedbackIfUnchanged(snapshot: ReadonlyMap<string, number>): void {
+  let changed = false;
+  for (const [conversationId, generation] of snapshot.entries()) {
+    if (locallyUnreadConversationIds.get(conversationId) === generation) {
+      locallyUnreadConversationIds.delete(conversationId);
+      changed = true;
+    }
+  }
+  if (changed) emitChange();
 }
 
 export function resetLocalUnreadFeedback(): void {

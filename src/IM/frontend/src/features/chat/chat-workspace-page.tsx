@@ -78,7 +78,7 @@ import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
-import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import { clearLocalUnreadFeedback, useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
@@ -1862,9 +1862,21 @@ export function ChatWorkspacePage() {
   // These four feed GroupSettings via mutateAsync so a rejection propagates to the
   // panel, which renders the error inline (the global workspace error toast sits below
   // the panel's z-index and would be hidden by the scrim / mobile full-screen).
+  const syncConversationDetailCache = useCallback(
+    (updated: Conversation | undefined) => {
+      if (!updated) return;
+      queryClient.setQueriesData<Conversation>(
+        { queryKey: ["chat", "conversation-detail", updated.id] },
+        (previous) => (previous ? { ...previous, ...updated } : previous),
+      );
+    },
+    [queryClient],
+  );
+
   const renameMutation = useMutation({
     mutationFn: (title: string) => updateConversation(conversationId!, { title }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      syncConversationDetailCache(updated);
       invalidateConversations();
       void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] });
     }
@@ -2130,27 +2142,39 @@ export function ChatWorkspacePage() {
     (target: Conversation) => {
       if (!isOnlineAuth) return;
       void updateConversation(target.id, { is_pinned: !target.is_pinned })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, queryClient, syncConversationDetailCache],
   );
   const handleSidebarToggleMute = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
       void updateConversation(target.id, { is_muted: !target.is_muted })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, queryClient, syncConversationDetailCache],
   );
   const handleSidebarMarkRead = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
+      clearLocalUnreadFeedback(target.id);
       void markConversationAllRead(target)
         .then(() => {
+          clearLocalUnreadFeedback(target.id);
+          if (target.id === conversationIdRef.current) {
+            setUnreadThreads([]);
+          }
           void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-          void queryClient.invalidateQueries({ queryKey: ["chat", "unread-threads", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "messages", target.id] });
         })
         .catch(() => undefined);
     },
@@ -2596,7 +2620,7 @@ export function ChatWorkspacePage() {
           onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
           isPinned={activeConversation.is_pinned}
           isMuted={activeConversation.is_muted}
-          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))}
+          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then((updated) => { syncConversationDetailCache(updated); return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); })}
           members={groupMembers}
           addableAgents={addableAgents}
           isMobile={isMobile}
