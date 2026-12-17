@@ -395,6 +395,15 @@ function collectText(
     return { text: "", endsWithBlock: false };
   }
 
+  const emojiToken = node.getAttribute("data-emoji-token");
+  if (emojiToken) {
+    return { text: emojiToken, endsWithBlock: false };
+  }
+  const stickerLabel = node.getAttribute("data-sticker-label");
+  if (stickerLabel) {
+    return { text: stickerLabel, endsWithBlock: false };
+  }
+
   const tag = node.tagName.toLowerCase();
 
   // Inside a code block, preserve whitespace exactly; do not add list markers.

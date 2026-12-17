@@ -1,4 +1,4 @@
-import { ArrowUp, ListChecks } from "lucide-react";
+import { ArrowUp, ListChecks, Smile } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -22,7 +22,9 @@ import { resolveInAppImRoute } from "../../navigation/in-app-im-link";
 import { AttachmentChip } from "../attachments/attachment-chip";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
 import { pasteComposerFiles } from "../attachments/use-attachment-upload";
-import type { Attachment, MentionCandidate, ReplyReference } from "../chat-types";
+import type { Attachment, MentionCandidate, MessageSticker, ReplyReference } from "../chat-types";
+import { insertInlineEmojiAtSelection, tryAtomicEmojiBackspace } from "../emoji/composer-emoji";
+import { EmojiPicker } from "../emoji/emoji-picker";
 import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import {
@@ -159,6 +161,8 @@ export function buildMirrorNodes(
 export interface ChatComposerProps {
   /** Conversation or thread draft identifier used to isolate local caret and dismiss state. */
   draftScopeKey?: string;
+  /** Authenticated account id for scoping recently used emojis. */
+  userId?: string | null;
   isGroup: boolean;
   isMobile: boolean;
   /** Controls `useComposerHeight` measurement when the composer becomes visible (e.g. closing mobile thread). */
@@ -189,6 +193,7 @@ export interface ChatComposerProps {
   onRemoveUpload(item: ComposerUpload): void;
   onRetryUpload(item: ComposerUpload): void;
   onSubmit(onlyText?: boolean): void;
+  onSendSticker?(sticker: MessageSticker): void;
   onOpenTaskLink?(url: string): void;
   onPickerOpenChange?(open: boolean): void;
 }
@@ -196,6 +201,7 @@ export interface ChatComposerProps {
 /** Shared controlled chat composer for both the main conversation pane and the thread column. */
 export function ChatComposer({
   draftScopeKey,
+  userId,
   isGroup,
   isMobile,
   visible,
@@ -225,6 +231,7 @@ export function ChatComposer({
   onRemoveUpload,
   onRetryUpload,
   onSubmit,
+  onSendSticker,
   onOpenTaskLink,
   onPickerOpenChange,
 }: ChatComposerProps) {
@@ -237,7 +244,9 @@ export function ChatComposer({
   }, []);
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [hoveredTaskLinkIndex, setHoveredTaskLinkIndex] = useState<number | null>(null);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [selectionState, setSelectionState] = useState(() => ({
@@ -349,7 +358,11 @@ export function ChatComposer({
   );
   const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
-  const pickerOpen = mentionVisible || slashMatch !== null;
+  useEffect(() => {
+    setEmojiOpen(false);
+  }, [draftScopeKey, disabled]);
+
+  const pickerOpen = mentionVisible || slashMatch !== null || emojiOpen;
   useEffect(() => {
     onPickerOpenChange?.(pickerOpen);
     return () => {
@@ -472,11 +485,47 @@ export function ChatComposer({
     [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedTaskLinks, syncMirrorScroll],
   );
 
+  const applyAtomicEmojiDeletion = useCallback(
+    (selStart: number, selEnd: number): boolean => {
+      const removed = tryAtomicEmojiBackspace({
+        draft,
+        draftMentions,
+        draftTaskLinks: resolvedTaskLinks,
+        selectionStart: selStart,
+        selectionEnd: selEnd,
+      });
+      if (!removed) return false;
+      setDismissedMentionKey(null);
+      setHoveredTaskLinkIndex(null);
+      setSelectionState({
+        scopeKey: draftScopeKey,
+        draft: removed.draft,
+        start: removed.cursor,
+        end: removed.cursor,
+      });
+      onDraftPatch({
+        draft: removed.draft,
+        draftMentions: removed.mentions,
+        draftTaskLinks: removed.taskLinks,
+        slashDismissed: false,
+      });
+      const el = inputRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.setSelectionRange(removed.cursor, removed.cursor);
+          syncMirrorScroll();
+        });
+      }
+      return true;
+    },
+    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedTaskLinks, syncMirrorScroll],
+  );
+
   // React 19 JSX `onBeforeInput` does not dispatch `deleteContentBackward`/`deleteContentForward`;
-  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links atomically.
+  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links and inline emojis atomically.
   useEffect(() => {
     const el = inputRef.current;
-    if (!el || resolvedTaskLinks.length === 0) return;
+    if (!el || (resolvedTaskLinks.length === 0 && !draft.includes("]") && !draft.includes(":"))) return;
     const onNativeBeforeInput = (event: InputEvent) => {
       if (event.isComposing) return;
       if (event.inputType !== "deleteContentBackward" && event.inputType !== "deleteContentForward") {
@@ -485,7 +534,11 @@ export function ChatComposer({
       const selStart = el.selectionStart ?? currentSelection.start;
       const selEnd = el.selectionEnd ?? currentSelection.end;
       const direction = event.inputType === "deleteContentBackward" ? "backward" : "forward";
-      if (applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
+      if (resolvedTaskLinks.length > 0 && applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
+        event.preventDefault();
+        return;
+      }
+      if (direction === "backward" && applyAtomicEmojiDeletion(selStart, selEnd)) {
         event.preventDefault();
       }
     };
@@ -494,9 +547,11 @@ export function ChatComposer({
       el.removeEventListener("beforeinput", onNativeBeforeInput as EventListener);
     };
   }, [
+    applyAtomicEmojiDeletion,
     applyAtomicTaskLinkDeletion,
     currentSelection.end,
     currentSelection.start,
+    draft,
     inputRef,
     resolvedTaskLinks.length,
   ]);
@@ -760,6 +815,10 @@ export function ChatComposer({
         return;
       }
       if (e.key === "Backspace") {
+        if (applyAtomicEmojiDeletion(selStart, selEnd)) {
+          e.preventDefault();
+          return;
+        }
         const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
         if (removed) {
           e.preventDefault();
@@ -834,6 +893,39 @@ export function ChatComposer({
     }
   }
 
+  function handleInlineEmojiSelect(_emoji: unknown, token: string) {
+    const el = inputRef.current;
+    const selStart = el?.selectionStart ?? currentSelection.start;
+    const selEnd = el?.selectionEnd ?? currentSelection.end;
+    const inserted = insertInlineEmojiAtSelection({
+      draft,
+      draftMentions,
+      draftTaskLinks: resolvedTaskLinks,
+      selectionStart: selStart,
+      selectionEnd: selEnd,
+      token,
+    });
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: inserted.draft,
+      start: inserted.cursor,
+      end: inserted.cursor,
+    });
+    onDraftPatch({
+      draft: inserted.draft,
+      draftMentions: inserted.mentions,
+      draftTaskLinks: inserted.taskLinks,
+      slashDismissed: false,
+    });
+    if (el) {
+      requestAnimationFrame(() => {
+        if (!isMobile) el.focus();
+        el.setSelectionRange(inserted.cursor, inserted.cursor);
+        syncMirrorScroll();
+      });
+    }
+  }
+
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
     onSubmit(false);
@@ -902,6 +994,31 @@ export function ChatComposer({
           )}
           <div className="chat-pane-composer-row">
             <ComposerAttachmentButton onAdd={onAddFiles} disabled={disabled} />
+            <button
+              ref={emojiTriggerRef}
+              type="button"
+              className={`chat-composer-emoji-btn${emojiOpen ? " chat-composer-emoji-btn--active" : ""}`}
+              title={t("chat.emoji.buttonLabel")}
+              aria-label={t("chat.emoji.buttonLabel")}
+              aria-expanded={emojiOpen}
+              aria-haspopup="dialog"
+              data-testid="composer-emoji-trigger"
+              disabled={disabled}
+              onClick={() => setEmojiOpen((prev) => !prev)}
+            >
+              <Smile size={18} aria-hidden="true" />
+            </button>
+            <EmojiPicker
+              open={emojiOpen && !disabled}
+              isMobile={isMobile}
+              userId={userId}
+              triggerRef={emojiTriggerRef}
+              onSelectInlineEmoji={handleInlineEmojiSelect}
+              onSelectSticker={(sticker) => {
+                onSendSticker?.(sticker);
+              }}
+              onClose={() => setEmojiOpen(false)}
+            />
             {mentionVisible && mentionQuery !== null && (
               <MentionPicker
                 candidates={mentionCandidates}

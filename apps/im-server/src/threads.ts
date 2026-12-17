@@ -1,6 +1,6 @@
 import { paPrincipal } from './pa-principal.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { UnreadThreadSummary } from '@nano/product-contracts';
+import { formatStickerForAgent, type MessageSticker, type UnreadThreadSummary } from '@nano/product-contracts';
 import { all, fail, now, one } from './context.js';
 import { isOwnerInternalConversation } from './collaboration.js';
 import { isExternalPeerInboundMessage, resolveConversationExternalOwnerSourceId } from './notification-projector.js';
@@ -196,22 +196,31 @@ function excerpt(value: unknown, limit = EXCERPT_LIMIT): { text: string; truncat
   return text.length > limit ? { text: `${text.slice(0, limit - 1)}…`, truncated: true } : { text, truncated: false };
 }
 
+function threadTextOrSticker(content: unknown, stickerJson: unknown): string {
+  const raw = String(content ?? '').trim();
+  if (raw) return raw;
+  if (typeof stickerJson === 'string' && stickerJson) {
+    try { return formatStickerForAgent(JSON.parse(stickerJson) as MessageSticker); } catch { return ''; }
+  }
+  return '';
+}
+
 /** Root and bounded recent replies for first-sight or reactivated thread delivery. */
 export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId?: string): Record<string, unknown> {
   const message = one(db, 'SELECT thread_root_id, conversation_id, rowid FROM messages WHERE id=?', messageId);
   if (!message?.thread_root_id) return {};
-  const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
-  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content FROM messages m
+  const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content,m.sticker_json FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
+  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content,m.sticker_json FROM messages m
     JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=? AND m.thread_root_id=? AND m.rowid<?
       AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed'
     ORDER BY m.rowid DESC LIMIT ?`,
     message.conversation_id, message.thread_root_id, message.rowid, EARLIER_REPLY_LIMIT + 1);
   const hasOlderReplies = rawEarlier.length > EARLIER_REPLY_LIMIT;
   const earlierRows = (hasOlderReplies ? rawEarlier.slice(0, EARLIER_REPLY_LIMIT) : rawEarlier).reverse();
-  const rootExcerpt = excerpt(root?.content);
+  const rootExcerpt = excerpt(threadTextOrSticker(root?.content, root?.sticker_json));
   let truncated = hasOlderReplies || rootExcerpt.truncated;
   const earlier = earlierRows.map(row => {
-    const item = excerpt(row.content);
+    const item = excerpt(threadTextOrSticker(row.content, row.sticker_json));
     if (item.truncated) truncated = true;
     return { id: row.id, sender: row.name, represents: paPrincipal(db, message.conversation_id, row.id), excerpt: item.text };
   });
@@ -233,7 +242,7 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
 export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, conversationIds: readonly string[]) {
   if (!conversationIds.length) return [];
   const rows = all(db, `SELECT f.conversation_id, f.root_message_id, f.followed_at,
-      root.content AS root_content, root.created_at AS root_created_at,
+      root.content AS root_content, root.sticker_json AS root_sticker_json, root.created_at AS root_created_at,
       coalesce(nullif(root.sender_display_name,''), ru.display_name, root.sender_user_id) AS root_sender,
       (SELECT count(*) FROM messages r WHERE r.thread_root_id=f.root_message_id
         AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed') AS reply_count,
@@ -251,7 +260,7 @@ export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, 
     parent_target: String(row.conversation_id),
     root_message_id: String(row.root_message_id),
     root_sender: String(row.root_sender ?? ''),
-    root_excerpt: excerpt(row.root_content, 200).text,
+    root_excerpt: excerpt(threadTextOrSticker(row.root_content, row.root_sticker_json), 200).text,
     reply_count: Number(row.reply_count ?? 0),
     latest_at: String(row.latest_reply_at ?? row.root_created_at),
     followed_at: String(row.followed_at ?? row.root_created_at),

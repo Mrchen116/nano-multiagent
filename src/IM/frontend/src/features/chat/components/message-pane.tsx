@@ -1,3 +1,8 @@
+import {
+  formatStickerPreview,
+  localizeInlineEmojiPreview,
+  type MessageSticker,
+} from "@nano/product-contracts/default-emojis";
 import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
@@ -7,6 +12,12 @@ import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ChatComposer } from "./chat-composer";
+import { CrewdenStickerArt } from "../emoji/emoji-art";
+import {
+  renderInlineEmojiTextSlice,
+  shouldEnlargeInlineEmojis,
+  StickerMessageBody,
+} from "../emoji/inline-emoji-text";
 import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
 import { MessageReferenceCards } from "./message-reference-cards";
@@ -196,6 +207,7 @@ export interface MessagePaneProps {
   /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
   isOffline?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
@@ -313,6 +325,7 @@ export function MessagePane({
   allowSavedHistory = true,
   isOffline = false,
   onSend,
+  onSendSticker,
   useDirectOutbox = false,
   onRecovered,
   onSendFailure,
@@ -757,7 +770,15 @@ export function MessagePane({
   function replyToMessage(message:Message) {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
-    editDraft({ replyTo: {message_id:message.id,sender:message.sender,content:message.content,attachments:message.attachments} });
+    editDraft({
+      replyTo: {
+        message_id: message.id,
+        sender: message.sender,
+        content: message.content,
+        attachments: message.attachments,
+        ...(message.sticker ? { sticker: message.sticker } : {}),
+      },
+    });
     requestAnimationFrame(()=>composerRef.current?.focus());
   }
 
@@ -814,6 +835,45 @@ export function MessagePane({
       pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
       uploads: submittedDraft.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
     });
+  }
+
+  function sendSticker(sticker: MessageSticker) {
+    if (conversation.can_write === false || conversation.dissolved_at) return;
+    const sourceConversationId = conversation.id;
+    const currentDraft = readDraft();
+    forceScrollToBottomRef.current = true;
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: sourceConversationId,
+      isDirectChat: conversation.type === "direct",
+      text: "",
+      sticker,
+      displayDraft: "",
+      draftMentions: [],
+      draftTaskLinks: [],
+      attachments: [],
+      replyTo: currentDraft.replyTo,
+      draftSnapshot: {
+        ...currentDraft,
+        draft: "",
+        draftMentions: [],
+        draftTaskLinks: [],
+        pending: [],
+        uploads: [],
+      },
+      ...(!useDirectOutbox && onSendSticker
+        ? {
+            customSend: async args => {
+              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId);
+              return result ?? undefined;
+            },
+          }
+        : {}),
+    });
+    // One-click sticker send preserves unsent text/mentions/attachments and consumes only replyTo.
+    if (currentDraft.replyTo) {
+      editDraft({ replyTo: undefined });
+    }
   }
 
   const writeMainDraftSnapshot = useCallback(
@@ -1918,6 +1978,7 @@ export function MessagePane({
       {conversation.can_write !== false && (
         <ChatComposer
           draftScopeKey={conversation.id}
+          userId={selfUserId}
           isGroup={isGroup}
           isMobile={isMobile}
           visible={!(isMobile && openThreadId)}
@@ -1946,6 +2007,7 @@ export function MessagePane({
           onRemoveUpload={removeUpload}
           onRetryUpload={retryUpload}
           onSubmit={onlyText => void commit(onlyText)}
+          onSendSticker={sendSticker}
           onPickerOpenChange={setMainPickerOpen}
         />
       )}
@@ -2209,7 +2271,16 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
 }
 
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
-  const text=plainQuoteText(reply.content,participants,zh,directory);
+  const lang: "zh" | "en" = zh ? "zh" : "en";
+  if (reply.sticker) {
+    return (
+      <span className="chat-quote-sticker-preview">
+        <CrewdenStickerArt sticker={reply.sticker} lang={lang} size="mini" decorative />
+        <span>{formatStickerPreview(reply.sticker, lang)}</span>
+      </span>
+    );
+  }
+  const text=localizeInlineEmojiPreview(plainQuoteText(reply.content,participants,zh,directory), lang);
   return text ? text.slice(0,180)
     : reply.attachments.map(attachment=>attachment.file_name || (
       isRasterImageMime(attachment.content_type)
@@ -2532,7 +2603,8 @@ function MessageBubble({
     isDirectChat &&
     Boolean(message.kernel_message_id);
   const forkAvailable = forkEligible && agentOnline && !forkPending;
-  const hasCopyableBody = Boolean(message.content);
+  const hasCopyableBody = Boolean(message.content || message.sticker);
+  const isStickerBubble = Boolean(message.sticker) && !message.content && !message.attachments?.length && !message.interactive;
   const shareEligible = canShareMessage(message);
   const replyAvailable = !readOnly && Boolean(onReply) && canReplyMessage(message);
   const hasMessageActions = hasCopyableBody || shareEligible || forkEligible || replyAvailable || Boolean(workHref);
@@ -2604,7 +2676,7 @@ function MessageBubble({
         <div
           ref={cardRef}
           data-testid={`message-bubble-${message.id}`}
-          className="chat-bubble-card"
+          className={isStickerBubble ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"}
           {...cardProps}
         >
           {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
@@ -2992,13 +3064,15 @@ function renderInlineContent(
   participants: Actor[] | undefined,
   onMentionClick: ((targetId: string, displayName: string, element: HTMLElement) => void) | undefined,
   linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
 
   const segments = parseMentions(text);
   // Fast path: no mention segments — fall back to markdown-only rendering.
   if (segments.every((s) => s.kind === "text")) {
-    return renderInlineMarkdown(text, linkOpensInNewTab);
+    return renderInlineMarkdown(text, linkOpensInNewTab, lang, enlargeEmoji);
   }
 
   return segments.map((seg, idx) => {
@@ -3007,7 +3081,7 @@ function renderInlineContent(
         participants={participants} onMentionClick={onMentionClick} />;
     }
     // Text segment: apply inline markdown within it
-    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab, lang, false)}</React.Fragment>;
   });
 }
 
@@ -3117,27 +3191,34 @@ function renderInlineBareUrls(
   keyPrefix: string,
   linkOpensInNewTab: (url: string) => string,
   desktopImOrigin: string | null,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
 ) {
   if (!text.includes("://")) {
-    return <span key={keyPrefix}>{text}</span>;
+    return <span key={keyPrefix}>{renderInlineEmojiTextSlice(text, keyPrefix, lang, enlargeEmoji)}</span>;
   }
   const segments = splitBareUrls(text);
   if (segments.length === 1 && segments[0]?.kind === "text") {
-    return <span key={keyPrefix}>{text}</span>;
+    return <span key={keyPrefix}>{renderInlineEmojiTextSlice(text, keyPrefix, lang, enlargeEmoji)}</span>;
   }
   return segments.map((seg, i) => {
     const key = `${keyPrefix}-${i}`;
     if (seg.kind === "text") {
-      return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+      return <React.Fragment key={key}>{renderInlineEmojiTextSlice(seg.text, key, lang, false)}</React.Fragment>;
     }
     return renderInlineLinkElement(seg.url, seg.url, key, linkOpensInNewTab, desktopImOrigin);
   });
 }
 
-function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+function renderInlineTextWithLinks(
+  text: string,
+  keyPrefix: string,
+  linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+) {
   const desktopImOrigin = getDesktopImOrigin();
   if (!text.includes("](")) {
-    return renderInlineBareUrls(text, keyPrefix, linkOpensInNewTab, desktopImOrigin);
+    return renderInlineBareUrls(text, keyPrefix, linkOpensInNewTab, desktopImOrigin, lang, false);
   }
   const nodes: React.ReactNode[] = [];
   let plainStart = 0;
@@ -3149,7 +3230,7 @@ function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInN
     const chunk = text.slice(plainStart, end);
     nodes.push(
       <React.Fragment key={`${keyPrefix}-p-${partIdx++}`}>
-        {renderInlineBareUrls(chunk, `${keyPrefix}-u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+        {renderInlineBareUrls(chunk, `${keyPrefix}-u-${partIdx}`, linkOpensInNewTab, desktopImOrigin, lang, false)}
       </React.Fragment>,
     );
   };
@@ -3179,7 +3260,12 @@ function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInN
   return nodes;
 }
 
-function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
+function renderInlineMarkdown(
+  text: string,
+  linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
+) {
   const desktopImOrigin = getDesktopImOrigin();
   const nodes: React.ReactNode[] = [];
   let plainStart = 0;
@@ -3189,9 +3275,10 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
   const flushPlain = (end: number) => {
     if (end <= plainStart) return;
     const chunk = text.slice(plainStart, end);
+    const useLarge = enlargeEmoji && plainStart === 0 && end === text.length;
     nodes.push(
       <React.Fragment key={`t-${partIdx++}`}>
-        {renderInlineBareUrls(chunk, `u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+        {renderInlineBareUrls(chunk, `u-${partIdx}`, linkOpensInNewTab, desktopImOrigin, lang, useLarge)}
       </React.Fragment>,
     );
   };
@@ -3213,7 +3300,7 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
         flushPlain(i);
         nodes.push(
           <strong key={`b-${partIdx++}`}>
-            {renderInlineTextWithLinks(text.slice(i + 2, close), `bi-${partIdx}`, linkOpensInNewTab)}
+            {renderInlineTextWithLinks(text.slice(i + 2, close), `bi-${partIdx}`, linkOpensInNewTab, lang)}
           </strong>,
         );
         i = close + 2;
@@ -3264,7 +3351,8 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
   onNavigateMessage(id:string):void;
   onMentionClick?(targetId:string,displayName:string,element:HTMLElement):void;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
+  const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
   const isHuman = message.sender.type === "user";
   const isAgent = message.sender.type === "agent";
   const [shownAttachments, setShownAttachments] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -3291,14 +3379,26 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
   );
   const foldedOnly = Boolean(message.content) && !visibleText && foldedUrls.length > 0;
 
+  const historyMessageId = !message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
+    (isHuman && message.delivery_status === "pending")) ? message.id : undefined;
+  const enlargeHumanInlineEmoji = Boolean(visibleText) && isHuman && !message.pa_agent_id && !message.attachments?.length && shouldEnlargeInlineEmojis(visibleText);
+
   return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
+    {message.sticker && !message.content && (
+      <StickerMessageBody
+        sticker={message.sticker}
+        lang={lang}
+        bodyRef={bodyRef}
+        conversationId={message.conversation_id}
+        historyMessageId={historyMessageId}
+      />
+    )}
     {message.content && (
       <div
         ref={bodyRef}
         data-history-chat={message.conversation_id}
-        data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
-          (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
-        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
+        data-history-message={historyMessageId}
+        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${enlargeHumanInlineEmoji ? " chat-message-body--emoji-large" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
       >
         {visibleText && (
           isHuman && !message.pa_agent_id
@@ -3307,6 +3407,8 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
                 participants,
                 onMentionClick,
                 (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+                lang,
+                enlargeHumanInlineEmoji,
               )
             : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} />
         )}

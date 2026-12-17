@@ -49,10 +49,11 @@ export function isTrustedPersonalInput(metadata: Record<string, unknown>): boole
     || metadata.personal_trusted_owner_only_agent === true;
 }
 
-/** Check whether an inbound message carries only attachments with no text, card, or system body to review. */
+/** Check whether an inbound message carries only attachments with no text, sticker, card, or system body to review. */
 export function isAttachmentOnlyInput(input: RelayInput): boolean {
   return input.message.attachments.length > 0
     && !input.message.content.trim()
+    && !input.message.sticker
     && !input.message.interactive
     && !input.message.interaction_reply
     && !input.message.system_notice

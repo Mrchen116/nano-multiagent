@@ -128,6 +128,7 @@ ALLOWED = {
         "@nano/product-contracts/agent-lifecycle",
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",
+        "@nano/product-contracts/default-emojis",
     },
     "apps/desktop": {
         "@nano/product-contracts",

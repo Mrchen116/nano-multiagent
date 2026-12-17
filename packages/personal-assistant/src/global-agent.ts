@@ -9,7 +9,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -3212,7 +3212,7 @@ export class GlobalAgent {
     if (replyCtx) {
       const replyId = refs.messageRef(config.agentId, replyCtx.message_id);
       const replySender = replyCtx.sender.name || 'unknown';
-      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : '';
+      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : (replyCtx.sticker_text ?? '');
       if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
       lines.push(`[Replying to ${replyId} (${replySender}): ${excerpt}]`);
     }
@@ -3222,8 +3222,16 @@ export class GlobalAgent {
       input.metadata.interaction_contexts,
       input.message.interactive,
     );
-    const projectedBody = refs.projectMentions(config.agentId, rawBody);
-    lines.push(projectedBody);
+    if (input.message.sticker && !rawBody.trim()) {
+      lines.push(formatStickerForAgent(input.message.sticker));
+    } else {
+      const projectedBody = refs.projectMentions(config.agentId, rawBody);
+      lines.push(projectedBody);
+      if (input.message.sender_type === 'user' && !input.message.pa_agent_id) {
+        const emojiNote = formatInlineEmojiNoteForAgent(input.message.content);
+        if (emojiNote) lines.push(emojiNote);
+      }
+    }
 
     const images: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = [];
     const attachmentLines: string[] = [];

@@ -249,11 +249,21 @@ actor ChatRepository {
                 CREATE INDEX IF NOT EXISTS thread_reply_cache_order ON thread_reply_cache(conversation_id, root_id, position);
                 """)
         }
+        migrator.registerMigration("v14_default_emoji_stickers") { db in
+            let convColumns = try db.columns(in: "conversations").map(\.name)
+            if !convColumns.contains("last_message_sticker_json") {
+                try db.execute(sql: "ALTER TABLE conversations ADD COLUMN last_message_sticker_json TEXT")
+            }
+            let pendingColumns = try db.columns(in: "pending_sends").map(\.name)
+            if !pendingColumns.contains("sticker_json") {
+                try db.execute(sql: "ALTER TABLE pending_sends ADD COLUMN sticker_json TEXT")
+            }
+        }
         try migrator.migrate(queue)
         let policy = try persistence.policy()
         let handoffs = try persistence.loadHandoffs()
         try queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '13')")
+            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '14')")
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.origin', ?)", arguments: [partition.origin.absoluteString])
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.user_id', ?)", arguments: [partition.userID])
             try applyPolicy(policy, db: db)
@@ -455,9 +465,11 @@ actor ChatRepository {
                         let source: String = row["source_message_id"]
                         let attachments = (try? Self.decode([ChatAttachment].self, from: row["attachments_json"] as String? ?? "[]")) ?? []
                         let reply = try (row["reply_json"] as Data?).map { try JSONDecoder().decode(ChatReply.self, from: $0) }
+                        let sticker = (row["sticker_json"] as String?).flatMap { try? Self.decode(MessageSticker.self, from: $0) }
                         let draft = PendingSend(
                             key: row["attempt_key"],
                             content: content,
+                            sticker: sticker,
                             attachments: attachments,
                             requestBody: body,
                             reply: reply,
@@ -811,7 +823,7 @@ actor ChatRepository {
                 if previewID == nil || previewID == messageID {
                     // Discard is authority to invalidate a preview, not to promote an unknown
                     // older window over the server's latest. Reset ordering as well as text.
-                    try db.execute(sql: "UPDATE conversations SET last_message_preview=NULL, last_message_sender_name=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?",
+                    try db.execute(sql: "UPDATE conversations SET last_message_preview=NULL, last_message_sender_name=NULL, last_message_sticker_json=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?",
                                    arguments: [conversation])
                     try db.execute(sql: "DELETE FROM cache_meta WHERE key=?", arguments: [identityKey])
                     if previewID == messageID { try Self.refreshConversationProjection(conversation, db: db) }
@@ -1069,18 +1081,20 @@ actor ChatRepository {
     private static func upsertPendingRow(_ attempt: SendAttempt, db: Database) throws {
         guard let body = attempt.draft.requestBody else { throw ChatRepositoryError.staleWrite }
         let attachments = try encode(attempt.draft.attachments)
+        let sticker = try attempt.draft.sticker.map { String(decoding: try encode($0), as: UTF8.self) }
         let now = iso(Date())
         let createdAt = attempt.draft.createdAt ?? now
         try db.execute(sql: """
             INSERT INTO pending_sends(
                 conversation_id,source_message_id,attempt_key,content,attachments_json,request_body,
-                created_at,last_error,updated_at,reply_json,thread_root_message_id,failure_kind,error_code
+                created_at,last_error,updated_at,reply_json,thread_root_message_id,failure_kind,error_code,sticker_json
             )
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(conversation_id,source_message_id,attempt_key) DO UPDATE SET
                 last_error=COALESCE(excluded.last_error, pending_sends.last_error),
                 failure_kind=COALESCE(excluded.failure_kind, pending_sends.failure_kind),
                 error_code=COALESCE(excluded.error_code, pending_sends.error_code),
+                sticker_json=COALESCE(excluded.sticker_json, pending_sends.sticker_json),
                 updated_at=excluded.updated_at
             """, arguments: [
                 attempt.conversationID,
@@ -1095,7 +1109,8 @@ actor ChatRepository {
                 try attempt.draft.reply.map(encodeReply),
                 attempt.draft.threadRootMessageID,
                 attempt.draft.failureKind,
-                attempt.draft.errorCode
+                attempt.draft.errorCode,
+                sticker
             ])
     }
 
@@ -1160,7 +1175,7 @@ actor ChatRepository {
             "unread_count", "main_unread_count", "unread_thread_count", "last_message_preview", "last_message_at", "created_at", "run_state",
             "source_agent_id", "source_node_id", "external_source", "external_chat_id", "visibility",
             "dissolved_at", "is_member", "can_write", "write_blocked_reason", "is_observer", "can_change_visibility",
-            "participant_ids_json", "sort_at", "refreshed_at", "last_message_sender_name", "last_message_card_json", "last_message_notice_json",
+            "participant_ids_json", "sort_at", "refreshed_at", "last_message_sender_name", "last_message_sticker_json", "last_message_card_json", "last_message_notice_json",
         ]
         let updates = columns.dropFirst().map { column in
             column == "sort_at" ? "sort_at=MAX(conversations.sort_at, excluded.sort_at)" : "\(column)=excluded.\(column)"
@@ -1180,6 +1195,7 @@ actor ChatRepository {
         guard revision >= (try executionCleanupRevision(item.id, db: db)) else { throw ChatRepositoryError.staleWrite }
         try applyExecutionCleanup(item.id, revision: revision, db: db)
         let notice = try item.last_message_system_notice.map { String(decoding: try encode($0), as: UTF8.self) }
+        let sticker = try item.last_message_sticker.map { String(decoding: try encode($0), as: UTF8.self) }
         let card = try item.last_message_card.map { String(decoding: try encode($0), as: UTF8.self) }
         let participantIDs = (try? encode(item.participant_ids)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         try db.execute(sql: conversationUpsert, arguments: [item.id, item.title, item.type, item.direct_kind, item.owner_id, item.creator_id,
@@ -1190,7 +1206,7 @@ actor ChatRepository {
                              item.visibility, item.dissolved_at, item.is_member.map { $0 ? 1 : 0 },
                              item.can_write.map { $0 ? 1 : 0 }, item.write_blocked_reason, item.is_observer.map { $0 ? 1 : 0 },
                              item.can_change_visibility.map { $0 ? 1 : 0 }, participantIDs,
-                             item.last_message_at ?? item.created_at, iso(Date()), item.last_message_sender_name, card, notice])
+                             item.last_message_at ?? item.created_at, iso(Date()), item.last_message_sender_name, sticker, card, notice])
         // A server list/detail refresh supplies time and preview but no identity; do not
         // associate its card title with a previously cached row merely by equal timestamp.
         try db.execute(sql: "DELETE FROM cache_meta WHERE key IN (?,?)", arguments: ["preview.message_id.\(item.id)", "preview.awaiting_server.\(item.id)"])
@@ -1237,7 +1253,7 @@ actor ChatRepository {
         try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM messages WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=?", arguments: [id])
-        try db.execute(sql: "UPDATE conversations SET trimmed_at=NULL, last_message_preview=NULL, last_message_sender_name=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?", arguments: [id])
+        try db.execute(sql: "UPDATE conversations SET trimmed_at=NULL, last_message_preview=NULL, last_message_sender_name=NULL, last_message_sticker_json=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?", arguments: [id])
         try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key,value) VALUES(?, '1')", arguments: ["timeline.earlier_incomplete.\(id)"])
         try db.execute(sql: "DELETE FROM cache_meta WHERE key IN (?,?)", arguments: ["preview.message_id.\(id)", "preview.awaiting_server.\(id)"])
         try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key,value) VALUES(?,?)", arguments: ["execution.cleanup_revision.\(id)", String(revision)])
@@ -1283,11 +1299,14 @@ actor ChatRepository {
         if let latestAt {
             guard message.created_at > latestAt || (message.created_at == latestAt && latestID == message.id) else { return }
         }
+        let stickerJSON = try message.sticker.map { String(decoding: try encode($0), as: UTF8.self) }
         try db.execute(sql: """
             UPDATE conversations SET last_message_preview=?, last_message_sender_name=?,
+                last_message_sticker_json=?,
                 last_message_card_json=CASE WHEN ? THEN '{}' ELSE NULL END, last_message_notice_json=?,
                 last_message_at=?, sort_at=MAX(sort_at, ?), refreshed_at=? WHERE id=?
             """, arguments: [preview(of: message), message.sender.display_name ?? message.sender.id,
+                             stickerJSON,
                              message.interactive != nil && preview(of: message) == nil,
                              try message.system_notice.map { String(decoding: try encode($0), as: UTF8.self) },
                              message.created_at, message.created_at, iso(Date()), id])
@@ -1295,6 +1314,9 @@ actor ChatRepository {
     }
 
     private static func preview(of message: ChatMessage) -> String? {
+        if let sticker = message.sticker {
+            return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+        }
         let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { return text }
         if let first = message.attachments.first {
@@ -1409,7 +1431,8 @@ actor ChatRepository {
                                 unread_thread_count: row["unread_thread_count"],
                                 last_message_preview: row["last_message_preview"],
                                 last_message_sender_name: row["last_message_sender_name"],
-                                 last_message_card: (row["last_message_card_json"] as String?).flatMap { try? decode(ChatCardPreview.self, from: $0) },
+                                last_message_sticker: (row["last_message_sticker_json"] as String?).flatMap { try? decode(MessageSticker.self, from: $0) },
+                                last_message_card: (row["last_message_card_json"] as String?).flatMap { try? decode(ChatCardPreview.self, from: $0) },
                                  last_message_system_notice: (row["last_message_notice_json"] as String?).flatMap { try? decode(ChatPreviewNotice.self, from: $0) },
                                  last_message_at: row["last_message_at"], created_at: row["created_at"],
                                 run_state: row["run_state"], source_agent_id: row["source_agent_id"],

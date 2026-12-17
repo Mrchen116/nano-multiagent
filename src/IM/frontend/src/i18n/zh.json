@@ -1955,6 +1955,18 @@
       "invalidatedAgentDisabled": "审批已失效 · Agent 已停用",
       "invalidatedScopeRestricted": "审批已失效 · 协作权限已变更"
     },
+    "emoji": {
+      "buttonLabel": "表情",
+      "pickerTitle": "表情与贴纸",
+      "searchPlaceholder": "搜索表情或贴纸...",
+      "clearSearch": "清空搜索",
+      "emptySearch": "没有找到匹配的表情",
+      "recent": "最近使用",
+      "categoryDaily": "日常表情",
+      "categoryWork": "工作协作",
+      "tabInline": "默认表情",
+      "tabStickers": "Crewden 团子"
+    },
     "slash": {
       "header": "选择 slash 命令或 skill",
       "commands": "命令",

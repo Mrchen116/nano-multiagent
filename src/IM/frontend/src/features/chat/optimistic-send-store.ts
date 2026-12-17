@@ -8,7 +8,7 @@ import {
   getConversation,
   lookupMessageAttempt,
 } from "./chat-api";
-import type { Attachment, Message, ReplyReference } from "./chat-types";
+import type { Attachment, Message, MessageSticker, ReplyReference } from "./chat-types";
 import {
   registerComposerCleanupHooks,
   type ComposerDraftMention,
@@ -40,6 +40,7 @@ export interface OptimisticSendItem {
   conversationId: string;
   threadRootMessageId?: string;
   text: string;
+  sticker?: MessageSticker;
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
@@ -71,6 +72,7 @@ export interface EnqueueOptimisticSendInput {
   threadRootMessageId?: string;
   isDirectChat: boolean;
   text: string;
+  sticker?: MessageSticker;
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
@@ -80,6 +82,7 @@ export interface EnqueueOptimisticSendInput {
   /** Optional custom sender used by component tests that pass a mock onSend seam. */
   customSend?: (args: {
     text: string;
+    sticker?: MessageSticker;
     attachments: Attachment[];
     idempotencyKey: string;
     replyToMessageId?: string;
@@ -362,6 +365,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
           },
           {
             text: item.text,
+            ...(item.sticker ? { sticker: item.sticker } : {}),
             attachments: item.attachments,
             ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
             ...(item.threadRootMessageId ? { threadRootMessageId: item.threadRootMessageId } : {}),
@@ -421,6 +425,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
     if (customSend) {
       created = await customSend({
         text: item.text,
+        ...(item.sticker ? { sticker: item.sticker } : {}),
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
@@ -431,6 +436,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
       created = await createMessage({
         conversationId: item.conversationId,
         content: item.text,
+        ...(item.sticker ? { sticker: item.sticker } : {}),
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
@@ -607,6 +613,7 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
     conversationId: input.conversationId,
     ...(input.threadRootMessageId ? { threadRootMessageId: input.threadRootMessageId } : {}),
     text: input.text,
+    ...(input.sticker ? { sticker: input.sticker } : {}),
     displayDraft: input.displayDraft,
     draftMentions: [...input.draftMentions],
     draftTaskLinks: [...(input.draftTaskLinks ?? [])],
@@ -749,6 +756,7 @@ export async function hydrateOptimisticSends(
         conversationId: attempt.conversationId,
         ...(attempt.threadRootMessageId ? { threadRootMessageId: attempt.threadRootMessageId } : {}),
         text: attempt.text,
+        ...(attempt.sticker ? { sticker: attempt.sticker } : {}),
         displayDraft: attempt.draft?.draft ?? attempt.text,
         draftMentions: attempt.draft?.draftMentions ?? [],
         draftTaskLinks: attempt.draft?.draftTaskLinks ?? [],

@@ -127,6 +127,7 @@ struct ThreadView: View {
     @State private var highlightedID: String?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var pickingPhoto = false
+    @State private var showEmojiPicker = false
     @State private var importing = false
     @State private var previewDraftImage: UIImage?
     @State private var confirmReeditKey: String?
@@ -356,6 +357,9 @@ struct ThreadView: View {
         }
         .onChange(of: draftText) { _, _ in dismissedCompletion = false }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $showEmojiPicker) {
+            emojiPickerSheetContent
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
             if let previewDraftImage {
@@ -744,6 +748,45 @@ struct ThreadView: View {
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
 
+    private var emojiPickerSheetContent: some View {
+        EmojiPickerSheet(
+            userID: store.user.id,
+            onSelectInlineEmoji: { _, token in
+                insertInlineEmoji(token)
+            },
+            onSelectSticker: { sticker in
+                voice.clearNotice()
+                let selectedQuote = quote
+                _ = store.enqueueThreadStickerSend(conversation.id, rootID: root.id, sticker: sticker, reply: selectedQuote)
+                if selectedQuote != nil {
+                    quote = nil
+                }
+            }
+        )
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func insertInlineEmoji(_ token: String) {
+        let previous = draftText
+        let ns = previous as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let replaceRange = NSRange(location: clampedLoc, length: clampedLen)
+        let nextText = ns.replacingCharacters(in: replaceRange, with: token)
+        let shiftedLinks = ComposerTaskLink.shift(
+            draftTaskLinksValue,
+            in: previous,
+            replacing: replaceRange,
+            with: token,
+            nextText: nextText
+        )
+        let nextCaret = clampedLoc + (token as NSString).length
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: nextText, taskLinks: shiftedLinks)
+        selection = NSRange(location: nextCaret, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
+    }
+
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
         let members = ChatText.filterMentionParticipants(
             liveConversation.participants,
@@ -897,6 +940,19 @@ struct ThreadView: View {
                         .accessibilityLabel(L("添加附件", "Add attachment"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
+                    Button {
+                        showEmojiPicker = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.title2)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(NanoTheme.muted)
+                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
+                    .accessibilityIdentifier("thread.composer.emoji.button")
+                    .opacity(voice.isHolding ? 0 : 1)
+                    .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
                         ComposerTextView(
                             text: draftBinding,

@@ -2877,6 +2877,93 @@ final class ChatStore {
         return item.key
     }
 
+    /// Synchronously enqueue a 0ms optimistic Crewden Buddies sticker without clearing unsent draft text.
+    @discardableResult
+    func enqueueStickerSend(_ id: String, sticker: MessageSticker) -> String? {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
+        let clickedReply = replies[id]
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let isDirect = !isGroupConversation(id)
+        let rawDraft = PendingSend(
+            content: "",
+            sticker: sticker,
+            attachments: [],
+            requestBody: nil,
+            reply: clickedReply,
+            threadRootMessageID: nil,
+            createdAt: createdAt
+        )
+        let prepared = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: prepared,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: isDirect,
+            isDirectChat: isDirect,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        errors[id] = nil
+        if clickedReply != nil {
+            replies[id] = nil
+        }
+        if isDirect {
+            interactionDrafts.beginDmSend(id)
+            dmBarrierKeys.insert(item.key)
+        }
+        startDrainScope(conversationID: id, threadRootID: nil)
+        return item.key
+    }
+
+    /// Synchronously enqueue a 0ms optimistic thread sticker reply without clearing unsent thread text.
+    @discardableResult
+    func enqueueThreadStickerSend(
+        _ id: String,
+        rootID: String,
+        sticker: MessageSticker,
+        reply: ChatReply? = nil
+    ) -> String? {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let rawDraft = PendingSend(
+            content: "",
+            sticker: sticker,
+            attachments: [],
+            requestBody: nil,
+            reply: reply,
+            threadRootMessageID: rootID,
+            createdAt: createdAt
+        )
+        let prepared = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: prepared,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: false,
+            isDirectChat: false,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        startDrainScope(conversationID: id, threadRootID: rootID)
+        return item.key
+    }
+
     /// Synchronously enqueue a 0ms optimistic thread reply with Idempotency-Key and FIFO delivery.
     @discardableResult
     func enqueueThreadSend(
@@ -3016,7 +3103,8 @@ final class ChatStore {
 
     /// Apply a re-edited main-chat failed bubble directly into the main composer.
     func applyReeditToMainComposer(_ key: String) {
-        guard let item = optimisticMessages.first(where: { $0.key == key }) else { return }
+        guard let item = optimisticMessages.first(where: { $0.key == key }),
+              item.draft.sticker == nil else { return }
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
         cancelDraftPhotoUploads(for: cid)

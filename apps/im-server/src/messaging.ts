@@ -28,6 +28,7 @@ import {
 import { matchesExternalChannel } from './channels.js';
 import { conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
+import { findSticker, formatStickerPreview, type MessageSticker } from '@nano/product-contracts';
 import { chatTaskCards, interactiveResponse, modelInteractiveContent, type AgentPublication, type ChatPublicationReceipt, type TaskCardRef } from '@nano/product-contracts';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
@@ -368,7 +369,7 @@ export class Messaging {
     if (!visible.length) return [];
     const ids = JSON.stringify(visible.map(({c}) => c.id));
     const previews = new Map(all(this.db, `
-      SELECT c.id, m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
+      SELECT c.id, m.content, m.sticker_json, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
         u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
         CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name,
         r.revision, ap.node_id,
@@ -401,7 +402,10 @@ export class Messaging {
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
     const content = lastMessage?.content?.trim() ?? "";
-    const preview = content || storedPreview;
+    const lastSticker = lastMessage?.sticker_json
+      ? (() => { try { return JSON.parse(lastMessage.sticker_json) as MessageSticker; } catch { return null; } })()
+      : null;
+    const preview = content || (lastSticker ? formatStickerPreview(lastSticker, 'zh') : storedPreview);
     const senderName = c.type === "group" && !lastMessage?.system_notice_json
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
@@ -449,6 +453,7 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
+      last_message_sticker: !content && lastSticker ? lastSticker : null,
       last_message_system_notice: projectFailureNoticeForViewer(
         this.db,
         JSON.parse(lastMessage?.system_notice_json ?? "null"),
@@ -777,6 +782,7 @@ export class Messaging {
     if(!['user','agent'].includes(original.sender_type)||!['completed','sent','pending'].includes(original.delivery_status))fail(422,'reply target is not available');
     const source=this.message(original.id);
     return {message_id:source.id,sender:source.sender,content:source.content,attachments:source.attachments,
+      ...(source.sticker ? {sticker:source.sticker} : {}),
       ...(source.interactive ? {interactive:modelInteractiveContent(source.interactive)} : {})};
   }
 
@@ -945,7 +951,15 @@ export class Messaging {
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
     if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
-    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length)
+    const sticker = b.sticker ?? undefined;
+    if (sticker !== undefined) {
+      if (p.kind === 'gateway' || type !== 'user') fail(403, 'Only human messages may send stickers');
+      if (!findSticker(sticker.pack_id, sticker.sticker_id)) fail(422, 'invalid sticker');
+      if (b.content?.trim() || attachments.length || b.interactive || b.task_cards?.length) {
+        fail(422, 'sticker messages must not include text, attachments, or cards');
+      }
+    }
+    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
@@ -969,7 +983,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       const relays = this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
@@ -1612,9 +1626,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const directory = mentionDirectory(db, user.id, hits);
     const messages = hits.map(({row, message, chat}) => {
       const readable = readableMentions(message.content, chat.participants, directory);
+      const stickerLabel = !readable && message.sticker ? formatStickerPreview(message.sticker, 'zh') : '';
       const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
-        : readable;
+        : (readable || stickerLabel);
       const hit = findSnippetMatch(content, highlightTerms);
       const position = hit ? hit.index : 0;
       const hitLength = hit ? hit.length : term.length;
