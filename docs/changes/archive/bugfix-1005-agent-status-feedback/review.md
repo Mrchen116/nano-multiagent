@@ -1,5 +1,41 @@
 # bugfix-1005：聊天与助手设置反馈审查
 
+## 12 月 18 日按纠正后的 #4 复审
+
+- validated_at: `65232cdcb`
+- executed_base 与 effective_base 为 `9ec08526f`，effective_through 为 `65232cdcb`。相对已评审 PR 版本 `ee65703c4`，#4 以管理者按需查看本条失败原文为准，撤销先前的分类及配套说明。历史 #4 结论不再适用。
+- change-merge 集成检查覆盖 #794 合入的等待状态与终态、用户事件、同一人名下多个助手、列表和详细消息的区别。采用 develop 的校验资源并通过生成一致性检查。无需要回填的历史数据。
+- 独立 gate4 对 `63d1f7c33` 的判定为 Blocked (Inconclusive)，含 R3-C1 要求修改和待补验的原生旅程。
+
+### R3-C1 · CRITICAL · confirmed
+
+审查者在双助手会话复现同一 owner_id 的运行身份可从历史和会话列表取得其他助手的完整错误且标为可重试。回流通知和实际 agent_management 查询没有此问题，personal_sources 的列表仍受影响。
+
+Author Resolution · accepted。先复现失败，再用现有 isReservedUsername 排除运行身份。历史和重试共用人类管理权限，列表统一仅提供分类和公共状态，原文只通过管理者的详细消息传递。新增同主人协作助手读取与重试、个人助手来源、管理者预览回归。
+
+### 执行者验证
+
+- 原页面需先进入更多，347 字符样本在 240 字符处截断，丢失末行。修后验证同样本的完整显示、换行和复制、刷新。额外禁用浏览器 Clipboard API 模拟内网 HTTP，首次回退复制少了末尾换行，修复后读回 347 字符一致。真实隔离 Node 和 IM 经受控错误上游得到运行时返回的完整 469 字符错误，分类为 execution_failed，无换小模型建议。
+- 真实个人助手私聊调用 agent_management，核对实际后续模型请求和回复。跨 Agent 权限和 personal_sources 另用真实服务代码及内存库测试，没有以该查询代替其他路径。
+- 后端和契约 8 文件 56 项通过，权限修正后定向 5 文件 42 项通过。前端 4 文件 75 项、普通 HTTP 复制调整后组件 6 项通过。以上范围有交集。pnpm build、typecheck、check:client-contracts 和前端生产构建通过，权限修正后再跑 IM 构建及类型检查。
+- 隔离 iOS 模拟器 XCTest 448 项中 447 项通过，1 项文件保护需真机，Swift Testing 104 项通过。首次自动点击未打开面板，后续按可见按钮位置点击。调整触控区域和文字颜色后，最终原生 XCTest 在真实 IM 聊天打开详情、滚动至末行、复制和关闭，重试仍可操作。1,756 字符的输入和两次读取的剪贴板逐字节一致。原生旅程使用临时 UI 测试，未将端口和账号写入仓库。
+- 证据位于仓外 details 目录，before.mp4、final.mp4、mobile.mp4、journey3.log、ios-*.png 及逐项测试日志。未验证真机、Windows 安装包或生产服务。
+
+### 最终独立判断
+
+| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
+|---|---|---|---|
+| R3-C1 | change-code-review + agent-context-review，gate4 定向复验 | pass | closed。独立双助手夹具核实协作者历史和列表无原文，重试 403。人类管理者聊天保留原文、列表只给摘要。核对 personal_sources 及真实 agent_management 后续请求。 |
+| #4 Web 与 Desktop 共用 UI | frontend-experience-review + product-journey-review，gate4 增量与定向复验 | pass | 真实节点和受控回执，桌面、390 和 320 像素，滚动、复制、刷新、Escape 恢复焦点。最终 IM 独立浏览器对照 347 字符。 |
+| #4 iOS | 同上，gate4 定向复验 | pass | 复核 journey3.xcresult、点击和滚动记录、五张原生画面、两份剪贴板均与 1761 字节输入一致。 |
+| #5 / #9 | change-code-review，gate4 增量 | retained | 前轮 a665ef005 已验更新和模型设置，相关逻辑未更改。复核 #794 合入的等待终态，真实失败后及刷新不再等待。 |
+| corrected-delta | change-code-review，gate4 定向复验 | aligned | 检查归并预览，五份增量覆盖六项要求，保留新等待契约并删除原内存分类。 |
+
+整体结论 Approved。无未关闭问题。无生产部署或合入操作。以下为上一轮历史记录，其中内存分类与相关工具测试已撤回，不作为本轮交付内容。
+
+---
+
+
 ## 范围与版本
 
 - 本次问题与需求见 incident.md，设计及验收见 design.md 的 M1-feedback。整体结论 Approved。
