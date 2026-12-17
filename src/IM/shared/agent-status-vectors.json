@@ -1,0 +1,194 @@
+[
+  {
+    "name": "online healthy enabled",
+    "input": {
+      "node_status": "online",
+      "health_state": "healthy",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "online",
+      "avatar_dot": "online",
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "online with null health",
+    "input": {
+      "node_status": "online",
+      "health_state": null,
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "online",
+      "avatar_dot": "online",
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "online degraded",
+    "input": {
+      "node_status": "online",
+      "health_state": "degraded",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "degraded",
+      "avatar_dot": "degraded",
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "offline overrides degraded",
+    "input": {
+      "node_status": "offline",
+      "health_state": "degraded",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "offline",
+      "avatar_dot": "offline",
+      "device_status": "offline"
+    }
+  },
+  {
+    "name": "node degraded maps agent to offline but device to degraded",
+    "input": {
+      "node_status": "degraded",
+      "health_state": "healthy",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "offline",
+      "avatar_dot": "offline",
+      "device_status": "degraded"
+    }
+  },
+  {
+    "name": "unbound null node_status maps to offline and unknown device",
+    "input": {
+      "node_status": null,
+      "health_state": null,
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "offline",
+      "avatar_dot": "offline",
+      "device_status": "unknown"
+    }
+  },
+  {
+    "name": "PA runtime_unavailable on online node maps to offline",
+    "input": {
+      "node_status": "online",
+      "health_state": "healthy",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": true
+    },
+    "expected": {
+      "display_status": "offline",
+      "avatar_dot": "offline",
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "disabled on online healthy node has no green dot while device stays online",
+    "input": {
+      "node_status": "online",
+      "health_state": "healthy",
+      "lifecycle_disabled": true,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "disabled",
+      "avatar_dot": null,
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "disabled overrides degraded and offline",
+    "input": {
+      "node_status": "offline",
+      "health_state": "degraded",
+      "lifecycle_disabled": true,
+      "lifecycle_stopping": false,
+      "is_deleted": false,
+      "runtime_unavailable": true
+    },
+    "expected": {
+      "display_status": "disabled",
+      "avatar_dot": null,
+      "device_status": "offline"
+    }
+  },
+  {
+    "name": "stopping on online node immediately extinguishes green dot",
+    "input": {
+      "node_status": "online",
+      "health_state": "healthy",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": true,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "stopping",
+      "avatar_dot": null,
+      "device_status": "online"
+    }
+  },
+  {
+    "name": "stopping overrides offline and degraded",
+    "input": {
+      "node_status": "offline",
+      "health_state": "degraded",
+      "lifecycle_disabled": false,
+      "lifecycle_stopping": true,
+      "is_deleted": false,
+      "runtime_unavailable": false
+    },
+    "expected": {
+      "display_status": "stopping",
+      "avatar_dot": null,
+      "device_status": "offline"
+    }
+  },
+  {
+    "name": "deleted overrides disabled stopping and online",
+    "input": {
+      "node_status": "online",
+      "health_state": "degraded",
+      "lifecycle_disabled": true,
+      "lifecycle_stopping": true,
+      "is_deleted": true,
+      "runtime_unavailable": true
+    },
+    "expected": {
+      "display_status": "deleted",
+      "avatar_dot": null,
+      "device_status": "online"
+    }
+  }
+]

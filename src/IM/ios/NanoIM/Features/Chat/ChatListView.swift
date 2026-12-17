@@ -146,10 +146,24 @@ struct ChatListView: View {
             }
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
-                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id), presence: store.agentPresence(for: personal?.binding?.agent_id ?? chat.peerAgent?.id)) { open(chat.id) }
+                    let paStatus = personalDisplayStatus(agentID: personal?.binding?.agent_id ?? chat.peerAgent?.id)
+                    personalRow(
+                        chat: chat,
+                        conversationID: chat.id,
+                        name: chat.title,
+                        identity: .conversation(chat, selfID: store.user.id),
+                        displayStatus: paStatus
+                    ) { open(chat.id) }
                         .modifier(ChatRowActions(chat: chat, allowPin: false, patch: patch, markRead: markAllRead))
                 } else if let binding = personal?.binding, let id = personalID {
-                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding), presence: store.agentPresence(for: binding.agent_id)) { open(id) }
+                    let paStatus = personalDisplayStatus(agentID: binding.agent_id)
+                    personalRow(
+                        chat: nil,
+                        conversationID: id,
+                        name: binding.display_name,
+                        identity: .personal(binding),
+                        displayStatus: paStatus
+                    ) { open(id) }
                 } else if personal != nil {
                     setupRow
                 }
@@ -179,6 +193,14 @@ struct ChatListView: View {
                 if !enabled && category == "people" { category = "all" }
             }
             .task { await readPersonal() }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard note.object as? IMClient === store.client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      let paAgentID = personal?.binding?.agent_id,
+                      data["agent_id"].stringValue == paAgentID,
+                      data["runtime_unavailable"] != .null else { return }
+                Task { await readPersonal() }
+            }
             .refreshable {
                 await store.loadConversations()
                 await readPersonal()
@@ -252,11 +274,28 @@ struct ChatListView: View {
             .listRowSeparator(.hidden)
     }
 
+    private func personalDisplayStatus(agentID: String?) -> AgentDisplayStatusContract? {
+        let bindingUnavailable = personal?.binding?.status == "unavailable"
+        if let agentID, let contact = store.agentContacts[agentID] {
+            let unavailable = contact.runtime_unavailable ?? bindingUnavailable
+            return resolveAgentDisplayStatus(
+                nodeStatus: contact.status,
+                healthState: contact.health?.state,
+                lifecycleDisabled: contact.lifecycle_disabled == true,
+                lifecycleStopping: contact.lifecycle_stopping == true,
+                isDeleted: false,
+                runtimeUnavailable: unavailable
+            )
+        }
+        return bindingUnavailable ? .offline : nil
+    }
+
     private func personalRow(chat: Conversation?, conversationID: String?, name: String, identity: AvatarIdentity,
-                             presence: AgentPresenceStatus? = nil, open: @escaping () -> Void) -> some View {
+                             displayStatus: AgentDisplayStatusContract? = nil, open: @escaping () -> Void) -> some View {
         let emptyPrompt = chat != nil && chat?.last_message_at == nil
             ? L("开始第一次交办", "Start your first request") : L("打开聊天", "Open chat")
         let rowID = chat?.id ?? conversationID
+        let presence = displayStatus.flatMap(resolveAgentAvatarDot)
         return Button(action: open) {
             HStack(spacing: 12) {
                 AvatarView(id: identity, size: 55, presence: presence)
@@ -269,6 +308,9 @@ struct ChatListView: View {
                     }
                     HStack(spacing: 6) {
                         Text(name).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if displayStatus == .disabled {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        }
                         if chat?.is_muted == true { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
@@ -310,7 +352,10 @@ struct ChatListView: View {
     }
 
     private func conversationRow(_ chat: Conversation) -> some View {
-        let rowPresence: AgentPresenceStatus? = chat.category == "agent" ? store.agentPresence(for: chat.peerAgent?.id) : nil
+        let directAgentID: String? = (chat.category == "agent" && chat.is_observer != true && chat.direct_kind != "agent-agent")
+            ? chat.peerAgent?.id : nil
+        let rowStatus = store.agentDisplayStatus(for: directAgentID)
+        let rowPresence = store.agentAvatarDot(for: directAgentID)
         return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
                 AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
@@ -318,6 +363,9 @@ struct ChatListView: View {
                     HStack(spacing: 5) {
                         Text(chat.title).font(.body.weight(chat.unread_count > 0 ? .bold : .semibold))
                             .foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if rowStatus == .disabled {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        }
                         if chat.is_pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         if chat.is_muted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         Spacer(minLength: 0)

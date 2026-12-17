@@ -40,10 +40,22 @@ struct AgentOverviewActivity: View {
     private var headline: String {
         if failed { return L("暂时无法更新近况", "Could not refresh activity") }
         guard let activity else { return L("正在查看近况…", "Checking activity…") }
-        if activity.main_execution == "idle" && !activity.confirmedChildren && activity.node_connection_state == "online" {
+        if activity.displayStatus != .online {
+            return AgentActivityPresentation.headline(for: activity, inOverview: true)
+        }
+        if activity.main_execution == "idle" && !activity.confirmedChildren {
             return L("协作进度暂未确认", "Delegated work status is unavailable")
         }
         return AgentActivityPresentation.headline(for: activity, inOverview: true)
+    }
+
+    private var rowTone: CrewdenIconTone {
+        guard let status = activity?.displayStatus else { return .brand }
+        switch status {
+        case .online: return .brand
+        case .degraded: return .warm
+        case .offline, .stopping, .disabled, .deleted: return .neutral
+        }
     }
 
     var body: some View {
@@ -51,7 +63,7 @@ struct AgentOverviewActivity: View {
             NavigationLink {
                 AgentWorkView(client: client, agentID: agentID, canManage: owned, onOpenChat: onOpenChat, displayName: name)
             } label: {
-                CrewdenRow(L("工作", "Work"), subtitle: headline, symbol: "clock.arrow.circlepath", tone: .brand) {
+                CrewdenRow(L("工作", "Work"), subtitle: headline, symbol: "clock.arrow.circlepath", tone: rowTone) {
                     Image(systemName: "chevron.right").font(.caption)
                 }
             }.buttonStyle(.plain).accessibilityLabel(L("工作记录", "Work records")).accessibilityValue(headline)

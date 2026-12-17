@@ -1,4 +1,6 @@
-import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
+import { readingTimeline } from "../reading-timeline";
+import { MessageFrame, ReadTextMessage } from "./message-frame";
+import { useDesktopHistoryPage, useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
@@ -7,7 +9,7 @@ import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
-import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
+import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference } from "../chat-types";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
@@ -21,7 +23,6 @@ import {
   type ComposerSnapshot,
   type ComposerUpload,
 } from "./composer-draft-store";
-import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
 import { reconstructWireContent, trimDraftWithMentions } from "./mention-parser";
 import {
@@ -195,15 +196,8 @@ function ThreadMessageRow({
   );
 
   return (
-    <div
-      id={`thread-message-${message.id}`}
-      data-message-id={message.id}
-      tabIndex={-1}
-      className={`chat-thread-message${highlighted ? " im-work-message-target" : ""}`}
-    >
-      {avatar}
-      <div className="chat-thread-message-body">
-        <div className="chat-thread-byline">
+    <MessageFrame thread message={message} avatar={avatar} selected={highlighted} receipt={receipt}
+      sender={<>
           {onQuickMention ? (
             <button
               type="button"
@@ -219,9 +213,7 @@ function ThreadMessageRow({
           )}
           {message.pa_agent_id && <span>{t("pa.sentOnBehalf")}</span>}
           {message.delegation && <span>{message.delegation.label}</span>}
-          <time dateTime={message.created_at}>{formatHM(message.created_at)}</time>
-          {receipt}
-        </div>
+      </>}>
         <div ref={cardRef} className="chat-bubble-card" {...cardProps}>
           {quote}
           {renderBody({
@@ -261,8 +253,7 @@ function ThreadMessageRow({
             testIdPrefix="thread-"
           />
         </div>
-      </div>
-    </div>
+    </MessageFrame>
   );
 }
 
@@ -747,12 +738,13 @@ export function ThreadColumn({
     () => buildReplacedInteractiveIds(threadMessages),
     [threadMessages],
   );
-  // Date/time dividers apply to replies (data.items) only, leaving pinned root clean.
-  const replyTimeDividers = useMemo(() => {
-    if (!data?.items.length) return new Map<string, string>();
-    const items: TimelineItem[] = data.items.map((entry) => ({ type: "message", message: entry.message }));
-    return timelineTimeDividers(items, i18n.language || "zh-CN");
-  }, [data?.items, i18n.language]);
+  const showHistory = allowSavedHistory && !denied && !targetId;
+  const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
+  const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
+  const savedReplies = useDesktopHistoryPage(conversation.id, rootId, showHistory);
+  const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
+  const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
+  useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
 
   const replyToThreadMessage = useCallback(
     (message: Message) => {
@@ -953,60 +945,32 @@ export function ThreadColumn({
                     {t(pausedOlder ? "chat.messagePane.savedMiss" : fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
                   </button>
                 )}
-                <DesktopHistoryRows
-                  id={conversation.id}
-                  root={rootId}
-                  onlineIds={new Set(data.items.map((item) => item.message.id))}
-                  participants={conversation.participants}
-                  selfUserId={selfUserId}
-                  showSender
-                />
-                {data.items.map((item) => {
-                  const divider = replyTimeDividers.get(item.message.id);
-                  return (
-                    <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
-                      {divider && (
-                        <time
-                          dateTime={item.message.created_at}
-                          data-testid="thread-time-divider"
-                          className="block my-3 text-center text-xs text-[var(--im-text-muted)]"
-                        >
-                          {divider}
-                        </time>
-                      )}
-                      {bubble(item.message)}
-                    </React.Fragment>
-                  );
-                })}
-                {tailOptimistic.map(renderOptimisticRow)}
               </>
             )}
-            {!data && !denied && allowSavedHistory && (
-              <DesktopHistoryRows
-                id={conversation.id}
-                onlyId={rootId}
-                participants={conversation.participants}
-                selfUserId={selfUserId}
-                showSender
-              />
-            )}
-            {!data && !denied && allowSavedHistory && (
-              <DesktopHistoryRows
-                id={conversation.id}
-                root={rootId}
-                participants={conversation.participants}
-                selfUserId={selfUserId}
-                showSender
-                empty={
-                  needsConnection ? (
-                    <p role="status">{t("chat.messagePane.savedMiss")}</p>
-                  ) : (
-                    remoteEnabled && !latest.isError && <p role="status">{t("common.loading")}</p>
-                  )
-                }
-              />
-            )}
-            {!data && !denied && tailOptimistic.map(renderOptimisticRow)}
+            {savedRoot && <ReadTextMessage thread conversationId={conversation.id} message={savedRoot} selfUserId={selfUserId} />}
+            {!data && showHistory && !replies.length && (needsConnection ? (
+              <p role="status">{t("chat.messagePane.savedMiss")}</p>
+            ) : (
+              remoteEnabled && !latest.isError && <p role="status">{t("common.loading")}</p>
+            ))}
+            {replies.map(item => {
+              if (item.type === "agent_config_changed") return null;
+              const divider = replyTimeDividers.get(item.message.id);
+              return (
+                <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
+                  {divider && (
+                    <time dateTime={item.message.created_at} data-testid="thread-time-divider"
+                      className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
+                      {divider}
+                    </time>
+                  )}
+                  {item.type === "text"
+                    ? <ReadTextMessage thread conversationId={conversation.id} message={item.message} selfUserId={selfUserId} />
+                    : bubble(item.message)}
+                </React.Fragment>
+              );
+            })}
+            {!denied && tailOptimistic.map(renderOptimisticRow)}
             {(denied || (pendingTarget && data && !nextCursor && !olderError && !latest.isFetching &&
                 data.root.id !== pendingTarget && !data.items.some(item => item.message.id === pendingTarget))) && (
               <p role="status">{t("agents.work.聊天已打开，但原消息已不可定位")}</p>

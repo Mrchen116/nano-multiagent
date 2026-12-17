@@ -1,5 +1,6 @@
 import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
+import { Pin } from "lucide-react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
@@ -8,6 +9,7 @@ import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
 import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
+import { resolveContactStatus, type AgentDisplayStatus } from "../agent-presence";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -21,7 +23,8 @@ import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-conte
 interface SidebarAgent {
   agent_id: string;
   display_name?: string;
-  status: "online" | "degraded" | "offline";
+  status: AvatarStatus | null;
+  displayStatus?: AgentDisplayStatus;
 }
 
 type FilterKey = "all" | ConversationKind;
@@ -73,6 +76,8 @@ export interface ConversationSidebarProps {
   onCancelDistillMode?(): void;
   onStartDistill?(): void;
   draftPreviews?: ReadonlyMap<string, string>;
+  /** Authoritative personal assistant conversation ID (pinned entry managed separately, never pinnable as ordinary row). */
+  personalConversationId?: string | null;
   onTogglePin?(conversation: Conversation): void;
   onToggleMute?(conversation: Conversation): void;
   onMarkRead?(conversation: Conversation): void;
@@ -120,8 +125,8 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
 }
 
 // Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, draftPreview, query, reason, hasFailedSend}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
 }) {
   const {t, i18n} = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -130,7 +135,13 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
     avatar={<ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} status={agentStatus} groupLabel={t("chat.list.filters.group")} />}
     avatarTestId={`conv-avatar-${chat.id}`}
     title={query ? highlightMatch(chat.title,query) : chat.title}
-    titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
+    titleSuffix={
+      <>
+        {agentDisabled && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
+        {chat.is_pinned && <Pin size={12} className="chat-sidebar-pin-icon" aria-hidden="true" data-testid={`conv-pin-${chat.id}`} />}
+        <ConversationMutedIcon muted={chat.is_muted} />
+      </>
+    }
     detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
       : date && <span className="chat-sidebar-row-time">{date}</span>}
     previewLeading={hasFailedSend ? <FailedSendRowIndicator /> : undefined}
@@ -178,6 +189,7 @@ export function ConversationSidebar({
   onCancelDistillMode,
   onStartDistill,
   draftPreviews,
+  personalConversationId = null,
   onTogglePin,
   onToggleMute,
   onMarkRead,
@@ -238,6 +250,16 @@ export function ConversationSidebar({
   }, [distillMode, filter, searchActive, searchMessages]);
 
   const directory = useMentionDirectory();
+  // Fingerprint directory contents so periodic polling with identical contacts does not reset open
+  // search results/pagination, while losing a contact or renaming one still refreshes snippets.
+  const directoryKey = useMemo(
+    () =>
+      [...directory.entries()]
+        .map(([k, v]) => `${k}=${v}`)
+        .sort()
+        .join("\0"),
+    [directory],
+  );
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -259,7 +281,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directoryKey]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -415,6 +437,7 @@ export function ConversationSidebar({
 
   function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
     const match = source === "contact";
+    const isDisabledAgent = match && contact.kind === "agent" && resolveContactStatus(contact) === "disabled";
     const itemKey = match ? `contact:${contact.user_id}` : undefined;
     const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
     return (
@@ -430,6 +453,7 @@ export function ConversationSidebar({
           <SidebarRowContents
             avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
+            titleSuffix={isDisabledAgent ? <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span> : undefined}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}
           />
@@ -509,7 +533,7 @@ export function ConversationSidebar({
           }}
         />
         {!searchActive && !search && !distillMode && <kbd className="chat-search-shortcut" aria-hidden="true">{shortcutLabel}</kbd>}
-        {searchActive && search && <button type="button" className="chat-search-clear" aria-label={t("chat.list.clearSearch")} onClick={() => { restoreScroll.current = null; setSearch(""); saveSearch({query:"",filter,pages:1,scrollTop:0}); }}>×</button>}
+        {searchActive && search && <button type="button" className="chat-search-clear" aria-label={t("chat.list.clearSearch")} onClick={() => { restoreScroll.current = null; setSearch(""); saveSearch({query:"",filter,pages:1,scrollTop:0}); searchInputRef.current?.focus(); }}>×</button>}
         </div>
 
       </header>
@@ -522,7 +546,7 @@ export function ConversationSidebar({
           <SidebarRowContextMenu
             conversation={targetConversation}
             anchor={{ x: contextMenu.x, y: contextMenu.y }}
-            allowPin
+            allowPin={targetConversation.id !== personalConversationId}
             onTogglePin={onTogglePin}
             onToggleMute={onToggleMute}
             onMarkRead={onMarkRead}
@@ -541,7 +565,7 @@ export function ConversationSidebar({
             role="tab"
             aria-selected={filter === key}
             className={`chat-sidebar-filter${filter === key ? " chat-sidebar-filter--active" : ""}`}
-            onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); }}
+            onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); if (searchActive) searchInputRef.current?.focus(); }}
           >
             {t(FILTER_LABEL[key])}
           </button>
@@ -581,12 +605,13 @@ export function ConversationSidebar({
             const agentStatus = kind === "direct-agent" && agentParticipant
               ? (agentRow?.status ?? null)
               : null;
+            const agentDisabled = kind === "direct-agent" && agentRow?.displayStatus === "disabled";
             const preview = previews.get(c.id) ?? "";
             const highlight = searchActive && !distillMode;
             const draftPreview = !active && !highlight ? draftPreviews?.get(c.id) : undefined;
             const itemKey = search.trim() && !distillMode ? `conv:${c.id}` : undefined;
             const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
-            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
+            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus} agentDisabled={agentDisabled}
               preview={preview} draftPreview={draftPreview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
               hasFailedSend={failedSendConversationIds.has(c.id)} />;
             return (
@@ -615,13 +640,14 @@ export function ConversationSidebar({
                     onContextMenu={(event) => {
                       if (
                         !hasSidebarContextActions(c, {
-                          allowPin: true,
+                          allowPin: c.id !== personalConversationId,
                           hasPin: Boolean(onTogglePin),
                           hasMute: Boolean(onToggleMute),
                           hasMarkRead: Boolean(onMarkRead),
                           hasDistill: Boolean(onEnterDistillMode),
                         })
                       ) {
+                        setContextMenu(null);
                         return;
                       }
                       event.preventDefault();

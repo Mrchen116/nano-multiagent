@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct AgentSettingsRead<Value: Decodable & Sendable>: Decodable, Sendable {
-    struct Failure: Decodable, Sendable { let message: String }
+    struct Failure: Decodable, Sendable { let code: String?; let message: String }
     let source: String, captured_at: String?, data: Value?, error: Failure?
 }
 

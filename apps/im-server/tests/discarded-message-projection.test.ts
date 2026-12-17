@@ -152,11 +152,11 @@ it('treats a read mark left on a discarded message as no watermark instead of su
   const first = (await start()).payload.message_id;
   expect((await markRead('u2', first)).json()).toMatchObject({ unread_count: 0 });
   await discard(first);
-  // u2's read mark still names the discarded message, so it can no longer be resolved.
+  // u2's read mark no longer leaves a dangling reference to the discarded message.
   expect(
     one(db, 'SELECT last_read_message_id FROM conversation_participants WHERE conversation_id=? AND user_id=?', 'chat', 'u2')
       ?.last_read_message_id,
-  ).toBe(first);
+  ).toBeNull();
   ctx.messaging.insertMessage('chat', 'u1', 'user', 'real reply after the discarded placeholder');
   const second = (await start()).payload.message_id;
   expect(await unread('u2')).toBe(2);

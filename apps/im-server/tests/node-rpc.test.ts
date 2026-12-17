@@ -61,9 +61,10 @@ it('preserves offline, update, timeout and shutdown outcomes and ignores late re
 
 it('bounds and cancels only inspections, and consumes only inspection late replies',async()=>{
   vi.useFakeTimers(); const {rpc,connection,sent}=fixture();
+  const rpcMs = inspectionTimeouts(false, false).rpcMs;
   const failed=expect(rpc.request('node','agent.capabilities.resolve',{request_id:'catalog',agent_id:'agent'})).rejects.toMatchObject({statusCode:504});
-  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+9000}});
-  await vi.advanceTimersByTimeAsync(9000); await failed;
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+rpcMs}});
+  await vi.advanceTimersByTimeAsync(rpcMs); await failed;
   expect(sent[1]).toEqual({type:'node.request.cancel',payload:{target_request_id:'catalog'}});
   expect(rpc.accept(connection,'agent.capabilities',{request_id:'catalog',capabilities:{}})).toBe(true);
   expect(rpc.accept(connection,'agent.config.apply.result',{request_id:'old'})).toBe(false);

@@ -1,9 +1,71 @@
 import Foundation
 
-enum AgentPresenceStatus: String, Sendable, Hashable {
+/// Avatar presence dot resolved from canonical `AgentDisplayStatusContract`.
+enum AgentPresenceDot: String, Sendable, Hashable {
     case online
     case degraded
     case offline
+}
+
+/// Legacy alias kept for source compatibility; prefer `AgentPresenceDot`.
+typealias AgentPresenceStatus = AgentPresenceDot
+
+/// Host device/node connectivity tracked independently of Agent availability.
+enum DeviceConnectivityStatus: String, Sendable, Hashable {
+    case online
+    case degraded
+    case offline
+    case unknown
+}
+
+/// Derive mutually exclusive confirmed-disabled and in-progress stopping flags from lifecycle fields.
+func deriveAgentLifecycleFlags(
+    desired: String?,
+    observed: String?,
+    revision: Int?,
+    appliedRevision: Int?
+) -> (disabled: Bool, stopping: Bool) {
+    guard desired == "disabled" else { return (false, false) }
+    let confirmed = observed == "disabled" && revision != nil && appliedRevision == revision
+    return (confirmed, !confirmed)
+}
+
+/// Resolve the canonical 6-state Agent display availability across Web, Desktop, and iOS.
+/// Precedence: deleted > disabled > stopping > offline (node_status != "online" or runtime_unavailable) > degraded > online.
+func resolveAgentDisplayStatus(
+    nodeStatus: String?,
+    healthState: String? = nil,
+    lifecycleDisabled: Bool = false,
+    lifecycleStopping: Bool = false,
+    isDeleted: Bool = false,
+    runtimeUnavailable: Bool = false
+) -> AgentDisplayStatusContract {
+    if isDeleted { return .deleted }
+    if lifecycleDisabled { return .disabled }
+    if lifecycleStopping { return .stopping }
+    guard nodeStatus == "online", !runtimeUnavailable else { return .offline }
+    if healthState == "degraded" { return .degraded }
+    return .online
+}
+
+/// Resolve the avatar presence dot from canonical `AgentDisplayStatusContract`.
+func resolveAgentAvatarDot(_ status: AgentDisplayStatusContract) -> AgentPresenceDot? {
+    switch status {
+    case .online: return .online
+    case .degraded: return .degraded
+    case .offline: return .offline
+    case .disabled, .stopping, .deleted: return nil
+    }
+}
+
+/// Resolve host device/node connectivity separately from Agent availability.
+func resolveDeviceConnectivity(_ nodeStatus: String?) -> DeviceConnectivityStatus {
+    switch nodeStatus {
+    case "online": return .online
+    case "degraded": return .degraded
+    case "offline": return .offline
+    default: return .unknown
+    }
 }
 
 struct AgentHealthSummary: Codable, Sendable, Hashable {
@@ -53,16 +115,75 @@ struct Contact: Codable, Identifiable, Sendable, Hashable {
     var avatar_version: String? = nil
     var username: String? = nil
     var signature: String? = nil
+    var lifecycle_stopping: Bool? = nil
+    var runtime_unavailable: Bool? = nil
     var visibleSignature: String? {
         guard role != "personal", let signature, !signature.isEmpty else { return nil }
         return signature
     }
     var id: String { user_id }
-    /// Three-state presence precedence: offline > degraded > online.
-    var presenceStatus: AgentPresenceStatus {
-        guard status == "online" else { return .offline }
-        if health?.state == "degraded" { return .degraded }
-        return .online
+    /// Canonical 6-state display availability for an Agent contact.
+    var displayStatus: AgentDisplayStatusContract {
+        resolveAgentDisplayStatus(
+            nodeStatus: status,
+            healthState: health?.state,
+            lifecycleDisabled: lifecycle_disabled == true,
+            lifecycleStopping: lifecycle_stopping == true,
+            isDeleted: false,
+            runtimeUnavailable: runtime_unavailable == true
+        )
+    }
+    /// Canonical avatar presence dot derived from `displayStatus` (`nil` when disabled/stopping/deleted).
+    var avatarDotStatus: AgentPresenceDot? {
+        resolveAgentAvatarDot(displayStatus)
+    }
+    /// Underlying host device connectivity tracked independently of Agent lifecycle/health.
+    var deviceConnectivity: DeviceConnectivityStatus {
+        resolveDeviceConnectivity(status)
+    }
+    /// Legacy accessor forwarding to `avatarDotStatus` so callers cannot return `.online` for disabled/stopping/unavailable Agents.
+    var presenceStatus: AgentPresenceDot? {
+        avatarDotStatus
+    }
+    /// Single unified event merger for `agent.status_changed` and `agent.lifecycle.changed` payloads.
+    func applyingStatusEvent(_ data: [String: JSONValue]) -> Contact {
+        var copy = self
+        if let rawStatus = data["status"]?.stringValue,
+           ["online", "offline", "degraded"].contains(rawStatus) {
+            copy.status = rawStatus
+        }
+        if let rawHealth = data["health"] {
+            copy.health = AgentHealthSummary.decode(from: rawHealth)
+        }
+        if let unavailable = data["runtime_unavailable"]?.boolValue {
+            copy.runtime_unavailable = unavailable
+        }
+        if let desired = data["desired"]?.stringValue {
+            let flags = deriveAgentLifecycleFlags(
+                desired: desired,
+                observed: data["observed"]?.stringValue,
+                revision: data["revision"]?.intValue,
+                appliedRevision: data["applied_revision"]?.intValue
+            )
+            copy.lifecycle_disabled = flags.disabled
+            copy.lifecycle_stopping = flags.stopping
+        } else {
+            let explicitDisabled = data["lifecycle_disabled"]?.boolValue
+            let explicitStopping = data["lifecycle_stopping"]?.boolValue
+            if let explicitDisabled {
+                copy.lifecycle_disabled = explicitDisabled
+                if explicitDisabled && explicitStopping == nil {
+                    copy.lifecycle_stopping = false
+                }
+            }
+            if let explicitStopping {
+                copy.lifecycle_stopping = explicitStopping
+                if explicitStopping && explicitDisabled == nil {
+                    copy.lifecycle_disabled = false
+                }
+            }
+        }
+        return copy
     }
     var actor: ActorRef {
         ActorRef(type: kind == "agent" ? "agent" : "user", id: agent_id ?? user_id,

@@ -11,7 +11,7 @@ type MarkdownNode = {
 };
 type StoredText = {
   id: string; root_id: string | null; author: string; content: string;
-  sender_type: 'user' | 'agent'; created_at: string; position: number;
+  sender_user_id: string | null; sender_type: 'user' | 'agent'; created_at: string; position: number;
 };
 const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
 const markdownOptions = {extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()]};
@@ -84,14 +84,16 @@ function visibleText(row: StoredText, names: ReadonlyMap<string, string>): strin
  *   db: Connection inside the same read transaction that checked conversation access.
  *   conversationId: Authorized conversation.
  *   ids: At most 50 client-selected IDs, in the response order.
+ *   includeAuthor: The client and host support the optional IM author fields.
  *
  * Returns:
  *   One item per requested ID. Inaccessible, missing and non-text records have the same null result.
  */
-export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: string[]): Item[] {
+export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: string[], includeAuthor: boolean): Item[] {
   if (!ids.length) return [];
   const rows = db.prepare(`
     SELECT m.id, m.thread_root_id AS root_id, m.content, m.sender_type, m.created_at, m.rowid AS position,
+      CASE WHEN m.sender_source_id IS NULL THEN m.sender_user_id END AS sender_user_id,
       coalesce(m.sender_display_name, CASE WHEN m.sender_source_id IS NOT NULL THEN '?' ELSE u.display_name END) AS author
     FROM messages m JOIN users u ON u.id=m.sender_user_id
     WHERE m.system_notice_json IS NULL AND m.conversation_id=? AND m.id IN (SELECT value FROM json_each(?))
@@ -112,7 +114,12 @@ export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: 
   const messages = new Map<string, NonNullable<Item['message']>>();
   for (const row of rows) {
     const text = visibleText(row, names);
-    if (text) messages.set(row.id, {id:row.id, root_id:row.root_id, author:row.author, created_at:row.created_at, position:row.position, text});
+    if (!text) continue;
+    messages.set(row.id, {
+      id:row.id, root_id:row.root_id, author:row.author, created_at:row.created_at, position:row.position, text,
+      // An external sender can share the receiving IM account's ID. Keep only its visible name.
+      ...(includeAuthor && row.sender_user_id ? {sender_user_id:row.sender_user_id, sender_type:row.sender_type} : {}),
+    });
   }
   return ids.map(id => ({id, message: messages.get(id) ?? null}));
 }

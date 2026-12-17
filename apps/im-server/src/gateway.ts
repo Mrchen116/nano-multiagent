@@ -229,12 +229,16 @@ export class Gateway {
   publishAgentHealth(agentId: string, nodeId: string, health: AgentHealthSummary) {
     this.sendAgentStatuses({kind: 'health', agentId, nodeId, health});
   }
+  publishPersonalRuntimeAvailability(agentId: string, nodeId: string, available: boolean) {
+    this.sendAgentStatuses({kind: 'runtime', agentId, nodeId, runtimeUnavailable: !available});
+  }
 
   // Presence has no durable cursor or notification hint. A whole node transition
   // can share the same session and project checks without changing the wire format.
   private sendAgentStatuses(change:
     | {kind: 'node'; nodeId: string; ownerId: string; status: string}
     | {kind: 'health'; agentId: string; nodeId: string; health: AgentHealthSummary}
+    | {kind: 'runtime'; agentId: string; nodeId: string; runtimeUnavailable: boolean}
     | {kind: 'replay'; browser: Browser; viewer: Row}
   ) {
     const db = this.ctx.db;
@@ -262,12 +266,24 @@ export class Gateway {
       const nodeId = replay ? agent.node_id : change.nodeId;
       const status = 'status' in change ? change.status : agent.status ?? (!replay && this.isOnline(nodeId) ? 'online' : 'offline');
       const health = 'health' in change ? change.health : agent.state ? {...agent, state: agent.state} : null;
+      const includeRuntimeUnavailable = 'runtimeUnavailable' in change || !!agent.binding_id;
+      const runtimeUnavailable = 'runtimeUnavailable' in change ? change.runtimeUnavailable : !!agent.runtime_unavailable;
+      const lifecycleFlags = replay
+        ? {
+            lifecycle_disabled: !!agent.lifecycle_disabled,
+            lifecycle_stopping: !!agent.lifecycle_stopping,
+          }
+        : {};
       for (const b of browsers) {
         const viewer = byId.get(b.userId);
         if (!viewer || !allowed(viewer, agent)) continue;
-        const projected = projectAgentHealthForViewer(health, viewer.owner_id === agent.owner_id, {includeHealthy: !replay});
+        const isOwner = viewer.owner_id === agent.owner_id;
+        const projected = projectAgentHealthForViewer(health, isOwner, {includeHealthy: !replay});
         this.write(b.socket, {op:'event', event_type:'agent.status_changed', data:{
-          agent_id:agent.agent_id, node_id:nodeId, status, ...(projected ? {health:projected} : {}),
+          agent_id:agent.agent_id, node_id:nodeId, status,
+          ...lifecycleFlags,
+          ...(includeRuntimeUnavailable ? { runtime_unavailable: runtimeUnavailable } : {}),
+          ...(projected ? {health:projected} : {}),
         }});
       }
     }
@@ -467,8 +483,13 @@ export class Gateway {
     // Check the bounded visible cut before loading or ordering any event bodies.
     const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
     const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
-    if (heads.length > 2000 || expired) {
-      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
+    if (cursor > top || heads.length > 2000 || expired) {
+      this.write(
+        b.socket,
+        userResync.frame(
+          cursor > top ? 'cursor_ahead_of_event_store' : heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired',
+        ),
+      );
     } else if (heads.length) {
       const replayFrames: Row[] = [];
       for (const e of all(
@@ -719,16 +740,24 @@ export class Gateway {
     }
     if (type === 'node.capabilities.changed') {
       const catalogs = catalogReads(this.ctx);
+      if (typeof p.agent_id === 'string' && p.agent_id) {
+        const agentRow = one(this.ctx.db, 'SELECT workspace_root FROM agent_profiles WHERE owner_id=? AND node_id=? AND agent_id=?', c.owner_id, c.node_id, p.agent_id);
+        catalogs.invalidateAgentScope(c.node_id, p.agent_id, typeof agentRow?.workspace_root === 'string' ? agentRow.workspace_root : null);
+        return ack();
+      }
       if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
       else catalogs.invalidateNode(c.node_id);
-      setImmediate(() => {
-        try {
-          if (!this.ctx.db.isOpen) return;
-          if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
-            void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
-          }
-        } catch { /* Server may have closed during test teardown. */ }
-      });
+      const hasAgents = Boolean(one(this.ctx.db, 'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1', c.owner_id, c.node_id));
+      if (!hasAgents) {
+        setImmediate(() => {
+          try {
+            if (!this.ctx.db.isOpen) return;
+            if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
+              void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
+            }
+          } catch { /* Server may have closed during test teardown. */ }
+        });
+      }
       return ack();
     }
     if (this.rpc.accept(c, type, p)) return ack({request_id:p.request_id});
@@ -769,11 +798,16 @@ export class Gateway {
       }
     }
     if (type === "node.heartbeat") {
+      const nextStatus = p.status ?? "online";
+      const prevNode = one(db, "SELECT status FROM nodes WHERE node_id=?", c.node_id);
       db.prepare(
         "UPDATE nodes SET status=?,last_heartbeat_at=?,last_error=?,agent_count=COALESCE(?,agent_count) WHERE node_id=?",
-      ).run(p.status ?? "online", now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
+      ).run(nextStatus, now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
+      if (prevNode && prevNode.status !== nextStatus) {
+        this.publishNodeStatus(c, nextStatus, { last_error: p.last_error ?? null });
+      }
       // Pending observations survive transient review failures. Existing heartbeats retry them without a new user message.
-      if((p.status??'online')==='online') {
+      if(nextStatus==='online') {
         if (p.signature_roles) void this.signatures.observe(c,p.signature_roles).catch(()=>{});
         this.ctx.personal?.retryObservations(c);
         this.ctx.credentialRequests?.retryWakeups(c);

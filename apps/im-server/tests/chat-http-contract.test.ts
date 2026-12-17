@@ -48,7 +48,10 @@ it('sends chat operations through the current IM listener and checks their actua
     expect(detail.message.id).toBe(msg.id);
     const known = chatRequest('reconcileReadHistory',{params,body:{message_ids:[msg.id]}});
     expect(await read(known)).toMatchObject({access:'member',items:[{id:msg.id,message:{id:msg.id,text:'wire message'}}]});
-    const denied = await send(known, bob.access_token);
+    const withAuthor = chatRequest('reconcileReadHistory',{params,body:{message_ids:[msg.id]}},
+      {headers:{'x-crewden-history-author':'1'}});
+    expect((await read(withAuthor)).items[0].message).toMatchObject({sender_user_id:alice.user.id,sender_type:'user'});
+    const denied = await send(withAuthor, bob.access_token);
     expect(denied.status).toBe(404);
     expect(await denied.json()).toMatchObject({detail:{code:'read_history_conversation_unavailable'}});
     const oldRoute = await send({...known,path:known.path + '/missing'});

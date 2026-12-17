@@ -1,8 +1,17 @@
-import {useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {subscribeUserStream} from "../../../realtime/user-stream";
 import {applyAgentStatusEvent} from "./agent-status-ws-consumer";
 import {getAgentDetailState, type AgentDetailState} from "./im-agent-config-api";
+
+export type CapabilityCatalogStatus =
+  | "current"
+  | "refreshing"
+  | "timeout_retrying"
+  | "timeout_exhausted"
+  | "failed";
+
+const TIMEOUT_RETRY_DELAYS_MS = [3_000, 8_000] as const;
 
 /** Keep the settings read generation separate from saved configuration and form drafts. */
 export function useAgentSettingsState(agentId: string) {
@@ -12,11 +21,19 @@ export function useAgentSettingsState(agentId: string) {
   const initialRead = useRef(true);
   const initialRecovery = useRef(true);
   const [streamReady, setStreamReady] = useState(true);
+  const [timeoutRetryCount, setTimeoutRetryCount] = useState(0);
+  const [timeoutRetryScheduled, setTimeoutRetryScheduled] = useState(false);
   const prefix = ["settings", "agents", agentId];
   const key = [...prefix, "detail-state"];
   const saved = useQuery({
     queryKey: [...prefix, "saved"],
-    queryFn: ({signal}) => getAgentDetailState(agentId, signal, true),
+    queryFn: ({signal}) => getAgentDetailState(agentId, signal, "saved"),
+    staleTime: 0,
+    retry: false,
+  });
+  const models = useQuery({
+    queryKey: [...prefix, "models"],
+    queryFn: ({signal}) => getAgentDetailState(agentId, signal, "models"),
     staleTime: 0,
     retry: false,
   });
@@ -34,10 +51,16 @@ export function useAgentSettingsState(agentId: string) {
       : state.state.data?.config.signature_source === "auto" && streamReady ? 30_000 : false,
   });
   useEffect(() => {
+    setTimeoutRetryCount(0);
+    setTimeoutRetryScheduled(false);
+  }, [agentId]);
+  useEffect(() => {
     const prefix = ["settings", "agents", agentId];
     const invalidate = async () => {
       initialRead.current = false;
       generation.current += 1;
+      setTimeoutRetryCount(0);
+      setTimeoutRetryScheduled(false);
       await client.cancelQueries({queryKey: prefix});
       client.setQueryData<AgentDetailState>([...prefix, "detail-state"], current => current ? {...current, ready: false} : current);
       await client.invalidateQueries({queryKey: prefix});
@@ -69,23 +92,114 @@ export function useAgentSettingsState(agentId: string) {
         streamAvailable.current = available;
         setStreamReady(available);
         generation.current += 1;
+        setTimeoutRetryCount(0);
+        setTimeoutRetryScheduled(false);
         void client.cancelQueries({queryKey: prefix});
         client.setQueryData<AgentDetailState>([...prefix, "detail-state"], current => current ? {...current, ready: false} : current);
         if (available) void client.invalidateQueries({queryKey: prefix});
       },
     });
   }, [agentId, client]);
-  const data = query.data ?? saved.data;
-  const nodeState = streamReady ? data?.config.node_status ?? "unknown" : "unknown";
+
+  const rawData = query.data ?? models.data ?? saved.data;
+  const mergedData = useMemo<AgentDetailState | undefined>(() => {
+    if (!rawData) return undefined;
+    if (rawData.liveCapabilities) return rawData;
+    const modelSource = (query.data?.liveModelsReady ? query.data : undefined)
+      ?? (models.data?.liveModelsReady ? models.data : undefined)
+      ?? (saved.data?.liveModelsReady ? saved.data : undefined);
+    if (!modelSource || modelSource === rawData) return rawData;
+    return {
+      ...rawData,
+      liveModelsReady: true,
+      capabilities: {
+        ...rawData.capabilities,
+        model_options: modelSource.capabilities.model_options,
+        platform_default_model: modelSource.capabilities.platform_default_model,
+        tool_approval_model: modelSource.capabilities.tool_approval_model,
+        ...(modelSource.capabilities.worker_runtimes ? { worker_runtimes: modelSource.capabilities.worker_runtimes } : {}),
+        ...(modelSource.capabilities.main_runtimes ? { main_runtimes: modelSource.capabilities.main_runtimes } : {}),
+      },
+    };
+  }, [rawData, query.data, models.data, saved.data]);
+
+  const nodeState = streamReady ? mergedData?.config.node_status ?? "unknown" : "unknown";
   const connectionReadOnly = nodeState !== "online";
-  // Editing a draft does not submit it. Fresh capability/version confirmation
-  // remains mandatory at the save boundary, including after reconnection.
+  const isCatalogTimeout = nodeState === "online"
+    && !mergedData?.pendingOperation
+    && !mergedData?.ready
+    && query.data?.display.error?.code === "timeout";
+
+  useEffect(() => {
+    if (query.data?.ready) {
+      setTimeoutRetryCount(0);
+      setTimeoutRetryScheduled(false);
+      return;
+    }
+    if (!isCatalogTimeout || query.isFetching || timeoutRetryCount >= TIMEOUT_RETRY_DELAYS_MS.length) {
+      if (!isCatalogTimeout || timeoutRetryCount >= TIMEOUT_RETRY_DELAYS_MS.length) {
+        setTimeoutRetryScheduled(false);
+      }
+      return;
+    }
+    const delayMs = TIMEOUT_RETRY_DELAYS_MS[timeoutRetryCount]!;
+    setTimeoutRetryScheduled(true);
+    const timer = window.setTimeout(() => {
+      setTimeoutRetryScheduled(false);
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      setTimeoutRetryCount(count => count + 1);
+      void query.refetch();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [isCatalogTimeout, query.data?.ready, query.isFetching, timeoutRetryCount, query.refetch]);
+
+  const retryCapabilities = useCallback(() => {
+    setTimeoutRetryCount(0);
+    setTimeoutRetryScheduled(false);
+    void client.invalidateQueries({queryKey: ["settings", "agents", agentId]});
+  }, [agentId, client]);
+
   const savedDraftCurrent = !!saved.data && initialRead.current && saved.isFetchedAfterMount && !saved.isFetching &&
-    !saved.data?.display.error && saved.data?.config.profile_version === data?.config.profile_version;
+    !saved.data?.display.error && saved.data?.config.profile_version === mergedData?.config.profile_version;
   const denied = [401,403,404].includes((query.error as {status?:number}|null)?.status ?? 0);
-  const readOnly = denied || connectionReadOnly || !!data?.pendingOperation || (!data?.ready && !savedDraftCurrent);
-  const reason = nodeState === "offline" ? "offline" : nodeState !== "online" ? "unknown"
-    : query.isFetching ? (readOnly ? "refreshing" : "refreshingEditable") : query.data?.pendingOperation ? "pending"
-    : readOnly ? "failed" : query.isError || !data?.ready ? 'failedEditable' : null;
-  return {streamReady, query: {...query, data, isLoading: query.isLoading && saved.isLoading}, nodeState, connectionReadOnly, readOnly, reason};
+  const basicReadOnly = denied || connectionReadOnly || !!mergedData?.pendingOperation;
+  const capabilitiesReadOnly = basicReadOnly || !mergedData?.ready || query.isFetching;
+  const liveModelsReady = Boolean(mergedData?.liveModelsReady);
+  // Keep legacy `readOnly` aligned with basicReadOnly when online with live models or saved draft,
+  // while capability-dependent controls explicitly enforce `capabilitiesReadOnly`.
+  const readOnly = basicReadOnly || (!mergedData?.ready && !liveModelsReady && !savedDraftCurrent);
+  const capabilityStatus: CapabilityCatalogStatus = mergedData?.ready
+    ? "current"
+    : isCatalogTimeout && (timeoutRetryScheduled || (query.isFetching && timeoutRetryCount > 0))
+      ? "timeout_retrying"
+      : query.isFetching
+        ? "refreshing"
+        : isCatalogTimeout
+          ? "timeout_exhausted"
+          : "failed";
+  // Top page banner only reports full-page blockers (offline, unknown, pending, denied, or full read failure when models are also unavailable).
+  const allLiveReadsFailed = !query.isFetching && !models.isFetching && !mergedData?.ready && !liveModelsReady;
+  const reason = nodeState === "offline" ? "offline"
+    : nodeState !== "online" ? "unknown"
+    : mergedData?.pendingOperation ? "pending"
+    : denied ? "failed"
+    : allLiveReadsFailed ? "failed"
+    : (!mergedData?.ready && !liveModelsReady && !savedDraftCurrent)
+      ? (query.isFetching || models.isFetching ? "refreshing" : "failed")
+    : null;
+  return {
+    streamReady,
+    query: {...query, data: mergedData, isLoading: query.isLoading && saved.isLoading && models.isLoading},
+    nodeState,
+    connectionReadOnly,
+    basicReadOnly,
+    capabilitiesReadOnly,
+    liveModelsReady,
+    capabilityStatus,
+    retryCapabilities,
+    readOnly,
+    reason,
+  };
 }

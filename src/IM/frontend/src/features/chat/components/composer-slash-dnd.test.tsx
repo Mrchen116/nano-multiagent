@@ -79,6 +79,7 @@ describe("matchSlashTrigger & filterSlashCandidates", () => {
       prefix: "rev",
       hasLeadingMention: true,
       leadingAgentId: "agent_coder",
+      leadingAgentIds: ["agent_coder"],
     });
   });
 
