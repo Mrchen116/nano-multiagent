@@ -2754,10 +2754,16 @@ function SystemNoticeBody({
             content={parsedOperator.restMarkdown}
             participants={participants}
             onMentionClick={onMentionClick}
+            inlineTaskTag={false}
           />
         </>
       ) : (
-        <MarkdownContent content={message.content} participants={participants} onMentionClick={onMentionClick} />
+        <MarkdownContent
+          content={message.content}
+          participants={participants}
+          onMentionClick={onMentionClick}
+          inlineTaskTag={false}
+        />
       )}
     </>
   );
@@ -2881,11 +2887,13 @@ const MarkdownContent = React.memo(function MarkdownContent({
   participants,
   onCopyCode,
   onMentionClick,
+  inlineTaskTag = true,
 }: {
   content: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
   onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
+  inlineTaskTag?: boolean;
 }) {
   const { t } = useTranslation();
   // CR-3: participantMap 和 components 用 useMemo，仅 participants 变化时重建，
@@ -2934,6 +2942,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
         <TaskGraphLink
           {...rest}
           href={href}
+          inlineTaskTag={inlineTaskTag}
           target={isExternal ? "_blank" : undefined}
           rel={isExternal ? "noopener noreferrer" : undefined}
           className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
@@ -2951,7 +2960,7 @@ const MarkdownContent = React.memo(function MarkdownContent({
     pre: ({ node: _node, ...props }) => (
       <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
     ),
-  }), [participantMap, participants, onCopyCode, onMentionClick, t]);
+  }), [participantMap, participants, onCopyCode, onMentionClick, inlineTaskTag, t]);
 
   return (
     <div className="im-md">

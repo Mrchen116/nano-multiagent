@@ -75,6 +75,8 @@ export type TaskGraphLinkProps = ComponentProps<"a"> & {
   node?: unknown;
   /** Optional callback fired right before in-app SPA navigation (e.g. closing a preview modal). */
   onInAppNavigate?: () => void;
+  /** Render named `task_detail` links as lightweight inline task tags (`true` by default; `false` in compact system notices). */
+  inlineTaskTag?: boolean;
 };
 
 /**
@@ -89,6 +91,7 @@ export function TaskGraphLink({
   href,
   node: _node,
   onInAppNavigate,
+  inlineTaskTag = true,
   children,
   ...props
 }: TaskGraphLinkProps) {
@@ -113,6 +116,7 @@ export function TaskGraphLink({
         {...props}
         route={route}
         isBare={isBare}
+        inlineTaskTag={inlineTaskTag}
         onInAppNavigate={onInAppNavigate}
       >
         {children}
@@ -121,7 +125,7 @@ export function TaskGraphLink({
   }
 
   return (
-    <InAppLinkAnchor {...props} route={route} isBare={isBare}>
+    <InAppLinkAnchor {...props} route={route} isBare={isBare} inlineTaskTag={inlineTaskTag}>
       {children}
     </InAppLinkAnchor>
   );
@@ -130,6 +134,7 @@ export function TaskGraphLink({
 function RoutedInAppLink({
   route,
   isBare,
+  inlineTaskTag,
   onClick,
   onInAppNavigate,
   children,
@@ -137,6 +142,7 @@ function RoutedInAppLink({
 }: ComponentProps<"a"> & {
   route: ResolvedInAppImRoute;
   isBare: boolean;
+  inlineTaskTag: boolean;
   onInAppNavigate?: () => void;
 }) {
   const navigate = useNavigate();
@@ -166,7 +172,7 @@ function RoutedInAppLink({
   };
 
   return (
-    <InAppLinkAnchor {...props} route={route} isBare={isBare} onClick={handleClick}>
+    <InAppLinkAnchor {...props} route={route} isBare={isBare} inlineTaskTag={inlineTaskTag} onClick={handleClick}>
       {children}
     </InAppLinkAnchor>
   );
@@ -175,6 +181,7 @@ function RoutedInAppLink({
 function InAppLinkAnchor({
   route,
   isBare,
+  inlineTaskTag,
   className,
   title,
   target: _target,
@@ -184,12 +191,13 @@ function InAppLinkAnchor({
 }: ComponentProps<"a"> & {
   route: ResolvedInAppImRoute;
   isBare: boolean;
+  inlineTaskTag: boolean;
 }) {
   const { t } = useTranslation();
   const lookup = useInAppLinkLookup();
 
   if (!isBare) {
-    if (route.kind === "task_detail") {
+    if (route.kind === "task_detail" && inlineTaskTag) {
       const taskClassName = [className, "im-md-link", "im-task-inline-tag"]
         .filter(Boolean)
         .join(" ");
