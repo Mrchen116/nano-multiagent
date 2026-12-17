@@ -1,9 +1,11 @@
-import { Fragment, useContext, type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { InteractiveLinkContext } from "./link-context";
 import { linkUrl } from "./style";
 
-function CardMarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+function CardMarkdownLink({ href: raw, children }: { href: string; children: ReactNode }) {
   const renderLink = useContext(InteractiveLinkContext);
+  const href = linkUrl(raw, Boolean(renderLink));
+  if (!href) return <>{children}</>;
   if (renderLink) {
     return <>{renderLink({ href, children, showExternalArrow: false })}</>;
   }
@@ -40,15 +42,10 @@ export function inline(text: string, key = "i"): ReactNode {
     else {
       const close = token.indexOf("](");
       const label = token.slice(1, close);
-      const href = linkUrl(token.slice(close + 2, -1));
       out.push(
-        href ? (
-          <CardMarkdownLink key={k} href={href}>
-            {inline(label, k)}
-          </CardMarkdownLink>
-        ) : (
-          <Fragment key={k}>{inline(label, k)}</Fragment>
-        ),
+        <CardMarkdownLink key={k} href={token.slice(close + 2, -1)}>
+          {inline(label, k)}
+        </CardMarkdownLink>,
       );
     }
     rest = rest.slice(m.index + token.length);

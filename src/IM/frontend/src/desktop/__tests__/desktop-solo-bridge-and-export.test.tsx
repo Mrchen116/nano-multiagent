@@ -360,6 +360,22 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     );
 
     expect(within(dialog).getByText(/CREWDEN_IM_IMAGE/)).toBeVisible();
+    const copy = within(dialog).getByTestId("docker-export-copy-cmd-btn");
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")!;
+    try {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      await user.click(copy);
+      expect(copy).toHaveTextContent(/^复制命令$/);
+      expect(await within(dialog).findByRole("textbox", { name: /手动复制/ })).toHaveValue(
+        within(dialog).getByTestId("docker-export-command").textContent,
+      );
+    } finally {
+      Object.defineProperty(navigator, "clipboard", clipboard);
+    }
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await user.click(copy);
+    expect(write).toHaveBeenCalledWith(within(dialog).getByTestId("docker-export-command").textContent);
+    expect(copy).toHaveTextContent("已复制");
     const revealBtn = within(dialog).getByTestId("docker-export-reveal-btn");
     expect(revealBtn).toHaveTextContent("在访达中显示");
     await user.click(revealBtn);

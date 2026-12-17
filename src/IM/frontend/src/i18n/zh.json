@@ -245,6 +245,8 @@
     }
   },
   "common": {
+    "copied": "已复制",
+    "manualCopy": "复制失败，请选中内容手动复制。",
     "loading": "加载中…",
     "save": "保存",
     "saving": "保存中…",
@@ -1631,6 +1633,10 @@
       "computer": "所在节点"
     },
     "messagePane": {
+      "mailInvalid": "邮件链接无效或包含不支持的字段。",
+      "mailFailed": "无法打开邮件应用，请检查默认邮件应用或复制地址。",
+      "recipient": "收件人",
+      "copyAddress": "复制邮箱地址",
       "accessErrorTitle": "聊天不可访问",
       "accessErrorDismiss": "关闭提示",
       "detailLoadError": "暂时无法加载聊天，请检查网络后重试",
@@ -2739,6 +2745,9 @@
       "startExercise": "我想每周运动三次，帮我制定一个入门计划。",
       "findNextStep": "我有几件事总在拖延，帮我理清下一步。"
     },
+    "replaceDraftDetail": "将替换「{{title}}」中的草稿，并移除原有的回复引用和待发附件。新草稿不会自动发送。",
+    "replaceDraftAction": "替换草稿",
+    "draftChanged": "草稿已变化，请先检查最新内容再试。",
     "replaceDraft": "替换未发送的内容？",
     "return": "← 返回个人助手",
     "create": "我的个人助手",

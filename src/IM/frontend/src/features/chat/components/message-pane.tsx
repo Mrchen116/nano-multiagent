@@ -6,6 +6,7 @@ import { MessageFrame, ReadTextMessage } from "./message-frame";
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
+import { DesktopMailLink } from "./desktop-mail-link";
 import { ChatComposer } from "./chat-composer";
 import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
@@ -172,7 +173,7 @@ export interface MessagePaneProps {
   mentionCandidates: MentionCandidate[];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
-  draftSeed?: { id: string; conversationId?: string; text: string; replace?: boolean; focusOnly?: boolean } | null;
+  draftSeed?: { id: string; conversationId?: string; text: string; focusOnly?: boolean } | null;
   contacts?: Contact[];
   teamDiscoveryEnabled?: boolean;
   onStartDirectChat?(contact: Contact): Promise<void> | void;
@@ -496,7 +497,7 @@ export function MessagePane({
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
+      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], slashDismissed: false });
     }
     const el = composerRef.current;
     if (el) {
@@ -2937,6 +2938,9 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <span className="im-md-link-unsupported">{children}</span>;
       }
       if (disposition === "system") {
+        if (isDesktopClient()) {
+          return <DesktopMailLink key={href} {...rest} href={href} className="im-md-link-system">{children}</DesktopMailLink>;
+        }
         return <a {...rest} href={href} className="im-md-link-system">{children}</a>;
       }
       const isExternal = disposition === "external";
