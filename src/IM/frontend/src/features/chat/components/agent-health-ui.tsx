@@ -12,19 +12,28 @@ import { bindAnchoredPopover } from "./bind-anchored-popover";
 function FailureDetails({ message }: { message: Message }) {
   const { t } = useTranslation();
   const { failed_model, turn_id, detail } = message.system_notice!;
-  const text = useRef<HTMLPreElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const [copyState, setCopyState] = useState<"success" | "error" | null>(null);
 
   async function copy() {
-    if (!detail || !text.current) return;
+    if (!detail || !dialog.current) return;
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(detail);
         setCopyState("success");
       } else {
-        // Plain HTTP on a LAN may only support copying the current selection.
-        window.getSelection()?.selectAllChildren(text.current);
-        setCopyState(document.execCommand("copy") ? "success" : "error");
+        // LAN HTTP lacks the Clipboard API. Selecting rendered text loses trailing newlines.
+        const area = document.createElement("textarea");
+        area.value = detail;
+        area.readOnly = true;
+        area.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+        dialog.current.append(area);
+        try {
+          area.select();
+          setCopyState(document.execCommand("copy") ? "success" : "error");
+        } finally {
+          area.remove();
+        }
       }
     } catch {
       setCopyState("error");
@@ -36,13 +45,13 @@ function FailureDetails({ message }: { message: Message }) {
       <Dialog.Trigger className="chat-failure-details">{t("chat.messagePane.failureNotice.detailsToggle")}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="chat-modal-backdrop">
-          <Dialog.Content className="chat-modal chat-failure-dialog" aria-describedby={undefined}>
+          <Dialog.Content ref={dialog} className="chat-modal chat-failure-dialog" aria-describedby={undefined}>
             <div className="chat-modal-header">
               <Dialog.Title>{t("chat.messagePane.failureNotice.detailsTitle")}</Dialog.Title>
               {failed_model && <p>{t("chat.messagePane.failureNotice.modelLabel")}: {failed_model}</p>}
               {turn_id && <p>{t("chat.messagePane.failureNotice.turnLabel")}: {turn_id}</p>}
             </div>
-            <pre className="chat-failure-diagnostics" tabIndex={0} ref={text}>{detail || t("chat.messagePane.failureNotice.noDetails")}</pre>
+            <pre className="chat-failure-diagnostics" tabIndex={0}>{detail || t("chat.messagePane.failureNotice.noDetails")}</pre>
             <div className="chat-modal-footer">
               <Dialog.Close className="chat-modal-btn-ghost">{t("common.close")}</Dialog.Close>
               {detail && <button type="button" className="chat-modal-btn-primary" onClick={copy} aria-live="polite">
