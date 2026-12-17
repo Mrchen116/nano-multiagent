@@ -147,14 +147,7 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
 
     expect(requests).toHaveLength(5);
     // Prompt cache stability: system & tools prefix stays byte-identical across all 5 requests
-    const firstTools = requests[0].tools;
-    for (const [index, request] of requests.entries()) {
-      expect(request.tools.map((tool: any) => tool.name), `request ${index + 1} tool order`)
-        .toEqual(firstTools.map((tool: any) => tool.name));
-      for (const [i, tool] of request.tools.entries()) {
-        expect(JSON.stringify(tool), `request ${index + 1} tool ${tool.name}`).toBe(JSON.stringify(firstTools[i]));
-      }
-    }
+    expect(requests.every(r => JSON.stringify(r.tools) === JSON.stringify(requests[0].tools))).toBe(true);
     expect(requests.every(r => JSON.stringify(r.system) === JSON.stringify(requests[0].system))).toBe(true);
     const mgmtTool = requests[0].tools.find((t: any) => t.name === 'agent_management');
     expect(mgmtTool).toBeDefined();
@@ -177,8 +170,6 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     expect(mgmtTool.description).toContain('presence');
     expect(mgmtTool.description).toContain('degraded');
     expect(mgmtTool.description).toContain('failure_category');
-    expect(mgmtTool.description).toContain('memory_exhausted');
-    expect(loaded).toContain('memory_exhausted');
     expect(JSON.stringify(requests[0].messages)).toContain('nano-agent-management');
     expect(JSON.stringify(requests[1].messages)).toContain('查看与修改主人名下已有独立 Agent');
     expect(JSON.stringify(requests[1].messages)).toContain('运行异常');

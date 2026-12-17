@@ -105,6 +105,7 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
     expect(initialRelay).toBeDefined();
 
     // 3. PA reports node.delivery_receipt(failed) -> original message stays 'completed', durable notice created, bounce sent ONLY to health
+    const raw = '503 No available accounts\n  Bearer test-fixture ' + 'x'.repeat(300) + '\n  actual cause';
     await app.im.gateway.handle(conn as never, 'node.delivery_receipt', {
       node_id: 'node-1',
       relay_task_id: initialRelay.relay_task_id,
@@ -112,7 +113,7 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       failure_category: 'model_unavailable',
       failed_model: 'claude-opus-5-5',
       turn_id: '2793',
-      detail: '503 No available accounts',
+      detail: raw,
     });
 
     const originalMsgRow = one(db, 'SELECT delivery_status FROM messages WHERE id=?', pubReceipt.message_id)!;
@@ -129,6 +130,7 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
     // Privacy projection: owner sees full notice + can_retry=true; peer sees desensitized + can_retry=false
     const ownerView = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_owner');
     const peerView = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_peer');
+    expect(ownerView.system_notice).toMatchObject({detail: raw});
     expect((ownerView.system_notice as Record<string, unknown>).failed_model).toBe('claude-opus-5-5');
     expect((ownerView.system_notice as Record<string, unknown>).can_retry).toBe(true);
     expect((peerView.system_notice as Record<string, unknown>).failed_model).toBeUndefined();
@@ -192,10 +194,14 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       relay_task_id: retryRelays[0]!.relay_task_id,
       delivery_status: 'failed',
       failure_category: 'rate_limited',
-      detail: '429 rate limited',
+      detail: '429 rate limited\n' + raw,
       occurred_at:at(10_000),
     });
     const afterRetryFail = app.im.messaging.records.senderView(app.im.messaging.message(noticeRow.notice_message_id), 'u_owner');
+    expect(afterRetryFail.system_notice).toMatchObject({detail: '429 rate limited\n' + raw});
+    const receipts = db.prepare("SELECT payload_json FROM conversation_events WHERE event_type='relay.delivery_receipt'").all();
+    expect(receipts.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(receipts)).not.toContain('test-fixture');
     expect((afterRetryFail.system_notice as Record<string, unknown>).retry_state).toBe('failed');
     expect((afterRetryFail.system_notice as Record<string, unknown>).failure_category).toBe('rate_limited');
     expect(

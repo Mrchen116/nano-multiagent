@@ -2305,11 +2305,11 @@ export class GlobalAgent {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
             ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
-            ...(classified.detail ? { detail: classified.detail } : {}),
             occurred_at,
           };
-          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details});
-          failure = {...details, ...(code ? {error_code:code} : {})};
+          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details, detail: classified.detail});
+          // Health is a short summary. The request owner can open the unabridged error in chat.
+          failure = {...details, detail: message?.trim() ? message : code, ...(code ? {error_code:code} : {})};
         }
         const status = failure ? 'failed' : 'completed';
         for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {

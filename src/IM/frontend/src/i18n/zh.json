@@ -1642,7 +1642,6 @@
         "degradedLabel": "运行异常",
         "switchModel": "切换模型",
         "switchEngine": "切换引擎",
-        "memoryGuidance": "内存不足，请稍后重试或换用较小的模型",
         "cliAuthGuidance": "请在电脑上重新登录后重试",
         "cliRateLimitedGuidance": "已达到用量上限，后台巡检已暂停，请稍后重试",
         "openWork": "查看工作记录",
@@ -1654,7 +1653,6 @@
           "cli_rate_limited": "已达到用量上限",
           "context_overflow": "对话上下文超出上限",
           "network_error": "暂时无法连接模型服务",
-          "memory_exhausted": "处理请求时内存不足",
           "execution_failed": "暂时没能完成这次请求"
         }
       },
@@ -1665,7 +1663,10 @@
         "retryDone": "已重新处理",
         "interrupted": "重试已中断，请先查看工作记录，避免重复操作。",
         "retryFailed": "重试请求失败，请稍后再试",
-        "detailsToggle": "查看技术详情",
+        "detailsToggle": "查看错误详情",
+        "detailsTitle": "错误详情",
+        "copy": "复制错误",
+        "noDetails": "本次处理没有返回具体错误信息。",
         "modelLabel": "模型",
         "turnLabel": "回合",
         "more": "更多操作"

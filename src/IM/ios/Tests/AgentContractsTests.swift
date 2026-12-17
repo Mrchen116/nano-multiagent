@@ -181,12 +181,17 @@ struct AgentContractsTests {
         #expect(!state().showActions)
         #expect(state().text(showName: false) == L("暂时没能完成这次请求", "Couldn’t complete this request right now"))
         #expect(state().text(showName: true) == "June · " + state().text(showName: false))
+        let raw = "HTTP 400\n  " + String(repeating: "x", count: 300) + "\n  invalid parameter"
+        fields["detail"] = .string(raw)
+        #expect(state().errorDetail == nil)
         fields["can_retry"] = .bool(true)
+        #expect(state().errorDetail == raw)
         fields["retry_interrupted"] = .bool(true)
         #expect(state().canRetry)
         #expect(state().text(showName: false) == L("重试已中断，请先查看工作记录，避免重复操作。", "Retry interrupted. Check the work records first to avoid repeating actions."))
         fields["retry_state"] = .string("retrying")
         #expect(!state().canRetry && state().showActions)
+        #expect(state().errorDetail == nil)
         #expect(state().text(showName: false) == L("正在重试…", "Retrying…"))
         fields["retry_state"] = .string("recovered")
         #expect(!state().showActions)
@@ -541,7 +546,6 @@ struct AgentContractsTests {
     }
 
     @Test func modelFailuresHaveSpecificSafeReasons() {
-        #expect(localizedAgentFailureReason("memory_exhausted") != localizedAgentFailureReason("execution_failed"))
         for code in ["agent_disabled", "recovery_failed", "cli_runtime_unready", "runtime_verification_failed", "connection_failed"] {
             #expect(runtimeRecoveryReason(code) != runtimeRecoveryReason(nil))
         }

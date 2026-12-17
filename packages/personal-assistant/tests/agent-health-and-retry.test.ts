@@ -483,6 +483,7 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       inbox.notification('pa', binding.sessionId, 'inbox-wake:503', () => 'inbox update', false, undefined, wake);
       inbox.admitWake('pa', wake, binding.sessionId, 'inbox-wake:503');
 
+      const raw = '503 No available accounts\n  Bearer test-fixture ' + 'x'.repeat(300) + '\n  actual cause';
       modelRuns = [
         ...modelRuns,
         {
@@ -490,8 +491,8 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
           sessionId: binding.sessionId,
           turn: 4,
           state: 'completed',
-          terminal: { kind: 'failed', error: { code: '503', message: '503 No available accounts' } },
-          attempts: [{ turn: 4, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: '503 No available accounts' } }],
+          terminal: { kind: 'failed', error: { code: '503', message: raw } },
+          attempts: [{ turn: 4, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: raw } }],
         },
       ];
       events = [
@@ -513,7 +514,9 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       const failedReceipt = sent.find(
         item => item.type === 'node.delivery_receipt' && item.payload.relay_task_id === 'relay-503' && item.payload.delivery_status === 'failed',
       );
+      expect(healthReports.at(-1)?.payload.detail).not.toContain("actual cause");
       expect(failedReceipt?.payload).toMatchObject({
+        detail: raw,
         failure_category: 'model_unavailable',
         failed_model: 'claude-opus-5-5',
         turn_id: '4',

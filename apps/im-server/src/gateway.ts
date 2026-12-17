@@ -12,7 +12,7 @@ import {
   recordBounceIfAllowed,
   upsertAgentHealth,
 } from './agent-health.js';
-import { classifyAgentFailure, sanitizeFailureDetail, type AgentFailureCategory } from '@nano/product-contracts';
+import { classifyAgentFailure, type AgentFailureCategory } from '@nano/product-contracts';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { NodeRpc } from './node-rpc.js';
@@ -1032,6 +1032,10 @@ export class Gateway {
       if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
       const occurredAt = typeof p.occurred_at === 'string' ? p.occurred_at : undefined;
+      // Receipt events are shared with the conversation. Only the viewer-specific notice carries the error.
+      const receiptEvent = { relay_task_id: p.relay_task_id };
+      const detail = typeof p.detail === 'string' && p.detail.trim() ? p.detail
+        : typeof p.error_code === 'string' && p.error_code.trim() ? p.error_code : null;
       const isInterruptedReceipt =
         p.delivery_status === 'failed'
         && (p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted');
@@ -1075,7 +1079,6 @@ export class Gateway {
             const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
             const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
             const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
-            const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
             const hr = p.error_code === 'retry_not_read' ? undefined : upsertAgentHealth(db, {
               agent_id: String(targetAgent.agent_id),
               state: 'degraded',
@@ -1129,7 +1132,7 @@ export class Gateway {
             data: { ...msg, message_id: msg.id, event_id: reconciledEventId },
           });
         }
-        s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', p, p.delivery_status);
+        s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, p.delivery_status);
         s.delivery.receipt(c.node_id, p.relay_task_id);
         return ack({ relay_task_id: p.relay_task_id });
       }
@@ -1143,7 +1146,6 @@ export class Gateway {
         const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
         const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
         const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
-        const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
 
         let healthRecord: AgentHealthSummary | null = null;
         let createdNotice: ChatMessage | null = null;
@@ -1257,7 +1259,7 @@ export class Gateway {
           relay.conversation_id,
           relay.message_id,
           "relay.delivery_receipt",
-          p,
+          receiptEvent,
           p.delivery_status,
         );
         s.delivery.receipt(c.node_id, p.relay_task_id);
@@ -1271,7 +1273,7 @@ export class Gateway {
         relay.conversation_id,
         relay.message_id,
         "relay.delivery_receipt",
-        p,
+        receiptEvent,
         p.delivery_status,
       );
       s.delivery.receipt(c.node_id,p.relay_task_id);

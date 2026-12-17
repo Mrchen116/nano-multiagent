@@ -91,7 +91,6 @@ func localizedAgentFailureReason(_ category: String?) -> String {
     case "cli_auth_required": return L("助手需要重新登录", "The assistant needs to sign in again")
     case "cli_rate_limited": return L("助手暂时达到使用上限", "The assistant reached its usage limit")
     case "context_overflow": return L("对话上下文超出上限", "Context length exceeded")
-    case "memory_exhausted": return L("处理请求时内存不足", "Not enough memory to complete the request")
     case "network_error": return L("模型网络连接异常", "Model network connection failed")
     default: return L("暂时没能完成这次请求", "Couldn’t complete this request right now")
     }

@@ -1,4 +1,5 @@
-import { Check, Ellipsis, FileText, Info, Settings2 } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Check, Ellipsis, FileText, Settings2 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -8,6 +9,54 @@ import type { Message } from "../chat-types";
 import { failureCategoryLabel } from "../system-notice";
 import { bindAnchoredPopover } from "./bind-anchored-popover";
 
+function FailureDetails({ message }: { message: Message }) {
+  const { t } = useTranslation();
+  const { failed_model, turn_id, detail } = message.system_notice!;
+  const text = useRef<HTMLPreElement>(null);
+  const [copyState, setCopyState] = useState<"success" | "error" | null>(null);
+
+  async function copy() {
+    if (!detail || !text.current) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(detail);
+        setCopyState("success");
+      } else {
+        // Plain HTTP on a LAN may only support copying the current selection.
+        window.getSelection()?.selectAllChildren(text.current);
+        setCopyState(document.execCommand("copy") ? "success" : "error");
+      }
+    } catch {
+      setCopyState("error");
+    }
+  }
+
+  return (
+    <Dialog.Root onOpenChange={() => setCopyState(null)}>
+      <Dialog.Trigger className="chat-failure-details">{t("chat.messagePane.failureNotice.detailsToggle")}</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="chat-modal-backdrop">
+          <Dialog.Content className="chat-modal chat-failure-dialog" aria-describedby={undefined}>
+            <div className="chat-modal-header">
+              <Dialog.Title>{t("chat.messagePane.failureNotice.detailsTitle")}</Dialog.Title>
+              {failed_model && <p>{t("chat.messagePane.failureNotice.modelLabel")}: {failed_model}</p>}
+              {turn_id && <p>{t("chat.messagePane.failureNotice.turnLabel")}: {turn_id}</p>}
+            </div>
+            <pre className="chat-failure-diagnostics" tabIndex={0} ref={text}>{detail || t("chat.messagePane.failureNotice.noDetails")}</pre>
+            <div className="chat-modal-footer">
+              <Dialog.Close className="chat-modal-btn-ghost">{t("common.close")}</Dialog.Close>
+              {detail && <button type="button" className="chat-modal-btn-primary" onClick={copy} aria-live="polite">
+                {copyState === "success" ? t("chat.messagePane.copySuccess") : copyState === "error"
+                  ? t("chat.messagePane.copyError") : t("chat.messagePane.failureNotice.copy")}
+              </button>}
+            </div>
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 /** Keep management actions out of the timeline until the owner asks for them. */
 function FailureActions({ message }: { message: Message }) {
   const { t } = useTranslation();
@@ -15,7 +64,7 @@ function FailureActions({ message }: { message: Message }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const notice = message.system_notice!;
-  const { agent_id, failed_model, turn_id, detail, failure_category } = notice;
+  const { agent_id, failure_category } = notice;
   const config = agent_id && `/settings/agents/${encodeURIComponent(agent_id)}`;
   const cli = failure_category === "cli_auth_required" || failure_category === "cli_rate_limited";
   const label = t("chat.messagePane.failureNotice.more");
@@ -50,18 +99,6 @@ function FailureActions({ message }: { message: Message }) {
               </Link>
             </>
           )}
-          {(failed_model || turn_id || detail) && (
-            <details>
-              <summary className="chat-sidebar-context-menu-item">
-                <Info size={16} aria-hidden />{t("chat.messagePane.failureNotice.detailsToggle")}
-              </summary>
-              <div className="chat-failure-diagnostics" tabIndex={0}>
-                {failed_model && <div>{t("chat.messagePane.failureNotice.modelLabel")}: {failed_model}</div>}
-                {turn_id && <div>{t("chat.messagePane.failureNotice.turnLabel")}: {turn_id}</div>}
-                {detail && <div>{detail}</div>}
-              </div>
-            </details>
-          )}
         </div>,
         document.body,
       )}
@@ -83,8 +120,7 @@ export function AgentProcessingFailedNotice({
   const notice = message.system_notice;
   if (notice?.kind !== "agent_processing_failed") return null;
 
-  // The server strips diagnostic fields and retry permission for other participants.
-  const owner = Boolean(notice.can_retry || notice.failed_model || notice.turn_id || notice.detail);
+  const owner = notice.can_retry;
   const recovered = notice.retry_state === "recovered";
   const retrying = submitting || notice.retry_state === "retrying";
   const agent = notice.agent_display_name?.trim();
@@ -93,7 +129,6 @@ export function AgentProcessingFailedNotice({
     if (retrying) return t("chat.messagePane.failureNotice.retrying");
     if (notice?.retry_interrupted) return t("chat.messagePane.failureNotice.interrupted");
     if (retryError) return t("chat.messagePane.failureNotice.retryFailed");
-    if (owner && notice?.failure_category === "memory_exhausted") return t("chat.messagePane.agentHealth.memoryGuidance");
     if (owner && notice?.failure_category === "cli_auth_required") return t("chat.messagePane.agentHealth.cliAuthGuidance");
     if (owner && notice?.failure_category === "cli_rate_limited") return t("chat.messagePane.agentHealth.cliRateLimitedGuidance");
     return failureCategoryLabel(t, notice?.failure_category);
@@ -121,9 +156,10 @@ export function AgentProcessingFailedNotice({
       </span>
       {owner && !recovered && (
         <span className="chat-failure-actions">
-          {!retrying && notice.can_retry && onRetryProcessing && (
+          {!retrying && onRetryProcessing && (
             <button type="button" className="chat-failure-retry" onClick={retry}>{t("chat.messagePane.failureNotice.retry")}</button>
           )}
+          {!retrying && <FailureDetails message={message} />}
           <FailureActions message={message} />
         </span>
       )}

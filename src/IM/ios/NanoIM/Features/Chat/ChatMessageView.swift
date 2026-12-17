@@ -19,6 +19,11 @@ struct ProcessingNoticePresentation {
     var retrying: Bool { !recovered && (submitting || notice["retry_state"].stringValue == "retrying") }
     var showActions: Bool { !recovered && notice["can_retry"].boolValue == true }
     var canRetry: Bool { showActions && !retrying }
+    var errorDetail: String? {
+        guard showActions, !retrying, let text = notice["detail"].stringValue,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
     var category: String? { notice["failure_category"].stringValue }
     var cliIssue: Bool { category == "cli_auth_required" || category == "cli_rate_limited" }
 
@@ -35,9 +40,6 @@ struct ProcessingNoticePresentation {
             return L("重试已中断，请先查看工作记录，避免重复操作。", "Retry interrupted. Check the work records first to avoid repeating actions.")
         }
         if retryFailed { return L("未能提交重试，请稍后再试", "Couldn’t submit the retry. Try again later.") }
-        if showActions && category == "memory_exhausted" {
-            return L("内存不足，请稍后重试或换用较小的模型", "Not enough memory. Try again later or use a smaller model.")
-        }
         if showActions && category == "cli_auth_required" {
             return L("请在所属电脑上重新登录，或切换引擎", "Sign in again on the host computer or switch engines.")
         }
@@ -60,27 +62,31 @@ struct AgentProcessingFailedNoticeView: View {
     var body: some View {
         let notice = message.system_notice ?? .null
         let state = ProcessingNoticePresentation(notice: notice, submitting: submitting, retryFailed: retryFailed)
-        HStack(spacing: 4) {
-            if state.recovered { Image(systemName: "checkmark").accessibilityHidden(true) }
-            Text(state.text(showName: showName)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            if state.canRetry {
-                Button(action: retry) {
-                    Text(L("重试", "Retry")).fontWeight(.medium).foregroundStyle(NanoTheme.accent)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.fixedSize()
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if state.recovered { Image(systemName: "checkmark").accessibilityHidden(true) }
+                Text(state.text(showName: showName)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
-            if state.showActions { more(state) }
+            if state.showActions {
+                HStack(spacing: 12) {
+                    if state.canRetry {
+                        Button(L("重试", "Retry"), action: retry)
+                            .fontWeight(.medium).foregroundStyle(NanoTheme.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                        Button(L("查看错误详情", "View error details")) { showDetails = true }
+                            .foregroundStyle(NanoTheme.accent).frame(minHeight: 44)
+                            .accessibilityIdentifier("chat.processing.details.\(message.id)")
+                            .sheet(isPresented: $showDetails) { ProcessingErrorSheet(state: state) }
+                    }
+                    more(state)
+                }
+            }
         }
         .font(.caption).foregroundStyle(NanoTheme.muted).buttonStyle(.plain)
     }
 
     private func more(_ state: ProcessingNoticePresentation) -> some View {
         let notice = state.notice
-        let details = [
-            notice["failed_model"].stringValue.map { L("模型：", "Model: ") + $0 },
-            notice["turn_id"].stringValue.map { L("回合：", "Turn: ") + $0 },
-            notice["detail"].stringValue
-        ].compactMap { $0 }.joined(separator: "\n")
         return Menu {
             if let id = notice["agent_id"].stringValue, !id.isEmpty {
                 Button(state.cliIssue ? L("切换引擎", "Switch engine") : L("切换模型", "Switch model"), systemImage: "slider.horizontal.3") {
@@ -90,17 +96,11 @@ struct AgentProcessingFailedNoticeView: View {
                     work.failureDestination = .work(id)
                 }
             }
-            if !details.isEmpty {
-                Button(L("查看详情", "View details"), systemImage: "info.circle") { showDetails = true }
-            }
         } label: {
             Image(systemName: "ellipsis").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(L("更多操作", "More actions"))
         .accessibilityIdentifier("chat.processing.more.\(message.id)")
-        .alert(L("技术详情", "Technical details"), isPresented: $showDetails) {
-            Button(L("关闭", "Close"), role: .cancel) {}
-        } message: { Text(details) }
     }
 
     private func retry() {
@@ -111,6 +111,49 @@ struct AgentProcessingFailedNoticeView: View {
             defer { submitting = false }
             do { try await chat.retryProcessing(message.conversation_id, noticeMessageID: message.id) }
             catch { retryFailed = true }
+        }
+    }
+}
+
+private struct ProcessingErrorSheet: View {
+    let state: ProcessingNoticePresentation
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let model = state.notice["failed_model"].stringValue {
+                        Text(L("模型：", "Model: ") + model)
+                    }
+                    if let turn = state.notice["turn_id"].stringValue {
+                        Text(L("回合：", "Turn: ") + turn)
+                    }
+                    Text(verbatim: state.errorDetail ?? L("本次处理没有返回具体错误信息。", "No error details were returned."))
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(.primary)
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle(L("错误详情", "Error details"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("关闭", "Close")) { dismiss() }
+                }
+                if let detail = state.errorDetail {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(copied ? L("已复制", "Copied") : L("复制错误", "Copy error")) {
+                            UIPasteboard.general.string = detail
+                            copied = true
+                        }
+                    }
+                }
+            }
         }
     }
 }

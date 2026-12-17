@@ -126,3 +126,5 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Issues 与 Recommendations
 
 无。
+
+版本定位补充：推送前仅节选 incident.md 中与需求有关的用户原话。Round 3 与 4 的对应提交分别为 e8571b749、52ed90bc6，受审 design.md 及五份规格内容不变。

@@ -1,9 +1,17 @@
-import { AGENT_FAILURE_CATEGORIES } from "@nano/product-contracts/agent-health";
 import type { TFunction } from "i18next";
 
 import type { SystemNotice } from "./chat-types";
 
-const KNOWN_FAILURE_CATEGORIES = new Set<string>(AGENT_FAILURE_CATEGORIES);
+const KNOWN_FAILURE_CATEGORIES = new Set([
+  "model_unavailable",
+  "auth_failed",
+  "rate_limited",
+  "cli_auth_required",
+  "cli_rate_limited",
+  "context_overflow",
+  "network_error",
+  "execution_failed",
+]);
 
 /** Return the localized user-facing reason label for an agent failure category. */
 export function failureCategoryLabel(t: TFunction, category: string | null | undefined): string {
