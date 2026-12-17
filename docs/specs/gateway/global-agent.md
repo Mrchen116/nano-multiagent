@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-939
+> 对齐: feat-986
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -685,3 +685,10 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 #### Scenario: 实际候选验证
 - **WHEN** 为 Global 或个人助手验证主引擎
 - **THEN** 节点用目标账号、网络和模型独立请求最小真实文本回复。外部引擎使用临时会话，自定义 ACP 必须提交 prompt。不得携带聊天、记忆和工作资料或产生正式工作，拒绝工具授权并在结束时回收。验证不等待旧主轮，不能作为原任务回复。
+
+### Requirement: Agent 通过 Inbox 读取所属聊天的系统动态
+
+#### Scenario: 同一会话的任务与普通消息
+- **WHEN** 有资格的 Global 或 PA 收到任务动态和聊天发言
+- **THEN** Inbox 按聊天目标和消息顺序提供未读，@ 影响提醒时机，不额外插入任务正文。操作者 Agent 不收自己的回流，重投不重复消费。
+- **AND** 系统动态通过系统来源识别，无发信联系人。任务保留实际操作者、消息和会话定位、时间、任务图与节点标识、版本、标题及具体变更。展示、引用和提及不提供真人授权。

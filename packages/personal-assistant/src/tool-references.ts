@@ -1,3 +1,4 @@
+import {taskNoticeFields} from './system-notice.js';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isRasterImageMime } from '@nano/product-contracts';
@@ -423,11 +424,7 @@ export class ToolReferences {
       if (typeof rr.actor_id === 'string') rr.actor_id = this.userRef(agent, rr.actor_id);
       out.resume_request = rr;
     }
-    if (out.doing_wake && typeof out.doing_wake === 'object' && !Array.isArray(out.doing_wake)) {
-      const dw: ObjectValue = { ...(out.doing_wake as ObjectValue) };
-      if (dw.actor !== undefined) dw.actor = this.projectTaskActor(agent, dw.actor);
-      out.doing_wake = dw;
-    }
+    delete out.doing_wake;
     if (out.provenance && typeof out.provenance === 'object' && !Array.isArray(out.provenance)) {
       const prov: ObjectValue = { ...(out.provenance as ObjectValue) };
       if (typeof prov.source_message_id === 'string') prov.source_message_id = this.messageRef(agent, prov.source_message_id);
@@ -493,8 +490,29 @@ export class ToolReferences {
     return obj;
   }
 
-  private projectMessageRecord(agent: string, raw: ObjectValue): ObjectValue {
+  /** Project verified system provenance consistently across chat, Inbox and history. */
+  projectMessageRecord(agent: string, raw: ObjectValue): ObjectValue {
     const out: ObjectValue = { ...raw };
+    if (out.sender_type === 'system' || out.type === 'system') {
+      delete out.sender;
+      delete out.sender_user_id;
+      delete out.sender_type;
+      out.type = 'system';
+      const notice = out.system_notice as ObjectValue | undefined;
+      if (notice?.kind === 'task_graph') {
+        Object.assign(out,taskNoticeFields(notice));
+        delete out.system_notice;
+        delete out.content;
+      }
+      if (out.actor) out.actor=this.projectTaskActor(agent,out.actor);
+      if (typeof out.conversation_id === 'string') out.conversation_id=this.conversationRef(agent,out.conversation_id);
+      for (const key of ['assignee','proposed_for']) {
+        const change=(out.changes as ObjectValue | undefined)?.[key] as ObjectValue | undefined;
+        if (change) out.changes={...out.changes as ObjectValue,[key]:{
+          from:this.projectTaskActor(agent,change.from), to:this.projectTaskActor(agent,change.to),
+        }};
+      }
+    }
     if (typeof out.message_id === 'string') out.message_id = this.messageRef(agent, out.message_id);
     if (typeof out.id === 'string') out.id = this.messageRef(agent, out.id);
     if (out.sender) out.sender = this.projectSender(agent, out.sender);

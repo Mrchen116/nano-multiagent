@@ -1,22 +1,25 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { DesktopHistoryConversation } from "@nano/product-contracts/desktop-http";
-import { getDesktopBootContext } from "../../desktop/desktop-context";
+import { getDesktopBootContext, getDesktopImOrigin } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useAuthStore } from "../auth/auth-store";
-import type { Actor } from "./chat-types";
-import { Avatar, actorAvatarId, colorForAgentSeed, foregroundForAvatar, initialsOf } from "./components/avatar";
-import { formatHM } from "./message-time";
 import { DesktopHistorySession } from "./desktop-history-session";
 
 const Context = createContext<DesktopHistorySession | null>(null);
 const none = () => null;
 const noopSubscription = () => () => {};
 
+function subscribeWorkspace(listener: () => void) {
+  window.addEventListener("crewden:workspaces-updated", listener);
+  return () => window.removeEventListener("crewden:workspaces-updated", listener);
+}
+
 export function DesktopHistoryProvider({children}: {children:ReactNode}) {
   const userId = useAuthStore(s => s.user?.id);
   const online = useAuthStore(s => Boolean(s.accessToken));
+  // A LAN update keeps the React tree mounted but rotates the host history generation.
+  useSyncExternalStore(subscribeWorkspace, getDesktopImOrigin, none);
   const boot = getDesktopBootContext();
   const session = useMemo(() => boot?.readHistory && userId ? new DesktopHistorySession(userId,boot.imOrigin,boot.readHistorySocket) : null,
     [boot?.readHistory, boot?.readHistorySocket, boot?.imOrigin, boot?.contextEpoch, userId]);
@@ -67,28 +70,49 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
     const root = ref.current;
     if (!root || !id || !session || !ready || visit === undefined || typeof IntersectionObserver === "undefined") return;
     const visible = new Set<HTMLElement>();
-    const seen = new Set<string>(), touched = new Set<string>();
+    const admissions = new Map<string, Promise<void> | "done" | "failed">();
+    const touched = new Set<string>();
     const record = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      const newIds:string[] = [], localIds:string[] = [];
+      const newIds = new Set<string>(), localIds:string[] = [];
       for (const el of visible) {
         if (el.dataset.historyChat !== id || !el.isConnected) continue;
         const messageId = el.dataset.historyMessage;
         if (!messageId) continue;
         if (el.hasAttribute("data-history-local")) {
           if (!touched.has(messageId)) { localIds.push(messageId); touched.add(messageId); }
-        } else if (online && title && !seen.has(messageId) && hasVisibleMessageText(el)) {
-          newIds.push(messageId); seen.add(messageId);
+        } else if (online && title && !admissions.has(messageId) && hasVisibleMessageText(el)) {
+          newIds.add(messageId);
         }
       }
       if (localIds.length) void session.touch(id,localIds.slice(-50)).catch(() => {});
-      if (newIds.length && title) void session.seen(id,title,newIds.slice(-50),visit).catch(() => {});
+      if (!newIds.size || !title) return;
+      const batch = [...newIds].slice(-50);
+      const settle = (status:"done" | "failed") => {
+        for (const key of batch) if (admissions.get(key) === request) admissions.set(key, status);
+      };
+      const request = session.seen(id,title,batch,visit).then(() => settle("done"), () => settle("failed"));
+      for (const key of batch) admissions.set(key, request);
+      return request;
     };
+    const unsubscribe = session.watchVisibleText({
+      id,
+      async retry() {
+        // An online event can arrive just before the previous attempt times out.
+        await Promise.all([...admissions.values()].filter(status => status instanceof Promise));
+        for (const [key, status] of admissions) if (status === "failed") admissions.delete(key);
+        await record();
+      },
+      retire(messageId) {
+        if (messageId) admissions.set(messageId, "done");
+        else for (const key of admissions.keys()) admissions.set(key, "done");
+      },
+    });
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         const el = entry.target as HTMLElement;
         if (entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0) visible.add(el);
-        else { visible.delete(el); seen.delete(el.dataset.historyMessage ?? ""); touched.delete(el.dataset.historyMessage ?? ""); }
+        else { visible.delete(el); admissions.delete(el.dataset.historyMessage ?? ""); touched.delete(el.dataset.historyMessage ?? ""); }
       }
       record();
     });
@@ -122,20 +146,17 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
     root.addEventListener("scroll",onScroll,true);
     window.addEventListener("focus",record);
     document.addEventListener("visibilitychange",record);
-    return () => { cancelAnimationFrame(frame); root.removeEventListener("scroll",onScroll,true); observer.disconnect(); mutations.disconnect(); window.removeEventListener("focus",record); document.removeEventListener("visibilitychange",record); };
+    return () => {
+      unsubscribe();
+      visible.clear();
+      cancelAnimationFrame(frame);
+      root.removeEventListener("scroll",onScroll,true);
+      observer.disconnect();
+      mutations.disconnect();
+      window.removeEventListener("focus",record);
+      document.removeEventListener("visibilitychange",record);
+    };
   }, [session,ready,ref,id,title,online,visit]);
-}
-
-export function DesktopTopicLinks({topics,onOpen}: {topics:DesktopHistoryConversation["topics"]; onOpen:(id:string)=>void}) {
-  const {t} = useTranslation();
-  if (!topics.length) return null;
-  return <nav className="desktop-history-topics" aria-label={t("chat.messagePane.savedTopics")}>
-    {topics.map(topic => <button key={topic.root_id} type="button" data-thread-root-id={topic.root_id}
-      className="chat-thread-entry" onClick={() => onOpen(topic.root_id)}>
-      <span>{topic.preview || t("chat.messagePane.savedTopics")}</span>
-      <time dateTime={topic.created_at}>{new Date(topic.created_at).toLocaleDateString()}</time>
-    </button>)}
-  </nav>;
 }
 
 function pageKey(session:DesktopHistorySession|null,generation:string|undefined,id:string,root:string|null) {
@@ -157,9 +178,9 @@ export function useWarmRecentDesktopChat(selected?:string) {
   }, [client,session,selected,id,retained,directory?.generation]);
 }
 
-export function useDesktopHistoryPage(id: string, root: string | null) {
+export function useDesktopHistoryPage(id: string, root: string | null, enabled: boolean) {
   const {session,directory} = useDesktopHistory();
-  const available = Boolean(session?.visible(id));
+  const available = enabled && Boolean(session?.visible(id));
   const result = useQuery({
     queryKey:pageKey(session,directory?.generation,id,root),
     queryFn:() => session!.read(id,root), enabled:available, networkMode:"always",
@@ -185,99 +206,14 @@ export function restoreDesktopReadingAnchor(session: DesktopHistorySession | nul
   return true;
 }
 
-type SavedRowsProps = {
-  id: string;
-  root?: string | null;
-  empty?: ReactNode;
-  onlineIds?: ReadonlySet<string>;
-  onlyId?: string;
-  participants?: Actor[];
-  selfUserId?: string | null;
-  isGroup?: boolean;
-  showSender?: boolean;
-};
-
-function resolveCachedAuthor(
-  author: string,
-  participants: Actor[] | undefined,
-  selfUserId: string | null,
-  selfDisplayName: string | null | undefined,
-  selfUsername: string | null | undefined,
+/** Keep the reader's position while the first online page replaces local text. */
+export function useDesktopReadingAnchor(
+  viewport: RefObject<HTMLDivElement | null>, id: string, root: string | null, readingLocal: boolean,
 ) {
-  const candidates = (participants ?? []).filter(
-    actor => (actor.display_name || actor.id) === author || actor.id === author,
-  );
-  const matched = candidates.find(actor => !actor.is_deleted) ?? candidates[0];
-  if (matched) {
-    const isUser = matched.type === "user" && Boolean(selfUserId)
-      && (matched.user_id === selfUserId || matched.id === selfUserId);
-    return { actor: matched, isUser };
-  }
-  const hasParticipants = Boolean(participants?.length);
-  const isUser = !hasParticipants && Boolean(selfUserId)
-    && (author === selfDisplayName || (Boolean(selfUsername) && author === selfUsername));
-  return { actor: undefined, isUser };
-}
-
-function CachedRowAvatar({ author, actor }: { author: string; actor?: Actor }) {
-  if (actor) {
-    return (
-      <span className="chat-bubble-avatar">
-        <Avatar id={actorAvatarId(actor)} size={30} />
-      </span>
-    );
-  }
-  const bg = colorForAgentSeed(author);
-  return (
-    <span className="chat-bubble-avatar">
-      <span className="chat-avatar" style={{ width: 30, height: 30 }}>
-        <span
-          className="chat-avatar-face"
-          style={{
-            width: 30,
-            height: 30,
-            background: bg,
-            color: foregroundForAvatar(bg),
-            fontWeight: 600,
-            fontSize: 30 * 0.35,
-            letterSpacing: "-0.02em",
-            overflow: "hidden",
-          }}
-          aria-hidden="true"
-        >
-          {initialsOf(author)}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-export function DesktopHistoryRows(props: SavedRowsProps) {
   const session = useContext(Context);
-  return session ? <SavedRows {...props}/> : <>{props.empty}</>;
-}
-
-function SavedRows({
-  id,
-  root = null,
-  empty = null,
-  onlineIds,
-  onlyId,
-  participants,
-  selfUserId: selfUserIdProp,
-  isGroup,
-  showSender,
-}: SavedRowsProps) {
-  const session = useContext(Context);
-  const page = useDesktopHistoryPage(id,root);
-  const authUser = useAuthStore(s => s.user);
-  const selfUserId = selfUserIdProp ?? authUser?.id ?? null;
-  const list = useRef<HTMLDivElement>(null);
-  const rows = page?.messages.filter(row => (!onlyId || row.id === onlyId) && !onlineIds?.has(row.id));
-  const effectiveShowSender = showSender ?? (isGroup ?? true);
   useLayoutEffect(() => {
-    const el = list.current?.closest<HTMLElement>(".chat-pane-messages");
-    if (!el || !session || onlineIds?.size || onlyId) return;
+    const el = viewport.current;
+    if (!el || !session || !readingLocal) return;
     const key = scopeKey(id,root);
     const anchors = readingAnchors.get(session) ?? new Map<string,ReadingAnchor>();
     readingAnchors.set(session,anchors);
@@ -290,39 +226,7 @@ function SavedRows({
     };
     el.addEventListener("scroll",remember);
     return () => el.removeEventListener("scroll",remember);
-  }, [session,id,root,Boolean(rows?.length),Boolean(onlineIds?.size),onlyId]);
-  if (!rows?.length) return <>{empty}</>;
-  return <div ref={list} data-testid={onlyId ? "desktop-history-root" : root ? "desktop-history-thread" : "desktop-history-main"} className="desktop-history-rows">
-    {rows.map(row => {
-      const { actor, isUser } = resolveCachedAuthor(row.author, participants, selfUserId, authUser?.display_name, authUser?.username);
-      const rowFlex = isUser ? "flex-row-reverse" : "flex-row";
-      const statusAlign = isUser ? "justify-end" : "justify-start";
-      return (
-        <div
-          key={row.id}
-          data-message-id={row.id}
-          className={`chat-bubble chat-bubble--${isUser ? "user" : "agent"} desktop-history-row flex ${rowFlex} gap-2 items-end`}
-        >
-          <CachedRowAvatar author={row.author} actor={actor} />
-          <div className="chat-bubble-column flex flex-col min-w-0">
-            {!isUser && effectiveShowSender && (
-              <div className="chat-bubble-meta">
-                <span className="chat-bubble-sender">{row.author}</span>
-              </div>
-            )}
-            <div className="chat-bubble-card" data-history-local="" data-history-chat={id} data-history-message={row.id}>
-              {row.text}
-            </div>
-            <div className={`chat-bubble-status mt-[2px] flex items-center gap-2 text-[11px] text-[oklch(0.55 0.01 240)] ${statusAlign}`}>
-              <span className="relative inline-flex items-center gap-1">
-                <time dateTime={row.created_at}>{formatHM(row.created_at)}</time>
-              </span>
-            </div>
-          </div>
-        </div>
-      );
-    })}
-  </div>;
+  }, [session,id,root,readingLocal,viewport]);
 }
 
 export function DesktopHistorySettings() {

@@ -9,6 +9,14 @@ import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdm
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
+import {
+  lifecycleDisabledSql,
+  lifecycleStoppingSql,
+  nodeStatusSql,
+  paRuntimeUnavailableSql,
+  readAgentStatusSignals,
+  settingsNodeState,
+} from './agent-status.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
@@ -63,6 +71,16 @@ function agentCapabilities(profile: Row, capabilities: NodeCapabilities | undefi
     inherited_approval_rules:capabilities.inherited_approval_rules ?? null,
     commands:capabilities.commands ?? [],features:featureOptions(capabilities.features, workMode),fixed_tools:stringList(capabilities.fixed_tools),platform_default_model:capabilities.platform_default_model ?? null,
     ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {})};
+}
+function projectLiveModels(source: Row | undefined): import('@nano/product-contracts/im-control-http').WireLiveModels | null {
+  if (!source || !Array.isArray(source.models)) return null;
+  return {
+    platform_default_model: typeof source.platform_default_model === 'string' ? source.platform_default_model : null,
+    ...(source.tool_approval_model !== undefined ? { tool_approval_model: source.tool_approval_model } : {}),
+    models: modelOptions(source.models) as import('@nano/product-contracts/im-control-http').WireLiveModels['models'],
+    ...(Array.isArray(source.worker_runtimes) ? { worker_runtimes: source.worker_runtimes } : {}),
+    ...(Array.isArray(source.main_runtimes) ? { main_runtimes: source.main_runtimes } : {}),
+  };
 }
 function settingsError(code: string) {
   return {code,message:code === 'offline' ? 'The Agent computer is offline.' : code === 'timeout' ? 'The computer did not respond in time.' : 'Settings could not be confirmed. Refresh to try again.'};
@@ -443,7 +461,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     return all(
       ctx.db,
-      "SELECT p.*,CASE WHEN n.revoked_at IS NOT NULL THEN 'offline' ELSE COALESCE(n.status,'offline') END AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL) ORDER BY p.created_at,p.rowid",
+      `SELECT p.*,${nodeStatusSql('n')} AS node_status,u.id AS user_id,
+        ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
+        ${lifecycleStoppingSql('l')} AS lifecycle_stopping,
+        ${paRuntimeUnavailableSql('pb', 'prs')} AS runtime_unavailable
+      FROM agent_profiles p
+      LEFT JOIN nodes n ON n.node_id=p.node_id
+      LEFT JOIN users u ON u.username='agent:'||p.agent_id
+      LEFT JOIN agent_lifecycle l ON l.agent_id=p.agent_id
+      LEFT JOIN personal_agent_bindings pb ON pb.agent_id=p.agent_id
+      LEFT JOIN pa_runtime_status prs ON prs.binding_id=pb.binding_id AND prs.node_epoch=pb.node_epoch
+      WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL)
+      ORDER BY p.created_at,p.rowid`,
       u.owner_id,
       u.owner_id,
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({
@@ -467,6 +496,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ),
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
       health: projectAgentHealthForViewer(readAgentHealth(ctx.db, String(p.agent_id)), true),
+      lifecycle_disabled: !!p.lifecycle_disabled,
+      lifecycle_stopping: !!p.lifecycle_stopping,
+      ...(p.runtime_unavailable ? { runtime_unavailable: true } : {}),
     }));
   }});
   const settingsProfile = (req: FastifyRequest) => {
@@ -476,6 +508,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   const activeOperation = (profile: Row) => one(ctx.db,
     "SELECT operation_id,status FROM agent_config_operations WHERE agent_id=? AND owner_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1",
     profile.agent_id, profile.owner_id) ?? null;
+  const readNodeModels = async (profile: Row, connection: Row) => {
+    try {
+      return await catalogs.readModels(profile.node_id, connection, async () => {
+        const response = await ctx.gateway.request(profile.node_id, 'node.models.catalog', {});
+        const projected = projectLiveModels(response);
+        if (!projected) fail(502, 'Node model catalog is unavailable');
+        return projected;
+      });
+    } catch {
+      return null;
+    }
+  };
   app.route({...jsonRouteOptions(controlHttp.settings), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     let profile = settingsProfile(req);
@@ -484,10 +528,24 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const pendingOperation = activeOperation(profile);
     if (connection && pendingOperation) recoverSettings(profile);
     let live: Row | null = null;
+    let liveModels: import('@nano/product-contracts/im-control-http').WireLiveModels | null =
+      connection && !pendingOperation && profile.node_id ? catalogs.peekModels(profile.node_id, connection) ?? null : null;
     let display = readSettingsSnapshot(ctx,profile,'configuration');
-    // A saved read must never wait for a node inspection. The full read still
-    // owns live capability confirmation and the existing mutation gates.
-    if (connection && !pendingOperation && query(req, controlHttp.settings.route).view !== 'saved') {
+    const view = query(req, controlHttp.settings.route).view;
+    // A saved read never waits for any node RPC; a models read hits only the
+    // pure-memory node.models.catalog RPC so model switching never waits for inspection.
+    if (view === 'models') {
+      if (connection && !pendingOperation) {
+        const before = profile;
+        const models = await readNodeModels(profile, connection);
+        profile = settingsProfile(req);
+        if (models && settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
+          liveModels = models;
+        } else if (!settingsReadCurrent(ctx, before, profile, connection) || activeOperation(profile)) {
+          liveModels = null;
+        }
+      }
+    } else if (connection && !pendingOperation && view !== 'saved') {
       const before = profile;
       let catalog: CatalogRead | undefined;
       try {
@@ -503,11 +561,33 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const capturedAt = catalog.captured_at, data = configurationDisplay(profile,live);
         writeSettingsSnapshot(ctx,profile,'configuration',data,capturedAt);
         display = {source:'current',captured_at:capturedAt,data,error:null};
-      } else display = readSettingsSnapshot(ctx,profile,'configuration');
+        liveModels = projectLiveModels(live);
+        if (liveModels && profile.node_id) catalogs.recordModels(profile.node_id, connection, liveModels);
+      } else {
+        display = readSettingsSnapshot(ctx,profile,'configuration');
+        if (settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
+          liveModels = await readNodeModels(profile, connection) ?? liveModels;
+        } else {
+          liveModels = null;
+        }
+      }
     }
     if (error) display.error = error;
-    return {config:{...profileResponse(profile,true),...signatureView(ctx.db,profile)},node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
-      display,live_capabilities:live,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
+    const signals = readAgentStatusSignals(ctx.db, String(profile.agent_id));
+    const health = projectAgentHealthForViewer(readAgentHealth(ctx.db, String(profile.agent_id)), true);
+    const nodeState = settingsNodeState(ctx.db, profile, !!settingsConnection(ctx, profile));
+    return {
+      config: {
+        ...profileResponse(profile, true),
+        ...signatureView(ctx.db, profile),
+        health,
+        lifecycle_disabled: signals.lifecycle_disabled,
+        lifecycle_stopping: signals.lifecycle_stopping,
+        ...(signals.runtime_unavailable ? { runtime_unavailable: true } : {}),
+      },
+      node: { node_id: profile.node_id, state: nodeState },
+      display, live_capabilities: live, live_models: liveModels, pending_operation: pendingOperation ?? activeOperation(profile), ready: !!live && !activeOperation(profile),
+    };
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');

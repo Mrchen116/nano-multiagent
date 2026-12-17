@@ -1,9 +1,11 @@
+import { taskNotice } from './task-context-access.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
+import { projectFailureNoticeForPeerAgent, projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
+import { readAgentStatusSignals } from './agent-status.js';
 import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -156,10 +158,15 @@ export class Work {
       record_sync_state: state === 'main_only' ? 'catching_up' as const : state,
     };
   }
-  view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number): WorkView {
+  view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number, isOwner = false): WorkView {
     const {node_id, ...view} = this.records.view(root, before, limit, summary, messageId, separate, combinedBefore);
     const connection = this.connection(node_id, root);
+    const signals = readAgentStatusSignals(this.db, root);
+    const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     return {...view, ...connection,
+      lifecycle_disabled: signals.lifecycle_disabled,
+      lifecycle_stopping: signals.lifecycle_stopping,
+      ...(health ? { health } : {}),
       main_execution: connection.node_connection_state === 'offline' && ['running', 'waiting_permission'].includes(view.main_execution) ? 'unknown' : view.main_execution,
     };
   }
@@ -170,7 +177,10 @@ export class Work {
     const online = connection.node_connection_state === 'online';
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
+    const signals = readAgentStatusSignals(this.db, root);
     return {...connection, revision: this.revision(root), main_session_id: main,
+      lifecycle_disabled: signals.lifecycle_disabled,
+      lifecycle_stopping: signals.lifecycle_stopping,
       ...(health ? { health } : {}),
       ...this.records.summaries.activity(root, main,
         online && state === 'current', after, limit, online && (state === 'current' || state === 'main_only'))};
@@ -582,8 +592,13 @@ export class Work {
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
       const messageTarget = m.thread_root_message_id ? `${m.conversation_id}:${m.thread_root_message_id}` : m.conversation_id;
+      const sourceUrlQuery = m.thread_root_message_id
+        ? `thread=${encodeURIComponent(m.thread_root_message_id)}&message_id=${encodeURIComponent(m.id)}`
+        : `message_id=${encodeURIComponent(m.id)}`;
       return {
         message_id: m.id,
+        ...(m.sender_type==='system'?{sender_type:m.sender_type,system_notice:(m.system_notice as Row)?.kind==='agent_processing_failed'
+          ? projectFailureNoticeForPeerAgent(m.system_notice as Row) : m.system_notice}:{}),
         ...(memory ? { created_at: m.created_at, content_hash: createHash('sha256').update(m.content).digest('hex'),
           delivery: personalFacts?.delivery ?? 'participant', version_scope: 'verified_at_cutoff' } : {}),
         ...(m.pa_agent_id?{pa_agent_id:m.pa_agent_id}:{}),
@@ -608,7 +623,7 @@ export class Work {
           name: target?.title ?? conversations().find((chat: Row) => chat.id === m.conversation_id)?.title ?? s.conversation(m.conversation_id, viewerFor(m.conversation_id),readerId).title,
           ...(personalFacts?{conversation_type:personalFacts.conversation_type,delivery:personalFacts.delivery}:{}),
           ...(personal ? {owner_can_read: !!conversationAccess(this.db, m.conversation_id, personal.owner_user_id)} : {}),
-          url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?message_id=${encodeURIComponent(m.id)}`,
+          url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?${sourceUrlQuery}`,
         },
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
         ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
@@ -641,7 +656,10 @@ export class Work {
       if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
-      if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
+      if (taskNotice(m)) {
+        // A Task is one immutable event. Its display text must not generate extra history fragments.
+        if (JSON.stringify(m.system_notice).length > 24000) m.system_notice = {...taskNotice(m),task_refs:undefined};
+      } else if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
         const snippet = extractSnippetWindow(m.content, terms, SEARCH_SNIPPET_LIMIT);
         parts.push({ type: "text", text: snippet.text });
         snippetTruncated = snippet.truncated;
@@ -659,7 +677,7 @@ export class Work {
       const partCount = Math.max(1, parts.length);
       while (part < partCount && page.length < limit) {
         const content = parts[part],
-          cost = content?.text?.length ?? 0;
+          cost = taskNotice(m) ? Math.min(24000, JSON.stringify(m.system_notice).length) : content?.text?.length ?? 0;
         if (cost > budget || (content?.type === "image" && images >= 4)) break;
         budget -= cost;
         if (content?.type === "image") images++;
@@ -725,12 +743,13 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   }
   app.route({ ...workHttp.view.route, handler: (req) => {
     const q = query(req, workHttp.view.route), agentId = params(req).agent_id;
-    rejectDeletedExecution(ctx,ctx.identity.authenticateRequest(req),agentId,q.message_id ? 'message' : 'agent',q.message_id ?? agentId);
+    const viewer = ctx.identity.authenticateRequest(req);
+    rejectDeletedExecution(ctx, viewer, agentId, q.message_id ? 'message' : 'agent', q.message_id ?? agentId);
     const p = profile(req);
     const combined = q.timeline === 'combined';
     if (q.timeline !== undefined && (!combined || q.catalog !== 'separate' || q.before_turn !== undefined)) fail(400, 'invalid_arguments');
     const before = combined ? integer(q.before_seq, Number.MAX_SAFE_INTEGER) : undefined;
-    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
+    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before, viewer.owner_id === p.owner_id));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
     const q = query(req, workHttp.activity.route), agentId = params(req).agent_id;

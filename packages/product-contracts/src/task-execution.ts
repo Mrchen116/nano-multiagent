@@ -1,5 +1,5 @@
-import type { TaskDoingWake, TaskMode, TaskWait } from './task-graphs.js';
-export type { TaskDoingWake, TaskWait } from './task-graphs.js';
+import type { TaskMode, TaskWait } from './task-graphs.js';
+export type { TaskWait } from './task-graphs.js';
 
 /** Runtime-independent check of a native schedule belonging to one task owner. */
 export interface TaskWaitInspection {
@@ -30,14 +30,12 @@ export interface TaskResponsibility {
   root_title?: string;
   root_goal_summary?: string;
   parent_path?: { id: string; title: string; mode?: TaskMode }[];
-  doing_wake?: TaskDoingWake | null;
-  unwoken_doing?: boolean;
   wait?: TaskWait;
   resume_request?: { actor_id: string; at: string; revision: number };
 }
 /** Current responsibility projection, never a second persisted Task state. */
 export interface TaskExecutionSnapshot {
-  kind: 'continue' | 'quiescent' | 'unavailable';
+  kind: 'quiescent' | 'unavailable';
   tasks: TaskResponsibility[];
   reason?: string;
 }

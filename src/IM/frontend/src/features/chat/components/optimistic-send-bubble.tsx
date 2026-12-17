@@ -261,6 +261,7 @@ export function useOptimisticReedit({
       writeSnapshot({
         draft: payload.displayDraft,
         draftMentions: payload.draftMentions,
+        draftTaskLinks: payload.draftTaskLinks,
         pending: payload.attachments,
         uploads: [],
         replyTo: payload.replyTo,
@@ -276,7 +277,10 @@ export function useOptimisticReedit({
     (itemKey: string) => {
       const current = readDraft();
       const hasConflict = Boolean(
-        current.draft.trim() || current.pending.length > 0 || (current.uploads?.length ?? 0) > 0,
+        current.draft.trim() ||
+          current.pending.length > 0 ||
+          (current.uploads?.length ?? 0) > 0 ||
+          current.replyTo,
       );
       if (hasConflict) {
         setPendingReeditKey(itemKey);

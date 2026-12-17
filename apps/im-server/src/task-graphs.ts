@@ -23,6 +23,7 @@ import type { FastifyInstance } from "fastify";
 import type { ImContext } from "./context.js";
 import type { Messaging } from "./messaging.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
+import { taskContextEligible } from "./task-context-access.js";
 import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
 
@@ -561,7 +562,6 @@ function summary(d: Obj, card?: Obj, liveThreadRoot?: string | null, resolveIden
     ...(root.proposed_for_user_id ? {proposed_for_user_id: root.proposed_for_user_id} : {}),
     ...(root.wait ? {wait:root.wait} : {}),
     ...(waitAskedUser ? {wait_asked_user: waitAskedUser} : {}),
-    ...(root.doing_wake ? {doing_wake: root.doing_wake} : {}),
     created_by: root.created_by,
     assignee: root.assignee,
     direct_counts: directCounts(d.nodes, subject.id),
@@ -660,6 +660,11 @@ export class TaskGraphService {
     if (!ref) return null;
     const u = this.row("SELECT id,display_name FROM users WHERE " + (ref.type === "agent" ? "username=?" : "id=?"), ref.type === "agent" ? `agent:${ref.id}` : ref.id);
     return {...ref, display_name:u?.display_name ?? ref.id, user_id:u?.id ?? null};
+  }
+  private canMention(conversationId: string, userId: string): boolean {
+    const member = qualifiedUser(this.db,userId);
+    if (!member || !conversationAccess(this.db,conversationId,userId)?.can_write) return false;
+    return !member.username.startsWith('agent:') || taskContextEligible(this.db,member.username.slice(6),conversationId);
   }
   private assignee(ref: Obj | null, conversation: string) {
     if (!ref) return;
@@ -930,21 +935,20 @@ export class TaskGraphService {
         : this.row(
             "SELECT u.id,p.owner_id,p.display_name,p.space_id,p.work_mode,owner.membership_status FROM agent_profiles p JOIN users u ON u.username='agent:'||p.agent_id JOIN nodes n ON n.node_id=p.node_id AND n.owner_id=p.owner_id JOIN users owner ON owner.owner_id=p.owner_id AND owner.username NOT LIKE 'agent:%' WHERE p.agent_id=? AND p.node_id=? AND p.is_stale=0 AND owner.membership_status='active' AND n.status='online' AND (?=1 OR (EXISTS(SELECT 1 FROM json_each(p.tool_allowlist_json) WHERE value='task_graph') AND (?=0 OR COALESCE(json_extract(p.features_json,'$.task_graph'),1)=1)))",
             actor.id,
-            actor.node_id ?? null, action==='execution_pause'?1:0, ['execution','execution_scopes'].includes(action)?1:0,
+            actor.node_id ?? null, action==='execution_pause'?1:0, action==='execution'?1:0,
           );
     if (!p || (actor.kind === "agent" && !canAccessSpace(p, p.space_id))) forbidden();
     if(write&&actor.kind==='agent')requireLifecycle(this.db,actor.id,actor.lifecycle_revision);
     const user = this.personalRead?.ownerUserId ?? delegatedAccessUser ?? delegatedOwner ?? p.id,
       actorName = `${p.display_name} (${actor.id})`;
     const identity = {type:actor.kind,id:actor.id};
-    if(['execution','execution_scopes','execution_pause'].includes(action)) {
+    if(['execution','execution_pause'].includes(action)) {
       if(actor.kind!=='agent') forbidden();
       if(action==='execution'&&p.work_mode!=='global' && !args.conversation_id) fail('conversation_required','SingleThread execution requires its bound conversation');
-      if(action!=='execution_pause'&&lifecycle(this.db,actor.id).desired!=='enabled')return action==='execution_scopes'?{conversation_ids:[]}:{items:[]};
+      if(action!=='execution_pause'&&lifecycle(this.db,actor.id).desired!=='enabled')return {items:[]};
       const result=this.list(user,identity,{assignee_type:'agent',assignee_id:actor.id,statuses:'doing,waiting'},true);
       result.items=result.items.filter((n:Obj)=>!this.row('SELECT 1 FROM task_lifecycle_freezes WHERE graph_id=? AND node_id=?',n.graph_id,n.node_id));
-      const items=result.items.filter((n:Obj)=>(action==='execution_scopes'||p.work_mode==='global'||n.conversation.id===args.conversation_id) && n.conversation.can_write);
-      if(action==='execution_scopes')return {conversation_ids:[...new Set(items.map((n:Obj)=>n.conversation.id))]};
+      const items=result.items.filter((n:Obj)=>(p.work_mode==='global'||n.conversation.id===args.conversation_id) && n.conversation.can_write);
       return {items};
     }
     if (action === "runtime") {
@@ -1023,7 +1027,7 @@ export class TaskGraphService {
     };
     const persistNotices = () => {
       const noticeThreadRoot = this.liveThreadRoot(doc) ?? undefined;
-      for (const notice of taskNotices(doc, before, p.display_name, ref => this.identity(ref), uid => !!this.row("SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?", doc.conversation_id, uid) && !!qualifiedUser(this.db, uid), { kind: actor.kind, id: actor.id }))
+      for (const notice of taskNotices(doc, before, p.display_name, ref => this.identity(ref), uid => this.canMention(doc.conversation_id, uid), { kind: actor.kind, id: actor.id }))
         notices.push(this.messaging.persistTaskNotice(doc.conversation_id, p.id, notice.content, {...notice.metadata,actor:{type:actor.kind,id:actor.id},
           ...(actor.kind==='user'&&doc.nodes.some((n:Obj)=>n.id===notice.metadata.node_id&&graphNode(before, n.id)?.status!==n.status&&(n.status==='paused'||n.status==='doing'&&n.resume_request?.revision===doc.revision))
             ?{human_control:{action:graphNode(doc, notice.metadata.node_id)!.status==='paused'?'pause':'resume',actor:{type:'user',id:actor.id},task_refs:notice.metadata.task_refs,revision:doc.revision,event_time:doc.updated_at}}:{}),
@@ -1169,16 +1173,7 @@ export class TaskGraphService {
       // delegated writes and later metadata edits cannot manufacture this fact.
       if(actor.kind==='user'&&(old?.status==='paused'||frozen)&&n.status==='doing')n.resume_request={actor_id:actor.id,at:now,revision:doc.revision};
       else if(!['doing','waiting'].includes(n.status)||old&&!sameActor(old.assignee,n.assignee))delete n.resume_request;
-      if (n.status !== 'doing') {
-        delete n.doing_wake;
-      } else if (!old || old.status !== 'doing' || !sameActor(old.assignee, n.assignee)) {
-        n.doing_wake = {
-          revision: doc.revision,
-          assignee_id: n.assignee?.type === 'agent' ? n.assignee.id : null,
-          actor: identity,
-          at: now,
-        };
-      }
+      delete n.doing_wake;
     }
     for (const n of doc.nodes) if (n.status === 'proposed') {
       const old = graphNode(before, n.id);
@@ -1261,11 +1256,6 @@ export class TaskGraphService {
     if(personal) return new TaskGraphService(this.db,this.messaging,{...personal,agentUserId:this.messaging.agentUser(actor.id).id},this.execution).executionSnapshot(actor,conversationId);
     return this.executeTransaction(actor,'execution',{conversation_id:conversationId},false,[]);
   }
-  /** Discover only scope IDs with active owned responsibility on reconnect. */
-  executionScopes(actor:TaskGraphActor,personal?:{ownerUserId:string;sourceAllowed:(id:string)=>boolean}):Obj {
-    if(personal)return new TaskGraphService(this.db,this.messaging,{...personal,agentUserId:this.messaging.agentUser(actor.id).id},this.execution).executionScopes(actor);
-    return this.executeTransaction(actor,'execution_scopes',{},false,[]);
-  }
   /** Atomically pause the authenticated host's stop scope, replaying the original result. */
   pauseExecution(actor:TaskGraphActor,conversationId:string|undefined,requestKey:string,personal?:{ownerUserId:string;sourceAllowed:(id:string)=>boolean},control?:{messageId:string;nodeId:string}):Obj {
     if(personal) return new TaskGraphService(this.db,this.messaging,{...personal,agentUserId:this.messaging.agentUser(actor.id).id},this.execution).pauseExecution(actor,conversationId,requestKey,undefined,control);
@@ -1294,7 +1284,7 @@ export class TaskGraphService {
         const text=original.content.trim(),mention=/^<mention type="user" target_id="([^"<>]+)"\s*\/>\s*/.exec(text);
         if((mention?.[1]===self?.id?text.slice(mention![0].length).trim():text)!=='/stop')fail('invalid_human_control','Input is not the exact host-targeted stop command');
       }
-      const stopActor=original?{type:'user',id:original.sender_user_id}:{type:'agent',id:actor.id};
+      const stopActor: {type:'user'|'agent';id:string}=original?{type:'user',id:original.sender_user_id}:{type:'agent',id:actor.id};
       const items=this.executeTransaction(actor,'execution_pause',{conversation_id:conversationId},false,[]).items as Obj[];
       const previous=this.row('SELECT * FROM task_execution_stops WHERE agent_id=? AND request_key=?',actor.id,requestKey);
       if(previous) {
@@ -1314,7 +1304,7 @@ export class TaskGraphService {
           this.save({...next,owner_id:row.owner_id});
           const stopActorLabel=this.identity(stopActor)?.display_name??stopActor.id;
           const stopThreadRoot=this.liveThreadRoot(next) ?? undefined;
-          for(const notice of taskNotices(next,before,stopActorLabel,ref=>this.identity(ref),uid=>!!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',next.conversation_id,uid)))
+          for(const notice of taskNotices(next,before,stopActorLabel,ref=>this.identity(ref),uid=>this.canMention(next.conversation_id,uid),{kind:stopActor.type,id:stopActor.id}))
             notices.push(this.messaging.persistTaskNotice(next.conversation_id,this.messaging.agentUser(actor.id).id,notice.content,{...notice.metadata,actor:stopActor,...(original?{human_control:{action:'pause',actor:stopActor,original_user_message_id:original.id,original_user_message_time:original.created_at,task_refs:notice.metadata.task_refs,revision:next.revision,event_time:now,scope:{agent_id:actor.id,conversation_id:conversationId??null}}}:{})},actor.id,stopThreadRoot));
         }
         result={paused:items.length};
@@ -1390,7 +1380,7 @@ export class TaskGraphService {
           const next={...doc,owner_id:row.owner_id,revision:doc.revision+1,updated_at:at,updated_by:userId};this.save(next);
           const freezeActorLabel=this.identity({type:'user',id:userId})?.display_name??userId;
           const freezeThreadRoot=this.liveThreadRoot(next) ?? undefined;
-          for(const notice of taskNotices(next,JSON.parse(row.document_json),freezeActorLabel,ref=>this.identity(ref),uid=>!!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',doc.conversation_id,uid)))
+          for(const notice of taskNotices(next,JSON.parse(row.document_json),freezeActorLabel,ref=>this.identity(ref),uid=>this.canMention(doc.conversation_id,uid),{kind:'user',id:userId}))
             notices.push(this.messaging.persistTaskNotice(doc.conversation_id,userId,notice.content,{...notice.metadata,actor:{type:'user',id:userId}},undefined,freezeThreadRoot));
         }
       }
@@ -1507,7 +1497,7 @@ export class TaskGraphService {
               before,
               actorLabel,
               ref => this.identity(ref),
-              uid => !!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', doc.conversation_id, uid),
+              uid => this.canMention(doc.conversation_id, uid),
               { kind: 'agent', id: actor.id },
             )) {
               notices.push(
@@ -1689,7 +1679,6 @@ export class TaskGraphService {
       ...(n.proposed_for_user_id ? { proposed_for_user_id: n.proposed_for_user_id } : {}),
       wait: n.wait,
       ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
-      doing_wake: n.doing_wake,
       resume_request: n.resume_request,
       blocked_by_dag: Boolean(blockedByDag),
       created_by: this.identity(n.created_by),

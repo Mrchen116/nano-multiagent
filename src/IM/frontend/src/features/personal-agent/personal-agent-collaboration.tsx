@@ -13,7 +13,8 @@ const labels = {
 };
 
 /** Only the latest human request can own the line. Never fall back to older pending messages. */
-export function directAgentStatus(messages: Message[], selfId: string, offline: boolean) {
+export function directAgentStatus(messages: Message[], selfId: string, offline: boolean, unavailable = false) {
+  if (unavailable) return undefined;
   const quoted = new Set<string>();
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];

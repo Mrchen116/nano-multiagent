@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMentionDirectory } from "./mention-directory";
 import { Pin } from 'lucide-react';
 import { useTranslation } from '../../../i18n';
@@ -6,39 +7,101 @@ import { AssistantIllustration, Avatar, agentAvatarId, type AvatarStatus } from 
 import { ConversationMutedIcon, ConversationUnreadBadge } from './conversation-unread-badge';
 import { conversationPreview, formatConversationDate } from './conversation-preview';
 import { FailedSendRowIndicator } from './optimistic-send-bubble';
+import { SidebarRowContextMenu, hasSidebarContextActions } from "./sidebar-context-menu";
 
 /** Keep the owner's assistant pinned while showing the same live summary as other chats. */
-export function PersonalAgentEntry({ name, agentId, status, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
+export function PersonalAgentEntry({
+  name,
+  agentId,
+  status,
+  disabled = false,
+  pending = false,
+  conversation,
+  active,
+  hasFailedSend = false,
+  draftPreview,
+  onToggleMute,
+  onMarkRead,
+  onSelect,
+}: {
   name?: string;
   agentId?: string;
   status?: AvatarStatus | null;
+  disabled?: boolean;
   pending?: boolean;
   conversation?: Conversation;
   active: boolean;
   hasFailedSend?: boolean;
+  draftPreview?: string;
+  onToggleMute?(conversation: Conversation): void;
+  onMarkRead?(conversation: Conversation): void;
   onSelect(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const directory = useMentionDirectory();
+  const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const title = (!pending ? conversation?.title : undefined) || name || t('pa.create');
   const preview = !pending && conversation ? conversationPreview(conversation, t, directory) : '';
   const time = !pending ? formatConversationDate(conversation?.last_message_at ?? null) : null;
+  const showDraft = !pending && !active && Boolean(draftPreview);
+
   return <div className="pa-entry">
-    <button type="button" className={`chat-sidebar-row${active ? ' chat-sidebar-row--active' : ''}`} aria-current={active ? 'true' : undefined} onClick={onSelect}>
+    <button
+      type="button"
+      className={`chat-sidebar-row${active ? ' chat-sidebar-row--active' : ''}`}
+      aria-current={active ? 'true' : undefined}
+      onClick={onSelect}
+      onContextMenu={(event) => {
+        if (pending || !conversation) return;
+        if (
+          !hasSidebarContextActions(conversation, {
+            allowPin: false,
+            hasMute: Boolean(onToggleMute),
+            hasMarkRead: Boolean(onMarkRead),
+          })
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuAnchor({ x: event.clientX, y: event.clientY });
+      }}
+    >
       {agentId && !pending ? <Avatar id={agentAvatarId(agentId)} size={36} status={status} /> : <AssistantIllustration size={36} />}
       <span className="chat-sidebar-row-body">
         <span className="chat-sidebar-row-title-line">
           <span className="chat-sidebar-row-title">{title}</span>
+          {disabled && !pending && <span className="im-agent-lifecycle-badge">{zh ? "已停用" : "Disabled"}</span>}
           <Pin className="pa-entry-pin" aria-hidden="true" />
           {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
           {time && <span className="chat-sidebar-row-time">{time}</span>}
         </span>
         <span className="chat-sidebar-row-preview-line">
           {!pending && hasFailedSend && <FailedSendRowIndicator />}
-          <span className="chat-sidebar-row-preview">{preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')}</span>
+          <span className="chat-sidebar-row-preview">
+            {showDraft ? (
+              <>
+                <span className="chat-sidebar-draft-tag">{zh ? "[草稿]" : "[Draft]"}</span>{" "}
+                {draftPreview}
+              </>
+            ) : (
+              preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')
+            )}
+          </span>
           {!pending && conversation && <ConversationUnreadBadge conversation={conversation} />}
         </span>
       </span>
     </button>
+    {menuAnchor && conversation && (
+      <SidebarRowContextMenu
+        conversation={conversation}
+        anchor={menuAnchor}
+        allowPin={false}
+        onToggleMute={onToggleMute}
+        onMarkRead={onMarkRead}
+        onClose={() => setMenuAnchor(null)}
+      />
+    )}
   </div>;
 }

@@ -90,8 +90,9 @@ export function confirmedSettingsRead(owningNode: AgentDetailNodeView | null = n
   return {
     ready: true,
     liveCapabilities: true,
+    liveModelsReady: true,
     pendingOperation: null,
     display: { source: "current", captured_at: null, data: null, error: null },
     owningNode,
-  } satisfies Pick<AgentDetailState, "ready" | "liveCapabilities" | "pendingOperation" | "display" | "owningNode">;
+  } satisfies Pick<AgentDetailState, "ready" | "liveCapabilities" | "liveModelsReady" | "pendingOperation" | "display" | "owningNode">;
 }

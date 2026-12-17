@@ -43,8 +43,8 @@ const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
   model_reasoning:z.record(text,resolvedReasoning).optional()});
 const preview = z.object({prompt:text,section_count:count,tools:ids,skills:z.array(named),catalog});
-const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional()});
-const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional()});
+const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
+const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
 const providers = z.record(id,z.custom<unknown>(v=>dataObject.safeParse(v).success));
 const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.record(text,text)});
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.
@@ -197,8 +197,7 @@ export const nodeControl = {
   'knowledge.role.workspace':rpc(input(agent),z.object({workspace:text.nullable()})),
   'product.task_context.prepare':rpc(input({...identity,evidenceReady:bool.optional()}),z.object({messages:z.array(message),revoked:ids,unavailable:bool.optional()})),
   'product.task_context.commit':rpc(input({...identity,evidence:z.array(evidence)}),z.object({confirmed:z.array(z.object({inputId:id,consumedSeq:count,status:z.enum(['consumed','discarded'])}))})),
-  'product.task_execution.snapshot':rpc(input(identity),z.object({kind:z.enum(['continue','quiescent','unavailable']),tasks:z.array(task),reason:text.optional()})),
-  'product.task_execution.ack':rpc(input({...identity,items:z.array(z.object({graph_id:id,node_id:id,revision:count}))}),ok),
+  'product.task_execution.snapshot':rpc(input(identity),z.object({kind:z.enum(['quiescent','unavailable']),tasks:z.array(task),reason:text.optional()})),
   'product.proactive.sync_observations':rpc(input(identity),z.object({synced_count:count,unread_conversations:z.array(z.object({conversation_id:id,title:text,count}))})),
   'host.computer.lock.acquire':rpc(input({surface:z.enum(['browser','desktop'])}),z.object({leaseId:id})),
   'host.computer.lock.release':rpc(input({leaseId:id}),z.object({released:bool})),

@@ -1,6 +1,7 @@
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { useCallback, useSyncExternalStore } from "react";
 import { randomUuid } from "../../../random-uuid";
-import { desktopScopedKey, getDesktopBootContext } from "../../../desktop/desktop-context";
+import { desktopScopedKey, getDesktopBootContext, getDesktopStorageKey } from "../../../desktop/desktop-context";
 import type { Attachment } from "../chat-types";
 import { forgetSendAttempts } from "./send-attempt-store";
 
@@ -24,6 +25,16 @@ export type ComposerDraftMention = {
   label: string;
   type: "agent" | "user";
   target_id: string;
+  start?: number;
+  end?: number;
+};
+
+export type ComposerDraftTaskLink = {
+  label: string;
+  title?: string;
+  url: string;
+  start: number;
+  end: number;
 };
 
 export type ComposerUpload = {
@@ -40,6 +51,7 @@ export type ComposerSnapshot = {
   replyTo?: import("../chat-types").ReplyReference;
   draft: string;
   draftMentions: ComposerDraftMention[];
+  draftTaskLinks?: ComposerDraftTaskLink[];
   pending: Attachment[];
   uploads?: ComposerUpload[];
   slashDismissed: boolean;
@@ -48,6 +60,7 @@ export type ComposerSnapshot = {
 export const EMPTY_COMPOSER_SNAPSHOT: ComposerSnapshot = {
   draft: "",
   draftMentions: [],
+  draftTaskLinks: [],
   pending: [],
   uploads: [],
   slashDismissed: false
@@ -59,6 +72,7 @@ export function cloneComposerSnapshot(live: ComposerSnapshot): ComposerSnapshot 
     replyTo: live.replyTo,
     draft: live.draft,
     draftMentions: [...live.draftMentions],
+    draftTaskLinks: [...(live.draftTaskLinks ?? [])],
     pending: [...live.pending],
     uploads: [...(live.uploads ?? [])],
     slashDismissed: live.slashDismissed
@@ -73,15 +87,168 @@ type DraftStore = Map<string, ComposerSnapshot>;
 const sendingIds = new WeakMap<DraftStore, Set<string>>();
 const revokedConversations = new WeakMap<Map<string, ComposerSnapshot>, Set<string>>();
 const listeners = new WeakMap<Map<string, ComposerSnapshot>, Set<(conversationId: string) => void>>();
+const storeVersions = new WeakMap<Map<string, ComposerSnapshot>, number>();
 const owners = new WeakMap<Map<string, ComposerSnapshot>, string>();
 const sessionStorageKeys = new WeakMap<Map<string, ComposerSnapshot>, string>();
+const localStorageKeys = new WeakMap<Map<string, ComposerSnapshot>, string>();
+const dirtyScopes = new WeakMap<DraftStore, Set<string>>();
+const clearedPrefixes = new WeakMap<DraftStore, Set<string>>();
+let storageSyncRegistered = false;
 
 type PersistedComposerEntry = Omit<ComposerSnapshot, "uploads">;
+
+function markScopeDirty(store: DraftStore, scopeKey: string): void {
+  let set = dirtyScopes.get(store);
+  if (!set) {
+    set = new Set();
+    dirtyScopes.set(store, set);
+  }
+  set.add(scopeKey);
+}
+
+function markPrefixCleared(store: DraftStore, prefix: string): void {
+  let set = clearedPrefixes.get(store);
+  if (!set) {
+    set = new Set();
+    clearedPrefixes.set(store, set);
+  }
+  set.add(prefix);
+}
+
+function hasPersistedContent(snap: ComposerSnapshot): boolean {
+  return (
+    snap.draft.length > 0 ||
+    snap.draftMentions.length > 0 ||
+    (snap.draftTaskLinks?.length ?? 0) > 0 ||
+    Boolean(snap.replyTo) ||
+    snap.pending.length > 0
+  );
+}
+
+function toPersistedEntry(snap: ComposerSnapshot): PersistedComposerEntry {
+  return {
+    revision: snap.revision,
+    replyTo: snap.replyTo,
+    draft: snap.draft,
+    draftMentions: snap.draftMentions,
+    draftTaskLinks: snap.draftTaskLinks ?? [],
+    pending: snap.pending,
+    slashDismissed: snap.slashDismissed,
+  };
+}
+
+function snapshotEqualsPersisted(
+  existing: ComposerSnapshot | undefined,
+  incoming: PersistedComposerEntry | undefined,
+): boolean {
+  if (!existing && !incoming) return true;
+  if (!existing || !incoming) return false;
+  return (
+    existing.draft === incoming.draft &&
+    existing.slashDismissed === Boolean(incoming.slashDismissed) &&
+    existing.replyTo?.message_id === incoming.replyTo?.message_id &&
+    JSON.stringify(existing.draftMentions) === JSON.stringify(incoming.draftMentions ?? []) &&
+    JSON.stringify(existing.draftTaskLinks ?? []) === JSON.stringify(incoming.draftTaskLinks ?? []) &&
+    JSON.stringify(existing.pending) === JSON.stringify(incoming.pending ?? [])
+  );
+}
+
+function readPersistedMap(storage: Storage, storageKey: string): Record<string, PersistedComposerEntry> {
+  try {
+    const raw = storage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, PersistedComposerEntry>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | null): void {
+  let parsed: Record<string, PersistedComposerEntry> = {};
+  if (incomingRaw) {
+    try {
+      const candidate = JSON.parse(incomingRaw) as Record<string, PersistedComposerEntry>;
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsed = candidate;
+      }
+    } catch {
+      parsed = {};
+    }
+  }
+  const allKeys = new Set<string>([...store.keys(), ...Object.keys(parsed)]);
+  const changedKeys: string[] = [];
+  for (const cid of allKeys) {
+    const existing = store.get(cid);
+    const entry = parsed[cid];
+    const validEntry = entry && typeof entry.draft === "string" ? entry : undefined;
+    if (snapshotEqualsPersisted(existing, validEntry)) continue;
+    const preservedUploads = existing?.uploads ? [...existing.uploads] : [];
+    if (validEntry) {
+      store.set(cid, {
+        revision: validEntry.revision,
+        replyTo: validEntry.replyTo,
+        draft: validEntry.draft,
+        draftMentions: Array.isArray(validEntry.draftMentions) ? validEntry.draftMentions : [],
+        draftTaskLinks: Array.isArray(validEntry.draftTaskLinks) ? validEntry.draftTaskLinks : [],
+        pending: Array.isArray(validEntry.pending) ? validEntry.pending : [],
+        uploads: preservedUploads,
+        slashDismissed: Boolean(validEntry.slashDismissed),
+      });
+      changedKeys.push(cid);
+    } else if (preservedUploads.length > 0) {
+      store.set(cid, {
+        ...EMPTY_COMPOSER_SNAPSHOT,
+        uploads: preservedUploads,
+      });
+      changedKeys.push(cid);
+    } else if (store.delete(cid)) {
+      changedKeys.push(cid);
+    }
+  }
+  if (changedKeys.length > 0) {
+    bumpStoreVersion(store);
+    const storeListeners = listeners.get(store);
+    if (storeListeners) {
+      for (const cid of changedKeys) {
+        storeListeners.forEach((listener) => listener(cid));
+      }
+    }
+  }
+}
+
+function ensureWebStorageSyncListener(): void {
+  if (storageSyncRegistered || typeof window === "undefined") return;
+  storageSyncRegistered = true;
+  window.addEventListener("storage", (event: StorageEvent) => {
+    if (event.storageArea && event.storageArea !== window.localStorage) return;
+    for (const store of stores.values()) {
+      const localKey = localStorageKeys.get(store);
+      if (!localKey) continue;
+      if (event.key === null) {
+        syncStoreFromExternalStorage(store, null);
+      } else if (event.key === localKey) {
+        syncStoreFromExternalStorage(store, event.newValue);
+      }
+    }
+  });
+}
 
 function desktopSessionStorageKeyFor(rawOwner: string): string | null {
   const boot = getDesktopBootContext();
   if (!boot || typeof window === "undefined") return null;
+  if (boot.storageKey?.startsWith("lan://")) return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.storageKey}::${rawOwner}`;
   return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.imOrigin}::${boot.contextEpoch}::${rawOwner}`;
+}
+
+function webLocalStorageKeyFor(userId: string | null): string | null {
+  if (!userId || getDesktopBootContext() || typeof window === "undefined") return null;
+  return `${DESKTOP_DRAFT_STORAGE_PREFIX}${window.location.origin}::${userId}`;
+}
+
+function bumpStoreVersion(store: DraftStore): void {
+  storeVersions.set(store, (storeVersions.get(store) ?? 0) + 1);
 }
 
 function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): void {
@@ -91,7 +258,7 @@ function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): 
     const toRemove: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
-      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !k.startsWith(validPrefix)) {
+      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) && !k.startsWith(validPrefix)) {
         toRemove.push(k);
       }
     }
@@ -109,6 +276,8 @@ export function clearDesktopComposerDraftStorage(userId?: string): void {
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
       if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
+      if (k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) &&
+          !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
       if (!userId || k.endsWith(`::${userId}`)) {
         toRemove.push(k);
       }
@@ -119,13 +288,31 @@ export function clearDesktopComposerDraftStorage(userId?: string): void {
   }
 }
 
-function hydrateStoreFromSessionStorage(
+/** Clear persisted Web browser composer drafts from `localStorage` on sign-out, account switch, or revocation. */
+export function clearWebComposerDraftStorage(userId?: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
+      if (!userId || k.endsWith(`::${userId}`)) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore storage access errors in restricted sandboxes.
+  }
+}
+
+function hydrateStoreFromStorage(
+  storage: Storage,
   storageKey: string,
   store: Map<string, ComposerSnapshot>,
 ): void {
-  if (typeof window === "undefined") return;
   try {
-    const raw = window.sessionStorage.getItem(storageKey);
+    const raw = storage.getItem(storageKey);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Record<string, PersistedComposerEntry>;
     if (!parsed || typeof parsed !== "object") return;
@@ -136,6 +323,7 @@ function hydrateStoreFromSessionStorage(
         replyTo: entry.replyTo,
         draft: entry.draft,
         draftMentions: Array.isArray(entry.draftMentions) ? entry.draftMentions : [],
+        draftTaskLinks: Array.isArray(entry.draftTaskLinks) ? entry.draftTaskLinks : [],
         pending: Array.isArray(entry.pending) ? entry.pending : [],
         uploads: [],
         slashDismissed: Boolean(entry.slashDismissed),
@@ -146,37 +334,82 @@ function hydrateStoreFromSessionStorage(
   }
 }
 
-/** Flush the current Desktop draft store before its WebView reloads. */
-export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot>): void {
-  const storageKey = sessionStorageKeys.get(store);
-  if (!storageKey || typeof window === "undefined") return;
+function persistStoreToStorage(
+  storage: Storage,
+  storageKey: string,
+  store: Map<string, ComposerSnapshot>,
+  mergeIncremental = false,
+): void {
   try {
-    const serialized: Record<string, PersistedComposerEntry> = {};
-    let count = 0;
-    for (const [cid, snap] of store.entries()) {
-      const hasContent =
-        snap.draft.length > 0 ||
-        snap.draftMentions.length > 0 ||
-        Boolean(snap.replyTo) ||
-        snap.pending.length > 0;
-      if (!hasContent) continue;
-      serialized[cid] = {
-        revision: snap.revision,
-        replyTo: snap.replyTo,
-        draft: snap.draft,
-        draftMentions: snap.draftMentions,
-        pending: snap.pending,
-        slashDismissed: snap.slashDismissed,
-      };
-      count += 1;
+    if (!mergeIncremental) {
+      const serialized: Record<string, PersistedComposerEntry> = {};
+      let count = 0;
+      for (const [cid, snap] of store.entries()) {
+        if (!hasPersistedContent(snap)) continue;
+        serialized[cid] = toPersistedEntry(snap);
+        count += 1;
+      }
+      if (count === 0) {
+        storage.removeItem(storageKey);
+      } else {
+        storage.setItem(storageKey, JSON.stringify(serialized));
+      }
+      return;
     }
-    if (count === 0) {
-      window.sessionStorage.removeItem(storageKey);
+
+    const merged = readPersistedMap(storage, storageKey);
+    const dirty = dirtyScopes.get(store);
+    const prefixes = clearedPrefixes.get(store);
+    const hasIncrementalOps = Boolean((dirty && dirty.size > 0) || (prefixes && prefixes.size > 0));
+
+    if (hasIncrementalOps) {
+      if (prefixes) {
+        for (const prefix of prefixes) {
+          for (const key of Object.keys(merged)) {
+            if (key.startsWith(prefix)) delete merged[key];
+          }
+        }
+        prefixes.clear();
+      }
+      if (dirty) {
+        for (const cid of dirty) {
+          const snap = store.get(cid);
+          if (snap && hasPersistedContent(snap)) {
+            merged[cid] = toPersistedEntry(snap);
+          } else {
+            delete merged[cid];
+          }
+        }
+        dirty.clear();
+      }
     } else {
-      window.sessionStorage.setItem(storageKey, JSON.stringify(serialized));
+      for (const [cid, snap] of store.entries()) {
+        if (hasPersistedContent(snap)) {
+          merged[cid] = toPersistedEntry(snap);
+        }
+      }
+    }
+
+    if (Object.keys(merged).length === 0) {
+      storage.removeItem(storageKey);
+    } else {
+      storage.setItem(storageKey, JSON.stringify(merged));
     }
   } catch {
     // Ignore quota errors.
+  }
+}
+
+/** Flush the current Desktop (`sessionStorage`) or Web (`localStorage`) draft store. */
+export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot>): void {
+  if (typeof window === "undefined") return;
+  const sessionKey = sessionStorageKeys.get(store);
+  if (sessionKey) {
+    persistStoreToStorage(window.sessionStorage, sessionKey, store, false);
+  }
+  const localKey = localStorageKeys.get(store);
+  if (localKey) {
+    persistStoreToStorage(window.localStorage, localKey, store, true);
   }
 }
 
@@ -206,9 +439,17 @@ export function composerStoreFor(userId: string | null): Map<string, ComposerSna
       const storageKey = desktopSessionStorageKeyFor(rawOwner);
       if (storageKey) {
         sessionStorageKeys.set(store, storageKey);
-        hydrateStoreFromSessionStorage(storageKey, store);
+        hydrateStoreFromStorage(window.sessionStorage, storageKey, store);
+      }
+    } else {
+      const localKey = webLocalStorageKeyFor(userId);
+      if (localKey) {
+        localStorageKeys.set(store, localKey);
+        hydrateStoreFromStorage(window.localStorage, localKey, store);
+        ensureWebStorageSyncListener();
       }
     }
+    storeVersions.set(store, 0);
   }
   return store;
 }
@@ -222,6 +463,8 @@ export function writeComposerSnapshot(
   const revoked = revokedConversations.get(store);
   if (revoked?.has(membershipId) || revoked?.has(conversationId)) return;
   store.set(conversationId, cloneComposerSnapshot(snapshot));
+  markScopeDirty(store, conversationId);
+  bumpStoreVersion(store);
   persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach((listener) => listener(conversationId));
 }
@@ -233,6 +476,7 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const uploads = current.uploads ?? [];
   const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
+    || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))
     || (patch.uploads && (patch.uploads.length !== uploads.length || patch.uploads.some((item, i) => item.id !== uploads[i]?.id)));
   if (changed) next.revision = randomUuid();
@@ -272,12 +516,110 @@ export function useComposerDraft(store: DraftStore, id: string, membershipId = i
   return { snapshot, readDraft, sending, isSending, setSending };
 }
 
+/**
+ * Subscribe to main-conversation draft previews (`Map<conversationId, preview>`) for sidebar rows.
+ * Excludes `thread/` scoped drafts, trims whitespace, and falls back to image/file labels for
+ * attachment-only drafts.
+ */
+export function useComposerDraftPreviews(
+  store: DraftStore,
+  labels: { image: string; video?: string; file: string } = { image: "[图片]", video: "[视频]", file: "[文件]" },
+): ReadonlyMap<string, string> {
+  const subscribe = useCallback(
+    (notify: () => void) => subscribeComposerStore(store, () => notify()),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, () => storeVersions.get(store) ?? 0);
+  const map = new Map<string, string>();
+  const videoLabel = labels.video ?? "[视频]";
+  void version;
+  for (const [key, snap] of store.entries()) {
+    if (key.startsWith("thread/")) continue;
+    const trimmed = snap.draft.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "").trim();
+    if (trimmed.length > 0) {
+      map.set(key, trimmed.replace(/\s+/g, " "));
+      continue;
+    }
+    const items: Array<{ name: string; contentType?: string | null }> = [
+      ...snap.pending.map((att) => ({ name: att.file_name ?? att.url, contentType: att.content_type })),
+      ...(snap.uploads ?? []).map((up) => ({ name: up.file.name, contentType: up.attachment?.content_type ?? up.file.type })),
+    ];
+    if (items.length > 0) {
+      const hasImage = items.some((item) => item.contentType?.startsWith("image/"));
+      const hasVideo = items.some((item) => isVideoAttachment(item.name, item.contentType));
+      map.set(key, hasImage ? labels.image : hasVideo ? videoLabel : labels.file);
+    }
+  }
+  return map;
+}
+
 /** 测试之间清掉会话草稿，避免固定 conversation id 把上一例的输入框带过来。 */
 export function resetComposerStores(): void {
   stores.clear();
   readingStores.clear();
   clearDesktopComposerDraftStorage();
+  clearWebComposerDraftStorage();
   cleanupHooks.forEach(hooks => hooks.onReset?.());
+}
+
+/**
+ * Clear main and thread drafts for a read-only conversation (in memory and storage) without
+ * marking the conversation as revoked, so regaining write permission allows editing again.
+ */
+export function clearComposerConversationDraft(
+  store: Map<string, ComposerSnapshot>,
+  conversationId: string,
+): void {
+  const threadPrefix = threadDraftKey(conversationId, "");
+  const affectedKeys = new Set<string>();
+
+  if (store.has(conversationId)) {
+    store.delete(conversationId);
+    affectedKeys.add(conversationId);
+  }
+  for (const key of [...store.keys()]) {
+    if (key.startsWith(threadPrefix)) {
+      store.delete(key);
+      affectedKeys.add(key);
+    }
+  }
+
+  let hasStoredKeys = false;
+  if (typeof window !== "undefined") {
+    const localKey = localStorageKeys.get(store);
+    if (localKey) {
+      const persisted = readPersistedMap(window.localStorage, localKey);
+      if (conversationId in persisted) hasStoredKeys = true;
+      for (const key of Object.keys(persisted)) {
+        if (key.startsWith(threadPrefix)) hasStoredKeys = true;
+      }
+    }
+    const sessionKey = sessionStorageKeys.get(store);
+    if (sessionKey) {
+      const persisted = readPersistedMap(window.sessionStorage, sessionKey);
+      if (conversationId in persisted) hasStoredKeys = true;
+      for (const key of Object.keys(persisted)) {
+        if (key.startsWith(threadPrefix)) hasStoredKeys = true;
+      }
+    }
+  }
+
+  if (affectedKeys.size === 0 && !hasStoredKeys) return;
+
+  markScopeDirty(store, conversationId);
+  markPrefixCleared(store, threadPrefix);
+  bumpStoreVersion(store);
+  persistDesktopComposerDrafts(store);
+  const storeListeners = listeners.get(store);
+  if (storeListeners) {
+    if (affectedKeys.size === 0) {
+      storeListeners.forEach((listener) => listener(conversationId));
+    } else {
+      for (const key of affectedKeys) {
+        storeListeners.forEach((listener) => listener(key));
+      }
+    }
+  }
 }
 
 /** Reject late writes after this person loses the conversation. */
@@ -294,6 +636,9 @@ export function forgetComposerConversation(store: Map<string, ComposerSnapshot>,
   store.delete(conversationId);
   const threadPrefix = threadDraftKey(conversationId, "");
   for (const key of store.keys()) if (key.startsWith(threadPrefix)) store.delete(key);
+  markScopeDirty(store, conversationId);
+  markPrefixCleared(store, threadPrefix);
+  bumpStoreVersion(store);
   persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach(listener => listener(conversationId));
 }
@@ -308,6 +653,7 @@ export function forgetComposerUser(userId: string): void {
   void forgetSendAttempts(userId).catch(() => {});
   readingStores.delete(userId);
   clearDesktopComposerDraftStorage(userId);
+  clearWebComposerDraftStorage(userId);
   const prefix = desktopScopedKey(userId);
   for (const [k, store] of [...stores.entries()]) {
     if (k === prefix || k.startsWith(`${prefix}::`)) {

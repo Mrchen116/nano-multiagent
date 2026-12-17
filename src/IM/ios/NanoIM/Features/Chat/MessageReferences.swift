@@ -563,6 +563,10 @@ struct MessageReferenceCardsView: View {
                     }
 
                     if !attachments.isEmpty {
+                        let videoAttachments = attachments.filter {
+                            !$0.is_image && ChatAttachment.canonicalVideoMime(fileName: $0.file_name ?? $0.url, contentType: $0.content_type) != nil
+                        }
+                        let otherCount = max(0, attachments.count - imageAttachments.count - videoAttachments.count)
                         HStack(spacing: 6) {
                             ForEach(Array(imageAttachments), id: \.url) { att in
                                 ProtectedImageView(
@@ -576,9 +580,23 @@ struct MessageReferenceCardsView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .allowsHitTesting(false)
                             }
-                            if hasOtherAttachments || imageAttachments.isEmpty {
+                            if !videoAttachments.isEmpty {
                                 Label(
-                                    L("\(attachments.count) 个附件", "\(attachments.count) \(attachments.count == 1 ? "attachment" : "attachments")"),
+                                    videoAttachments.count == 1
+                                        ? (videoAttachments[0].file_name ?? L("[视频]", "[Video]"))
+                                        : L("\(videoAttachments.count) 个视频", "\(videoAttachments.count) videos"),
+                                    systemImage: "film"
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                            if otherCount > 0 {
+                                Label(
+                                    L("\(otherCount) 个附件", "\(otherCount) \(otherCount == 1 ? "attachment" : "attachments")"),
                                     systemImage: "paperclip"
                                 )
                                 .font(.caption2)

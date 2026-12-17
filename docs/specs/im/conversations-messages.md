@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-979
+> 对齐: feat-999
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -559,6 +559,12 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 - **AND** `html-preview` 验签失败、过期或路径不匹配时统一返回 `401` 并带 `Cache-Control: private, no-store`；验签通过后仍实时核验当前登录会话有效性与会话读取资格（登出、改密、撤销会话、停用账号或失去会话资格后立即失效），返回 `Content-Disposition: inline`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN` 与独立沙箱策略 `Content-Security-Policy`（含 `default-src 'none'`、`sandbox allow-scripts`、允许内联与 HTTPS 静态脚本/样式/字体/图片/媒体、禁止 `connect-src`/`object-src`/`base-uri`/`form-action`/`worker-src`、`frame-ancestors 'self'`，且不附带通配 CORS 头）
 - **AND** 原有附件下载端点继续返回未修改原字节、`Content-Disposition: attachment` 与 `Content-Security-Policy: default-src 'none'; sandbox`
 
+#### Scenario: 受保护视频附件短时令牌签发与 HTTP Range 流式播放
+- **GIVEN** 会话中存在受支持的可播放视频附件（`.mp4`、`.m4v`、`.mov`、`.webm`、`.ogv`、`.3gp` 或对应白名单 `video/*` MIME，排除 `.html`/`.htm`/`.svg`/`.svgz`/`.xhtml`/`.mhtml` 及仅下载容器如 `.mkv`/`.avi`）
+- **WHEN** 具备当前会话读取资格的有效真人登录成员请求 `GET /im/v1/conversations/:id/attachments/:resource_id/video-stream-url`，再使用返回的短时单附件地址发起 `GET` 或 `HEAD` 请求（含 HTTP `Range` / `If-Range`）
+- **THEN** `video-stream-url` 仅接受有效真人会话（拒绝 Gateway 凭据、未登录或无会话读取资格者），校验格式（非受支持视频返回 `415`），签发与 HTML 预览域隔离的 HMAC-SHA256 `media_token`（绑定 `(conversation_id, resource_id, sub, sid, epoch)`，15 分钟有效）
+- **AND** `video-stream` 对缺失、无效、过期或路径不匹配的令牌返回 `401`，验签通过后实时核验当前登录会话有效性与会话读权限（登出、改密、停用账号或失去会话资格后立即失效），支持 `GET`/`HEAD`、`Accept-Ranges: bytes`、`ETag`/`If-Range`、`206 Partial Content` 与 `416 Range Not Satisfiable`，全响应携带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Content-Security-Policy: default-src 'none'; sandbox`（正常流式响应额外带 `Content-Disposition: inline` 及白名单 `video/*` 类型），原有附件下载端点继续保持 `Content-Disposition: attachment` 与未修改原字节
+
 #### Scenario: 支持的图片编码与声明不一致
 - **GIVEN** 上传请求声明为现有支持的光栅图片类型（PNG/JPEG/GIF/WebP），内容具有受支持的图片签名
 - **WHEN** 实际图片编码与声明类型不一致
@@ -903,6 +909,11 @@ IM SHALL 以运营者配置的服务凭据处理活跃账号主动提交的文�
 - **WHEN** 调用者没有当前会话的读取权限，或请求的标识数量超过上限
 - **THEN** 整个请求被拒绝，不返回任何消息或其他会话的信息
 
+#### Scenario: 按需核对文字作者身份
+
+- **WHEN** 支持作者身份的桌面客户端使用 x-crewden-history-author 头值 1 核对已读文字
+- **THEN** 仅对可见且身份可确定的消息返回公开作者的稳定用户标识和类型。外部未映射署名不冒用本地身份。未声明支持时保持原有响应字段。
+
 ### Requirement: 按当前查看者源会话读权限批量解析站内消息引用预览
 
 IM 服务端 SHALL 提供只读批量解析接口 `POST /im/v1/messages/previews`（仅限有效人类登录会话调用），依据当前查看者对各源会话的实时读权限返回被引用消息的结构化预览或受限降级状态，不复制源消息正文或受保护附件，也不向无权查看者泄露任何源会话或源消息信息；同时在生成 `last_message_preview` 执行长度截断前将正文中的当前 IM 裸消息链接净化为紧凑占位标记，避免会话列表暴露截断后的残缺 URL。
@@ -933,3 +944,55 @@ IM 服务端 SHALL 提供只读批量解析接口 `POST /im/v1/messages/previews
 - **GIVEN** 用户向包含 PA 或 Global Agent 的会话发送包含附言与站内消息链接的转发消息
 - **WHEN** Agent 接收该消息并尝试沿源会话与消息定位读取原文
 - **THEN** Agent 具备源会话读权限时可沿既有消息读取接口获取原文及上下文；不具备源会话读权限时仍被服务端拒绝，不借转发或消息链接获得源消息内容或附件访问权
+
+### Requirement: 系统动态可定位但不接受消息回复
+
+#### Scenario: 读取原系统动态
+- **WHEN** 从有权访问的记录请求查看原系统消息
+- **THEN** 可定位所属聊天或话题中的目标。已删除或失权时明确提示，不展示受限内容。
+
+#### Scenario: 尝试回复
+- **WHEN** 用户或 Agent 尝试引用系统消息或用它作话题根
+- **THEN** 不允许。仍能在原聊天或既有话题正常发言，已有系统操作入口保持。
+
+### Requirement: 实时流事件同步在游标超前、流式增量重放与轻量改名时保持幂等与连贯
+
+IM 服务端与客户端在 `/im/ws/user` 上执行游标恢复与事件投递时，须保证游标异常可自愈、流式增量可幂等合并，且纯标题修改不触发成员权限重构。
+
+#### Scenario: 客户端游标超前于事件存储时下发 `cursor_ahead_of_event_store`
+- **GIVEN** 客户端发送 `resume(after_event_id)` 且 `after_event_id` 大于服务端 `conversation_events` 的 `MAX(event_id)`
+- **WHEN** 服务端执行 `replay`
+- **THEN** 服务端立即下发 `op: "resync_required", reason: "cursor_ahead_of_event_store"` 并将连接游标对齐至当前 `MAX(event_id)`，客户端经 `/im/v1/sync` 重置游标后继续正常消费后续实时事件
+
+#### Scenario: `message.delta` 携带追加前字符偏移以支持重连与快照幂等合并
+- **GIVEN** 一条 `running` Agent 消息在服务端追加文本增量
+- **WHEN** 服务端持久化并广播 `message.delta`
+- **THEN** 事件携带追加前正文的 UTF-16 字符偏移 `offset`；客户端在 REST 快照已覆盖该区间或消息已进入 `completed`/`failed` 终态时幂等跳过，部分重叠时仅追加未覆盖尾部，不产生重复正文
+
+#### Scenario: 仅修改会话标题广播轻量 `conversation.updated`
+- **GIVEN** 成员通过 `PATCH /im/v1/conversations/:id` 仅修改 `title`（未改变 `visibility`）
+- **WHEN** 服务端更新成功并广播实时事件
+- **THEN** 服务端向该会话的全部合法读取者（成员与直聊观察者）广播 `conversation.updated`（含 `conversation_id` 与新 `title`）而非 `conversation.membership_changed`，在线浏览者就地刷新标题且不重建时间线；在 `PATCH /im/v1/conversations/:id` 中仅当提交 `visibility` 变更时继续广播 `conversation.membership_changed`
+
+### Requirement: 丢弃临时消息与撤销清理原子回滚未读计数并修复悬空已读水位线
+
+无论由 `message_discarded` 还是由协作范围收缩/移出群触发的空运行消息清理，服务端删除消息行时均须保持未读计数与 `last_read_message_id` 一致性。
+
+#### Scenario: 协作范围变更或移出群删除运行中空主消息后回滚未读计数
+- **GIVEN** 一条 `running` 空占位主消息在协作范围收缩或移出群时被 `cleanupRevokedConversationsInTx` 删除
+- **WHEN** 事务提交后查询其他成员的会话未读数
+- **THEN** `conversation_participants.unread_count` 准确回滚，不残留永久幽灵未读
+
+#### Scenario: 删除恰好被 `last_read_message_id` 引用的消息时不留下悬空水位线
+- **GIVEN** 某成员的 `conversation_participants.last_read_message_id` 或 `thread_follows.last_read_message_id` 恰好指向被丢弃的消息
+- **WHEN** 该消息被删除且后续客户端上报更早的消息为已读
+- **THEN** 删除事务同步将 `last_read_message_id` 回退至该时间线/话题内前一条存活消息（无前一条时为 `NULL`），后续旧消息 ID 不得让已读水位线倒退
+
+### Requirement: 非外部 1v1 单聊话题回复通知携带话题直达路由
+
+非外部 1v1 单聊与群聊在话题通知投影上保持一致，点击通知可直接打开对应话题栏。
+
+#### Scenario: 非外部 1v1 单聊话题回复生成带 `?thread=` 的 `notification_hint`
+- **GIVEN** 非外部 1v1 单聊内一条话题收到新回复
+- **WHEN** 服务端生成该事件的 `notification_hint`
+- **THEN** `notification_hint` 包含 `thread_root_message_id` 且 `target_route` 为 `/chat/<conversation_id>?thread=<thread_root_message_id>`

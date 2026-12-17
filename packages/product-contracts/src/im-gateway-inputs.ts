@@ -76,7 +76,7 @@ export const gatewayInputs = {
   ...personalGatewayInputs,
   ...eventRequests,
   'node.heartbeat':z.object({signature_roles:z.record(id,text.regex(/^(?:[0-9a-f]{64})?$/)).optional(),status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
-  'node.capabilities.changed':z.object({model_revision:text.optional()}),
+  'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
   'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
@@ -96,7 +96,6 @@ export const gatewayInputs = {
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
   'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
-  'task.execution.scopes':agent,
   'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
   'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),
   'task.execution.frozen_schedules':agent,

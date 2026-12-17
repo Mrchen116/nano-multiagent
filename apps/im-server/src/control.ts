@@ -1,5 +1,5 @@
 import {storeSignatureChoice} from './agent-signatures.js';
-import type {AgentProfileSummary} from '@nano/product-contracts';
+import type {AgentProfileSummary, ChatMessage} from '@nano/product-contracts';
 import { applyCollaborationScopeTransitionInTx, type ScopeTransitionEffects } from './collaboration.js';
 import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
@@ -23,6 +23,7 @@ export interface ConfigurationDependencies {
   deliverLifecycle(agentId: string): void;
   observeCommitted?(agentId:string, created:boolean,at:string):void;
   captureContacts?(agentId: string): () => void;
+  queueTaskNotice?(message:ChatMessage): void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -283,6 +284,7 @@ const safeRejections = new Set([
   'role_conflict', 'role_unavailable', 'role_too_long',
   'unsupported_for_main_runtime', 'cli_runtime_unready',
   'capability_in_use', 'invalid_capability_dependencies', 'capability_unavailable', 'capability_usage_unavailable',
+  'catalog_timeout', 'catalog_busy',
   "agent_id_already_exists",
   "invalid_agent_config",
   "operation_conflict",
@@ -425,7 +427,10 @@ export class ConfigOperations {
         )
         .run(JSON.stringify(result), code, result.message ?? null, now(), op.operation_id);
       fail(
-        code === 'capability_usage_unavailable' ? 503 : ['invalid_capability_dependencies','capability_unavailable','unsupported_for_main_runtime','cli_runtime_unready'].includes(code) ? 422 : code.startsWith("workspace_") &&
+        code === 'catalog_timeout' ? 504
+          : (code === 'catalog_busy' || code === 'capability_usage_unavailable') ? 503
+          : ['invalid_capability_dependencies','capability_unavailable','unsupported_for_main_runtime','cli_runtime_unready'].includes(code) ? 422
+          : code.startsWith("workspace_") &&
           !["workspace_already_assigned", "workspace_confirmation_required"].includes(code)
           ? 422
           : 409,
@@ -617,6 +622,7 @@ export class ConfigOperations {
             c.collaboration_scope,
             actorUserId,
             beforeTaskAccess,
+            this.dependencies.queueTaskNotice,
           );
         }
       } else

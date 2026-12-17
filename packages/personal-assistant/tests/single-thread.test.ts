@@ -183,11 +183,11 @@ it.each([{interactive:true,found:true,same:true},{interactive:false,found:true,s
  }finally{await global.stop();await single.stop();inbox.close();store.close();}
 });
 
-it.each(['native','notice'])('keeps %s Task progress quiet while preserving a requested approval and its result',async(origin)=>{
+it('keeps chat Task progress quiet while preserving a requested approval and its result',async()=>{
  const store=new NodeStore(':memory:','owner'),frames:Record<string,unknown>[]=[];let notify:(method:string,payload:unknown)=>void=()=>{};
  const binding=store.bind({agentId:'a',sessionId:'task-main',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
- let events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'user/message',time:2,data:{turn:1,id:'task-auto',source:{kind:'nano-system',channel:origin==='native'?'task-execution':'web_relay'},content:[{type:'text',text:'Continue task'}]}}];
- if(origin==='notice')store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
+ let events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'user/message',time:2,data:{turn:1,id:'task-auto',source:{kind:'nano-system',channel:'task-notice'},content:[{type:'text',text:'Continue task'}]}}];
+ store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
  const errors:unknown[]=[];
  const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
  runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
@@ -204,7 +204,7 @@ it.each(['native','notice'])('keeps %s Task progress quiet while preserving a re
   await expect.poll(()=>frames.some(p=>p.kind==='permission_resolved')).toBe(true);
   events=[...events,{seq:4,type:'assistant/message',time:4,data:{turn:1,message:{id:'answer',content:[{type:'text',text:'NO_REPLY'}]}}},{seq:5,type:'turn/end',time:5,data:{turn:1,reason:{kind:'completed'}}}];
   await product.recover();
-  expect(frames.some(p=>p.kind==='message_delta'||p.kind==='message_discarded'||origin==='native'&&p.transport==='node.delivery_receipt')).toBe(false);
+  expect(frames.some(p=>p.kind==='message_delta'||p.kind==='message_discarded')).toBe(false);
   expect(frames.find(p=>p.kind==='message_completed')).toMatchObject({message_id:'task-bubble',final_content:'',delivery_status:'completed'});
   expect(errors).toEqual([]);
  }finally{await product.stop();store.close();}
@@ -306,4 +306,61 @@ it.each([
  expect(frames.find(p=>p.kind==='turn_start')).toMatchObject({source_message_id:'source',run_id:expect.any(String)});
  expect(frames.findLast(p=>p.kind==='message_completed')).toMatchObject({execution_outcome:outcome,...(category?{execution_error:category}:{})});
  }finally{await product.stop();store.close();}
+});
+
+it('delivers ordinary group input while task revalidation is down, then admits the original exactly once',async()=>{
+  const store=new NodeStore(':memory:','owner');
+  const submitted:Record<string,unknown>[]=[];
+  let offline=true;
+  const product=createSingleThread({store,agents:[{agentId:'a',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp',revision:'1'}],
+    runtime:{async request(method,args){
+      if(method==='session.submit')submitted.push(args);
+      if(method==='session.lookup')return {accepted:submitted.some(row=>row.inputId===args.inputId)};
+      return {durable:true,events:[]};
+    }},relay:{async request(method){
+      if(method==='task.context.sync'&&offline)throw Error('unavailable');
+      return {type:'ack',payload:{ok:true,result:{revoked_message_ids:[]}}};
+    }}});
+  const chat=(id:string,task=false):RelayInput=>({agent_id:'a',conversation_id:'group',relay_task_id:id,idempotency_key:id,
+    metadata:{conversation_type:'group',mentioned_agent_ids:task?[]:['a']},
+    message:{id,sender_type:task?'system':'user',sender_user_id:'user',content:id,attachments:[],
+      ...(task?{system_notice:{kind:'task_graph',graph_id:'tg_12',node_id:'n1',title:'sensitive'}}:{})}});
+  try{
+    await product.receive(chat('system-record',true));
+    await product.receive(chat('ordinary'));
+    expect(JSON.stringify(submitted)).toContain('ordinary');
+    expect(JSON.stringify(submitted)).not.toContain('sensitive');
+    offline=false;
+    await product.receive(chat('later'));
+    expect(JSON.stringify(submitted).match(/sensitive/g)).toHaveLength(1);
+  }finally{await product.stop();store.close();}
+});
+
+it.each(['revoked carrier','context only'])('retains the original group wake eligibility for %s',async scenario=>{
+  const store=new NodeStore(':memory:','owner');
+  const submitted:Record<string,unknown>[]=[];
+  const revoked=scenario==='revoked carrier';
+  const product=createSingleThread({store,agents:[{agentId:'a',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp',revision:'1'}],
+    runtime:{async request(method,args){
+      if(method==='session.submit')submitted.push(args);
+      if(method==='session.lookup')return {accepted:submitted.some(row=>row.inputId===args.inputId)};
+      return {durable:true,events:[]};
+    }},relay:{async request(method){
+      if(method==='task.context.sync'&&!revoked)throw Error('unavailable');
+      return {type:'ack',payload:{ok:true,result:{revoked_message_ids:['sys']}}};
+    }}});
+  const ordinary:RelayInput={agent_id:'a',conversation_id:'group',relay_task_id:'text',idempotency_key:'text',
+    metadata:{conversation_type:'group',mentioned_agent_ids:revoked?[]:['a']},
+    message:{id:'text',sender_type:'user',sender_user_id:'user',content:'ordinary',attachments:[]}};
+  const sys:RelayInput={...ordinary,relay_task_id:'sys',idempotency_key:'sys',
+    metadata:{conversation_type:'group',context_only:!revoked,mentioned_agent_ids:revoked?['a']:[],explicit_mentioned_agent_ids:revoked?['a']:[]},
+    message:{...ordinary.message,id:'sys',sender_type:'system',system_notice:{kind:'task_graph',title:'held'}}};
+  try{
+    await product.receive(revoked?ordinary:sys);
+    const deadlines=store.groupDeadlines('a');
+    expect(deadlines.length).toBe(revoked?1:0);
+    await product.receive(revoked?sys:ordinary);
+    expect(store.groupDeadlines('a')).toEqual(deadlines);
+    expect(submitted.map(row=>row.mode)).toEqual(revoked?[]:['steer']);
+  }finally{await product.stop();store.close();}
 });

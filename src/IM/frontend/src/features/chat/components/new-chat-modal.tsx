@@ -6,6 +6,7 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useAuthStore } from "../../auth/auth-store";
 import { listContacts, type Contact } from "../contacts-api";
 import { Avatar, contactPresenceStatus } from "./avatar";
+import { resolveContactStatus } from "../agent-presence";
 
 type ContactFilter = "all" | "human" | "agent";
 
@@ -68,6 +69,7 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
 
   function renderContactRow(c: Contact) {
     const pa = c.kind === "human" ? publicPaByOwner.get(c.user_id) : undefined;
+    const isDisabledAgent = c.kind === "agent" && resolveContactStatus(c) === "disabled";
     const meta = c.kind === "human"
       ? [c.username ? `@${c.username}` : t("chat.contacts.person"), pa ? t("chat.contacts.hasAssistant", { name: pa.display_name }) : null].filter(Boolean).join(" · ")
       : [c.owner_display_name, c.role === "personal" ? t("pa.label") : c.node_name].filter(Boolean).join(" · ");
@@ -76,7 +78,10 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
         <button type="button" className="chat-modal-agent" disabled={busy} onClick={() => void select(c)}>
           <Avatar id={c.user_id} size={34} status={c.kind === "agent" ? contactPresenceStatus(c) : c.status} />
           <span className="chat-modal-agent-body">
-            <strong className="chat-modal-agent-name">{c.display_name}</strong>
+            <span className="chat-modal-agent-topline">
+              <strong className="chat-modal-agent-name">{c.display_name}</strong>
+              {isDisabledAgent && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
+            </span>
             <span className="chat-modal-agent-meta">{meta}</span>
           </span>
         </button>

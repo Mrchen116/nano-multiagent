@@ -496,10 +496,10 @@ describe('prospective waiting structured fields, edit preservation, and silent e
     expect(tasks.execute(humanActor, 'get', { graph_id: g2.graph_id, view: 'all' }).nodes[0].status).toBe('waiting');
     expect(tasks.execute(humanActor, 'get', { graph_id: g3.graph_id, view: 'all' }).nodes[0].status).toBe('waiting');
 
-    // Notice hygiene: uses '等待窗口已过（已关闭）', does NOT emit self-contradictory wait-updated clause, does NOT wake agent attention
+    // Notice hygiene: uses '等待时间已到', does NOT emit self-contradictory wait-updated clause, does NOT wake agent attention
     const notices = published.mock.calls.flatMap(call => call[0]);
     expect(notices).toHaveLength(1);
-    expect(notices[0].content).toContain('等待窗口已过（已关闭）');
+    expect(notices[0].content).toContain('等待时间已到');
     expect(notices[0].content).not.toContain('等待条件或下次检查时间已更新');
 
     // Idempotent second call at same timestamp

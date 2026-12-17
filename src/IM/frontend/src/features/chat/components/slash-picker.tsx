@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useState, type RefObject } from "react";
 
 import { useTranslation } from "../../../i18n";
-import type {
-  SlashCandidate,
-  SlashCommandCandidate,
-  SlashSkillCandidate,
+import {
+  filterSlashCandidates,
+  type SlashCandidate,
+  type SlashCommandCandidate,
+  type SlashSkillCandidate,
 } from "./slash-candidates";
 
 export interface SlashPickerProps {
@@ -18,8 +19,14 @@ export interface SlashPickerProps {
   skillMode: boolean;
   /** Group conversations show each skill's source agents. */
   isGroup: boolean;
+  /** When true, soft-keyboard Enter inserts a newline instead of confirming a candidate. */
+  isMobile?: boolean;
+  /** Leading targeted Agent ID when `/` follows a single bound `@Agent ` mention. */
+  leadingAgentId?: string | null;
   /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
   ownerInputRef?: RefObject<HTMLElement | null>;
+  /** Optional ref attached directly to the floating picker root (avoids in-flow wrapper jitter). */
+  containerRef?: RefObject<HTMLDivElement | null>;
   onSelect(candidate: SlashCandidate): void;
   onClose(): void;
 }
@@ -44,29 +51,32 @@ export function SlashPicker({
   query,
   skillMode,
   isGroup,
+  isMobile = false,
+  leadingAgentId = null,
   ownerInputRef,
+  containerRef,
   onSelect,
   onClose,
 }: SlashPickerProps) {
   const { t } = useTranslation();
 
-  const candidates = useMemo<SlashCandidate[]>(() => {
-    const q = query.toLowerCase();
-    const matchedSkills = skills.filter((s) => s.name.toLowerCase().startsWith(q));
-    if (skillMode) return matchedSkills;
-    const allCommands: SlashCommandCandidate[] = [
-      { kind: "command", name: "stop", description: t("chat.slash.stopDesc") },
-      {
-        kind: "command",
-        name: "new",
-        description: t(isGroup ? "chat.slash.newGroupDesc" : "chat.slash.newDesc"),
-      },
-      { kind: "command", name: "compact", description: t("chat.slash.compactDesc") },
-      ...dynamicCommands,
-    ];
-    const commands = allCommands.filter((c) => c.name.toLowerCase().startsWith(q));
-    return [...commands, ...matchedSkills];
-  }, [skills, dynamicCommands, query, skillMode, isGroup, t]);
+  const candidates = useMemo<SlashCandidate[]>(
+    () =>
+      filterSlashCandidates({
+        skills,
+        commands: dynamicCommands,
+        query,
+        skillMode,
+        isGroup,
+        builtInDescriptions: {
+          stop: t("chat.slash.stopDesc"),
+          new: t(isGroup ? "chat.slash.newGroupDesc" : "chat.slash.newDesc"),
+          compact: t("chat.slash.compactDesc"),
+        },
+        leadingAgentId,
+      }),
+    [skills, dynamicCommands, query, skillMode, isGroup, leadingAgentId, t],
+  );
 
   const [highlighted, setHighlighted] = useState(0);
   const baseId = useId();
@@ -75,7 +85,9 @@ export function SlashPicker({
   // fix-r2 (P1.3): reset highlight when the candidate *content* changes, not only its
   // length — a background skills refresh can swap items while keeping the count, which
   // would otherwise leave the highlight pointing at a different entry than the user sees.
-  const candidatesKey = candidates.map((c) => `${c.kind}:${c.name}`).join("|");
+  const candidatesKey = candidates
+    .map((c) => `${c.kind}:${c.name}:${c.kind === "command" ? c.targetAgentId ?? "" : c.location ?? ""}`)
+    .join("|");
   useEffect(() => {
     setHighlighted(0);
   }, [candidatesKey]);
@@ -91,9 +103,9 @@ export function SlashPicker({
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      // fix-r2 (P1.2): ignore keystrokes during IME composition so committing a CJK
-      // candidate with Enter is not hijacked as a picker selection (mirrors message-pane).
-      if (e.isComposing) return;
+      // Ignore keystrokes during IME composition (including Safari keyCode 229) so committing
+      // a CJK candidate with Enter is not hijacked as a picker selection.
+      if (e.isComposing || e.keyCode === 229) return;
       const owner = ownerInputRef?.current;
       if (owner) {
         const target = e.target;
@@ -105,37 +117,41 @@ export function SlashPicker({
           return;
         }
       }
+      const noModifiers = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
       if (candidates.length === 0) {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey) {
           e.preventDefault();
           onClose();
         }
         return;
       }
-      if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown" && noModifiers) {
         e.preventDefault();
         setHighlighted((i) => (i + 1) % candidates.length);
-      } else if (e.key === "ArrowUp") {
+      } else if (e.key === "ArrowUp" && noModifiers) {
         e.preventDefault();
         setHighlighted((i) => (i - 1 + candidates.length) % candidates.length);
-      } else if (e.key === "Enter" || e.key === "Tab") {
+      } else if (
+        (e.key === "Enter" && !isMobile && noModifiers) ||
+        (e.key === "Tab" && noModifiers)
+      ) {
         e.preventDefault();
         // fix-r2 (P1.3): guard against a stale/out-of-range highlight (content just
         // changed before the reset effect ran) so we never call onSelect(undefined).
         const choice = candidates[highlighted];
         if (choice) onSelect(choice);
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         onClose();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [candidates, highlighted, onSelect, onClose, ownerInputRef]);
+  }, [candidates, highlighted, isMobile, onSelect, onClose, ownerInputRef]);
 
   if (candidates.length === 0) {
     return (
-      <div className="chat-slash-picker" aria-label={t("chat.slash.header")}>
+      <div ref={containerRef} className="chat-slash-picker" aria-label={t("chat.slash.header")}>
         <div className="chat-slash-picker-empty">{t("chat.slash.noMatch")}</div>
       </div>
     );
@@ -144,6 +160,7 @@ export function SlashPicker({
   let lastKind: SlashCandidate["kind"] | null = null;
   return (
     <div
+      ref={containerRef}
       className="chat-slash-picker"
       role="listbox"
       aria-label={t("chat.slash.header")}

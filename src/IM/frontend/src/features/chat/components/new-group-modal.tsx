@@ -4,6 +4,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { Avatar, agentAvatarId } from "./avatar";
+import { agentStatusLabel, avatarDotForStatus, type AgentDisplayStatus } from "../agent-presence";
 
 type AgentRow = {
   agent_id: string;
@@ -14,8 +15,8 @@ type AgentRow = {
   owner_id?: string;
   collaboration_scope?: "team" | "project" | "owner_only";
 } & (
-  | { kind?: "agent"; status: "online" | "degraded" | "offline" }
-  | { kind: "human"; status?: "online" | "offline" }
+  | { kind?: "agent"; status: AgentDisplayStatus }
+  | { kind: "human"; status?: "online" | "offline" | "degraded" }
 );
 
 export interface NewGroupModalProps {
@@ -27,7 +28,8 @@ export interface NewGroupModalProps {
 }
 
 export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error = false }: NewGroupModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
   const titleId = useId();
   const nameInputId = useId();
@@ -121,7 +123,11 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
             aria-label={a.display_name}
             style={{ width: 16, height: 16, accentColor: "var(--im-accent)", flexShrink: 0 }}
           />
-          <Avatar id={isHuman ? a.agent_id : agentAvatarId(a.agent_id)} size={30} status={a.status} />
+          <Avatar
+            id={isHuman ? a.agent_id : agentAvatarId(a.agent_id)}
+            size={30}
+            status={isHuman ? a.status : avatarDotForStatus(a.status)}
+          />
           <span className="chat-modal-agent-body">
             <span className="chat-modal-agent-topline">
               <span className="chat-modal-agent-name">{a.display_name}</span>
@@ -153,7 +159,9 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
                     color: a.status === "online" ? "var(--im-success-text)" : a.status === "degraded" ? "#92400e" : "var(--im-text-muted)"
                   }}
                 >
-                  {t(`chat.newGroup.${a.status}`)}
+                  {a.status === "online" || a.status === "degraded" || a.status === "offline"
+                    ? t(`chat.newGroup.${a.status}`)
+                    : agentStatusLabel(a.status, zh)}
                 </span>
               )}
             </span>

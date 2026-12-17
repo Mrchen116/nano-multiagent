@@ -5,7 +5,7 @@ import { nodeUpdateLabel } from '../../settings/nodes/node-update-panel';
 
 interface NodeChipProps {
   nodeName: string | null | undefined;
-  status: "online" | "offline";
+  status: "online" | "offline" | "degraded";
   nodeId?: string | null;
   update?: NodeUpdateView;
 }

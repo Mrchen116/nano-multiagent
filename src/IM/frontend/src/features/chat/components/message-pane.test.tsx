@@ -1618,16 +1618,31 @@ describe("MessagePane", () => {
       expect(uploadAttachment).toHaveBeenCalledWith(fallbackImage);
     });
 
+    it("uploads regular pasted files like PDFs into the pending queue once", async () => {
+      const pdf = new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" });
+      const uploadAttachment = vi.fn().mockResolvedValue({
+        url: "http://im.local/im/uploads/notes.pdf",
+        content_type: "application/pdf",
+        file_name: "notes.pdf",
+      });
+      render(pane(DIRECT_CONV, { uploadAttachment }));
+      const composer = screen.getByRole("textbox");
+
+      const event = dispatchPaste(composer, {
+        items: [fileItem(pdf)],
+        files: [pdf],
+      });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(uploadAttachment).toHaveBeenCalledTimes(1);
+      expect(uploadAttachment).toHaveBeenCalledWith(pdf);
+    });
+
     it.each([
       {
         label: "plain text",
         items: [{ kind: "string", type: "text/plain", getAsString: vi.fn() } as unknown as DataTransferItem],
         files: [] as File[]
-      },
-      {
-        label: "a non-image file",
-        items: [fileItem(new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" }))],
-        files: [new File([new Uint8Array(4)], "notes.pdf", { type: "application/pdf" })]
       },
       {
         label: "an unusable image item without a files fallback",
@@ -1744,8 +1759,8 @@ describe("MessagePane", () => {
     const user = userEvent.setup();
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "hey @P");
-    expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Coder/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Planner/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Coder/ })).not.toBeInTheDocument();
   });
 
   it("does not show mention picker in direct-agent conversations", async () => {
@@ -1764,7 +1779,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // textarea 应该装可见形式 `@Planner`,不应含 wire XML 字符
     expect(composer.value).toContain("@Planner");
     expect(composer.value).not.toContain("<mention");
@@ -1777,7 +1792,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     await user.type(composer, "hi");
     await user.keyboard("{Enter}");
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -1792,7 +1807,7 @@ describe("MessagePane", () => {
     render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "@P");
-    await user.click(await screen.findByRole("button", { name: /Planner/ }));
+    await user.click(await screen.findByRole("option", { name: /Planner/ }));
     // User regrets, removes whole `@Planner ` and types plain text instead
     await user.clear(composer);
     await user.type(composer, "never mind");
@@ -2318,4 +2333,84 @@ it.each([false, true])("shows only visible assistant signatures in DMs and avata
   expect(screen.queryByText(agent.signature)).toBeNull();
   rerender(pane(DIRECT_CONV, {...props, contacts: [{...agent, role: "personal"}]}));
   expect(screen.queryByText(agent.signature)).toBeNull();
+});
+
+it("merges retained text in order, keeps one topic entry, and replaces it with the live summary", () => {
+  const saved = {
+    generation:"g",
+    messages:[
+      {id:"m1", root_id:null, author:"You", text:"Saved root", created_at:SAMPLE_MESSAGES[0]!.created_at, position:1},
+      {id:"later", root_id:null, author:"Planner", text:"Later", created_at:"2026-01-02T00:00:00Z", position:3},
+    ],
+    topics:[{root_id:"m1", preview:"Local preview", created_at:"2026-01-01T00:00:05Z"}],
+  };
+  const {container, rerender} = render(pane(DIRECT_CONV, {saved, messages:SAMPLE_MESSAGES}));
+  expect(screen.queryByText("Saved root")).toBeNull();
+  expect(screen.getByTestId("message-bubble-m1")).toContainElement(screen.getByText("Local preview"));
+  expect([...container.querySelectorAll("[data-message-id]")].map(el=>el.getAttribute("data-message-id"))).toEqual(["m1","m2","later"]);
+  const root = {...SAMPLE_MESSAGES[0]!, thread:{reply_count:1, unread_count:0,
+    recent_replies:[{id:"reply", sender_user_id:"u2", display_name:"Other", preview:"Online preview"}]}};
+  rerender(pane(DIRECT_CONV, {saved, messages:[root, SAMPLE_MESSAGES[1]!]}));
+  expect(screen.queryByText("Local preview")).toBeNull();
+  expect(screen.getByTestId("message-bubble-m1")).toContainElement(screen.getByText("Online preview"));
+  expect(container.querySelectorAll(".chat-thread-entry")).toHaveLength(1);
+});
+
+it("renders inline Markdown task links as clickable anchors in human message bubbles without raw syntax", () => {
+  const origin = window.location.origin;
+  const humanMsg: Message = {
+    ...SAMPLE_MESSAGES[0]!,
+    id: "m-human-task-link",
+    content: [
+      "[让 PA 私聊里更新后的结果容易找对](/tasks/tg_8c?scope=n1&node=n1) 这啥意思",
+      `[修复 \\[iOS\\] \`code\` 输入框](${origin}/tasks/tg_9?node=n2)`,
+      "[note [内层任务](/tasks/tg_inner?node=n3)",
+      "`[not a link](/tasks/tg_code)` arr[0](x) [bad](javascript:alert(1))",
+    ].join("\n"),
+  };
+  render(pane(DIRECT_CONV, { messages: [humanMsg] }));
+
+  const bubble = screen.getByTestId("message-bubble-m-human-task-link");
+  const relLink = within(bubble).getByRole("link", { name: "让 PA 私聊里更新后的结果容易找对" });
+  expect(relLink).toHaveAttribute("href", "/tasks/tg_8c?scope=n1&node=n1");
+  expect(relLink).toHaveAttribute("data-task-inline-tag", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-prefix")).toHaveAttribute("aria-hidden", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-prefix")).toHaveAttribute("data-clipboard-exclude", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-title")).toHaveTextContent("让 PA 私聊里更新后的结果容易找对");
+
+  const absLink = within(bubble).getByRole("link", { name: "修复 [iOS] `code` 输入框" });
+  expect(absLink).toHaveAttribute("href", `${origin}/tasks/tg_9?node=n2`);
+  expect(absLink).toHaveAttribute("data-task-inline-tag", "true");
+
+  const innerLink = within(bubble).getByRole("link", { name: "内层任务" });
+  expect(innerLink).toHaveAttribute("href", "/tasks/tg_inner?node=n3");
+
+  expect(within(bubble).queryByText(/\]\(\/tasks\/tg_8c/)).toBeNull();
+  expect(within(bubble).getByText("[not a link](/tasks/tg_code)").tagName).toBe("CODE");
+  expect(bubble).toHaveTextContent("arr[0](x) [bad](javascript:alert(1))");
+});
+
+it("keeps ordinary non-task links out of inline task tag styling and excludes task tag prefix from copied text", async () => {
+  const { serializeMessageBody } = await import("./message-content-policy");
+  const msg: Message = {
+    ...SAMPLE_MESSAGES[1]!,
+    id: "m-agent-task-and-plain-links",
+    content: "查看 [整理发布说明](/tasks/tg_1?scope=n1&node=n1) 和 [原会话](/chat/c_1) 以及 [Docs](https://example.com)",
+  };
+  render(pane(DIRECT_CONV, { messages: [msg] }));
+  const bubble = screen.getByTestId("message-bubble-m-agent-task-and-plain-links");
+  const taskLink = within(bubble).getByRole("link", { name: "整理发布说明" });
+  expect(taskLink).toHaveAttribute("data-task-inline-tag", "true");
+  expect(taskLink.querySelector(".im-task-inline-tag-icon")).not.toBeNull();
+
+  const chatLink = within(bubble).getByRole("link", { name: "原会话" });
+  expect(chatLink).not.toHaveAttribute("data-task-inline-tag");
+  const extLink = within(bubble).getByRole("link", { name: /Docs/ });
+  expect(extLink).not.toHaveAttribute("data-task-inline-tag");
+
+  const body = bubble.querySelector(".chat-message-body") as HTMLElement;
+  const copied = serializeMessageBody(body);
+  expect(copied).toContain(`整理发布说明 (${window.location.origin}/tasks/tg_1?scope=n1&node=n1)`);
+  expect(copied).not.toContain("任务 ·");
+  expect(copied).not.toContain("Task ·");
 });

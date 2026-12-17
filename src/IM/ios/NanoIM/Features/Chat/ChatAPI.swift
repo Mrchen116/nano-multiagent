@@ -9,6 +9,10 @@ extension IMClient {
         let query = IMQuery.chatListMessages(limit: "60", before_message_id: before)
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
     }
+    func latestMessageSummaries(_ id: String, limit: Int = 5) async throws -> MessagePage {
+        let query = IMQuery.chatListMessages(limit: String(limit), view: "summary")
+        return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
+    }
     func createConversation(title: String, type: String, participants: [ActorRef], userID: String, visibility: String? = nil, confirmProjectContextShare: Bool = false) async throws -> Conversation {
         struct Body: Encodable, Sendable, IMHTTPBody {
             static let imRequests: Set<IMNativeOperation> = [.chatCreateConversation]
@@ -28,7 +32,7 @@ extension IMClient {
         if frozen.requestBody == nil {
             let isThreadWithoutAttachments = interaction == nil && draft.threadRootMessageID != nil && draft.attachments.isEmpty
             frozen.requestBody = try JSONEncoder().encode(Body(sender: ActorRef(type: "user", id: userID),
-                content: ChatText.wire(draft.content, participants: participants),
+                content: draft.wireContent ?? ChatText.wire(draft.content, participants: participants),
                 attachments: isThreadWithoutAttachments ? nil : draft.attachments,
                 timezone: TimeZone.autoupdatingCurrent.identifier, interaction_reply: interaction,
                 reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil,

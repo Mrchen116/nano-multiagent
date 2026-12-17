@@ -627,7 +627,11 @@ BEGIN
  -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
  AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
  AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
- AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND u.username='agent:'||b.agent_id)
+ -- For a Task, sender_user_id is a storage association. A human /stop can use the Agent's row.
+ AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND
+    CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
+      THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
+      ELSE u.username='agent:'||b.agent_id END)
  AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
@@ -1242,6 +1246,11 @@ CREATE TABLE IF NOT EXISTS solo_pairing_codes (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS solo_pairing_codes_owner ON solo_pairing_codes(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS solo_lan_identity (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  lan_im_id TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS solo_team_hosting (
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),

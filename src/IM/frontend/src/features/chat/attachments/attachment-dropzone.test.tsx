@@ -46,4 +46,52 @@ describe("AttachmentDropzone", () => {
     fireEvent.click(button);
     expect(retry).toHaveBeenCalledOnce();
   });
+
+  test("tracks nested dragenter/dragleave without flickering and shows overlay until exit", () => {
+    const onAdd = vi.fn();
+    render(
+      <AttachmentDropzone onAdd={onAdd} overlayLabel="Drop files here">
+        <div data-testid="inner-child">child</div>
+      </AttachmentDropzone>,
+    );
+    const child = screen.getByTestId("inner-child");
+    const zone = child.parentElement!;
+    const dt = dataTransferOf([makeFile("report.pdf", "application/pdf")]);
+
+    fireEvent.dragEnter(zone, { dataTransfer: dt });
+    expect(screen.getByTestId("chat-dropzone-overlay")).toHaveTextContent("Drop files here");
+    // Entering a nested child increments counter; leaving outer keeps overlay visible.
+    fireEvent.dragEnter(child, { dataTransfer: dt });
+    fireEvent.dragLeave(zone, { dataTransfer: dt });
+    expect(screen.getByTestId("chat-dropzone-overlay")).toBeInTheDocument();
+    // Leaving the last nested target hides overlay.
+    fireEvent.dragLeave(child, { dataTransfer: dt });
+    expect(screen.queryByTestId("chat-dropzone-overlay")).not.toBeInTheDocument();
+  });
+
+  test("ignores non-file drags and blocks default browser navigation when disabled", () => {
+    const onAdd = vi.fn();
+    const { rerender } = render(
+      <AttachmentDropzone onAdd={onAdd} overlayLabel="Drop files here">
+        <span>body</span>
+      </AttachmentDropzone>,
+    );
+    const zone = screen.getByText("body").parentElement!;
+    const textTransfer = { files: [], items: [], types: ["text/plain"] } as unknown as DataTransfer;
+    fireEvent.dragEnter(zone, { dataTransfer: textTransfer });
+    expect(screen.queryByTestId("chat-dropzone-overlay")).not.toBeInTheDocument();
+
+    rerender(
+      <AttachmentDropzone onAdd={onAdd} disabled overlayLabel="Drop files here">
+        <span>body</span>
+      </AttachmentDropzone>,
+    );
+    const dt = dataTransferOf([makeFile("report.pdf", "application/pdf")]);
+    const dragOverEvent = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(dragOverEvent, "dataTransfer", { value: dt });
+    zone.dispatchEvent(dragOverEvent);
+    expect(dragOverEvent.defaultPrevented).toBe(true);
+    expect(dt.dropEffect).toBe("none");
+    expect(screen.queryByTestId("chat-dropzone-overlay")).not.toBeInTheDocument();
+  });
 });

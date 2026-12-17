@@ -85,6 +85,16 @@ enum AgentLifecycleObservedContract: String, Codable, CaseIterable, Sendable, Ha
     case stopUnconfirmed = "stop_unconfirmed"
 }
 
+/// Canonical 6-state Agent display availability across Web, Desktop, and iOS.
+enum AgentDisplayStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case deleted
+    case disabled
+    case stopping
+    case offline
+    case degraded
+    case online
+}
+
 /// Visibility and communication boundary for an Agent or PA.
 enum CollaborationScopeContract: String, Codable, CaseIterable, Sendable, Hashable {
     case team
@@ -149,6 +159,8 @@ extension IMHTTPRoute {
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id": .init(required: [], optional: ["agent_id", "filename", "view"]),
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url": .init(required: [], optional: []),
         "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview": .init(required: ["preview_token"], optional: ["bridge_nonce", "bridge_parent_origin"]),
+        "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url": .init(required: [], optional: []),
+        "GET /im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream": .init(required: ["media_token"], optional: []),
         "POST /im/v1/uploads": .init(required: ["file_name", "conversation_id"], optional: ["agent_id", "lifecycle_revision", "external_incoming", "screenshot", "file"]),
         "GET /im/v1/users/:user_id/avatar": .init(required: [], optional: ["v"]),
         "GET /im/v1/sync": .init(required: [], optional: ["view"]),
@@ -213,6 +225,7 @@ extension IMHTTPRoute {
         .init("/im/v1/auth/refresh", ["POST": .json]),
         .init("/im/v1/auth/register", ["POST": .json]),
         .init("/im/v1/auth/setup", ["POST": .json]),
+        .init("/im/v1/lan/identity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/solo-access-policy", ["PUT": .json]),
         .init("/im/v1/auth/solo-bootstrap", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .json]),
@@ -362,6 +375,8 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/context", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing", ["POST": .json]),
@@ -553,6 +568,7 @@ extension IMNativeOperation {
     static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
     static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
     static let identitySetup = Self("identity.setup", "POST", "/im/v1/auth/setup")
+    static let identityLanIdentity = Self("identity.lanIdentity", "GET", "/im/v1/lan/identity")
     static let identityPairRedeem = Self("identity.pairRedeem", "POST", "/im/v1/auth/pair-redeem")
     static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
     static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
@@ -578,6 +594,7 @@ extension IMNativeOperation {
     static let mediaTranscribeAudio = Self("media.transcribeAudio", "POST", "/im/v1/audio/transcriptions")
     static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")
     static let mediaReadFile = Self("media.readFile", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id")
+    static let mediaVideoStreamUrl = Self("media.videoStreamUrl", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url")
     static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")
     static let mediaDeleteAvatar = Self("media.deleteAvatar", "DELETE", "/im/v1/me/avatar")
     static let mediaReadAvatar = Self("media.readAvatar", "GET", "/im/v1/users/:user_id/avatar")

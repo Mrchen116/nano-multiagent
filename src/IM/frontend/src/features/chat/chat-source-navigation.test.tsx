@@ -51,6 +51,40 @@ it("moves the original-message highlight when another work source opens in the s
   client.clear();
 });
 
+it("locates system rows again on each visit and resolves an unqualified privacy link to its original thread", async () => {
+  await signIn();
+  const system = (id: string, root?: string) => ({
+    ...message(id, root), sender:{id:"system",type:"system",display_name:"System"}, sender_type:"system",
+    system_notice:{kind:"task_graph"}, content:"更新了清单",
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://im.test").pathname;
+    if (path.endsWith("/messages")) return response(timeline(system("main"), message("other")));
+    if (path.endsWith("/messages/reply")) return response({execution_cleanup_revision:0,message:system("reply","root")});
+    if (path.endsWith("/threads/root")) return response({root:message("root"), following:false, items:timeline(system("reply","root")).items});
+    if (path.endsWith("/conversations")) return response({items:[conversation]});
+    if (path.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  }));
+  const client = createTestQueryClient();
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage />}],{initialEntries:["/chat/room"]});
+  const view = render(withDataRouter(client, router));
+  await screen.findByText("Message other");
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  for (const id of ["main", "reply"]) {
+    for (let visit=0; visit<2; visit++) {
+      scroll.mockClear();
+      await act(async () => { await router.navigate("/chat/room?message_id="+id); });
+      await waitFor(() => expect(view.container.querySelector(".chat-bubble-system.im-work-message-target")).toHaveAttribute("data-message-id",id));
+      await waitFor(() => expect(scroll.mock.contexts).toContain(view.container.querySelector(".chat-bubble-system.im-work-message-target")));
+    }
+  }
+  scroll.mockRestore();
+  expect(router.state.location.search).toContain("thread=root");
+  view.unmount();
+  client.clear();
+});
+
 async function openWorkSource(reply: string, getSource: () => Response | Promise<Response>, {pastMainPage = false, newTab = false} = {}) {
   await signIn();
   const url = "/settings/agents/agent?section=work";
@@ -143,6 +177,7 @@ it("reads adjacent context on demand and returns to the live tail without joinin
   const pages: string[] = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/messages/target")) return response({execution_cleanup_revision:0, message:message("target")});
     if (url.pathname.endsWith("/context")) {
       const direction = url.searchParams.get("direction")!;
       pages.push(direction);
@@ -186,6 +221,7 @@ it("cancels old context when its chat is revoked and ignores the late page", asy
   let signal: AbortSignal | null | undefined;
   vi.stubGlobal("fetch",vi.fn(async(input: RequestInfo | URL, init?:RequestInit) => {
     const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/messages/target")) return response({execution_cleanup_revision:0, message:message("target")});
     if (url.pathname.endsWith("/context")) {
       signal = init?.signal;
       return new Promise<Response>(done=>{finish=done;});
@@ -278,4 +314,86 @@ it("tracks the ordinary read boundary when a search result is already on the liv
   await waitFor(() => expect(reads).toContain("latest"));
   expect(fetcher.mock.calls.some(([url]) => String(url).includes("/context?"))).toBe(false);
   view.unmount();client.clear();
+});
+
+it("keeps the main timeline visible on /context 404/503, preserves window on page 404, and resumes live reads", async () => {
+  await signIn();
+  let contextMode: "404" | "503" | "ok" = "404";
+  const reads: string[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/read")) { reads.push(JSON.parse(String(init?.body)).last_read_message_id); return response({}); }
+    if (url.pathname.endsWith("/messages/missing")) return response({ detail: "message not found" }, 404);
+    if (url.pathname.endsWith("/messages/older")) return response({ execution_cleanup_revision: 0, message: message("older") });
+    if (url.pathname.endsWith("/context")) {
+      if (url.searchParams.get("direction") === "before") return response({ detail: "message not found" }, 404);
+      if (contextMode === "404") return response({ detail: "message not found" }, 404);
+      if (contextMode === "503") return response({ detail: "temporarily unavailable" }, 503);
+      return response({ items: timeline(message("older")).items, execution_cleanup_revision: 0, previous_cursor: "older", next_cursor: null });
+    }
+    if (url.pathname.endsWith("/messages")) return response({ ...timeline(message("latest")), next_before_message_id: "latest" });
+    if (url.pathname.endsWith("/conversations")) return response({ items: [conversation] });
+    if (url.pathname.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const client = createTestQueryClient();
+  const router = createMemoryRouter([{ path: "/chat/:conversationId", element: <ChatWorkspacePage /> }], { initialEntries: ["/chat/room?message_id=missing"] });
+  const view = render(withDataRouter(client, router));
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+
+  reads.length = 0;
+  await act(async () => { await router.navigate("/chat/room?message_id=older"); });
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).not.toBeInTheDocument();
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+
+  contextMode = "503";
+  await act(async () => { await router.navigate("/chat/room?message_id=older", { state: { retry: 1 } }); });
+  expect(await screen.findByText("Could not locate the original message. Try again.")).toBeVisible();
+  expect(screen.getByText("Message latest")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Back to latest" })).not.toBeInTheDocument();
+
+  contextMode = "ok";
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "older"));
+  expect(screen.queryByText("Message latest")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+  expect(await screen.findByText("Chat opened, but the original message is unavailable")).toBeVisible();
+  expect(screen.getByText("Message older")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Back to latest" })).toBeVisible();
+  expect(screen.queryByText("Unable to read this chat")).not.toBeInTheDocument();
+  view.unmount(); client.clear();
+});
+
+it("opens canonical ?thread=&message_id= links directly and surfaces chat read error when history fails", async () => {
+  await signIn();
+  const root = message("root"), failingRoom = { ...conversation, id: "room-err", title: "Broken" };
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const p = new URL(String(input), "http://im.test").pathname;
+    if (p.endsWith("/room/threads/root")) return response({ root, following: false, items: timeline(message("reply", "root")).items });
+    if (p.endsWith("/room/messages")) return response(timeline(message("latest")));
+    if (p.endsWith("/room-err/messages")) return response({ detail: "boom" }, 500);
+    if (p.endsWith("/conversations")) return response({ items: [conversation, failingRoom] });
+    if (p.endsWith("/conversations/room")) return response(conversation);
+    if (p.endsWith("/conversations/room-err")) return response(failingRoom);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const client = createTestQueryClient();
+  client.setDefaultOptions({ queries: { retry: false, retryDelay: 0 } });
+  const router = createMemoryRouter([{ path: "/chat/:conversationId", element: <ChatWorkspacePage /> }], { initialEntries: ["/chat/room?thread=root&message_id=reply"] });
+  const view = render(withDataRouter(client, router));
+  const thread = await screen.findByRole("complementary", { name: "Thread" }, { timeout: 5000 });
+  await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/room/messages/reply"))).toBe(false);
+  await act(async () => { await router.navigate("/chat/room-err?message_id=reply"); });
+  expect(await screen.findByText("Unable to read this chat")).toBeVisible();
+  expect(screen.queryByText("Locating original message…")).not.toBeInTheDocument();
+  view.unmount(); client.clear();
 });

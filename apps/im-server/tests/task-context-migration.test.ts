@@ -76,8 +76,8 @@ it('upgrades only unfinished legacy Task originals by their authoritative IDs an
     const first=ctx.messaging.syncTaskContext('a',0,undefined,32),second=ctx.messaging.syncTaskContext('a',first.next,first.through,32);
     expect(first.items).toHaveLength(32);expect(second.items).toHaveLength(3);expect(second.next).toBe(first.through);
     const page=[...first.items,...second.items];
-    expect(page.map(item=>item.input.message.id)).toEqual(originals.map(m=>m.id));
-    expect(page.every(item=>item.input.message.content==='PRIVATE authoritative old Task body')).toBe(true);
+    expect(page.map(item=>item.message_id)).toEqual(originals.map(m=>m.id));
+    expect(page.every(item=>item.allowed && !item.input)).toBe(true);
     db.close();db=openDatabase(path);ctx=upgraded(f.ctx,db);
     expect(all(db,'SELECT * FROM task_context_index ORDER BY seq')).toEqual(references);
     ctx.gateway=new Gateway(ctx);
@@ -101,7 +101,7 @@ it('revalidates upgraded pending originals across a fixed cut and exposes only t
     const old=legacyOriginal(f.ctx,'accepted');await saveLegacy(f,path);db=openDatabase(path);
     const ctx=upgraded(f.ctx,db);registerMessagingRoutes(app,ctx);
     const cut=ctx.messaging.syncTaskContext('a',0,undefined,32);
-    expect(cut.items[0]).toMatchObject({allowed:true,input:{message:{id:old.id}}});
+    expect(cut.items[0]).toMatchObject({allowed:true,message_id:old.id});
     expect((await app.inject({method:'DELETE',url:'/im/v1/conversations/chat/participants/a1'})).statusCode).toBe(204);
     expect(ctx.messaging.syncTaskContext('a',cut.through,cut.through,32,undefined,[old.id]).revoked_message_ids).toEqual([old.id]);
     const page=ctx.messaging.syncTaskContext('a',0,undefined,32);

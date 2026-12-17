@@ -53,6 +53,8 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 pub(crate) mod desktop_http;
 #[path = "usage.rs"]
 mod usage;
+#[path = "lan.rs"]
+pub(crate) mod lan;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
@@ -64,6 +66,8 @@ struct VerifiedAuthIdentity {
 
 #[derive(Clone)]
 struct LocalTrajectoryTicket {
+    storage_key: String,
+    epoch: u64,
     agent_id: String,
     session_id: String,
     owner_id: String,
@@ -133,6 +137,7 @@ pub struct HostSharedState {
     pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
     pub deep_link_error: Mutex<Option<String>>,
     pub http_client: reqwest::Client,
+    lan: lan::LanState,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
@@ -400,7 +405,7 @@ fn load_or_init_host_config(
             }
             cfg.last_remote_im_origin = Some(norm.clone());
             if cfg.workspaces_initialized {
-                cfg.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, now_secs());
+                cfg.upsert_workspace(&cfg.storage_key(), WorkspaceMode::Remote, &norm, None, now_secs());
             }
         }
     }
@@ -682,6 +687,7 @@ pub async fn start_host_server_full(
         pending_server_switch: Mutex::new(None),
         deep_link_error: Mutex::new(None),
         http_client: http_client.clone(),
+        lan: lan::LanState::load(&paths),
         auth_cache: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
         session_tx,
@@ -735,6 +741,7 @@ pub async fn start_host_server_full(
         spawn_solo_workspace_startup(state.clone());
     }
 
+    lan::observe(&state);
     state.usage.resume(&state);
     spawn_notification_daemon(state.clone(), session_rx);
     crate::updater::spawn_updater_daemon(state.clone());
@@ -849,7 +856,10 @@ async fn authenticate_caller(
 ) -> Result<(String, VerifiedAuthIdentity), Response> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Missing Bearer access token"))?;
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let (im_origin, key) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.runtime_im_origin(), cfg.storage_key())
+    };
     let cache_key = format!("{}::{}", im_origin, sha256_hex(token.as_bytes()));
     {
         let cache = state.auth_cache.lock().unwrap();
@@ -860,7 +870,8 @@ async fn authenticate_caller(
         }
     }
 
-    let res = desktop_http::IM_ME.request(&state.http_client, &im_origin)
+    lan::check(&key,&im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    let res = desktop_http::IM_ME.request(state.im_client(&key), &im_origin)
         .bearer_auth(&token)
         .send()
         .await
@@ -1363,7 +1374,7 @@ pub fn apply_server_switch(
         next_cfg.context_epoch += 1;
     }
     next_cfg.last_remote_im_origin = Some(normalized.clone());
-    next_cfg.upsert_workspace(&normalized, WorkspaceMode::Remote, &normalized, None, now_secs());
+    next_cfg.upsert_workspace(&next_cfg.storage_key(), WorkspaceMode::Remote, &normalized, None, now_secs());
     *state.pending_server_switch.lock().unwrap() = None;
     *state.deep_link_error.lock().unwrap() = None;
     write_private_json(&state.paths.host_config_path(), &next_cfg)?;
@@ -1405,7 +1416,7 @@ pub(crate) async fn stop_managed_node_for_storage_key_async(
     let runtime_origin_hint = if storage_key == SOLO_STORAGE_KEY {
         state.active_solo_runtime_origin()
     } else {
-        storage_key.to_string()
+        state.host_config.read().unwrap().origin_for_key(storage_key)
     };
     let paths = state.paths.clone();
     let dev = state.dev_repo_root.clone();
@@ -1471,10 +1482,11 @@ fn start_background_remote_node_if_managed(state: Arc<HostSharedState>, storage_
         else {
             return;
         };
+        let origin = state.host_config.read().unwrap().origin_for_key(&storage_key);
         let _ = run_local_admin_sync(
             &state.paths,
             &bundle,
-            &storage_key,
+            &origin,
             LocalAdminCommand::Lifecycle,
             Some(&owner_id),
             None,
@@ -2001,7 +2013,7 @@ async fn handle_put_server(
         disable_tailscale_serve_for_solo(&state).await;
         Some(guard)
     } else {
-        if !was_solo && prev_key != normalized_target && !keep_prev_remote_alive {
+        if !was_solo && state.host_config.read().unwrap().origin_for_key(&prev_key) != normalized_target && !keep_prev_remote_alive {
             stop_managed_node_for_storage_key_async(&state, &prev_key).await;
         }
         None
@@ -2084,6 +2096,7 @@ async fn handle_put_solo_network(
         }
     }
 
+    if !next_lan && prev_lan {lan::disable(&state);}
     let mut old_port_opt = Some(prev_port);
     let solo_active = is_solo || state.is_solo_process_running();
     if solo_active && state.is_seed_ready() {
@@ -2153,7 +2166,11 @@ async fn handle_put_solo_network(
             }
         }
         let net_status = reconcile_or_inspect_solo_network(&state, true, old_port_opt).await;
-        sync_solo_access_policy(&state, &net_status).await;
+        if sync_solo_access_policy(&state, &net_status).await && next_lan && !prev_lan {
+            if let Err(err) = lan::record(&state, net_status.primary_lan_origin.clone()) {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+            }
+        }
         return Json(net_status).into_response();
     }
 
@@ -2676,13 +2693,15 @@ async fn change_local_node(
     operation: impl FnOnce(&HostSharedState, &ActiveBundlePaths, &str, &str) -> Result<LocalAdminResult, String>
         + Send + 'static,
 ) -> Result<LocalAdminResult, Response> {
-    let (storage_key, runtime_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    let storage_key = state.host_config.read().unwrap().storage_key();
     local_admin_task(move || {
         let lock = state.node_lifecycle_lock(&storage_key);
         let _guard = lock.lock().unwrap();
+        let runtime_origin = {
+            let cfg = state.host_config.read().unwrap();
+            if cfg.storage_key()!=storage_key { return Err("当前团队已切换".into()); }
+            cfg.runtime_im_origin()
+        };
         let bundle = resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
         operation(&state, &bundle, &storage_key, &runtime_origin)
     })
@@ -2788,9 +2807,9 @@ async fn handle_local_clone_solo_agent(
         Ok(pair) => pair,
         Err(err) => return err,
     };
-    let (is_solo, im_origin) = {
+    let (is_solo, im_origin, storage_key) = {
         let cfg = state.host_config.read().unwrap();
-        (cfg.is_solo(), cfg.runtime_im_origin())
+        (cfg.is_solo(), cfg.runtime_im_origin(),cfg.storage_key())
     };
     if is_solo {
         return json_error(
@@ -2907,8 +2926,11 @@ async fn handle_local_clone_solo_agent(
         .cloned()
         .unwrap_or(Value::Null);
 
+    if let Err(e)=lan::check(&storage_key,&im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     let create_resp = match desktop_http::CREATE_NODE_AGENT
-        .with_id(&state.http_client, &im_origin, &team_node_id, &create_payload)
+        .with_id(state.im_client(&storage_key), &im_origin, &team_node_id, &create_payload)
         .bearer_auth(&access_token)
         .send()
         .await
@@ -2981,9 +3003,12 @@ async fn handle_local_clone_solo_agent(
 
     let heartbeat_synced = if let Some(mut patch_obj) = update_base_payload.as_object().cloned() {
         patch_obj.insert("profile_version".to_string(), profile_version);
+        if let Err(e)=lan::check(&storage_key,&im_origin).await {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+        }
         match desktop_http::CONFIGURE_AGENT
             .with_id(
-                &state.http_client,
+                state.im_client(&storage_key),
                 &im_origin,
                 &target_agent_id,
                 &Value::Object(patch_obj),
@@ -3209,17 +3234,21 @@ async fn handle_workspace_open(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(),cfg.context_epoch)
+    };
     let (access_token, caller) = match authenticate_caller(&state, &headers).await {
         Ok(v) => v,
         Err(err) => return err,
     };
-    let (storage_key, im_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    if lan::check(&storage_key,&im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
+    }
 
     // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
-    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({}))
+    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3274,6 +3303,9 @@ async fn handle_workspace_open(
         let target_str = resolved.body["resolved_path"]
             .as_str()
             .ok_or_else(|| "Missing resolved_path".to_string())?;
+        // Keep the authorized workspace current through the local side effect.
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != epoch { return Err("团队连接已变更".to_string()); }
         open_or_reveal_workspace_path(&paths, Path::new(target_str), reveal)?;
         Ok::<_, String>(resolved)
     })
@@ -3309,17 +3341,21 @@ async fn handle_local_trajectory_prepare(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(),cfg.context_epoch)
+    };
     let (access_token, caller) = match authenticate_caller(&state, &headers).await {
         Ok(v) => v,
         Err(err) => return err,
     };
-    let (storage_key, im_origin) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
-    };
+    if lan::check(&storage_key,&im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
+    }
 
     // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
-    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3382,11 +3418,15 @@ async fn handle_local_trajectory_prepare(
 
     let ticket = random_hex_token(24);
     {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != epoch { return json_error(StatusCode::CONFLICT, "团队连接已变更"); }
         let mut tickets = state.trajectory_tickets.lock().unwrap();
         tickets.retain(|_, v| v.expires_at > Instant::now());
         tickets.insert(
             ticket.clone(),
             LocalTrajectoryTicket {
+                storage_key,
+                epoch,
                 agent_id: body.agent_id,
                 session_id: body.session_id,
                 owner_id: caller.owner_id,
@@ -3495,7 +3535,11 @@ async fn handle_local_trajectory_ws(
         return json_error(StatusCode::UNAUTHORIZED, "Trajectory ticket mismatch");
     }
 
-    let epoch_rx = state.session_epoch_tx.subscribe();
+    let epoch_rx = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != entry.epoch { return json_error(StatusCode::CONFLICT,"团队连接已变更"); }
+        state.session_epoch_tx.subscribe()
+    };
     ws.on_upgrade(move |socket| run_local_trajectory_ws_bridge(state, socket, entry, epoch_rx))
 }
 
@@ -3504,6 +3548,20 @@ async fn run_local_trajectory_ws_bridge(
     mut ws_socket: WebSocket,
     ticket: LocalTrajectoryTicket,
     mut epoch_rx: watch::Receiver<u64>,
+) {
+    // Dropping the IPC stream also releases observers in the node's socket-close handler.
+    tokio::select! {
+        biased;
+        // Drop the old socket without flushing an already buffered frame.
+        _ = epoch_rx.changed() => {},
+        _ = forward_local_trajectory(&state, &mut ws_socket, ticket) => {}
+    }
+}
+
+async fn forward_local_trajectory(
+    state: &HostSharedState,
+    ws_socket: &mut WebSocket,
+    ticket: LocalTrajectoryTicket,
 ) {
     let Ok((ipc_read, mut ipc_write)) = connect_local_bridge_ipc(&ticket.bridge_endpoint).await else {
         let _ = ws_socket
@@ -3531,14 +3589,6 @@ async fn run_local_trajectory_ws_bridge(
 
     loop {
         tokio::select! {
-            _ = epoch_rx.changed() => {
-                let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
-                let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1008,
-                    reason: "会话已切换".into(),
-                }))).await;
-                break;
-            }
             ipc_line = ipc_lines.next_line() => {
                 match ipc_line {
                     Ok(Some(line)) => {
@@ -3562,7 +3612,7 @@ async fn run_local_trajectory_ws_bridge(
                                         .map(|arr| !arr.is_empty())
                                         .unwrap_or(false);
                                     let allowed = if LocalBridgeReply::Sources.valid(&parsed) && non_empty_sources {
-                                        authorize_chat_attachment(&state, &ticket, &sources).await
+                                        authorize_chat_attachment(state, &ticket, &sources).await
                                     } else {
                                         false
                                     };
@@ -3645,7 +3695,9 @@ async fn authorize_chat_attachment(
     ticket: &LocalTrajectoryTicket,
     sources: &Value,
 ) -> bool {
-    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.http_client, &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
+    if lan::check(&ticket.storage_key,&ticket.im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != ticket.epoch {return false;}
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
         .send()
         .await
@@ -3655,12 +3707,13 @@ async fn authorize_chat_attachment(
     if !res.status().is_success() {
         return false;
     }
-    res.json::<Value>()
+    let allowed = res.json::<Value>()
         .await
         .ok()
         .filter(desktop_http::valid_trajectory_attachment)
         .and_then(|v| v["allowed"].as_bool())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    allowed && state.host_config.read().unwrap().context_epoch == ticket.epoch
 }
 
 pub(crate) fn persist_auth_session_from_im(
@@ -3695,6 +3748,23 @@ pub(crate) fn persist_auth_session_from_im(
 
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
+    let bound;
+    let storage_key = if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
+        if let Some(id) = session.lan_im_id.as_deref() {
+            if config.storage_key() != storage_key {
+                return Err("当前团队已切换".into());
+            }
+            bound = format!("lan://{id}");
+            if crate::config::lan_id(&bound).is_none() || !lan::private_origin(&config.im_origin) {
+                return Err("无效的局域网团队标识".into());
+            }
+            let mut next = config.clone();
+            lan::bind(&mut next, &bound, entry.updated_at)?;
+            write_private_json(&state.paths.host_config_path(), &next)?;
+            *config = next;
+            &bound
+        } else { storage_key }
+    } else { storage_key };
     let previous = sessions.by_origin.get(storage_key);
     if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
         return Err("Desktop session changed during refresh".into());
@@ -3739,6 +3809,7 @@ pub(crate) fn persist_auth_session_from_im(
         "access_token": access_token,
         "user": user,
     });
+    if let Some(id) = crate::config::lan_id(storage_key) { out["lan_im_id"] = json!(id); }
     if let Some(kind) = upstream_json
         .get("kind")
         .and_then(Value::as_str)
@@ -3789,8 +3860,11 @@ async fn forward_im_auth_establish(
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
     };
+    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
-    let res = match endpoint.encoded(&state.http_client, &im_origin, body_bytes)
+    let res = match endpoint.encoded(state.im_client(&storage_key), &im_origin, body_bytes)
         .send()
         .await
     {
@@ -3821,6 +3895,9 @@ async fn forward_im_auth_establish(
     let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
         return json_error(StatusCode::BAD_GATEWAY, "Invalid auth JSON from IM server");
     };
+    if state.host_config.read().unwrap().runtime_im_origin() != im_origin {
+        return json_error(StatusCode::CONFLICT, "当前团队已切换");
+    }
     match persist_auth_session_from_im(&state, &storage_key, &parsed, None) {
         Ok(sanitized) => (status, Json(sanitized)).into_response(),
         Err(msg) => json_error(StatusCode::BAD_GATEWAY, msg),
@@ -3942,7 +4019,8 @@ async fn exchange_refresh_token(
     runtime_origin: &str,
     token: &str,
 ) -> RefreshResult {
-    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, runtime_origin, &json!({ "refresh_token": token }))
+    lan::check(storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let res = match desktop_http::AUTH_REFRESH.request(state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
         .await
@@ -4030,7 +4108,8 @@ async fn handle_im_auth_logout(
         .cloned();
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
-        let _ = desktop_http::AUTH_LOGOUT.request(&state.http_client, &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
+        if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
+        let _ = desktop_http::AUTH_LOGOUT.request(state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
     }
@@ -4199,6 +4278,74 @@ fn verify_html_preview_origin_guard(
     Ok(())
 }
 
+/// Strict raw-path allowlist for single-attachment tokenized video stream requests.
+/// Never percent-decodes or normalizes `.`/`..` segments to prevent parser differentials.
+fn is_video_stream_proxy_path(raw_path: &str) -> bool {
+    let mut parts = raw_path.split('/');
+    matches!(
+        (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ),
+        (
+            Some(""),
+            Some("im"),
+            Some("v1"),
+            Some("conversations"),
+            Some(cid),
+            Some("attachments"),
+            Some(rid),
+            Some("video-stream"),
+            None,
+        ) if is_valid_im_id_segment(cid) && is_valid_im_id_segment(rid)
+    )
+}
+
+fn has_only_nonempty_query_param(raw_query: Option<&str>, name: &str) -> bool {
+    let Some(q) = raw_query else {
+        return false;
+    };
+    let mut total = 0usize;
+    let mut matched = false;
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        total += 1;
+        if total > 1 {
+            return false;
+        }
+        matched = k == name && !v.trim().is_empty();
+    }
+    total == 1 && matched
+}
+
+fn verify_video_stream_origin_guard(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let expected_origin = format!("http://127.0.0.1:{}", state.port);
+    for raw_origin in headers.get_all("origin") {
+        let Ok(origin) = raw_origin.to_str() else {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Invalid Origin header on Crewden loopback host",
+            ));
+        };
+        if origin != expected_origin {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Cross-origin access to Crewden loopback host is forbidden",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn handle_im_http_proxy(
     State(state): State<Arc<HostSharedState>>,
     method: Method,
@@ -4209,8 +4356,16 @@ async fn handle_im_http_proxy(
     let html_preview_cookie_exempt = method == Method::GET
         && is_html_preview_proxy_path(uri.path())
         && has_single_nonempty_preview_token(uri.query());
+    let video_stream_cookie_exempt = (method == Method::GET || method == Method::HEAD)
+        && is_video_stream_proxy_path(uri.path())
+        && has_only_nonempty_query_param(uri.query(), "media_token");
+    let cookie_exempt = html_preview_cookie_exempt || video_stream_cookie_exempt;
     if html_preview_cookie_exempt {
         if let Err(err) = verify_html_preview_origin_guard(&state, &headers) {
+            return err;
+        }
+    } else if video_stream_cookie_exempt {
+        if let Err(err) = verify_video_stream_origin_guard(&state, &headers) {
             return err;
         }
     } else if let Err(err) = verify_capability_guard(&state, &headers) {
@@ -4222,14 +4377,19 @@ async fn handle_im_http_proxy(
             "Direct access to internal Solo host auth endpoints through the WebView proxy is forbidden",
         );
     }
-    let (im_origin, storage_key, context_epoch, notification_session) = {
+    let (im_origin, storage_key, context_epoch, notification_session, mut epoch_rx) = {
         let config = state.host_config.read().unwrap();
-        (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe())
+        (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe(), state.session_epoch_tx.subscribe())
     };
-    let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
+    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
+    let mut builder = im_proxy_request(state.im_client(&storage_key), &im_origin, &method, &uri);
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
         &["accept", "accept-language", "if-none-match"]
+    } else if video_stream_cookie_exempt {
+        &["accept", "accept-language", "if-none-match", "range", "if-range"]
     } else {
         &[
             "authorization",
@@ -4238,7 +4398,10 @@ async fn handle_im_http_proxy(
             "accept-language",
             "idempotency-key",
             "x-crewden-usage-installation",
+            "x-crewden-history-author",
             "if-none-match",
+            "range",
+            "if-range",
         ]
     };
     for header_name in forward_headers {
@@ -4248,11 +4411,16 @@ async fn handle_im_http_proxy(
             }
         }
     }
-    if !body.is_empty() && !html_preview_cookie_exempt {
+    if !body.is_empty() && !cookie_exempt {
         builder = builder.body(body);
     }
 
-    let res = match builder.send().await {
+    let response = tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => return json_error(StatusCode::CONFLICT,"团队连接已变更"),
+        response = builder.send() => response,
+    };
+    let res = match response {
         Ok(r) => r,
         Err(err) => {
             return json_error(
@@ -4263,15 +4431,21 @@ async fn handle_im_http_proxy(
     };
 
     let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if state.host_config.read().unwrap().context_epoch != context_epoch {
+        return json_error(StatusCode::CONFLICT,"团队连接已变更");
+    }
     let mut response_builder = Response::builder().status(status);
     for pass_hdr in [
         "content-type",
         "cache-control",
         "etag",
+        "last-modified",
         "retry-after",
         "content-disposition",
         "content-length",
         "content-encoding",
+        "accept-ranges",
+        "content-range",
         "content-security-policy",
         "x-content-type-options",
         "referrer-policy",
@@ -4284,7 +4458,9 @@ async fn handle_im_http_proxy(
         }
     }
     // Keep the last server-authoritative team name available while offline.
-    let body = if status.is_success() && method == Method::GET && uri.path() == "/im/v1/auth/me" {
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else if status.is_success() && method == Method::GET && uri.path() == "/im/v1/auth/me" {
         let Ok(bytes) = res.bytes().await else {
             return json_error(StatusCode::BAD_GATEWAY, "Incomplete response from IM server");
         };
@@ -4324,8 +4500,11 @@ async fn handle_im_http_proxy(
         }
         Body::from(bytes)
     } else {
-        Body::from_stream(res.bytes_stream())
+        Body::from_stream(res.bytes_stream().take_until(async move {let _ = epoch_rx.changed().await;}))
     };
+    if state.host_config.read().unwrap().context_epoch != context_epoch {
+        return json_error(StatusCode::CONFLICT,"团队连接已变更");
+    }
     response_builder.body(body).unwrap()
 }
 
@@ -4339,7 +4518,13 @@ async fn handle_im_ws_proxy(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let (im_origin, key,epoch_rx) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.runtime_im_origin(), cfg.storage_key(),state.session_epoch_tx.subscribe())
+    };
+    if let Err(e) = lan::check(&key, &im_origin).await {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
+    }
     let Ok(mut upstream_url) = url::Url::parse(&im_origin) else {
         return json_error(StatusCode::BAD_GATEWAY, "Invalid IM origin");
     };
@@ -4352,7 +4537,6 @@ async fn handle_im_ws_proxy(
     upstream_url.set_path(&format!("/im/ws/{}", subpath.trim_start_matches('/')));
     upstream_url.set_query(uri.query());
 
-    let epoch_rx = state.session_epoch_tx.subscribe();
     ws.on_upgrade(move |client_ws| {
         bridge_upstream_ws(client_ws, upstream_url.to_string(), im_origin, epoch_rx)
     })
@@ -4371,64 +4555,72 @@ async fn bridge_upstream_ws(
     if let Ok(hv) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&im_origin) {
         req.headers_mut().insert("Origin", hv);
     }
-    let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(req).await else {
+    let connected = tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => return,
+        result = tokio_tungstenite::connect_async(req) => result,
+    };
+    let Ok((mut upstream_ws, _)) = connected else {
         let _ = client_ws.close().await;
         return;
     };
 
-    loop {
-        tokio::select! {
-            _ = epoch_rx.changed() => {
-                let _ = upstream_ws.close(None).await;
-                let _ = client_ws.close().await;
-                break;
-            }
-            c_msg = client_ws.recv() => {
-                match c_msg {
-                    Some(Ok(AxumWsMessage::Text(t))) => {
-                        if upstream_ws.send(TungsteniteMsg::Text(t)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Binary(b))) => {
-                        if upstream_ws.send(TungsteniteMsg::Binary(b)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Ping(p))) => {
-                        if upstream_ws.send(TungsteniteMsg::Ping(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Pong(p))) => {
-                        if upstream_ws.send(TungsteniteMsg::Pong(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => {
-                        let _ = upstream_ws.close(None).await;
-                        break;
+    // Cancel a blocked send as well as the read when the workspace changes.
+    let forward = async {
+        loop {
+            tokio::select! {
+                c_msg = client_ws.recv() => {
+                    match c_msg {
+                        Some(Ok(AxumWsMessage::Text(t))) => {
+                            if upstream_ws.send(TungsteniteMsg::Text(t)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Binary(b))) => {
+                            if upstream_ws.send(TungsteniteMsg::Binary(b)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Ping(p))) => {
+                            if upstream_ws.send(TungsteniteMsg::Ping(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Pong(p))) => {
+                            if upstream_ws.send(TungsteniteMsg::Pong(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => {
+                            let _ = upstream_ws.close(None).await;
+                            break;
+                        }
                     }
                 }
-            }
-            u_msg = upstream_ws.next() => {
-                match u_msg {
-                    Some(Ok(TungsteniteMsg::Text(t))) => {
-                        if client_ws.send(AxumWsMessage::Text(t)).await.is_err() { break; }
+                u_msg = upstream_ws.next() => {
+                    match u_msg {
+                        Some(Ok(TungsteniteMsg::Text(t))) => {
+                            if client_ws.send(AxumWsMessage::Text(t)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Binary(b))) => {
+                            if client_ws.send(AxumWsMessage::Binary(b)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Ping(p))) => {
+                            if client_ws.send(AxumWsMessage::Ping(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Pong(p))) => {
+                            if client_ws.send(AxumWsMessage::Pong(p)).await.is_err() { break; }
+                        }
+                        Some(Ok(TungsteniteMsg::Close(frame))) => {
+                            let mapped = frame.map(|f| axum::extract::ws::CloseFrame {
+                                code: f.code.into(),
+                                reason: f.reason.to_string().into(),
+                            });
+                            let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
+                            break;
+                        }
+                        _ => break,
                     }
-                    Some(Ok(TungsteniteMsg::Binary(b))) => {
-                        if client_ws.send(AxumWsMessage::Binary(b)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Ping(p))) => {
-                        if client_ws.send(AxumWsMessage::Ping(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Pong(p))) => {
-                        if client_ws.send(AxumWsMessage::Pong(p)).await.is_err() { break; }
-                    }
-                    Some(Ok(TungsteniteMsg::Close(frame))) => {
-                        let mapped = frame.map(|f| axum::extract::ws::CloseFrame {
-                            code: f.code.into(),
-                            reason: f.reason.to_string().into(),
-                        });
-                        let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
-                        break;
-                    }
-                    _ => break,
                 }
             }
         }
+    };
+    tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => {},
+        _ = forward => {},
     }
 }
 
@@ -5103,6 +5295,9 @@ mod tests {
         });
         let active_user = Arc::new(Mutex::new(default_user.clone()));
         let app = Router::new()
+            .route("/im/v1/conversations/room/read-history/reconcile", post(|headers: HeaderMap| async move {
+                Json(headers.get("x-crewden-history-author").is_some_and(|v| v == "1"))
+            }))
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer acc-1");
                 Json(json!({"id": "u-1", "owner_id": "u-1", "team": {
@@ -5198,6 +5393,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_attachment_authorization_cannot_cross_a_connection_change() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let responder = {
+            let started = started.clone();
+            let release = release.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                Json(json!({"allowed":true}))
+            }
+        };
+        let server = Router::new().route("/im/v1/agents/:id/trajectory/authorize-attachment", post(responder));
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root:Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths,Some(&origin),None,Arc::new(NoopUiBridge::default())).await.unwrap();
+        let ticket = LocalTrajectoryTicket {
+            storage_key:origin.clone(), im_origin:origin,
+            epoch:host.state.host_config.read().unwrap().context_epoch,
+            agent_id:"agent".into(), session_id:"test".into(), owner_id:"owner".into(),
+            node_epoch:1, access_token:"fixture".into(), bridge_endpoint:String::new(),
+            expires_at:Instant::now()+Duration::from_secs(10),
+        };
+        let sources=json!([]);
+        let (allowed,_) = tokio::join!(authorize_chat_attachment(&host.state,&ticket,&sources),async {
+            tokio::time::timeout(Duration::from_secs(4),started.notified()).await.unwrap();
+            apply_server_switch(&host.state,"http://127.0.0.1:1").unwrap();
+            release.notify_one();
+        });
+        assert!(!allowed);
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn concurrent_desktop_readers_share_a_refresh_but_later_reads_revalidate() {
         let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
         let origin = format!("http://127.0.0.1:{port}");
@@ -5270,6 +5504,24 @@ mod tests {
         let sessions = host.state.sessions.read().unwrap();
         assert!(!sessions.by_origin.contains_key(&origin_a));
         assert_eq!(sessions.by_origin[&origin_b].refresh_token, "ref-2");
+    }
+
+    #[tokio::test]
+    async fn read_history_proxy_preserves_explicit_author_opt_in() {
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let url = format!("http://127.0.0.1:{}/im/v1/conversations/room/read-history/reconcile", host.port);
+        let client = reqwest::Client::new();
+        let request = || client.post(&url)
+            .header("cookie", format!("{CAP_COOKIE_NAME}={}", host.state.cap_token))
+            .json(&json!({"message_ids":["1"]}));
+        assert!(!request().send().await.unwrap().json::<bool>().await.unwrap());
+        assert!(request().header("x-crewden-history-author", "1").send().await.unwrap().json::<bool>().await.unwrap());
     }
 
     #[tokio::test]
@@ -7152,7 +7404,7 @@ const srv = http.createServer((req, res) => {{
     res.end(JSON.stringify({{ detail: 'not found' }}));
   }});
 }});
-srv.listen(port, host);
+srv.listen(port, '127.0.0.1');
 process.stdin.resume();
 process.stdin.on('end', () => {{ srv.close(() => process.exit(0)); }});
 process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
@@ -7284,6 +7536,29 @@ process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
                 "primary_host_node_id": "computer-primary-host",
             })
         );
+
+        // The stub advertises LAN IPs but listens only on loopback. No test traffic leaves this host.
+        let status = || client.get(format!("{host_origin}/desktop/v1/lan/status")).header("Cookie", &cap_cookie);
+        let before: Value = status().send().await.unwrap().json().await.unwrap();
+        assert_eq!(before["role"],"owner");
+        assert_eq!(before["pending"],false);
+        std::env::set_var("CREWDEN_TEST_LAN_IPS", "192.168.50.22");
+        let changed = tokio::time::timeout(Duration::from_secs(20),async {
+            loop {
+                let now: Value = status().send().await.unwrap().json().await.unwrap();
+                if now["pending"] == true { break now; }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(changed["previous_origin"],expected_lan_origin);
+        let post_lan = |op: &str, version: &Value| client.post(format!("{host_origin}/desktop/v1/lan/{op}"))
+            .header("Cookie", &cap_cookie).json(&json!({"version":version}));
+        assert_eq!(post_lan("notice",&before["version"]).send().await.unwrap().status(),StatusCode::CONFLICT);
+        let notice:Value=post_lan("notice",&changed["version"]).send().await.unwrap().json().await.unwrap();
+        assert!(notice["text"].as_str().unwrap().ends_with(&format!("http://192.168.50.22:{active_solo_port}")));
+        assert!(post_lan("acknowledge",&changed["version"]).send().await.unwrap().status().is_success());
+        assert_eq!(status().send().await.unwrap().json::<Value>().await.unwrap()["pending"],false);
+        std::env::set_var("CREWDEN_TEST_LAN_IPS", "192.168.50.10");
 
         // 3. Simulate existing foreign `tailscale serve` on port 443 (`http://127.0.0.1:3000`): enabling Tailscale leaves it untouched and reports `tailscale_error`.
         fs::write(
@@ -8336,5 +8611,199 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(encoded_path.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn video_stream_proxy_path_and_query_allowlist_are_strict_raw_matchers() {
+        assert!(is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1-a/attachments/res_2-b/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/../attachments/res_2/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv%2F1/attachments/res_2/video-stream"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1/attachments/res_2/video-stream/"
+        ));
+        assert!(!is_video_stream_proxy_path(
+            "/im/v1/conversations/conv_1/images/res_2/video-stream"
+        ));
+
+        assert!(has_only_nonempty_query_param(Some("media_token=abc.def"), "media_token"));
+        assert!(!has_only_nonempty_query_param(None, "media_token"));
+        assert!(!has_only_nonempty_query_param(Some("media_token="), "media_token"));
+        assert!(!has_only_nonempty_query_param(
+            Some("media_token=abc&extra=1"),
+            "media_token"
+        ));
+        assert!(!has_only_nonempty_query_param(
+            Some("media_token=a&media_token=b"),
+            "media_token"
+        ));
+    }
+
+    #[tokio::test]
+    async fn video_stream_proxy_forwards_range_head_and_enforces_isolation() {
+        let upstream_router = Router::new().route(
+            "/im/v1/conversations/:cid/attachments/:rid/video-stream",
+            axum::routing::get(|method: Method, headers: HeaderMap| async move {
+                let auth_present = headers.contains_key("authorization");
+                let idem_present = headers.contains_key("idempotency-key");
+                let range = headers
+                    .get("range")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let payload = format!("range={range};auth={auth_present};idem={idem_present}");
+                if method == Method::HEAD {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "video/mp4")
+                        .header("accept-ranges", "bytes")
+                        .header("content-length", payload.len().to_string())
+                        .header("cache-control", "private, no-store")
+                        .header("content-security-policy", "default-src 'none'; sandbox")
+                        .header("x-content-type-options", "nosniff")
+                        .header("referrer-policy", "no-referrer")
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                if !range.is_empty() {
+                    return Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header("content-type", "video/mp4")
+                        .header("accept-ranges", "bytes")
+                        .header("content-range", format!("bytes 0-3/{}", payload.len()))
+                        .header("content-length", "4")
+                        .header("cache-control", "private, no-store")
+                        .header("content-security-policy", "default-src 'none'; sandbox")
+                        .header("x-content-type-options", "nosniff")
+                        .header("referrer-policy", "no-referrer")
+                        .body(Body::from(payload[..4].to_string()))
+                        .unwrap();
+                }
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "video/mp4")
+                    .header("accept-ranges", "bytes")
+                    .header("cache-control", "private, no-store")
+                    .body(Body::from(payload))
+                    .unwrap()
+            })
+            .head(|headers: HeaderMap| async move {
+                let auth_present = headers.contains_key("authorization");
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "video/mp4")
+                    .header("accept-ranges", "bytes")
+                    .header("content-length", if auth_present { "999" } else { "42" })
+                    .header("cache-control", "private, no-store")
+                    .header("content-security-policy", "default-src 'none'; sandbox")
+                    .header("x-content-type-options", "nosniff")
+                    .header("referrer-policy", "no-referrer")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let _upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_router).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let upstream_origin = format!("http://127.0.0.1:{upstream_port}");
+        let host = start_host_server(paths, Some(&upstream_origin), None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let client = reqwest::Client::new();
+
+        // 1. Cookie-exempt Range GET forwards Range, returns 206 + Content-Range + Accept-Ranges, strips auth/idem.
+        let partial = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Range", "bytes=0-3")
+            .header("Authorization", "Bearer should-not-forward")
+            .header("Idempotency-Key", "idem-should-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert!(partial
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("bytes 0-3/")));
+        assert_eq!(
+            partial.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(partial.text().await.unwrap(), "rang");
+
+        // 2. Cookie-exempt HEAD returns empty body with Accept-Ranges and strips Authorization.
+        let head = client
+            .head(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Authorization", "Bearer should-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            head.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            head.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            Some("42")
+        );
+        assert!(head.bytes().await.unwrap().is_empty());
+
+        // 3. Full GET confirms auth and idempotency-key were stripped.
+        let full = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Authorization", "Bearer nope")
+            .header("Idempotency-Key", "idem-nope")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(full.status(), reqwest::StatusCode::OK);
+        assert_eq!(full.text().await.unwrap(), "range=;auth=false;idem=false");
+
+        // 4. Rejects Origin: null, cross-origin, and extra query parameters without cap cookie.
+        let null_origin = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1"
+            ))
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let extra_param = client
+            .get(format!(
+                "{host_origin}/im/v1/conversations/c1/attachments/r1/video-stream?media_token=vtok1&foo=bar"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(extra_param.status(), reqwest::StatusCode::FORBIDDEN);
     }
 }

@@ -100,7 +100,7 @@ export function isStaticAssetWithinDir(
   return normFile.startsWith(prefix);
 }
 
-function isRfc1918Ipv4(hostname: string): boolean {
+export function isRfc1918Ipv4(hostname: string): boolean {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return false;
   const parts = hostname.split(".");
   if (parts.length !== 4) return false;
@@ -323,7 +323,7 @@ export async function createServer(options: ServerOptions = {}) {
       db,
       secret,
       messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); },
-      { soloMode },
+      { soloMode, queueTaskNotice: message => ctx.messaging.queueTaskNotice(message) },
     ),
   } as ImContext;
   const usageOptions: UsageOptions = options.usage ?? {
@@ -360,6 +360,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
   }
   const publicIdentity = new Set<string>([
+    identityHttp.lanIdentity.route.url,
     identityHttp.config.route.url,
     identityHttp.invitePreview.route.url,
     identityHttp.sendEmailCode.route.url,
@@ -412,10 +413,11 @@ export async function createServer(options: ServerOptions = {}) {
     checkErrorResponse(req,reply,payload);
     const viewerAsset = req.url.split('?')[0]!.startsWith('/trajectory/');
     const htmlPreview = req.routeOptions.url === mediaHttp.htmlPreview.url;
+    const videoStream = req.routeOptions.url === mediaHttp.videoStream.url;
     reply
       .header("X-Frame-Options", viewerAsset || htmlPreview ? "SAMEORIGIN" : "DENY")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Referrer-Policy", htmlPreview ? "no-referrer" : "strict-origin-when-cross-origin");
+      .header("Referrer-Policy", htmlPreview || videoStream ? "no-referrer" : "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
     if (isTrustedBrowserOrigin(ctx, req.headers.origin))
       reply
@@ -423,13 +425,17 @@ export async function createServer(options: ServerOptions = {}) {
         .header("Access-Control-Allow-Credentials", "true")
         .header(
           "Access-Control-Allow-Headers",
-          "Authorization,Content-Type,Idempotency-Key,X-IM-Session",
+          "Authorization,Content-Type,Idempotency-Key,X-IM-Session,Range,If-Range",
         )
-        .header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+        .header("Access-Control-Expose-Headers", "Accept-Ranges,Content-Range,Content-Length")
+        .header("Access-Control-Allow-Methods", "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS");
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
     if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
-    if (htmlPreview) reply.header("Cache-Control", "private, no-store");
+    if (htmlPreview || videoStream) reply.header("Cache-Control", "private, no-store");
+    if (videoStream && !reply.getHeader("content-security-policy")) {
+      reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    }
     if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
       const dynamicConnectHosts = new Set<string>(connectHosts);
       if (ctx.soloMode) {
@@ -455,7 +461,7 @@ export async function createServer(options: ServerOptions = {}) {
       }
       reply.header(
         "Content-Security-Policy",
-        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${[...dynamicConnectHosts].join(" ")}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
+        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' ${[...dynamicConnectHosts].join(" ")}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
       );
     }
     if (

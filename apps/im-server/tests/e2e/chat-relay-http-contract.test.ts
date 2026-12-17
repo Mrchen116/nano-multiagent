@@ -155,7 +155,6 @@ it('checks the operation-specific PA, task and query results against the registe
     expect(observations.items.length).toBeGreaterThan(0);
     const event_ids=observations.items.map(item=>item.event_id);
     expect(await call('pa.observations.ack',{stage:'received',event_ids})).toMatchObject({stage:'received',acknowledged:event_ids});
-    expect(await call('task.execution.scopes')).toEqual({conversation_ids:[]});
     expect(await call('task.execution.snapshot')).toEqual({items:[]});
     expect(await call('task.context.sync',{after:0})).toMatchObject({items:[],next:0});
     expect((await call('conversation.query',{action:'info',target:room.body.id})).target).toBe(room.body.id);

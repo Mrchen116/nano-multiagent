@@ -94,7 +94,6 @@ const correlations: Record<string, [string, string]> = {
   'task_graph.command': ['task_graph.result', 'request_id'],
   'task.context.sync': ['task.context.sync.result', 'request_id'],
   'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
-  'task.execution.scopes': ['task.execution.scopes.result','request_id'],
   'task.execution.pause': ['task.execution.pause.result','request_id'],
   'task.execution.expire_waiting': ['task.execution.expire_waiting.result','request_id'],
   'channel.status': ['channel.status.result', 'request_id'],
@@ -246,7 +245,7 @@ export const userPing = {op:'ping'} as const;
 export const userPong = {op:'pong'} as const;
 export const userResync = {
   schema:z.object({op:z.literal('resync_required'),reason:text.optional()}),
-  frame(reason:'gap_too_large'|'replay_window_expired'|'invalid_event') { return {op:'resync_required' as const,reason}; },
+  frame(reason:'gap_too_large'|'replay_window_expired'|'invalid_event'|'cursor_ahead_of_event_store') { return {op:'resync_required' as const,reason}; },
 };
 
 /** Apply the existing zero-cursor fallback and leave unrelated control ops unhandled. */

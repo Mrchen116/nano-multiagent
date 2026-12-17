@@ -136,15 +136,10 @@ extension Notification {
     }
 
     func applyStatus(_ data: JSONValue) {
-        guard let agentID = data["agent_id"].stringValue,
+        guard let map = data.objectValue,
+              let agentID = map["agent_id"]?.stringValue, !agentID.isEmpty,
               let index = items.firstIndex(where: { $0.agent_id == agentID }) else { return }
-        if let status = data["status"].stringValue { items[index].status = status }
-        if case let .object(map) = data, let rawHealth = map["health"] {
-            items[index].health = AgentHealthSummary.decode(from: rawHealth)
-        }
-        if let desired = data["desired"].stringValue, let observed = data["observed"].stringValue {
-            items[index].lifecycle_disabled = desired == "disabled" && observed == "disabled" && data["revision"] == data["applied_revision"]
-        }
+        items[index] = items[index].applyingStatusEvent(map)
     }
 }
 

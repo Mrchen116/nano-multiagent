@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct MeView: View {
     let client: IMClient
     let user: AuthUser
+    var chat: ChatStore? = nil
     var soloMode = false
     let onAccountUpdated: @MainActor () -> Void
     var openChat: (String) -> Void
@@ -40,6 +41,12 @@ struct MeView: View {
                     }
                 } else { identity }
 
+                if let chat, client.session.binding != nil {
+                    NavigationLink { LANAddressView(store: chat) } label: {
+                        Label(L("更新连接地址", "Update address"), systemImage: "network")
+                            .foregroundStyle(NanoTheme.accent)
+                    }
+                }
                 teamAccess
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 36)
         }

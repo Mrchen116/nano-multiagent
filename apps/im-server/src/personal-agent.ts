@@ -1,5 +1,5 @@
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
-import { captureContactChanges } from './contact-changes.js';
+import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
@@ -11,8 +11,8 @@ import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversatio
 import { conversationName } from './conversation-name.js';
 import {parseAvatarVariant} from './configuration-input.js';
 import {configurationOperations} from './configuration-assembly.js';
-import { captureTaskContextAccess, personalSourceAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import { threadRelayMetadata } from './threads.js';
+import { ownTaskNotice, taskNotice, taskContextEntryAllowed, captureTaskContextAccess, personalSourceAccess, revokeLostTaskContextAccess } from './task-context-access.js';
+import { threadAddressesAgent, threadRelayMetadata } from './threads.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {isRecord} from './node-rpc-values.js';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
@@ -175,16 +175,18 @@ export class PersonalAgents {
     const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
     const channel=this.externalChannel(b,chat);
     const providerOwner=channel ? externalChannelOwnerId(channel) : undefined;
+    const task=taskNotice(message);
     const participant=chat.external_source
       ? !!channel && channel.agent_id===b.agent_id && channel.node_id===b.node_id
-      : !!one(this.db,'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',message.conversation_id,this.ctx.messaging.agentUser(b.agent_id).id);
+      : (!task || threadAddressesAgent(this.db,message.id,b.agent_id))
+        && !!one(this.db,'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',message.conversation_id,this.ctx.messaging.agentUser(b.agent_id).id);
     const isOwner=message.sender_type==='user' && message.sender_user_id===b.owner_user_id
       && (!message.sender_source_id || message.sender_source_id===providerOwner);
     const provider=storedProviderFacts(this.db,message.id);
     const sourceId=message.sender_source_id;
     const direct=ownerDirect(this.db,b.agent_id,message.id);
     const reply=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
-    const mentioned=this.ctx.messaging.mentionedUsers(message.conversation_id,message.content);
+    const mentioned=this.ctx.messaging.messageMentions(message);
     const explicit=provider ? (provider.mentioned_bot && channel?[channel.agent_id]:[]) : mentioned.filter(u=>u.username.startsWith('agent:')).map(u=>u.username.slice(6));
     const ownerRecipient=!sourceId && chat.type==='direct' && !participant && (chat.external_source
       ? !!providerOwner && chat.external_chat_id.endsWith(`:dm:${providerOwner}`)
@@ -192,22 +194,12 @@ export class PersonalAgents {
     const addressedOwner=!isOwner && (ownerRecipient || (provider ? provider.mentioned_owner||provider.replied_to_owner
       : mentioned.some(u=>u.id===b.owner_user_id)||reply?.sender?.user_id===b.owner_user_id));
     const threadRoot = message.thread_root_id ?? message.thread_root_message_id;
-    const followedThread = !!threadRoot && chat.type==='group' && !!one(this.db, 'SELECT 1 FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=? AND following=1', message.conversation_id, threadRoot, this.ctx.messaging.agentUser(b.agent_id).id);
+    const followedThread = !task && !!threadRoot && chat.type==='group' && !!one(this.db, 'SELECT 1 FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=? AND following=1', message.conversation_id, threadRoot, this.ctx.messaging.agentUser(b.agent_id).id);
     const addressedAgent=followedThread || participant && (chat.type==='direct' || (provider ? provider.mentioned_bot||provider.replied_to_bot : this.addressedAgents(message).includes(b.agent_id)));
     const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
-    const trustedOwnerTaskNotice = message.sender_type==='system'
-      && !sourceId
-      && !this.representedBy(message.id)
-      && this.ownerConversation(b, message.conversation_id)
-      && sysNotice?.kind==='task_graph'
-      && sysNotice?.actor?.type==='user'
-      && sysNotice?.actor?.id===b.owner_user_id
-      && message.sender_user_id===b.owner_user_id;
-    const trustedSystemFailureNotice = message.sender_type === 'system'
-      && !sourceId
-      && !this.representedBy(message.id)
-      && sysNotice?.kind === 'agent_processing_failed'
-      && sysNotice?.notify_agent_id === b.agent_id;
+    const trustedSystemNotice = message.sender_type==='system' && !sourceId && !provider && !this.representedBy(message.id);
+    const trustedSystemFailureNotice = trustedSystemNotice && sysNotice?.kind === 'agent_processing_failed' && sysNotice.notify_agent_id === b.agent_id;
+    const stopped = task?.human_control?.action === 'pause' && task.human_control.scope?.agent_id === b.agent_id;
     const pureOwnerPrivate = this.pureOwnerPrivateDestination(b, message.conversation_id);
     const senderAgentProfile = message.sender_type === 'agent' && !this.representedBy(message.id)
       ? one(
@@ -224,14 +216,14 @@ export class PersonalAgents {
       && senderAgentProfile.owner_id === b.owner_id
       && senderAgentProfile.agent_id !== b.agent_id
       && (senderAgentProfile.collaboration_scope ?? 'team') === 'owner_only';
-    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),...(trustedSystemFailureNotice?{trusted_system_failure_notice:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
+    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedSystemNotice?{trusted_system_notice:true}:{}),...(stopped?{context_only:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
       owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent||trustedSystemFailureNotice,explicit_mentioned_agent_ids:explicit,
       ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
   private addressedAgents(message:Row):string[] {
     const reply=message.interaction_reply_json?JSON.parse(message.interaction_reply_json):message.interaction_reply;
     const quoted=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
-    return [...new Set([...this.ctx.messaging.mentionedAgents(message.conversation_id,message.content),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[])])];
+    return [...new Set([...this.ctx.messaging.messageMentionedAgents(message),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[])])];
   }
   private representedBy(id:string):string|undefined {return one(this.db,'SELECT agent_id FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL',id)?.agent_id;}
   directOwnerMessage(b:Row,message:Row):boolean {
@@ -239,6 +231,12 @@ export class PersonalAgents {
     const facts=this.sourceFacts(b,message);
     return !this.representedBy(message.id) && facts.is_owner && facts.delivery==='participant' && (facts.conversation_type==='direct' && this.ownerConversation(b,message.conversation_id)
       || facts.conversation_type==='group' && facts.addressed_to_agent);
+  }
+  private systemEvidence(message: Row, notice: unknown): Row {
+    const system = notice as Row | undefined;
+    return {id:message.id, type:'system', created_at:message.created_at,
+      system_notice:system?.kind==='agent_processing_failed'?projectFailureNoticeForPeerAgent(system):system,
+      ...(system?.kind==='task_graph'?{}:{content:message.content})};
   }
   private inputActor(message: Row, displayName: string, isOwner: boolean) {
     const represents = message.sender_type === 'agent' && paPrincipal(this.db, message.conversation_id, message.id);
@@ -259,6 +257,7 @@ export class PersonalAgents {
    */
   messageEvidence(b:Row,message:Row):Row {
     const original=this.ctx.messaging.message(message.id),facts=this.sourceFacts(b,message);
+    if(facts.trusted_system_notice)return {...this.systemEvidence(message,original.system_notice),conversation_id:message.conversation_id,...facts};
     return {id:message.id,conversation_id:message.conversation_id,...facts,
       sender:this.inputActor(message, original.sender.display_name, facts.is_owner),
       ...(original.pa_agent_id?{pa_agent_id:original.pa_agent_id}:{}),
@@ -270,6 +269,7 @@ export class PersonalAgents {
   /** Project per-message facts without repeating shared conversation boilerplate in batch reviews. */
   compactMessageEvidence(b: Row, message: Row, needsDecision?: boolean): Row {
     const original = this.ctx.messaging.message(message.id), facts = this.sourceFacts(b, message);
+    if(facts.trusted_system_notice)return {...this.systemEvidence(message,original.system_notice),...(needsDecision!==undefined?{needs_decision:false}:{})};
     const risk = needsDecision ? this.actorRisk(b, this.sourceActor(message)) : undefined;
     return {
       id: message.id,
@@ -350,17 +350,22 @@ export class PersonalAgents {
         : {}),
     };
   }
+  private taskDeliveryAllowed(b:Row,messageId:string):boolean {
+    const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',b.agent_id,messageId);
+    return entry?.projection_kind==='full' && taskContextEntryAllowed(this.db,entry);
+  }
   admitSource(principal: Row, args: Row) {
     const b=this.authority(principal,args),m=one(this.db,'SELECT * FROM messages WHERE id=? AND conversation_id=?',args.source_message_id,args.conversation_id);
-    if(!m || this.representedBy(m.id)===b.agent_id || (m.sender_type==='agent' && m.sender_user_id===this.ctx.messaging.agentUser(b.agent_id).id) || !this.messageAllowed(b,m))
+    if(!m || ownTaskNotice(m,b.agent_id) || this.representedBy(m.id)===b.agent_id || (m.sender_type==='agent' && m.sender_user_id===this.ctx.messaging.agentUser(b.agent_id).id) || !this.messageAllowed(b,m))
       return {allowed:false};
     const facts=this.sourceFacts(b,m);
+    if(taskNotice(m) && !this.taskDeliveryAllowed(b,m.id))return {allowed:false};
     const providerSkipped=storedProviderFacts(this.db,m.id)?.scope_skipped===true;
     const eventSkipped=!!one(this.db,"SELECT 1 FROM pa_source_events WHERE binding_id=? AND message_id=? AND state='scope_skipped'",b.binding_id,m.id);
     if(providerSkipped || eventSkipped || (facts.delivery==='participant' && !chatAllowed(this.db,b.agent_id,m.id)))
       return {allowed:false,scope_skipped:true};
     this.db.prepare('INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)').run(b.binding_id,m.id,m.conversation_id,this.policy(b.binding_id).revision);
-    return {allowed:true,...facts,...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,actor_risk:this.actorRisk(b,this.sourceActor(m))};
+    return {allowed:true,...facts,...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,...(facts.trusted_system_notice?{}:{actor_risk:this.actorRisk(b,this.sourceActor(m))})};
   }
   updatePolicy(owner: string, input: Row) {
     const b = this.binding(owner); if (!b) fail(404, 'personal_agent_not_found');
@@ -375,7 +380,7 @@ export class PersonalAgents {
       this.db.prepare("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id=? AND state IN ('prepared','allowed')").run(b.binding_id);
       for (const id of excluded) this.db.prepare("UPDATE pa_source_events SET state='revoked' WHERE binding_id=? AND conversation_id=? AND state!='processed'").run(b.binding_id,id);
       this.db.prepare("INSERT INTO pa_source_events(binding_id,kind,payload_json,policy_revision,created_at) VALUES(?,'policy.changed',?,?,?)").run(b.binding_id,JSON.stringify({excluded_conversation_ids:excluded}),current.revision+1,now());
-      return revokeLostTaskContextAccess(this.db,before,b.owner_user_id);
+      return revokeLostTaskContextAccess(this.db,before,b.owner_user_id,m=>this.ctx.messaging.queueTaskNotice(m));
     });
     if(withdrawals.length)this.ctx.messaging.publishMessages(withdrawals,{deferDelivery:true});
     this.wake(b);
@@ -389,7 +394,9 @@ export class PersonalAgents {
     const sourceAccess=new Map<string,boolean>(excludedIds.map(id=>[id,false]));
     const ids:number[]=[];
     // Missing generations belong to the first lifecycle. SQLite also extracts booleans as integers.
-    const candidates=this.db.prepare(`SELECT e.event_id,e.conversation_id FROM pa_source_events e
+    const candidates=this.db.prepare(`SELECT e.event_id,e.conversation_id,e.message_id,
+        (SELECT m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph' FROM messages m WHERE m.id=e.message_id) AS is_task
+      FROM pa_source_events e
       WHERE e.binding_id=? AND e.state IN ('pending','received')
       AND COALESCE(json_extract(e.payload_json,'$.lifecycle_revision'),1)=?
       AND COALESCE(json_type(e.payload_json,'$.lifecycle_revision'),'null') IN ('integer','real','null')
@@ -402,6 +409,7 @@ export class PersonalAgents {
         if(!sourceAccess.has(cid))sourceAccess.set(cid,!!this.sourceAccess(b,cid));
         if(!sourceAccess.get(cid))continue;
       }
+      if(row.is_task && !this.taskDeliveryAllowed(b,String(row.message_id)))continue;
       ids.push(Number(row.event_id));
       if(ids.length===limit)break;
     }
@@ -506,7 +514,7 @@ export class PersonalAgents {
   }
   incident(principal:Row,args:Row) {
     const b=this.authority(principal,args),source=one(this.db,'SELECT * FROM messages WHERE id=?',args.source_message_id);
-    if(!source||!this.sourceAllowed(b,source.conversation_id)||this.sourceFacts(b,source).is_owner)fail(404,'incident_source_not_accessible');
+    if(!source||source.sender_type==='system'||!this.sourceAllowed(b,source.conversation_id)||this.sourceFacts(b,source).is_owner)fail(404,'incident_source_not_accessible');
     const actorId=this.sourceActor(source),category=args.category??'suspected_probing';
     if(typeof category!=='string'||typeof args.reason!=='string')fail(422,'incident_evidence_required');
     const seen=one(this.db,'SELECT i.* FROM pa_incidents i JOIN pa_incident_evidence e ON e.incident_id=i.id WHERE e.binding_id=? AND e.message_id=? AND e.category=?',b.binding_id,source.id,category);
@@ -581,9 +589,17 @@ export class PersonalAgents {
         return result;
       }
       case 'pa.authorization': return this.authorization(principal,args);
-      case 'pa.runtime.status':
+      case 'pa.runtime.status': {
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
-        this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,Number(args.available));return {recorded:true};
+        const prev=one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',b.binding_id,b.node_epoch);
+        const nextAvailable=Number(args.available);
+        this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,nextAvailable);
+        if(!prev || Number(prev.available)!==nextAvailable) {
+          markContactsChanged(this.db);
+          this.ctx.gateway?.publishPersonalRuntimeAvailability?.(b.agent_id,b.node_id,args.available);
+        }
+        return {recorded:true};
+      }
       case 'pa.input.context': {
         const context = Array.isArray(args.source_message_ids)
           ? personalInputBatchContext(this.db, args.conversation_id, args.source_message_ids, cid => this.sourceAllowed(b, cid), m => this.messageAllowed(b, m), chat => this.batchConversationMeta(b, chat), (m, needsDecision) => this.compactMessageEvidence(b, m, needsDecision))

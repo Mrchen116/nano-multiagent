@@ -377,3 +377,13 @@ export async function desktopUsageEvent(input: Parameters<typeof desktopRequest<
   headers.set('Authorization', `Bearer ${token}`);
   await hostFetchJson({...request, init:{...request.init, headers, signal:AbortSignal.timeout(3000)}});
 }
+
+/** Local workspace operations remain available while IM authentication is offline. */
+export const desktopLan = {
+  status: () => hostFetchJson(desktopRequest("lanStatus"), {cache: "no-store"}),
+  notice: (version: number) => hostFetchJson(desktopRequest("lanNotice", {version})),
+  acknowledge: (version: number) => hostFetchJson(desktopRequest("lanAcknowledge", {version})),
+  retry: () => hostFetchJson(desktopRequest("lanRetry", {})),
+  verify: (storage_key: string, origin: string) => hostFetchJson(desktopRequest("lanVerify", {storage_key, origin})),
+  commit: (storage_key: string, ticket: string) => hostFetchJson(desktopRequest("lanCommit", {storage_key, ticket})),
+};

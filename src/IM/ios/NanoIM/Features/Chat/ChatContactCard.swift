@@ -35,7 +35,7 @@ enum ChatIdentityPresentation {
               conversation.dissolved_at == nil,
               conversation.is_observer != true,
               conversation.external_source == nil,
-              message.sender.type != "system",
+              !message.isSystemMessage,
               message.sender.avatar_id?.hasPrefix("external:") != true
         else { return nil }
         let senderUID = message.sender.user_id ?? message.sender_user_id
@@ -213,6 +213,16 @@ struct ChatContactCard: View {
                 }
             } else { contact = nil; revision += 1 }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard note.object as? IMClient === store.client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  let map = data.objectValue,
+                  let agentID = map["agent_id"]?.stringValue,
+                  let current = contact,
+                  current.kind == "agent",
+                  current.agent_id == agentID else { return }
+            contact = current.applyingStatusEvent(map)
+        }
     }
 
     private var selfContent: some View {
@@ -245,30 +255,32 @@ struct ChatContactCard: View {
 
     @ViewBuilder
     private func resolvedContent(_ contact: Contact) -> some View {
+        let agentStatus = contact.displayStatus
         VStack(spacing: 10) {
             if contact.kind == "agent" {
                 AvatarView(
                     id: .contact(contact),
                     size: 76,
-                    presence: contact.lifecycle_disabled == true ? nil : contact.presenceStatus
+                    presence: contact.avatarDotStatus
                 )
                 .padding(.bottom, 2)
                 HStack(spacing: 6) {
                     Text(contact.display_name).font(.title2.bold()).foregroundStyle(NanoTheme.ink)
-                    if contact.lifecycle_disabled == true {
-                        Text(L("已停用", "Disabled"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NanoTheme.muted)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(NanoTheme.canvas, in: Capsule())
+                    if agentStatus == .disabled {
+                        CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                    } else if agentStatus == .degraded {
+                        CrewdenStatusPill(text: agentDisplayStatusLabel(.degraded), tone: .warm, dot: .orange)
                     }
                 }
                 ownerAttribution(contact)
                 if let signature = contact.visibleSignature {
                     Text(signature).font(.body).foregroundStyle(NanoTheme.ink).multilineTextAlignment(.center).padding(.top, 2)
                 }
-                if contact.lifecycle_disabled == true {
+                if agentStatus == .disabled {
                     Text(L("该助手已停用，暂不接收新消息。", "This assistant is disabled and not accepting new messages."))
+                        .font(.footnote).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                } else if agentStatus == .stopping {
+                    Text(L("该助手正在停用，暂不处理新消息。", "This assistant is stopping and not processing new messages."))
                         .font(.footnote).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                 }
             } else {
@@ -282,7 +294,7 @@ struct ChatContactCard: View {
                 .font(.footnote).foregroundStyle(.red)
         }
 
-        if !hideMessageAction && contact.lifecycle_disabled != true {
+        if !hideMessageAction && agentStatus != .disabled {
             Button {
                 busy = true; dmFailed = false
                 Task {

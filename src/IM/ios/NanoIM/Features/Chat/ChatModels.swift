@@ -8,12 +8,14 @@ struct ChatCardPreview: Codable, Sendable, Hashable {
 struct ChatPreviewNotice: Codable, Sendable, Hashable {
     let kind: String?
     let graph_id: String?
+    let title: String?
+    let actor_display_name: String?
     let change_kinds: [String]?
     let agent_id: String?
     let agent_display_name: String?
     let failure_category: String?
 
-    func summary(content: String?) -> String? {
+    func summary(content: String?, participants: [ActorRef] = []) -> String? {
         if kind == "agent_processing_failed" {
             let name = (agent_display_name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
                 ?? agent_id ?? "Agent"
@@ -21,6 +23,10 @@ struct ChatPreviewNotice: Codable, Sendable, Hashable {
             return L("\(name) 未能完成处理：\(reason)", "\(name) couldn't process: \(reason)")
         }
         guard kind == "task_graph" else { return nil }
+        if let title {
+            let text = ChatText.plainPreview(content ?? "", participants: participants)
+            return text.isEmpty ? [actor_display_name, title].compactMap { $0 }.joined(separator: " ") : text
+        }
         let changes = change_kinds ?? []
         let action: String
         if changes.contains("created") { action = L("新建任务", "Task created") }
@@ -175,6 +181,52 @@ struct ChatAttachment: Codable, Sendable, Hashable, Identifiable {
         let normalized = raw.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         return ChatMediaRoute.isRaster(normalized) || normalized == "image/heic" || normalized == "image/heif"
     }
+
+    /// Resolve a canonical safe `video/*` MIME type matching shared `@nano/product-contracts` rules.
+    static func canonicalVideoMime(fileName: String?, contentType: String?) -> String? {
+        let deniedExtensions: Set<String> = ["html", "htm", "svg", "svgz", "xhtml", "mhtml"]
+        let deniedMimes: Set<String> = ["text/html", "image/svg+xml", "application/xhtml+xml"]
+        let mimeAlias: [String: String] = [
+            "video/mp4": "video/mp4",
+            "video/x-m4v": "video/mp4",
+            "video/quicktime": "video/quicktime",
+            "video/webm": "video/webm",
+            "video/ogg": "video/ogg",
+            "video/3gpp": "video/3gpp",
+        ]
+        let extToMime: [String: String] = [
+            "mp4": "video/mp4",
+            "m4v": "video/mp4",
+            "mov": "video/quicktime",
+            "webm": "video/webm",
+            "ogv": "video/ogg",
+            "3gp": "video/3gpp",
+        ]
+        let mime = contentType?
+            .split(separator: ";").first.map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let rawName = fileName ?? ""
+        let base = rawName.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? rawName
+        let ext: String = {
+            guard let dot = base.lastIndex(of: "."), dot > base.startIndex, base.index(after: dot) < base.endIndex else {
+                return ""
+            }
+            return String(base[base.index(after: dot)...]).lowercased()
+        }()
+        if deniedExtensions.contains(ext) || deniedMimes.contains(mime) {
+            return nil
+        }
+        if !mime.isEmpty && mime != "application/octet-stream" {
+            return mimeAlias[mime]
+        }
+        return extToMime[ext]
+    }
+
+    /// True when the attachment is a supported playable video across Web, Desktop, and iOS.
+    var isPlayableVideo: Bool {
+        Self.canonicalVideoMime(fileName: file_name ?? url, contentType: content_type) != nil
+    }
 }
 struct DraftPhoto: Identifiable, Sendable, Equatable {
     let id: UUID
@@ -250,7 +302,13 @@ struct ChatReply: Codable, Sendable, Equatable {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
         let names = attachments.map { file in
-            file.file_name ?? (file.content_type?.hasPrefix("image/") == true ? L("图片", "Image") : L("文件", "File"))
+            file.file_name ?? (
+                file.isRenderableRasterImage
+                    ? L("图片", "Image")
+                    : file.isPlayableVideo
+                        ? L("视频", "Video")
+                        : L("文件", "File")
+            )
         }
         return names.isEmpty ? L("消息", "Message") : names.joined(separator: " · ")
     }
@@ -281,8 +339,17 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var reply_process: [JSONValue]?
     var reply_to: ChatReply?
     var work_record_deleted: Bool?
+    var isSystemMessage: Bool { system_notice != nil || sender.type == "system" || sender_type == "system" }
+
+    func taskNoticeActor(in participants: [ActorRef]) -> ActorRef? {
+        guard system_notice?["kind"].stringValue == "task_graph",
+              let type = system_notice?["actor"]["type"].stringValue,
+              let id = system_notice?["actor"]["id"].stringValue else { return nil }
+        return participants.first { $0.type == type && ($0.id == id || $0.user_id == id) && $0.is_deleted != true }
+    }
+
     var availableReply: ChatReply? {
-        guard ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
+        guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
         return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
     }
     var permission_requests: [ChatPermission]?
@@ -305,7 +372,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     /// Sender-only echo of the client Idempotency-Key for zero-flicker optimistic reconciliation.
     var client_idempotency_key: String? = nil
     var canStartThread: Bool {
-        thread_root_message_id == nil && ["agent", "user"].contains(sender_type) && ["completed", "sent", "pending"].contains(delivery_status)
+        thread_root_message_id == nil && availableReply != nil
     }
 }
 struct ThreadParticipant: Codable, Sendable { var actor: ActorRef?; var id: String; var display_name: String }
@@ -415,6 +482,8 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
+    /// Pre-computed single-pass wire content (preserving `@` inside task titles across deferred photo uploads).
+    var wireContent: String? = nil
     var attachments: [ChatAttachment]
     var requestBody: Data?
     var reply: ChatReply?

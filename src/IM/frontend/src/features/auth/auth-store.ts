@@ -1,7 +1,33 @@
+import { getDesktopBootContext, getDesktopStorageKey, updateDesktopBootContext } from "../../desktop/desktop-context";
 import { create } from "zustand";
 import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
 import { clearCachedProfile, peekCachedProfileUserId, saveCachedProfile } from "./cached-profile";
+
+const COMPOSER_DRAFT_STORAGE_PREFIX = "crewden:composer-drafts::";
+
+/** Clear persisted composer draft keys directly to avoid coupling auth-store to chat composer modules. */
+function clearPersistedComposerDraftKeys(userId?: string): void {
+  if (typeof window === "undefined") return;
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (!key || !key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) continue;
+        // A failed login in another workspace shares this Desktop origin.
+        if (key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}lan://`) &&
+            !key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
+        if (!userId || key.endsWith(`::${userId}`)) {
+          toRemove.push(key);
+        }
+      }
+      toRemove.forEach((key) => storage.removeItem(key));
+    } catch {
+      // Ignore storage access errors in restricted browser sandboxes.
+    }
+  }
+}
 
 export type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 
@@ -39,6 +65,7 @@ interface AuthState {
   hydrated: boolean;
   hydrationError: boolean;
   sessionMode: AuthSessionMode;
+  preservingWorkspace?: boolean;
   offlineRecovering: boolean;
   offlineRetryAt: number | null;
   revision: number;
@@ -63,6 +90,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   verifiedAt: null,
   isAuthenticated() { return Boolean(get().accessToken && get().user); },
   setSession(session, serverVerified = false) {
+    // The host only returns this identifier after binding the active workspace.
+    if (session.lan_im_id && getDesktopBootContext()?.workspaceMode === "remote") {
+      updateDesktopBootContext({storageKey: `lan://${session.lan_im_id}`});
+    }
     if (accountEnabled(session.user)) {
       saveCachedProfile(session.user);
     } else {
@@ -75,6 +106,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hydrated: true,
       hydrationError: false,
       sessionMode: "online",
+      preservingWorkspace: false,
       offlineRecovering: false,
       offlineRetryAt: null,
       revision: get().revision + 1,
@@ -109,8 +141,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       clearCachedProfile();
       if (previousUserId) {
         void forgetChatListCache(previousUserId);
+        clearPersistedComposerDraftKeys(previousUserId);
       } else {
         void forgetAllOriginChatListCaches();
+        clearPersistedComposerDraftKeys();
       }
     }
     set({
@@ -119,6 +153,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hydrated: true,
       hydrationError: false,
       sessionMode: "signed_out",
+      preservingWorkspace: options?.preservePersistence,
       offlineRecovering: false,
       offlineRetryAt: null,
       revision: get().revision + 1,

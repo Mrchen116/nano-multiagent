@@ -44,6 +44,7 @@ export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
 const source = z.object({
   kind: z.enum(['human','system']), actorId: id, channel: id, messageId: id,
   lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
+  taskSignals: z.array(z.object({messageId:id,human:bool})).optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
   sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
@@ -104,7 +105,7 @@ const methods = {
     inputId: id, conversationId: id, conversationRef: id.optional(), humanControl: dataObject.optional(), content,
   })), revoked: ids}), durable),
   'task.execution.block': rpc(input({...session, blocked: bool}), ok),
-  'task.execution.changed': rpc(input({...agent, reset: bool.optional()}), ok),
+  'task.execution.changed': rpc(input(agent), ok),
   'runtime.timezone': rpc(input({timezone: id}), ok),
   'runtime.workers.catalog.updated': rpc(input({
     workerCatalog: z.array(workerRuntimeCatalogItemSchema),

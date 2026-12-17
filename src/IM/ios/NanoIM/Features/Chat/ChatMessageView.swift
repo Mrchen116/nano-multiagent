@@ -132,29 +132,40 @@ struct ChatMessageView: View {
     var suppressDeliveryMetadata = false
     var composerEditing = false
     var onCardFocus: (() -> Void)?
+    var cachedInteractiveSummary: CachedInteractiveCardSummary? = nil
+    var isOffline = false
     let refreshed: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
     @State private var pressingAvatar = false
     @State private var suppressNextAvatarTap = false
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
-    private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
+    private var intelligentUI: Bool {
+        message.interactive?.catalog_version == "nano-iui-1"
+            || cachedInteractiveSummary?.catalog_version == "nano-iui-1"
+    }
     private var senderName: String { message.sender.display_name ?? participants.first { ($0.user_id ?? $0.id) == message.sender.id }?.display_name ?? message.sender.id }
     var body: some View {
         if message.system_notice?["kind"].stringValue == "task_graph" {
             VStack(spacing: 4) {
                 NanoTimestamp(value: message.created_at)
                 Text(taskNoticeText).font(.caption).multilineTextAlignment(.center).tint(NanoTheme.accent)
-            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6).textSelection(.enabled)
-        } else if message.system_notice?["kind"].stringValue == "thread_unfollowed" {
-            Text(ChatText.display(message.content, participants: participants))
-                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { url in
+                        if url == Self.operatorURL { openCard?() }
+                        else { openURL(url) }
+                        return .handled
+                    })
+            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6)
         } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
             AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
+        } else if message.isSystemMessage {
+            Text(ChatText.display(message.content, participants: participants))
+                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -226,20 +237,24 @@ struct ChatMessageView: View {
         }
     }
 
+    private static let operatorURL = URL(string: "nano-action:task-operator")!
+
     private var taskNoticeText: AttributedString {
         let text = ChatText.display(message.content, participants: participants)
         var notice = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace), baseURL: client.baseURL)) ?? AttributedString(text)
-        if let actorID = message.system_notice?["actor"]["id"].stringValue,
-           let colon = notice.characters.firstIndex(of: "：") {
-            let actor = String(notice.characters[..<colon])
+        guard openCard != nil, let actorID = message.system_notice?["actor"]["id"].stringValue else { return notice }
+        let name: String
+        if let snapshot = message.system_notice?["actor_display_name"].stringValue {
+            name = snapshot
+        } else if let colon = notice.characters.firstIndex(of: "：") {
+            // Older notices displayed a raw ID before the colon. Identity comes only from the actor reference.
+            let prefix = String(notice.characters[..<colon])
             let suffix = " (" + actorID + ")"
-            if actor.hasSuffix(suffix) {
-                let name = String(actor.dropLast(suffix.count))
-                if !name.isEmpty, participants.filter({ $0.display_name == name }).count <= 1 {
-                    let start = notice.characters.index(colon, offsetBy: -suffix.count)
-                    notice.removeSubrange(start..<colon)
-                }
-            }
+            name = prefix.hasSuffix(suffix) ? String(prefix.dropLast(suffix.count)) : prefix
+            notice.removeSubrange(notice.characters.index(notice.startIndex, offsetBy: name.count)..<colon)
+        } else { return notice }
+        if !name.isEmpty, let range = notice.range(of: name), range.lowerBound == notice.startIndex {
+            notice[range].link = Self.operatorURL
         }
         return notice
     }
@@ -317,6 +332,10 @@ struct ChatMessageView: View {
                     .id(InteractiveCardIdentity(message))
                     .textSelection(.disabled)
             } else {
+                if let cachedInteractiveSummary {
+                    CachedInteractiveCardPlaceholderView(summary: cachedInteractiveSummary, isOffline: isOffline)
+                        .textSelection(.disabled)
+                }
                 if let optimisticPhotos, !optimisticPhotos.photos.isEmpty {
                     ChatOptimisticPhotoGrid(
                         presentation: optimisticPhotos,
@@ -1042,7 +1061,6 @@ struct ChatEventSourceProposalCard: View {
     }
 }
 
-
 /// Shared single-image and 2-column grid layout for confirmed raster image attachments.
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
@@ -1630,5 +1648,54 @@ struct ChatCredentialRequestCard: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Non-executable placeholder rendered for cached or offline interactive messages.
+struct CachedInteractiveCardPlaceholderView: View {
+    let summary: CachedInteractiveCardSummary
+    let isOffline: Bool
+
+    private var titleText: String {
+        if let title = summary.title, !title.isEmpty { return title }
+        return L("交互卡片", "Interactive card")
+    }
+
+    private var statusText: String {
+        if summary.read_only == true || summary.superseded_by != nil {
+            return L("历史交互卡片 · 仅供阅读", "Historical interactive card · read only")
+        }
+        if isOffline {
+            return L("离线缓存预览 · 联网后可交互", "Cached preview · Connect to interact")
+        }
+        return L("正在载入交互卡片…", "Loading interactive card…")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.accent)
+                    .accessibilityHidden(true)
+                Text(titleText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+            }
+            Text(statusText)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.cachedInteractiveCard")
     }
 }

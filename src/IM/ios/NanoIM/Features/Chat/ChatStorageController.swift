@@ -64,7 +64,7 @@ final class ChatStorageController {
             publish(.opening)
             return
         }
-        let target = ChatPartition(origin: client.baseURL, userID: user.id)
+        let target = ChatPartition(origin: client.storageOrigin, userID: user.id)
         if user.accountEnabled { await activate(target) }
         else { await purge(reason: .deactivated, partition: target) }
     }
@@ -90,6 +90,7 @@ final class ChatStorageController {
     /// succeeds, because a failed policy write has not created a durable fence yet.
     @discardableResult
     func purge(reason: PurgeReason, partition target: ChatPartition? = nil) async -> Bool {
+        ProtectedMediaCleanup.notifyRevoked(conversationID: nil)
         if let target { requirePurge(target) }
         await move(to: nil, reason: reason)
         return requiredPurges.isEmpty && activeRepository == nil && openedPartition == nil

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,16 +16,17 @@ const CANDIDATES: MentionCandidate[] = [
 describe("MentionPicker", () => {
   it("renders all candidates when query is empty", () => {
     render(<MentionPicker candidates={CANDIDATES} query="" onSelect={() => {}} onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: /Planner/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Coder/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Reviewer/ })).toBeInTheDocument();
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Planner/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Coder/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Reviewer/ })).toBeInTheDocument();
     expect(document.querySelector(".chat-avatar-status")).toBeNull();
   });
 
   it("filters candidates by prefix match (case-insensitive)", () => {
     render(<MentionPicker candidates={CANDIDATES} query="p" onSelect={() => {}} onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: /Planner/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Coder/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Planner/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Coder/ })).not.toBeInTheDocument();
   });
 
   it("renders nothing when no candidate matches", () => {
@@ -39,8 +40,62 @@ describe("MentionPicker", () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<MentionPicker candidates={CANDIDATES} query="" onSelect={onSelect} onClose={() => {}} />);
-    await user.click(screen.getByRole("button", { name: /Coder/ }));
+    await user.click(screen.getByRole("option", { name: /Coder/ }));
     expect(onSelect).toHaveBeenCalledWith(CANDIDATES[1]);
+  });
+
+  it("matches display_name substrings, usernames, and agent_ids with prefix priority", () => {
+    const rich: MentionCandidate[] = [
+      { user_id: "u-1", display_name: "张小明", username: "xiaoming", subtitle: "@xiaoming", initials: "张小", status: "online" },
+      { user_id: "u-2", agent_id: "pa_main", display_name: "Personal Assistant", subtitle: "My personal assistant", initials: "PA", status: "online" },
+      { user_id: "u-3", display_name: "Assistant Lead", username: "lead", subtitle: "@lead", initials: "AL", status: "online" },
+    ];
+    const { rerender } = render(<MentionPicker candidates={rich} query="小明" onSelect={() => {}} onClose={() => {}} />);
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["张小明"]);
+
+    rerender(<MentionPicker candidates={rich} query="Assistant" onSelect={() => {}} onClose={() => {}} />);
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual([
+      "Assistant Lead",
+      "Personal Assistant",
+    ]);
+
+    rerender(<MentionPicker candidates={rich} query="xiaoming" onSelect={() => {}} onClose={() => {}} />);
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["张小明"]);
+
+    rerender(<MentionPicker candidates={rich} query="pa_main" onSelect={() => {}} onClose={() => {}} />);
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Personal Assistant"]);
+  });
+
+  it("supports Tab/Enter confirmation, Shift+Enter/Shift+Tab passthrough, IME 229 guard, mobile Enter passthrough, and scrollIntoView", () => {
+    const onSelect = vi.fn();
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { rerender } = render(<MentionPicker candidates={CANDIDATES} query="" onSelect={onSelect} onClose={() => {}} />);
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+      // Shift+Enter and Shift+Tab must not trigger selection.
+      fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      // WebKit IME confirmation keyCode 229 must not trigger selection.
+      fireEvent.keyDown(window, { key: "Enter", keyCode: 229 });
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Plain Tab selects currently highlighted candidate (Coder).
+      fireEvent.keyDown(window, { key: "Tab" });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect).toHaveBeenLastCalledWith(CANDIDATES[1]);
+
+      // Mobile mode keeps Enter as newline rather than selecting.
+      onSelect.mockClear();
+      rerender(<MentionPicker candidates={CANDIDATES} query="" isMobile onSelect={onSelect} onClose={() => {}} />);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 
   // bugfix-415: avatar color must come from colorForAgent(display_name) — not truncated initials.

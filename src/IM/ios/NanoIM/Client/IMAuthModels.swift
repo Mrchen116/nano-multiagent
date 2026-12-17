@@ -35,6 +35,7 @@ struct IMTeamProjection: Codable, Sendable, Equatable {
 }
 
 struct TokenPair: Codable, Sendable {
+    var lan_im_id: String? = nil
     let access_token: String
     let refresh_token: String
     let user: AuthUser

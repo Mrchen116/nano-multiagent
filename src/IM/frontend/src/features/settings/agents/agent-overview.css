@@ -13,7 +13,9 @@
   color: #21725d;
   background: #def6ee;
 }
-.agent-pulse[data-waiting=true] > svg { color: #9a5b0c; background: #fff1d8; }
+.agent-pulse[data-tone=muted] > svg { color: var(--im-text-muted, #6d6676); background: var(--im-surface-2, #f2f4f0); }
+.agent-pulse[data-waiting=true] > svg,
+.agent-pulse[data-tone=warning] > svg { color: #9a5b0c; background: #fff1d8; }
 .agent-pulse strong { display: block; font-size: 15px; color: var(--ink); }
 .agent-pulse span { display: block; font-size: 13px; margin-top: 3px; color: var(--im-text-muted); }
 .agent-pulse button {

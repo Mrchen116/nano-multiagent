@@ -24,8 +24,9 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
     JOIN messages root ON root.id=m.thread_root_id JOIN conversations c ON c.id=m.conversation_id
     WHERE m.id=? AND c.type IN ('group','direct') AND c.external_source IS NULL`, messageId);
   if (!m) return;
-  const noticeKind = m.system_notice_json ? (JSON.parse(m.system_notice_json) as { kind?: unknown } | null)?.kind : undefined;
-  if (m.sender_type === 'system' || noticeKind === 'thread_unfollowed') return;
+  const notice = m.system_notice_json ? JSON.parse(m.system_notice_json) : null;
+  const task = m.sender_type === 'system' && notice?.kind === 'task_graph';
+  if ((m.sender_type === 'system' && !task) || notice?.kind === 'thread_unfollowed') return;
   const at = now();
   if (m.type === 'direct') {
     db.prepare(`INSERT OR IGNORE INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)
@@ -33,8 +34,8 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
       m.conversation_id, m.thread_root_id, at, m.conversation_id,
     );
   } else {
-    const named = new Set<string>([m.sender_user_id]);
-    for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
+    const named = new Set<string>(task ? notice.mentioned_user_ids : [m.sender_user_id]);
+    if (!task) for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
     const quoted = JSON.parse(m.reply_to_json ?? 'null')?.sender;
     if (quoted?.user_id) named.add(quoted.user_id);
     else if (quoted?.type==='user') named.add(quoted.id);
@@ -80,10 +81,16 @@ function adjustUnread(db:DatabaseSync,cid:string,root:string,userId:string,delta
   db.prepare('UPDATE conversation_participants SET unread_count=max(0,unread_count+?) WHERE conversation_id=? AND user_id=?').run(delta,cid,userId);
 }
 
-/** Undo only outstanding deliveries of a discarded provisional topic bubble. */
+/** Undo outstanding deliveries and repair dangling read watermarks for a discarded provisional topic bubble. */
 export function discardThreadUnread(db:DatabaseSync,cid:string,root:string,id:string):void {
-  for(const row of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
-    adjustUnread(db,cid,root,row.user_id,-1);
+  const row=one(db,'SELECT rowid FROM messages WHERE id=?',id);
+  const prevReply=row
+    ? one(db,'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid<? ORDER BY rowid DESC LIMIT 1',cid,root,row.rowid)
+    : undefined;
+  db.prepare('UPDATE thread_follows SET last_read_message_id=? WHERE conversation_id=? AND root_message_id=? AND last_read_message_id=?')
+    .run(prevReply?.id??null,cid,root,id);
+  for(const r of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
+    adjustUnread(db,cid,root,r.user_id,-1);
 }
 
 /** Clear any remaining unread deliveries for a thread when the user explicitly unfollows it. */
@@ -157,7 +164,7 @@ export function listUnreadThreads(
     db,
     `SELECT f.root_message_id, f.unread_count, root.created_at AS root_created_at,
         coalesce((SELECT max(r.created_at) FROM messages r WHERE r.thread_root_id=f.root_message_id
-          AND r.sender_type!='system'
+          AND (r.sender_type!='system' OR json_extract(r.system_notice_json,'$.kind')='task_graph')
           AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed'), root.created_at) AS latest_reply_at
      FROM thread_follows f
      JOIN messages root ON root.id=f.root_message_id AND root.conversation_id=f.conversation_id
@@ -194,7 +201,7 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
   const message = one(db, 'SELECT thread_root_id, conversation_id, rowid FROM messages WHERE id=?', messageId);
   if (!message?.thread_root_id) return {};
   const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
-  const rawEarlier = all(db, `SELECT m.id,coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m
+  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content FROM messages m
     JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=? AND m.thread_root_id=? AND m.rowid<?
       AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed'
     ORDER BY m.rowid DESC LIMIT ?`,
