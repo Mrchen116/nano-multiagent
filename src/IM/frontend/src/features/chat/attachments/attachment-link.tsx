@@ -70,7 +70,7 @@ export function AttachmentLink({
         title={cancelLabel ?? title} aria-label={cancelLabel ?? ariaLabel}
         onClick={desktop.cancel ?? download}>
         {(!desktop.busy || card) && children}
-        {desktop.busy && <CancelIcon />}
+        {desktop.busy && <><CancelIcon />{desktop.progressText}</>}
       </button>
       {desktop.cancelled && className !== "chat-message-video-fallback-dl" && <span role="status">{i18n.language.startsWith("zh") ? "已取消" : "Cancelled"}</span>}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}

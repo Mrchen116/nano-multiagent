@@ -236,9 +236,9 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
   const primary = d.file ? (d.file.can_open ? openText : kind ? previewText : d.reveal) : kind ? previewText : download;
   const action = d.file ? d.reveal : d.busy ? d.label : d.failed ? retry : download;
   const { received = 0, total } = d.progress ?? {};
-  const percent = total ? Math.min(99, Math.floor(100 * received / total)) : null;
-  const progress = percent !== null ? `${percent}% · ${formatByteSize(received)} / ${formatByteSize(total!)}`
-    : received ? formatByteSize(received) : (zh ? "下载中…" : "Downloading…");
+  const { percent } = d;
+  const progress = total ? `${d.progressText} · ${formatByteSize(received)} / ${formatByteSize(total)}`
+    : d.progressText || (zh ? "下载中…" : "Downloading…");
 
   function select() {
     if (d.file?.can_open) void d.act("open");

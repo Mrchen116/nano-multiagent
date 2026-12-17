@@ -123,3 +123,11 @@
 .chat-video-modal .desktop-download-done {
   color: #9ce6bf;
 }
+
+.chat-message-video-dl-wrap[data-busy] .chat-message-video-icon-btn {
+  width: auto;
+  gap: 4px;
+  padding-inline: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}

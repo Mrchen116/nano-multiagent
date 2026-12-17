@@ -528,7 +528,9 @@ export function AttachmentPreviewModal({
                 title={desktop.busy ? desktop.label : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
               >
                 {desktop.busy ? <span className="desktop-download-spinner" aria-hidden><X size={10} /></span> : <Download size={15} strokeWidth={1.85} />}
-                <span>{desktop.busy && !desktop.cancelling ? (zh ? "取消下载" : "Cancel download") : downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
+                <span>{desktop.busy
+                  ? desktop.cancelling ? desktop.label : desktop.progressText || (zh ? "取消下载" : "Cancel download")
+                  : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
               </button>
               )}
               <Dialog.Close

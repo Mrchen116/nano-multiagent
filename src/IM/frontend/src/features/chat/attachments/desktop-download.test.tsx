@@ -283,3 +283,27 @@ test.each(["download_cancelled", "download_interrupted"])("keeps the previous lo
   fireEvent.click(await screen.findByRole("button", { name: "Open file" }));
   expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
 });
+
+test.each(["preview","video"])("shows transfer progress in the %s download control", async surface => {
+  const pending = pendingSave();
+  api.saveDesktopAttachment.mockReturnValueOnce(pending.promise);
+  if (surface === "preview") {
+    showFile();
+    fireEvent.click(screen.getByRole("button", { name: /report.txt.*Preview/i }));
+    await screen.findByText("report body");
+  } else {
+    render(<AttachmentChip attachment={{ url: path, content_type: "video/mp4", file_name: "demo.mp4" }} />);
+  }
+  vi.useFakeTimers();
+  api.desktopAttachmentStatus.mockResolvedValue({ items: [{ source: path, received: 256, total: 1024 }] });
+  fireEvent.click(screen.getAllByRole("button", { name: /^Download (report.txt|demo.mp4)/ })[0]);
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+  const control = screen.getAllByRole("button", { name: /Cancel download/ })[0];
+  expect(control).toHaveTextContent("25%");
+  api.desktopAttachmentStatus.mockResolvedValue({ items: [{ source: path, received: 512 }] });
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+  expect(control).toHaveTextContent("512 B");
+  fireEvent.click(control);
+  expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
+  await act(async () => pending.reject({ code: "download_cancelled" }));
+});

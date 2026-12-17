@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect } from "react";
 import { Check, FolderOpen, X } from "lucide-react";
 import { create } from "zustand";
+import { formatByteSize } from "./attachment-preview";
 import { useAuthStore } from "../../auth/auth-store";
 import {
   actOnDesktopAttachment,
@@ -229,6 +230,9 @@ export function useDesktopDownload(url: string | null, name: string, owner?: str
   const cancelling = result?.phase === "cancelling";
   const file = result?.phase === "saved" ? result.file : null;
   const progress = result?.phase === "pending" ? result : null;
+  const received = progress?.received ?? 0;
+  const percent = progress?.total ? Math.min(99, Math.floor(100 * received / progress.total)) : null;
+  const progressText = percent !== null ? `${percent}%` : received ? formatByteSize(received) : "";
   const error = result?.phase === "failed" || result?.phase === "saved" ? result.error : undefined;
   const problem = progress?.cancelFailed ? (zh ? "取消失败，仍在下载。" : "Could not cancel. Still downloading.")
     : error ? explain(error, zh)
@@ -247,7 +251,7 @@ export function useDesktopDownload(url: string | null, name: string, owner?: str
   return {
     start: path ? () => start(path, name) : null,
     cancel: task && busy(task) ? () => cancel(task.id) : null,
-    busy: busy(task), cancelling, progress, file, act, problem,
+    busy: busy(task), cancelling, progress, percent, progressText, file, act, problem,
     opening: result?.phase === "saved" && result.opening,
     failed: result?.phase === "failed",
     cancelled: result?.phase === "cancelled",
