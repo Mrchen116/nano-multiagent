@@ -213,7 +213,7 @@ function DownloadNotice({ task }: { task: Task }) {
       {saved ? <CheckCircle2 size={16} aria-hidden /> : !cancelled && <AlertCircle size={16} aria-hidden />}
       <div className="desktop-download-details" role="status">
         <div title={saved?.file_name ?? name}>{title} · {saved?.file_name ?? name}</div>
-        {saved && <div className="desktop-download-path" title={saved.path}>{saved.path}</div>}
+        {saved && <div className="desktop-download-path" title={saved.path}><bdi dir="ltr">{saved.path}</bdi></div>}
         {error && <div role="alert">{error}</div>}
       </div>
       {saved && (
