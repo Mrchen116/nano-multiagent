@@ -42,7 +42,7 @@
 
 ## 契约层增量 (delta-spec)
 
-见 specs/im/gateway-relay.md 和 specs/im/agents-nodes.md。其余保持当前契约，包括原消息完成、独立失败提示及等待行收口。无工具参数、配置或内置 Skill 用法变化。
+见 specs/im/gateway-relay.md 和 specs/im/agents-nodes.md。其余保持当前契约，包括原消息完成、独立失败提示及等待行收口。工具参数和授权不变。PA 的 agent_management 与 node_management 通过共享分类自动返回新值。同步 dsh-integration/src/personal-security.ts 工具描述和 personal-assistant/assets/personal-skills 的 nano-agent-management、nano-node-management 说明，明确新分类的含义。只应主人私聊管理查询披露，不主动巡检，离线省略原因。
 
 ## 风险与回退
 
@@ -50,10 +50,13 @@
 
 ## Runbook for Reviewer
 
-使用本 worktree 隔离 IM 临时库及随机端口、独立浏览器和合成节点。通过真实 Web、IM API 与节点协议注入准备忙碌、内存错误和应用拒绝，核对刷新、取消、恢复和诊断权限。服务入口与录屏、测试日志存于交接的仓外证据目录，复用 E2E helper，退出时关闭服务并移除临时库。另以隔离模型调用或 daily 栈核对实际模型接收的脱敏失败信息，保留原始请求供独立审查，禁止生产注入。iOS 用独立模拟器及构建目录。审查完再停服。
+使用本 worktree 隔离 IM 临时库及随机端口、独立浏览器和合成节点。通过真实 Web、IM API 与节点协议注入准备忙碌、内存错误和应用拒绝，核对刷新、取消、恢复和诊断权限。服务入口与录屏、测试日志存于交接的仓外证据目录，复用 E2E helper，退出时关闭服务并移除临时库。协议注入负责更新器阶段、确定性对照和稀有分支。另按下列步骤验证真实节点，不用预设节点回执代替。
+1. 冻结版本 pnpm build 后执行 ./scripts/e2e-up.sh --profile daily --wt "$R"（本轮独占临时目录），检查 .e2e-ports.env、.e2e-daily.json 与 /im/v1/nodes 在线，临时用户 nano，Web 为该 IM_URL。保留提交、节点身份和实际角色清单。
+2. 在隔离栈为测试 Global 选择可控模型上游，正常完成验证后使其在聊天中返回明确内存分配错误。通过真实 Web 发消息，核对真实 Node 处理、IM 失败回执和历史、页面即时与刷新结果及等待行。用真实 PA 主人私聊询问该助手状态，核对 agent_management 或 node_management 的结果后实际模型请求及回复，确认仅说明内存不足。保留原始请求供独立审查，禁止生产注入。
+3. 实际 Web 经 IM 与受审 Node 执行设置，触发确认失败（如验证与重连之间停用或使节点验证上游连接失败），核对真实原因、下一步、配置与草稿，另用集成测试覆盖无显式凭据自动验证拒绝和回收失败。结束时 ./scripts/e2e-down.sh --wt "$R" 并检查进程和端口。iOS 用独立模拟器及构建目录。审查完再停服。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-feedback | 准确反馈节点更新与模型失败 | 无 | 单组 | product-contracts、IM server、node、Web、iOS 与对应测试 | [reviewer] 忙碌不闪、切换及恢复可辨；明确内存不足及应用拒绝有指引、技术详情受限，草稿与当前配置保留。[worker] 负例、回执与重放、双端展示、真实请求和录屏证据，生成物及构建检查。 |
+| M1-feedback | 准确反馈节点更新与模型失败 | 无 | 单组 | product-contracts、IM server、node、Web、iOS、DSH 的 PA 管理工具描述和两个随包管理 Skill 与对应测试 | [reviewer] 忙碌不闪、切换及恢复可辨；明确内存不足及应用拒绝有指引、技术详情受限，草稿与当前配置保留。[worker] 负例、回执与重放、双端展示、真实请求和录屏证据，生成物及构建检查。 |
