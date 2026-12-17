@@ -1,3 +1,4 @@
+import { createRef } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -166,6 +167,137 @@ describe("MentionPicker", () => {
         (el) => el.textContent
       );
       expect(handles).toEqual(["@linxia", "Managed by Lin Xia"]);
+    });
+  });
+
+  describe("unfocused Escape and focus-out dismissal (bugfix-1000)", () => {
+    it("dismisses on Escape when a restored picker is open while a sidebar button holds focus, without hijacking Enter/Tab", () => {
+      const onSelect = vi.fn();
+      const onClose = vi.fn();
+      const ownerRef = createRef<HTMLTextAreaElement>();
+
+      // Simulate chat switch: sidebar button receives focus BEFORE the restored picker mounts.
+      const { rerender } = render(
+        <div>
+          <button type="button">Chat A</button>
+          <textarea ref={ownerRef} />
+        </div>
+      );
+      const sidebarBtn = screen.getByRole("button", { name: "Chat A" });
+      sidebarBtn.focus();
+
+      rerender(
+        <div>
+          <button type="button">Chat A</button>
+          <textarea ref={ownerRef} />
+          <MentionPicker
+            candidates={CANDIDATES}
+            query=""
+            ownerInputRef={ownerRef}
+            onSelect={onSelect}
+            onClose={onClose}
+          />
+        </div>
+      );
+
+      // Recovery contract preserved: mounting while sidebar button is already focused keeps picker open.
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Enter/Tab while unfocused must still stay scoped to the owner composer.
+      fireEvent.keyDown(sidebarBtn, { key: "Enter" });
+      fireEvent.keyDown(sidebarBtn, { key: "Tab" });
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Pressing Escape while unfocused on sidebar button cleanly dismisses the open picker.
+      fireEvent.keyDown(sidebarBtn, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("dismisses when focus moves to an external input such as Cmd+K quick search, but stays open when focusing owner or picker option", () => {
+      const onSelect = vi.fn();
+      const onClose = vi.fn();
+      const ownerRef = createRef<HTMLTextAreaElement>();
+
+      render(
+        <div>
+          <textarea ref={ownerRef} aria-label="Composer" />
+          <input aria-label="Quick search" />
+          <MentionPicker
+            candidates={CANDIDATES}
+            query=""
+            ownerInputRef={ownerRef}
+            onSelect={onSelect}
+            onClose={onClose}
+          />
+        </div>
+      );
+
+      // Focusing owner textarea or an option inside the picker must keep the picker open.
+      screen.getByRole("textbox", { name: "Composer" }).focus();
+      expect(onClose).not.toHaveBeenCalled();
+
+      const option = screen.getByRole("option", { name: /Planner/ });
+      option.focus();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Moving focus to an external input (e.g., Cmd+K search modal) dismisses the stale picker.
+      screen.getByRole("textbox", { name: "Quick search" }).focus();
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not hijack Escape already handled by another layer or targeted at a different text input", () => {
+      const onClose = vi.fn();
+      const ownerRef = createRef<HTMLTextAreaElement>();
+
+      render(
+        <div>
+          <textarea ref={ownerRef} aria-label="Main composer" />
+          <textarea aria-label="Thread composer" />
+          <MentionPicker
+            candidates={CANDIDATES}
+            query=""
+            ownerInputRef={ownerRef}
+            onSelect={() => {}}
+            onClose={onClose}
+          />
+        </div>
+      );
+
+      const threadTextarea = screen.getByRole("textbox", { name: "Thread composer" });
+      fireEvent.keyDown(threadTextarea, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+
+      const preventedEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      preventedEvent.preventDefault();
+      window.dispatchEvent(preventedEvent);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("also dismisses empty-candidates state on unfocused Escape and external focusin", () => {
+      const onClose = vi.fn();
+      const ownerRef = createRef<HTMLTextAreaElement>();
+
+      render(
+        <div>
+          <button type="button">Chat A</button>
+          <textarea ref={ownerRef} />
+          <input aria-label="Search" />
+          <MentionPicker
+            candidates={[]}
+            query=""
+            ownerInputRef={ownerRef}
+            onSelect={() => {}}
+            onClose={onClose}
+          />
+        </div>
+      );
+
+      const sidebarBtn = screen.getByRole("button", { name: "Chat A" });
+      fireEvent.keyDown(sidebarBtn, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      screen.getByRole("textbox", { name: "Search" }).focus();
+      expect(onClose).toHaveBeenCalledTimes(2);
     });
   });
 });

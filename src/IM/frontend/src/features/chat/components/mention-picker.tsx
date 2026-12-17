@@ -17,6 +17,13 @@ export interface MentionPickerProps {
   onClose(): void;
 }
 
+function isEditableTextTarget(node: EventTarget | null): boolean {
+  return (
+    node instanceof HTMLElement &&
+    (node.tagName === "TEXTAREA" || node.tagName === "INPUT" || node.isContentEditable)
+  );
+}
+
 /**
  * Dropdown shown above the composer when the user types `@` / `＠` in a group chat.
  *
@@ -60,24 +67,34 @@ export function MentionPicker({
     function onKeyDown(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229) return;
       const owner = ownerInputRef?.current;
-      if (owner) {
-        const target = e.target;
-        const active = document.activeElement;
-        const targetIsGlobal =
-          target === e.currentTarget ||
-          !(target instanceof Element) ||
-          target === document.body ||
-          target === document.documentElement;
-        const activeIsGlobal =
-          !active || active === document.body || active === document.documentElement;
-        const ownedBySelf = target === owner || active === owner;
-        if (!ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
-          return;
+      const target = e.target;
+      const active = document.activeElement;
+      const targetIsGlobal =
+        target === e.currentTarget ||
+        !(target instanceof Element) ||
+        target === document.body ||
+        target === document.documentElement;
+      const activeIsGlobal =
+        !active || active === document.body || active === document.documentElement;
+      const ownedBySelf = Boolean(owner) && (target === owner || active === owner);
+
+      // Allow Escape to dismiss a visible restored picker even when focus is on a non-text
+      // control (e.g. sidebar chat button after switching chats), while never hijacking
+      // Escape already handled by a higher layer or targeted at another text input.
+      if (e.key === "Escape" && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const ownedByOtherInput =
+          Boolean(owner) &&
+          !ownedBySelf &&
+          ((isEditableTextTarget(target) && target !== owner) ||
+            (isEditableTextTarget(active) && active !== owner));
+        if (!ownedByOtherInput) {
+          e.preventDefault();
+          onClose();
         }
+        return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
+
+      if (owner && !ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
         return;
       }
       if (filtered.length === 0) return;
@@ -106,15 +123,24 @@ export function MentionPicker({
 
   useEffect(() => {
     if (!isVisible) return;
+    function isOutsidePickerAndOwner(target: Node | null): boolean {
+      if (!target) return false;
+      if (pickerRef.current?.contains(target)) return false;
+      if (ownerInputRef?.current?.contains(target)) return false;
+      return true;
+    }
     function onPointerDown(e: MouseEvent) {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (pickerRef.current?.contains(target)) return;
-      if (ownerInputRef?.current?.contains(target)) return;
-      onClose();
+      if (isOutsidePickerAndOwner(e.target as Node | null)) onClose();
+    }
+    function onFocusIn(e: FocusEvent) {
+      if (isOutsidePickerAndOwner(e.target as Node | null)) onClose();
     }
     document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("focusin", onFocusIn);
+    };
   }, [isVisible, onClose, ownerInputRef]);
 
   if (candidates.length === 0) {
