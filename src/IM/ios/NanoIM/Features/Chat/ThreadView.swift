@@ -66,6 +66,7 @@ struct ThreadView: View {
     @State private var card: ChatCardTarget?
     @State private var peer: Contact?
     @State private var mentionDirectory = ContactDirectoryPages(allPages: true)
+    @State private var cardPresentations = InteractiveCardPresentations()
     @State private var window = ThreadReplyWindow()
     @State private var cachedWindow: CachedThreadWindow?
     @State private var cacheChecked: Bool
@@ -74,7 +75,6 @@ struct ThreadView: View {
     @State private var latestLoadToken: UUID?
     @State private var pendingReconnectRefresh = false
     @State private var denied = false
-    @State private var visibleID: String?
     @State private var paging: Task<Void, Never>?
     @State private var pageOwner = UUID()
     private struct QuoteDestination: Equatable {
@@ -223,8 +223,12 @@ struct ThreadView: View {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
         return [displayRootAndSummary.message] + displayReplies
     }
+    private func cardIdentities(in messages: [ChatMessage]) -> Set<InteractiveCardIdentity> {
+        Set(messages.filter { $0.interactive?.catalog_version == "nano-iui-1" }
+            .map(InteractiveCardIdentity.init))
+    }
     private var shouldSuppressTopError: Bool {
-        window.root == nil && hasUsableCache && isOfflineLike
+        window.root == nil && hasUsableCache && !store.connection.isOnline
     }
 
     var body: some View {
@@ -346,8 +350,8 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: isOfflineLike) { _, disconnected in
-            if !disconnected && !confirmed {
+        .onChange(of: store.connection.isOnline) { _, isOnline in
+            if isOnline && !confirmed {
                 if loadingLatest {
                     pendingReconnectRefresh = true
                 } else {
@@ -402,6 +406,7 @@ struct ThreadView: View {
         }
         .onDisappear {
             paging?.cancel()
+            cardPresentations.clear()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
         }
         .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
@@ -420,7 +425,9 @@ struct ThreadView: View {
             ?? replies.filter { $0.system_notice == nil }.count
         let showDivider = window.root != nil || hasUsableCache || dividerCount > 0 || !tailOptimistic.isEmpty
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            // Threads are page-bounded (15-20 replies per page via "Earlier replies"); eager VStack avoids
+            // iOS LazyVStack recycling/height-estimation feedback loops with dynamic Markdown, task cards, and WebViews.
+            VStack(alignment: .leading, spacing: 14) {
                 row(rootPair.message, showTimestamp: true, cachedInteractiveSummary: rootPair.interactiveSummary)
                 if showDivider {
                     HStack {
@@ -440,11 +447,6 @@ struct ThreadView: View {
                     ForEach(replies) { message in
                         row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
                             .id(store.visualKey(for: message))
-                            .onScrollVisibilityChange(threshold: 0.2) { visible in
-                                if visible, canMarkThreadRead, message.id == window.tailID {
-                                    Task { await store.markRead(conversation.id, messageID: message.id) }
-                                }
-                            }
                     }
                 } else if window.root == nil {
                     if !hasUsableCache && !loadingLatest && cacheChecked && (error != nil || isOfflineLike) {
@@ -479,12 +481,11 @@ struct ThreadView: View {
                     )
                     .id(opt.key)
                 }
-            }.scrollTargetLayout().padding()
+            }.padding()
         }
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
-        .scrollPosition(id: $visibleID, anchor: .top)
+        .defaultScrollAnchor(.top, for: .alignment)
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
@@ -493,6 +494,13 @@ struct ThreadView: View {
         }
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
             if userScrolling { followsTail = near }
+        }
+        .onScrollGeometryChange(for: Int.self) { geometry in
+            geometry.contentSize.height > geometry.visibleRect.height ? Int(round(geometry.contentSize.height)) : 0
+        } action: { _, height in
+            guard height > 0, followsTail, !userScrolling, (targetReply == nil || destination != nil),
+                  let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
+            proxy.scrollTo(id, anchor: .bottom)
         }
         .overlay(alignment: .bottomTrailing) {
             if !followsTail, let tailID = tailOptimistic.last?.key ?? replies.last?.id {
@@ -521,8 +529,17 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id)) { _, tail in
+        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
             if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+        }
+        .task(id: followsTail && canMarkThreadRead ? window.tailID : nil) {
+            guard followsTail, canMarkThreadRead, let tailID = window.tailID else { return }
+            await store.markRead(conversation.id, messageID: tailID)
+        }
+        .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
+        .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            cardPresentations.releaseOffscreen()
         }
     }
 
@@ -590,13 +607,13 @@ struct ThreadView: View {
             }
             ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id,
                             participants: liveConversation.participants, showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
-                            readOnly: !isConfirmedLive || !canCompose, locateQuote: locate,
+                            readOnly: !isConfirmedLive || !canCompose, presentations: cardPresentations, locateQuote: locate,
                             openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
                             openCard: cardAction(message),
                             onLongPressMention: quickMentionAction(message),
                             contextMenuActions: { AnyView(threadMessageActions(message)) },
                             cachedInteractiveSummary: cachedInteractiveSummary,
-                            isOffline: offline || (!loadingLatest && (isOfflineLike || error != nil)),
+                            isOffline: isOfflineLike || (!store.connection.isOnline && error != nil) || (!loadingLatest && error != nil),
                             refreshed: { store.threadRevision += 1 })
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
@@ -993,7 +1010,7 @@ struct ThreadView: View {
         } catch {
             guard !Task.isCancelled else { return }
             confirmed = false
-            if pendingReconnectRefresh && !isOfflineLike {
+            if pendingReconnectRefresh && store.connection.isOnline {
                 pendingReconnectRefresh = false
                 store.threadRevision += 1
                 return

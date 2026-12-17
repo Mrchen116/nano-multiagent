@@ -76,7 +76,11 @@ struct PendingServerSwitch: Identifiable, Equatable, Sendable {
 
 @main
 struct NanoIMApp: App {
+    #if DEBUG
+    @State private var model = ThreadCacheUITestFixture.makeAppModelIfEnabled() ?? AppModel()
+    #else
     @State private var model = AppModel()
+    #endif
     @AppStorage("nano.locale") private var locale = "zh"
     var body: some Scene {
         WindowGroup {
@@ -189,14 +193,20 @@ final class AppModel {
     @ObservationIgnored private var authConfigLoadID = UUID()
     @ObservationIgnored private let transportOverride: (any HTTPTransport)?
     @ObservationIgnored private let credentialsFactory: (@Sendable (URL) -> any CredentialStore)?
+    @ObservationIgnored private let streamFactory: ((IMClient) -> UserStream)?
+    @ObservationIgnored private let reconnectSleepOverride: (@Sendable (TimeInterval) async throws -> Void)?
     init(
         client: IMClient? = nil,
         storage: ChatStorageController? = nil,
         transportOverride: (any HTTPTransport)? = nil,
-        credentialsFactory: (@Sendable (URL) -> any CredentialStore)? = nil
+        credentialsFactory: (@Sendable (URL) -> any CredentialStore)? = nil,
+        streamFactory: ((IMClient) -> UserStream)? = nil,
+        reconnectSleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
     ) {
         self.transportOverride = transportOverride
         self.credentialsFactory = credentialsFactory
+        self.streamFactory = streamFactory
+        self.reconnectSleepOverride = reconnectSleep
         if let client {
             self.client = client
             self.storage = storage ?? ChatStorageController(client: client)
@@ -281,7 +291,13 @@ final class AppModel {
         guard chat == nil || chatPartition != partition else { return }
         chat?.resetProjection()
         chatPartition = partition
-        chat = ChatStore(client: client, user: user, controller: storage)
+        chat = ChatStore(
+            client: client,
+            user: user,
+            controller: storage,
+            stream: streamFactory?(client),
+            reconnectSleep: reconnectSleepOverride ?? { try await Task.sleep(for: .seconds($0)) }
+        )
     }
 
     private func clearChat() {

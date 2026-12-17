@@ -58,7 +58,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         // Simulate cold-start `.localOnly` connection state while the initial HTTP thread read is in flight.
         XCTAssertEqual(store.connection, .localOnly)
 
-        let livePayload = try makeThreadPageData(root: root, replies: replies)
+        let livePayload = try makeThreadPageData(root: root, replies: Array(replies.dropFirst()))
         await transport.hold("/im/v1/conversations/c1/threads/r1", result: .success(livePayload))
 
         let host = mountThreadView(store: store, conversation: convo, root: root)
@@ -79,7 +79,10 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
 
         // Release live response -> live replies appear in place and composer stays stable.
         await transport.release()
-        let settled = await waitUntil(timeout: 3.0) { !self.hasVisibleLoadingIndicator(in: host.view) }
+        let settled = await waitUntil(timeout: 3.0) {
+            !self.hasVisibleLoadingIndicator(in: host.view)
+                && scrollBefore.contentSize.height > contentHeightLoading + 150
+        }
         XCTAssertTrue(settled, "Loading spinner should clear once live replies arrive")
         await settleLayout(seconds: 0.3)
         maybeSaveSnapshot(host.view, name: "unit-02-uncached-live")
