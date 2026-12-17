@@ -37,3 +37,32 @@
 - R1-C1 accepted。TaskExecution.scope 对 Global 不限聊天，task-graphs.ts 的 execution_pause 筛选所有可写聊天下该助手负责的 doing/waiting 并排除冻结项。已改 prototype 确认框、spec、Web 与 iOS delta、design 关键决策和 M1 验收，明确包括本轮未触及的任务，停止范围维持现有规则。
 - R1-W1 accepted。Work 事件不足以覆盖仅聊天账号。design 接口与数据流 4、spec 与 conversations-messages delta 明确 IM 按真实进展重置阈值，只在状态切换临时通知相关发送者重读，不逐次落库。M1 补前台 55 秒及超过阈值的测试。
 - R1-W2 accepted。design 接口与数据流 5、spec 与 agent-work delta 将明确结束、同轮恢复或换段、回执未知区分。M1 验证同轮恢复后的旧确认不产生任何停止副作用。
+
+## Round 2
+
+- reviewer: Codex 独立 reviewer `/root/design_review`
+- target: `b491d3bf7`，对比 `11d4b866e`
+- review_mode: delta
+- mode_reason: 复查三项修订及其影响。私聊通知补充了服务端计时决定，需查阅修订后的数据流、场景和客户端消费路径。停止作用范围、授权、跨包分工、用户目标和 M1 边界未变。
+- started_at: 2026-12-17T21:13:36+09:00
+- completed_at: 2026-12-17T21:14:20+09:00
+- duration: 0:00:44
+
+### Verdict
+
+**Approved · 0 CRITICAL / 0 WARNING**。Gate 2 设计通过，可以进入实施。
+
+### Coverage 与历史问题闭环
+
+- **R1-C1 · accepted → closed。** 复核 `spec.md:81`、`design.md:43,135`、Web 和 iOS delta 及 `prototype.html:84`。确认内容现在对应 `apps/im-server/src/task-graphs.ts:917–924,1260` 的跨聊天范围，明确进行中和等待中任务，包括本轮未处理的任务，保留已完成操作不撤销的说明。独立操作新版 Chromium 原型，关闭标注，从私聊经详情到停止，在 360×740、390×740、1280×800 均可一次读完整段及两个按钮。默认焦点在“继续等待”，取消后仍为 126 次重试，重新确认后原位展示停止结果。原型浏览器已关闭。实际对其他聊天等待任务的影响列为 M1 对照验收。
+- **R1-W1 · accepted → closed。** `spec.md:50`、`design.md:50,135` 和 conversations-messages delta 明确 IM 根据真实进展替换阈值定时器，发送者仅在状态转换时收到临时刷新并重新鉴权读取。第 55 秒工具完成会把触发时刻推至第 115 秒，进入久等后有进展则通知撤下。无需 Work 资格、无逐次持久事件。对照 `apps/im-server/src/gateway.ts:312–354` 的浏览器及会话权限路径、Web `chat-workspace-page.tsx:1618–1621` 及 iOS `ChatStore.swift:2201–2205`，该路径可独立于 Work。iOS 实施需让临时刷新帧在持久事件 ID 过滤前触发重读，M1 仅聊天账号前台测试覆盖两侧时序。
+- **R1-W2 · accepted → closed。** `spec.md:81`、`design.md:51,56–58,135` 及 agent-work delta 已区分原轮明确结束、同轮恢复或换段、回执未知。仅第二类明确提示重试状态变化未停止并重读，节点条件不符不建立屏障、不取消或暂停。M1 保持弹框至同轮恢复后再提交，核验界面和零副作用。
+- retained_from: Round 1。比较两个提交，仅以上决定、相关场景与审查记录变化。原有 DSH 公开事件、定长聚合、WorkSync 终值、控制来源及 Agent Context 专项、未改动的原型区域、Gateway delta、单组 M1 和真实产品旅程与录屏计划沿用首轮证据。此次为设计判断，不包含后端、真实模型、原生 iOS 或 Windows 实施验收。
+
+### Issues / Recommendations
+
+无新增问题或建议。
+
+### Author Resolutions
+
+Round 2 无新增问题。复核通过，保留三项修订与实施验收义务。
