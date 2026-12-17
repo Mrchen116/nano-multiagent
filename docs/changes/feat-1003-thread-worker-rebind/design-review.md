@@ -45,3 +45,33 @@ design.md:16 要求最近一次记录为 handback 且回滚后仍可重试，:23
 - R1-C1 accepted。design「两条主引擎路径的边界与失败处理」与 delta 明确审批能力校验。依 feat-932 Q2，独立 CLI 根不增设分类器，需要独立审核但不可用时拒绝恢复；DSH 根仍覆盖外部 Worker 群聊审查。
 - R1-C2 accepted。同节补齐 CLI 主动释放、回调静默和异常终止通知，区别 PA 先行释放。
 - R1-W1 accepted。同节明确独立回滚原因与历史筛选，加入重试及主动收回反例。
+
+## Round 2
+
+- reviewer: Codex /root/design_review（独立 Gate 2，原 reviewer）
+- target: c1da7893c，对照 b5f7037ff
+- review_mode: delta
+- mode_reason: 增补 CLI 根的出站准入、收回和异常回调、回滚筛选及相应验收。变更有界，涉及模型可见拒绝与工具语义，超出单纯消歧。
+- retained_from: Round 1。原始需求、通用判断、DSH 装配、PA 单话题权限、平台与原型判断、M1 分组和真实模型旅程安排未变。
+- started_at: 2026-12-17T12:59:47+09:00
+- completed_at: 2026-12-17T13:00:18+09:00
+- duration: 31s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+核对两版差异、R1 Author Resolutions、design.md:25–30 与 delta:31–33。恢复仍由主 Agent 显式决定，准入失败由有权方继续接话。若宿主能完成所需审查，delta 不会因 Worker 属于外部引擎便判其违规。Agent Context 设计复核覆盖拒绝原因、主 Agent 接管、持有期间正常结束静默和交还单次报告。实施时按 design.md:46–47,59–60 观察模型真实输入和后续行动，另按第 30 行核对引擎差异，确保拒绝未被当成后台续派成功。此次无运行验收。
+
+### 历史问题闭环
+
+- **R1-C1 · closed**。Author Resolution 接受并改为在 PA 恢复前检查所需审核能力。feat-932 spec.md:45–48 与现行 Global 契约:653–657 支持 CLI 根不新增分类器。personal-assistant.ts:40 可判断主引擎，global-agent.ts:1834–1854 的 messageContext 能区分主人私聊、群聊与未知身份。design.md:27,30 明确需审却无能力时拒绝恢复，未知身份不豁免。DSH 托管外部 Worker 仍走原审核。原有 CLI 根首次派发的差异已单列，未宣称本次修复。
+- **R1-C2 · closed**。Author Resolution 接受并明确 CLI 根补齐主动收回及异常释放。design.md:28 把根发起的 stop / undelegate、PA 已释放后的本地清理、Worker 交还与异常分开。cli-main-runtime.ts:274–291 的通知入口、runtime-notification.ts:39–42 的规范身份和目标、global-agent.ts:125–130,3231–3252 的活跃匹配和回流可联通。验收覆盖根接管、未答只回流一次、无重复回调。
+- **R1-W1 · closed**。Author Resolution 接受。design.md:29 将派发未成功的补偿限定为 rebind_failed。runtime-product-call.ts:112–115 已接受内部 reason，thread-delegations.ts:157,489–494 可区分结束原因。查询只跳过这类补偿，真实收回或失权阻断历史穿透，无需迁移。已安排失败重试和真实收回后拒绝的对照。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
