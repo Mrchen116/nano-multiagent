@@ -16,7 +16,7 @@ import { ChatWorkspacePage } from "./chat-workspace-page";
 // Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
 import "./interactive/interactive-card";
 import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, registerDraftHandle, resetInteractionBackground } from "./interaction-background";
-import type { Conversation } from "./chat-types";
+import type { Conversation, Message } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
 import type { UserStreamEvent, UserStreamSync } from "../../realtime/user-stream";
 import { settingsNode } from "../../test/agent-settings-fixtures";
@@ -435,6 +435,25 @@ describe("ChatWorkspacePage — integration", () => {
     vi.unstubAllGlobals();
     useAuthStore.getState().clear();
     forgetComposerUser("u-self");
+  });
+
+  it("re-reads and clears a chat-only wait on receipt refresh without a Work event", async () => {
+    let wait: Message["agent_wait"];
+    stubHistoryGet("c1", () => historyPage([{...historyMessage("mine", 2), agent_handling: "thinking", agent_wait: wait}]));
+    const refresh = () => act(() => emitSharedChatEvent({ type: "message.receipts_changed", conversation_id: "c1" }));
+    renderAtRoute("/chat/c1");
+    expect(await screen.findByText("Thinking…")).toBeVisible();
+    wait = {kind:"quiet",since_ms:1000,server_ms:61000};
+    refresh();
+    expect(await screen.findByText("Still working. Waiting for 1 min")).toBeVisible();
+    expect(screen.queryByRole("link", {name:"View details"})).toBeNull();
+    wait = {kind:"retrying",since_ms:61000,server_ms:62000,reason:"unknown"};
+    refresh();
+    expect(await screen.findByText("Retrying automatically…")).toBeVisible();
+    wait = undefined;
+    refresh();
+    expect(await screen.findByText("Thinking…")).toBeVisible();
+    expect(screen.queryByText("Retrying automatically…")).toBeNull();
   });
 
   function mockThreads({readOnly = false} = {}) {

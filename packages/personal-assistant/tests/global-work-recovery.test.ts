@@ -342,3 +342,76 @@ it('projects only the dedicated CLI session reconstruction notice into Work', ()
   expect(projectWorkEvent('main',event,[event])).toMatchObject({type:'message',payload:{role:'system',text:event.data.message}});
   expect(projectWorkEvent('main',{...event,data:{message:'private details'}},[])).toBeUndefined();
 });
+
+it.each([10,100000])('archives one Work fact for %i retries after durable page recovery',async count=>{
+  const {store,inbox}=agentSessionStores();
+  let terminal=false;
+  const end=count*2+4;
+  const event=(seq:number)=>{
+    const type=seq===0?'turn/start':seq===1?'user/message':seq===2?'step/start':seq===end?'turn/end':
+      seq%2?'llm/retry':'llm/retry-started';
+    return {type,seq,time:1000+seq,data:{turn:25,step:2,...(seq===1 && {source:{kind:'subagent'}}),
+      ...(type==='llm/retry' && {failure:{code:'TIMEOUT'}}),...(seq===end && {reason:{kind:'completed'}})}};
+  };
+  const errors:unknown[]=[];
+  const create=()=>createGlobalAgent({agents:[testAgent('global')],store,inbox,onError:e=>errors.push(e),
+    runtime:{request:async(method,args:any)=>{
+      if(method==='session.work.children') return {children:[]};
+      if(method==='session.work.check') return {rootSettled:false};
+      if(method!=='session.work.root')return {durable:true,events:[],status:'idle'};
+      const after=args.afterSeq??-1;
+      const head=terminal?end:end-1;
+      const throughSeq=Math.min(after+256,head);
+      return {durable:true,throughSeq,more:throughSeq<head,modelVersion:'m',modelRuns:[],
+        events:Array.from({length:throughSeq-after},(_,i)=>event(after+1+i))};
+    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})}});
+  let product=create();
+  try {
+    await product.recover();
+    await expect.poll(()=>inbox.workProcessingPending,{timeout:20000}).toBe(false);
+    expect(errors).toEqual([]);
+    expect(inbox.workCut('main')?.retryState?.retry).toMatchObject({retry_count:count,segment_id:'3'});
+    const summaries=()=>inbox.journal(0).filter(item=>item.type==='retry_summary');
+    expect(summaries()).toHaveLength(0);
+    expect(inbox.journal(0).map(item=>item.type)).toEqual(['session_registered','turn_started']);
+    await product.stop();
+    terminal=true;
+    product=create();
+    await product.recover();
+    await expect.poll(()=>inbox.workProcessingPending,{timeout:20000}).toBe(false);
+    expect(errors).toEqual([]);
+    expect(summaries()).toMatchObject([{event_id:'main:retry:3',turn_id:'25',payload:{retry_count:count,outcome:'recovered'}}]);
+    expect(inbox.workCut('main')?.retryState).toBeUndefined();
+  } finally {await product.stop();inbox.close();store.close();}
+},45000);
+
+it('keeps a confirmed retry visible during counter updates and withdraws readiness for a real turn change',async()=>{
+  const {store,inbox}=agentSessionStores();
+  let notify!:(name:string,payload:unknown)=>void;
+  const reports:boolean[]=[];
+  let seq=0;
+  const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    onWork:()=>reports.push(inbox.workProcessingPending),
+    runtime:{onNotification:fn=>{notify=fn;return ()=>{};},request:async method=>{
+      if(method==='session.work.children')return {children:[]};
+      if (method!=='session.work.root') return {durable:true,events:[],status:'idle'};
+      const events=seq===0?['turn/start','step/start','llm/retry']:seq===3?['llm/retry-started']:seq===4?['assistant/attempt','llm/retry']:['turn/end'];
+      return {durable:true,throughSeq:seq+events.length,modelVersion:'m',modelRuns:[],
+        events:events.map(type=>({type,seq:++seq,time:seq,data:{turn:1,step:1,reason:{kind:'completed'}}}))};
+    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})}});
+  try {
+    await product.recover();
+    await expect.poll(()=>inbox.workCut('main')?.throughSeq).toBe(3);
+    await expect.poll(()=>inbox.workProcessingPending).toBe(false);
+    reports.length=0;
+    for(const [type,end] of [['llm/retry-started',4],['llm/retry',6]] as const){
+      notify('session.event',{sessionId:'main',event:{seq:end,type}});
+      await expect.poll(()=>inbox.workCut('main')?.throughSeq).toBe(end);
+      expect(reports).not.toContain(true);
+    }
+    expect(inbox.workCut('main')?.retryState?.retry?.retry_count).toBe(1);
+    notify('session.event',{sessionId:'main',event:{seq:7,type:'turn/end'}});
+    expect(reports).toContain(true);
+    await expect.poll(()=>inbox.workProcessingPending).toBe(false);
+  }finally{await product.stop();inbox.close();store.close();}
+});

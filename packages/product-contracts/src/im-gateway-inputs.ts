@@ -1,3 +1,4 @@
+import {nodeProgress, workStopTarget} from './work-progress.js';
 import {z} from 'zod';
 import {workerRuntimeSchema} from './worker-runtimes.js';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
@@ -87,6 +88,7 @@ export const gatewayInputs = {
   ...personalGatewayInputs,
   ...eventRequests,
   'node.heartbeat':z.object({signature_roles:z.record(id,text.regex(/^(?:[0-9a-f]{64})?$/)).optional(),status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
+  'node.work.progress':agent.extend({progress:z.union([nodeProgress,z.strictObject({revision:z.int().nonnegative()})])}),
   'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
@@ -107,7 +109,11 @@ export const gatewayInputs = {
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
   'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
-  'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
+  'task.execution.pause':z.union([
+    agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish(),work_stop:z.never().optional()}),
+    agent.extend({work_stop:z.object({operation_id:id,target:workStopTarget,claimed:z.literal(true)}),
+      lifecycle_revision:number.positive(),control_message_id:z.never().optional(),conversation_id:z.never().optional()}),
+  ]),
   'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),
   'task.execution.frozen_schedules':agent,
   'task_graph.command':taskCommand,

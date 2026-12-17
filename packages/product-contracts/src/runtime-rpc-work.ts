@@ -1,3 +1,4 @@
+import {runtimeProgress} from './work-progress.js';
 import { z } from 'zod';
 import type { ModelRunProjection, RuntimeEvent, RuntimePublicationEvidence, RuntimeWorkerDetail, RuntimeWorkCatalog, RuntimeWorkPage } from './index.js';
 import { workerRuntimeSchema } from './worker-runtimes.js';
@@ -49,6 +50,7 @@ const workerChange = z.object({
   turnUsage: z.object({id, totalTokens: count.nullable()}).optional(),
 });
 const workPage: z.ZodType<RuntimeWorkPage> = z.object({
+  progress: runtimeProgress.optional(),
   durable: z.literal(true), launchHistoryNext: count.optional(), toolLaunches: z.array(z.object({runId:id, callId:id, turn:count})).optional(), inboxDelivered: ids.optional(), workerChanges: z.array(workerChange).optional(),
   events: z.array(runtimeEvent), modelRuns: z.array(modelRun), modelVersion: text, throughSeq: cursor, inheritedThroughSeq: count.optional(), more: bool,
 }).superRefine((page, ctx) => {

@@ -149,6 +149,8 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
       }, { timeout: 9000 }).toEqual(sessions.map(() => ['TIMEOUT', 'TIMEOUT']));
     }
     expect((await observeRoot(client!)).status).toBe('running');
+    const live = await client.rpc.request('session.work.root', {sessionId: 'root'});
+    expect(live).toMatchObject({progress:{phase:'retrying',native_turn:1,retry_seq:expect.any(Number)}});
     for (const events of (await observeAll()).values()) {
       expect(events.filter(event => event.type === 'turn/end')).toHaveLength(0);
     }
@@ -244,6 +246,61 @@ it.each(['openai-completions', 'openai-responses'] as const)('waits for a typed 
     await rm(home, { recursive: true, force: true });
   }
 }, 15000);
+
+it('claims only the selected live retry and keeps admission fenced without cancelling a later turn',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'nano-retry-stop-'));
+  let recovered=false;
+  const server=createServer(async(req,res)=>{
+    for await(const _ of req){}
+    if(recovered){
+      // Hold the response open so the original turn is still running after its retry segment ends.
+      beginAnthropicReply(res,'recover').text('Recovered',true);
+      return;
+    }
+    res.writeHead(502,{'content-type':'application/json'});
+    res.end(JSON.stringify({error:{type:'upstream_connection_error',message:'ConnectError: controlled offline route'}}));
+  });
+  let client:RuntimeClient|undefined;
+  try {
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const port=(server.address() as {port:number}).port;
+    await configureProvider(home,`http://127.0.0.1:${port}/v1`,'anthropic-messages');
+    client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'}});
+    await ensureRoot(client,home);
+    await submit(client,'first');
+    const retry=async()=> (await client!.rpc.request('session.observe',{sessionId:'root'}) as {events:{type:string;seq:number;data:{turn:number}}[]}).events.findLast(e=>e.type==='llm/retry');
+    await expect.poll(async()=>(await retry())?.data.turn).toBe(1);
+    const target={session_id:'root',turn_id:'1',native_turn:1,segment_id:String((await retry())!.seq),node_epoch:1};
+    const request={sessionId:'root',agentId:'a',target,operationId:'chosen',stoppedAt:new Date().toISOString(),lifecycle_revision:1};
+    for(const changed of [{segment_id:'invalid'},{turn_id:'2'},{native_turn:2}])
+      expect(await client.rpc.request('session.cancelRetry',{...request,target:{...target,...changed}})).toEqual({claimed:false});
+    expect((await observeRoot(client)).status).toBe('running');
+    expect(await client.rpc.request('session.cancelRetry',request)).toEqual({claimed:true});
+    expect(await submit(client,'other')).toMatchObject({accepted:false,busy:true});
+    await client.rpc.request('session.settleRetryStop',{sessionId:'root',operationId:'chosen'});
+    expect((await observeRoot(client)).events.findLast(e=>e.type==='turn/end')?.data.reason.kind).toBe('aborted');
+    await client.rpc.request('task.execution.block',{sessionId:'root',blocked:false});
+    expect(await submit(client,'other')).toMatchObject({accepted:false,busy:true});
+    await client.rpc.request('task.execution.block',{sessionId:'root',blocked:false,workOperationId:'chosen'});
+    await submit(client,'other');
+    await expect.poll(async()=>(await retry())?.data.turn).toBe(2);
+    expect(await client.rpc.request('session.cancelRetry',request)).toEqual({claimed:false});
+    const second={...target,turn_id:'2',native_turn:2,segment_id:String((await retry())!.seq)};
+    recovered=true;
+    await expect.poll(()=>client!.rpc.request('session.work.root',{sessionId:'root'}),{timeout:9500})
+      .toMatchObject({progress:{phase:'generating',native_turn:2}});
+    expect(await client.rpc.request('session.cancelRetry',{...request,operationId:'late',target:second})).toEqual({claimed:false});
+    expect((await observeRoot(client)).status).toBe('running');
+    await client.rpc.request('session.cancel',{sessionId:'root'});
+    await client.shutdown();
+    client=undefined;
+  }finally{
+    if(client){client.process.kill('SIGKILL');await client.exited;}
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(home,{recursive:true,force:true});
+  }
+},30000);
 
 it('waits when the TLS peer closes before the connection is established', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-model-tls-'));
