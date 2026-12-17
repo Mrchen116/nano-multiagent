@@ -153,13 +153,15 @@ export class MessageRecords {
   }
   /** Append to a running message inside the caller's delta event transaction.
    * Returns:
-   *   False if this key already contributed to the projection.
+   *   The UTF-16 character offset before appending `text`, or null if this key already contributed.
    */
-  appendDelta(messageId:string,text:string,key?:string):boolean {
-    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return false;
+  appendDelta(messageId:string,text:string,key?:string):number|null {
+    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return null;
+    const existing=this.db.prepare('SELECT content FROM messages WHERE id=?').get(messageId) as {content:string}|undefined;
+    const offset=existing?String(existing.content??'').length:0;
     this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
     syncMessageFts(this.db, messageId);
-    return true;
+    return offset;
   }
   /** Store the producer's final text/statistics and release its permission wait. */
   complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):void {
@@ -185,34 +187,7 @@ export class MessageRecords {
    *   row was already discarded together with its rollback, so a replay never rolls back twice.
    */
   discard(id:string):void {
-    const row=this.db.prepare('SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?').get(id) as unknown as {row_id:number;conversation_id:string;sender_user_id:string;sender_type:string;sender_source_id:string|null;thread_root_id:string|null;type:string;external_source:string|null;config_agent_id:string|null;owner_id:string|null;external_chat_id:string|null}|undefined;
-    if(!row)return;
-    const externalPeer=isExternalPeerInboundMessage(this.db,row as unknown as Record<string,unknown>,row.sender_type,row.sender_source_id,false,id)?1:0;
-    if(row.thread_root_id && !row.external_source){
-      discardThreadUnread(this.db,row.conversation_id,row.thread_root_id,id);
-      this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
-      return;
-    }
-    this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
-    // insert() writes the projection from the row it just stored, and ingress can backdate
-    // created_at, so insertion order (rowid) is what "the message before this one" means.
-    const latest=this.db.prepare('SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1').get(row.conversation_id) as unknown as {content:string;attachments_json:string;created_at:string}|undefined;
-    // Mirror insert() so the stored preview keeps the same shape as a normal last message.
-    const latestText = latest ? (this.ports.sanitizePreview ? this.ports.sanitizePreview(latest.content) : latest.content.trim()) : '';
-    const preview=latest?latestText.slice(0,120)||(JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name||'':null;
-    this.db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview,latest?.created_at??null,row.conversation_id);
-    // unread_count is not a simple counter: read marks rewrite it from a watermark, so
-    // rolling back by one for everybody would erase real unread and could go negative.
-    for(const p of this.db.prepare('SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=? AND (p.user_id!=? OR ?=1)').all(row.conversation_id,row.sender_user_id,externalPeer) as unknown as {user_id:string;unread_count:number;last_read_message_id:string|null;read_row_id:number|null}[]) {
-      // A participant who already marked something as read no longer counts this message;
-      // recompute from that watermark so unread that arrived later survives. Only a
-      // participant without a usable watermark still holds this message's own +1.
-      const watermark=p.last_read_message_id===null?null:p.last_read_message_id===id?Number(row.row_id):p.read_row_id;
-      const unread=watermark===null
-        ?Math.max(p.unread_count-1,0)
-        :listUnread(this.db,row.conversation_id,p.user_id,watermark);
-      if(unread!==p.unread_count)this.db.prepare('UPDATE conversation_participants SET unread_count=? WHERE conversation_id=? AND user_id=?').run(unread,row.conversation_id,p.user_id);
-    }
+    discardMessageProjectionInTx(this.db, id, this.ports.sanitizePreview);
   }
   /** Persist the caller's sequence-deduplicated thinking projection. */
   thinking(id:string,items:ChatThinking[]):void {this.db.prepare('UPDATE messages SET thinking_json=? WHERE id=?').run(JSON.stringify(items),id);}
@@ -655,5 +630,115 @@ export class MessageRecords {
         : {})};
     this.chatEvent(cId, id, {type:"message.created", data}, status, extra.publish !== false);
     return m;
+  }
+}
+
+/**
+ * Delete a provisional message row inside an active transaction, rolling back conversation
+ * previews, unread counts, and any dangling `last_read_message_id` watermarks.
+ */
+export function discardMessageProjectionInTx(
+  db: DatabaseSync,
+  id: string,
+  sanitizePreview?: (content: string) => string,
+): void {
+  const row = db
+    .prepare(
+      'SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?',
+    )
+    .get(id) as unknown as
+    | {
+        row_id: number;
+        conversation_id: string;
+        sender_user_id: string;
+        sender_type: string;
+        sender_source_id: string | null;
+        thread_root_id: string | null;
+        type: string;
+        external_source: string | null;
+        config_agent_id: string | null;
+        owner_id: string | null;
+        external_chat_id: string | null;
+      }
+    | undefined;
+  if (!row) return;
+  const externalPeer = isExternalPeerInboundMessage(
+    db,
+    row as unknown as Record<string, unknown>,
+    row.sender_type,
+    row.sender_source_id,
+    false,
+    id,
+  )
+    ? 1
+    : 0;
+  if (row.thread_root_id && !row.external_source) {
+    discardThreadUnread(db, row.conversation_id, row.thread_root_id, id);
+    db.prepare('DELETE FROM messages WHERE id=?').run(id);
+    return;
+  }
+  // Locate the surviving main-timeline message immediately preceding the discarded row so
+  // participants whose `last_read_message_id` points here never keep a dangling reference.
+  const prevMain = db
+    .prepare(
+      'SELECT id,rowid AS row_id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND rowid<? ORDER BY rowid DESC LIMIT 1',
+    )
+    .get(row.conversation_id, row.row_id) as unknown as { id: string; row_id: number } | undefined;
+  db.prepare('DELETE FROM messages WHERE id=?').run(id);
+  const latest = db
+    .prepare(
+      'SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1',
+    )
+    .get(row.conversation_id) as unknown as
+    | { content: string; attachments_json: string; created_at: string }
+    | undefined;
+  const latestText = latest
+    ? sanitizePreview
+      ? sanitizePreview(latest.content)
+      : latest.content.trim()
+    : '';
+  const preview = latest
+    ? latestText.slice(0, 120) || (JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name || ''
+    : null;
+  db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(
+    preview,
+    latest?.created_at ?? null,
+    row.conversation_id,
+  );
+  // Repair dangling `last_read_message_id` for all participants; only recompute/decrement
+  // `unread_count` for participants who actually received unread from this message.
+  for (const p of db
+    .prepare(
+      'SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=?',
+    )
+    .all(row.conversation_id) as unknown as {
+    user_id: string;
+    unread_count: number;
+    last_read_message_id: string | null;
+    read_row_id: number | null;
+  }[]) {
+    const nextLastRead = p.last_read_message_id === id ? (prevMain?.id ?? null) : p.last_read_message_id;
+    const affectsUnread = p.user_id !== row.sender_user_id || externalPeer === 1;
+    let nextUnread = p.unread_count;
+    if (affectsUnread) {
+      const watermark =
+        p.last_read_message_id === null
+          ? null
+          : p.last_read_message_id === id
+            ? prevMain
+              ? Number(prevMain.row_id)
+              : Number(row.row_id)
+            : p.read_row_id;
+      nextUnread =
+        watermark === null ? Math.max(p.unread_count - 1, 0) : listUnread(db, row.conversation_id, p.user_id, watermark);
+    }
+    if (nextLastRead !== p.last_read_message_id || nextUnread !== p.unread_count) {
+      db.prepare('UPDATE conversation_participants SET last_read_message_id=?,unread_count=? WHERE conversation_id=? AND user_id=?').run(
+        nextLastRead,
+        nextUnread,
+        row.conversation_id,
+        p.user_id,
+      );
+    }
   }
 }

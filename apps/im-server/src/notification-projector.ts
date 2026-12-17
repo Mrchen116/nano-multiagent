@@ -329,7 +329,8 @@ function projectSingleHint(
     (typeof data.thread_root_message_id === 'string' && data.thread_root_message_id) ||
     storedMsg?.thread_root_id ||
     undefined;
-  const targetRoute = cid ? buildConversationRoute(cid, convType === 'group' ? threadRoot : undefined) : '/chat';
+  const tracksThread = Boolean(threadRoot && conv && !conv.external_source);
+  const targetRoute = cid ? buildConversationRoute(cid, tracksThread ? threadRoot : undefined) : '/chat';
 
   const rawContent =
     typeof data.content === 'string' ? data.content : (storedMsg?.content ?? '');
@@ -373,7 +374,7 @@ function projectSingleHint(
     ...(convType ? { conversation_type: convType } : {}),
     ...(convTitle ? { conversation_title: convTitle } : {}),
     conversation_unread: conversationUnread,
-    ...(convType === 'group' && threadRoot ? { thread_root_message_id: threadRoot } : {}),
+    ...(tracksThread ? { thread_root_message_id: threadRoot } : {}),
     ...(senderName ? { sender_name: senderName } : {}),
     target_route: targetRoute,
   };
