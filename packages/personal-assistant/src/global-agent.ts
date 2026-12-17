@@ -22,7 +22,7 @@ import { argumentsObject, logicalEvents } from './presentation.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -108,7 +108,7 @@ export class GlobalAgent {
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     const relay=options.relay,runtime=options.runtime;
-    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload)=>relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
+    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
       runtime:{onNotification:runtime.onNotification.bind(runtime),request:(method,params)=>runtime.request(method,options.store.executionPayload(params))}};
     this.options=options;
     options.inbox.attachToolReferences(options.store.toolReferences);
@@ -1462,6 +1462,7 @@ export class GlobalAgent {
     if(call.method==='send_user_message' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may represent its owner');
     if(call.method==='agent_creation' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may create Agents');
     if(call.method==='agent_management' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may manage Agents');
+    if(call.method==='node_management' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may manage computers/nodes');
     if (
       (call.method === 'credential.handoff.create'
         || call.method === 'credential.handoff.clear_fence'
@@ -1559,6 +1560,10 @@ export class GlobalAgent {
       if (call.method === 'agent_management') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
         return this.personal.manageAgent(personalConfig,binding,call);
+      }
+      if (call.method === 'node_management') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return this.personal.manageNode(personalConfig,binding,call);
       }
       if (call.method === 'credential.handoff.create') {
         const lifecycleRevision = call.lifecycle_revision ?? this.options.store.lifecycle.assert(call.agentId);

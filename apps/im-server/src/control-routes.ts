@@ -26,16 +26,9 @@ import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {CLI_PROBE_REQUEST_TIMEOUT_MS} from './node-rpc.js';
+import {deleteNodeAcpWorker, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
-import {
-  inspectionTimeouts,
-  isCustomAcpWorkerRuntime,
-  normalizeCustomAcpWorkerUpsert,
-  normalizeNodeWorkerRuntimes,
-  type CustomAcpWorkerRuntime,
-  type WorkerRuntime,
-} from '@nano/product-contracts';
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
 import {catalogReads, type CatalogRead, type CatalogScope} from './catalog-reads.js';
 function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProfileRecord {
@@ -192,28 +185,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) fail(503, "target_node_id is not connected");
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
-      CLI_PROBE_REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.workers.refresh", {}, controller.signal);
-      if (!response) fail(503, "target_node_id is not connected");
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        fail(502, response.message || "Worker model refresh failed");
-      }
-      catalogs.invalidateNode(nodeId);
-      return { node_id: nodeId, worker_runtimes: response.worker_runtimes ?? [] };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, "Worker refresh timed out");
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return refreshNodeWorkers(ctx, u.owner_id, nodeId);
   }});
   app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
     const u = await user(req);
@@ -241,168 +213,21 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const raw = body(req);
-    const hasRuntimes = Object.prototype.hasOwnProperty.call(raw, "worker_runtimes");
-    const hasApproval = Object.prototype.hasOwnProperty.call(raw, "tool_approval_model");
-    if (!hasRuntimes && !hasApproval) {
-      fail(422, { code: "invalid_node_runtime_settings", message: "Provide worker_runtimes or tool_approval_model" });
-    }
-    let workerRuntimesInput: WorkerRuntime[] | undefined;
-    if (hasRuntimes) {
-      if (!Array.isArray(raw.worker_runtimes)) {
-        fail(422, { code: "invalid_worker_runtimes", message: "worker_runtimes must be a non-empty list" });
-      }
-      try {
-        const requestedCustom = new Set<CustomAcpWorkerRuntime>(
-          raw.worker_runtimes.filter((item): item is CustomAcpWorkerRuntime => isCustomAcpWorkerRuntime(item)),
-        );
-        workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes, undefined, requestedCustom);
-      } catch (error) {
-        fail(422, {
-          code: "invalid_worker_runtimes",
-          message: error instanceof Error ? error.message : "Invalid worker_runtimes",
-        });
-      }
-    }
-    let approvalModelInput: string | null | undefined;
-    if (hasApproval) {
-      if (raw.tool_approval_model !== null && typeof raw.tool_approval_model !== "string") {
-        fail(422, { code: "invalid_node_runtime_settings", message: "tool_approval_model must be a string or null" });
-      }
-      approvalModelInput = raw.tool_approval_model === null ? null : raw.tool_approval_model.trim() || null;
-    }
-
-    const payload: NodeInput<"node.runtime_settings.update"> = {
-      ...(workerRuntimesInput !== undefined ? { worker_runtimes: workerRuntimesInput as [WorkerRuntime, ...WorkerRuntime[]] } : {}),
-      ...(approvalModelInput !== undefined ? { tool_approval_model: approvalModelInput } : {}),
-    };
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Node runtime settings update timed out"), { statusCode: 504 })),
-      15_000,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.runtime_settings.update", payload, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to update node runtime settings";
-        if (code === "invalid_worker_runtimes" || code === "unregistered_approval_model" || code === "invalid_node_runtime_settings") {
-          fail(422, { code, message });
-        }
-        if (code === "node_updating") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-        tool_approval_model: response.tool_approval_model ?? null,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "runtime_settings_timeout", message: "Node runtime settings update timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return updateNodeRuntimeSettings(ctx, u.owner_id, nodeId, body(req));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.upsertAcpWorker), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     const runtimeId = controlRouteId(req, "runtime_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const raw = body(req);
-    let normalized: ReturnType<typeof normalizeCustomAcpWorkerUpsert>;
-    try {
-      normalized = normalizeCustomAcpWorkerUpsert(runtimeId, raw);
-    } catch (error) {
-      fail(422, {
-        code: "invalid_acp_worker",
-        message: error instanceof Error ? error.message : "Invalid custom ACP worker configuration",
-      });
-    }
-    const payload: NodeInput<"node.acp_workers.upsert"> = {
-      runtime_id: normalized.runtimeId,
-      ...normalized.input,
-    };
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Custom ACP worker save timed out"), { statusCode: 504 })),
-      CLI_PROBE_REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.acp_workers.upsert", payload, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to save custom ACP worker";
-        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
-        if (code === "node_updating") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-        catalog_item: response.catalog_item!,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker save timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return upsertNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId, body(req));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.deleteAcpWorker), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     const runtimeId = controlRouteId(req, "runtime_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (!isCustomAcpWorkerRuntime(runtimeId)) {
-      fail(422, { code: "invalid_acp_worker", message: "runtime_id must be a valid acp:<slug> identifier" });
-    }
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Custom ACP worker delete timed out"), { statusCode: 504 })),
-      15_000,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.acp_workers.delete", { runtime_id: runtimeId }, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to delete custom ACP worker";
-        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
-        if (code === "acp_worker_not_found") fail(404, { code, message });
-        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime" || code === "acp_worker_in_use_by_main_agent") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker delete timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return deleteNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId);
   }});
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');

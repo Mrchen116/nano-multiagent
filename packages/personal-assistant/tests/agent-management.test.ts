@@ -5,14 +5,15 @@ import type { ProductCall } from '../src/global-agent.js';
 import { PersonalAssistant } from '../src/personal-assistant.js';
 import { InboxStore } from '../src/inbox.js';
 import { NodeStore } from '../src/store.js';
+import { toolPresentation } from '../src/presentation.js';
 
 function setup() {
   const store = new NodeStore(':memory:', 'owner');
   const inbox = new InboxStore(':memory:');
-  const calls: { type: string; payload: Record<string, unknown> }[] = [];
+  const calls: { type: string; payload: Record<string, unknown>; options?: { priority?: 'control' | 'normal'; timeoutMs?: number } }[] = [];
   const relay = {
-    request: async (type: string, payload: Record<string, unknown>) => {
-      calls.push({ type, payload });
+    request: async (type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }) => {
+      calls.push({ type, payload, options });
       return { payload: { ok: true, result: { agents: [] } } };
     },
   };
@@ -22,7 +23,7 @@ function setup() {
     provider: 'p',
     model: 'm',
     mode: 'global',
-    toolAllowlist: ['agent_creation', 'agent_management'],
+    toolAllowlist: ['agent_creation', 'agent_management', 'node_management'],
     personal: { bindingId: 'binding', ownerId: 'owner', conversationId: 'c_owner', epoch: 1 },
   };
   const binding: SessionBinding = {
@@ -124,7 +125,132 @@ it('resolves compact source_message_id references for agent_management calls', (
       changes: { display_name: '禅' },
     });
     expect(resolved.source_message_id).toBe('msg_real_long_identifier_123456');
+
+    const resolvedNode = refs.arguments('pa', 'node_management', {
+      action: 'rename',
+      node_id: 'node-b',
+      source_message_id: shortId,
+      alias: 'Office Mac',
+    });
+    expect(resolvedNode.source_message_id).toBe('msg_real_long_identifier_123456');
   } finally {
     store.close();
   }
+});
+
+it('forwards node_management with target_node_id, per-action timeoutMs, allowlist guards, and agent set_enabled/reconnect timeouts', async () => {
+  const f = setup();
+  try {
+    await f.pa.manageNode(f.config, f.binding, {
+      ...f.baseCall,
+      method: 'node_management',
+      args: { action: 'get', node_id: 'node-b' },
+    });
+    expect(f.calls.at(-1)).toMatchObject({
+      type: 'pa.node.management',
+      payload: {
+        node_id: 'node-a',
+        target_node_id: 'node-b',
+        agent_id: 'pa',
+        binding_id: 'binding',
+      },
+      options: { timeoutMs: 35_000 },
+    });
+
+    await f.pa.manageNode(f.config, f.binding, {
+      ...f.baseCall,
+      method: 'node_management',
+      args: { action: 'refresh_workers', node_id: 'node-b', source_message_id: 'm1' },
+    });
+    expect(f.calls.at(-1)?.options).toEqual({ timeoutMs: 70_000 });
+
+    await f.pa.manageNode(f.config, f.binding, {
+      ...f.baseCall,
+      method: 'node_management',
+      args: { action: 'rename', node_id: 'node-b', source_message_id: 'm1', alias: 'Studio' },
+    });
+    expect(f.calls.at(-1)?.options).toBeUndefined();
+
+    // agent_management set_enabled defaults lifecycle_request_id from callId (preserving transport request_id), reconnect uses 90_000ms timeout
+    await f.pa.manageAgent(f.config, f.binding, {
+      ...f.baseCall,
+      args: { action: 'set_enabled', agent_id: 'bot-1', source_message_id: 'm1', enabled: false, expected_lifecycle_revision: 1 },
+    });
+    expect(f.calls.at(-1)?.payload.lifecycle_request_id).toBe('pa-lifecycle:call-1');
+    expect(f.calls.at(-1)?.payload.request_id).not.toBe('pa-lifecycle:call-1');
+
+    await f.pa.manageAgent(f.config, f.binding, {
+      ...f.baseCall,
+      args: { action: 'reconnect', agent_id: 'bot-1', source_message_id: 'm1' },
+    });
+    expect(f.calls.at(-1)?.options).toEqual({ timeoutMs: 90_000 });
+
+    // Guards
+    await expect(f.pa.manageNode(f.config, f.binding, { ...f.baseCall, method: 'node_management', sessionId: 'child', args: { action: 'list' } }))
+      .rejects.toThrow('main PA');
+    await expect(f.pa.manageNode({ ...f.config, toolAllowlist: ['agent_management'] }, f.binding, { ...f.baseCall, method: 'node_management', args: { action: 'list' } }))
+      .rejects.toThrow('not enabled');
+
+    // Unknown relay delivery degrades writes to unknown, rethrows reads
+    f.relay.request = async () => {
+      throw new RelayDeliveryError('Lost ACK', 'unknown');
+    };
+    expect(await f.pa.manageNode(f.config, f.binding, {
+      ...f.baseCall,
+      method: 'node_management',
+      args: { action: 'rename', node_id: 'node-b', source_message_id: 'm1', alias: 'X' },
+    })).toMatchObject({ status: 'unknown', node_id: 'node-b' });
+    expect(await f.pa.manageAgent(f.config, f.binding, {
+      ...f.baseCall,
+      args: { action: 'reconnect', agent_id: 'bot-1', source_message_id: 'm1' },
+    })).toMatchObject({ status: 'unknown', agent_id: 'bot-1' });
+    await expect(f.pa.manageNode(f.config, f.binding, {
+      ...f.baseCall,
+      method: 'node_management',
+      args: { action: 'get', node_id: 'node-b' },
+    })).rejects.toThrow('Lost ACK');
+  } finally {
+    f.inbox.close();
+    f.store.close();
+  }
+});
+
+it('redacts node_management acp_worker.env_updates values in toolPresentation projections', () => {
+  const callEvent = {
+    seq: 1,
+    time: 1000,
+    type: 'tool/call',
+    data: {
+      callId: 'c1',
+      name: 'node_management',
+      arguments: JSON.stringify({
+        action: 'upsert_acp_worker',
+        node_id: 'n1',
+        runtime_id: 'acp:kimi',
+        acp_worker: {
+          display_name: 'Kimi',
+          command: 'kimi',
+          args: ['--acp'],
+          env_updates: [
+            { key: 'KIMI_API_KEY', value: 'sk-super-secret-value' },
+            { key: 'REMOVE_ME', value: null },
+          ],
+        },
+      }),
+    },
+  } as any;
+  const presented = toolPresentation(callEvent, [callEvent])!;
+  expect(JSON.stringify(presented)).not.toContain('sk-super-secret-value');
+  expect((presented.input as any).acp_worker.env_updates).toEqual([
+    { key: 'KIMI_API_KEY', value: '[REDACTED]' },
+    { key: 'REMOVE_ME', value: null },
+  ]);
+
+  const malformed = {
+    ...callEvent,
+    data: { ...callEvent.data, arguments: '{"action":"upsert_acp_worker","acp_worker":{"env_updates":[{"key":"K","value":"sk-truncated-secret"' },
+  } as any;
+  const presentedMalformed = toolPresentation(malformed, [malformed])!;
+  expect(JSON.stringify(presentedMalformed)).not.toContain('sk-truncated-secret');
+  expect((presentedMalformed.input as any).raw).toBe('[REDACTED]');
 });

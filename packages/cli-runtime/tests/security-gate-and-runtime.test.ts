@@ -151,6 +151,41 @@ describe('HostToolSecurityGate fail-closed & interactive approval matrix', () =>
     const validSrc = gate.evaluate('agent_management', { action: 'update', source_message_id: 'msg_owner_1' }, interactiveTurn);
     expect(validSrc.allow && !validSrc.requiresHumanApproval).toBe(true);
   });
+
+  it('fail-closes both reads and writes of node_management and agent_management on external_event and unattended turns, while allowing interactive reads without approval prompts', () => {
+    // External event blocks reads AND writes for both tools
+    expect(gate.evaluate('node_management', { action: 'list' }, externalTurn).allow).toBe(false);
+    expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'X', source_message_id: 'm1' }, externalTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'list' }, externalTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'get', agent_id: 'a1' }, externalTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'reconnect', agent_id: 'a1', source_message_id: 'm1' }, externalTurn).allow).toBe(false);
+
+    // Unattended (schedule/heartbeat) blocks reads AND writes for both tools even when unattendedFallback='allow'
+    expect(gate.evaluate('node_management', { action: 'list' }, unattendedAllowTurn).allow).toBe(false);
+    expect(gate.evaluate('node_management', { action: 'get', node_id: 'n1' }, unattendedAllowTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'list' }, unattendedAllowTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'get_role', agent_id: 'a1' }, unattendedAllowTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'set_enabled', agent_id: 'a1', enabled: false, source_message_id: 'm1' }, unattendedAllowTurn).allow).toBe(false);
+
+    // Interactive reads pass without extra approval prompts
+    const nodeRead = gate.evaluate('node_management', { action: 'list' }, interactiveTurn);
+    expect(nodeRead).toEqual({ allow: true, requiresHumanApproval: false });
+    const agentRead = gate.evaluate('agent_management', { action: 'get', agent_id: 'a1' }, interactiveTurn);
+    expect(agentRead).toEqual({ allow: true, requiresHumanApproval: false });
+
+    // Interactive writes require current turn's verified owner source_message_id
+    expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'Studio' }, interactiveTurn).allow).toBe(false);
+    expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'Studio', source_message_id: 'stale_msg' }, interactiveTurn).allow).toBe(false);
+    expect(gate.evaluate('node_management', { action: 'rename', node_id: 'n1', alias: 'Studio', source_message_id: 'msg_owner_1' }, interactiveTurn)).toEqual({
+      allow: true,
+      requiresHumanApproval: false,
+    });
+    expect(gate.evaluate('agent_management', { action: 'reconnect', agent_id: 'a1', force_unverified: true, source_message_id: 'stale_msg' }, interactiveTurn).allow).toBe(false);
+    expect(gate.evaluate('agent_management', { action: 'reconnect', agent_id: 'a1', force_unverified: true, source_message_id: 'msg_owner_1' }, interactiveTurn)).toEqual({
+      allow: true,
+      requiresHumanApproval: false,
+    });
+  });
 });
 
 describe('CliMainRuntime end-to-end turn, streaming, commands, and health signaling', () => {

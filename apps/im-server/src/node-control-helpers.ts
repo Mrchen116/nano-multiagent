@@ -1,0 +1,383 @@
+import {
+  compareWorkerRuntimes,
+  isCustomAcpWorkerRuntime,
+  isWorkerRuntime,
+  normalizeCustomAcpWorkerUpsert,
+  normalizeNodeWorkerRuntimes,
+  type CustomAcpWorkerMetadata,
+  type CustomAcpWorkerRuntime,
+  type WorkerModelOption,
+  type WorkerRuntime,
+  type WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts';
+import type { NodeInput } from '@nano/product-contracts/node-rpc';
+import { fail, type ImContext } from './context.js';
+import { requireOwnedNode } from './agent-creation.js';
+import { settingsConnection } from './agent-settings.js';
+import { catalogReads } from './catalog-reads.js';
+import { CLI_PROBE_REQUEST_TIMEOUT_MS } from './node-rpc.js';
+import { isRecord } from './node-rpc-values.js';
+
+export type NormalizedWorkerRuntimeItem = WorkerRuntimeCatalogItem & {
+  source: 'builtin' | 'custom_acp';
+};
+
+/** Normalize one node worker runtime catalog entry, ensuring `source` is explicit and ACP metadata exposes `env_keys` only.
+ *
+ * Args:
+ *   raw: Untrusted catalog item returned by a node RPC.
+ * Returns:
+ *   Normalized catalog item or null when `runtime` is unrecognized.
+ */
+export function normalizeNodeWorkerRuntimeItem(raw: unknown): NormalizedWorkerRuntimeItem | null {
+  if (!isRecord(raw) || !isWorkerRuntime(raw.runtime)) return null;
+  const runtime = raw.runtime;
+  const source: 'builtin' | 'custom_acp' =
+    raw.source === 'builtin' || raw.source === 'custom_acp'
+      ? raw.source
+      : isCustomAcpWorkerRuntime(runtime)
+        ? 'custom_acp'
+        : 'builtin';
+
+  let acp: CustomAcpWorkerMetadata | undefined;
+  if (isRecord(raw.acp) && typeof raw.acp.command === 'string' && raw.acp.command.trim()) {
+    const args = Array.isArray(raw.acp.args)
+      ? raw.acp.args.filter((item): item is string => typeof item === 'string')
+      : [];
+    const envKeys = Array.isArray(raw.acp.env_keys)
+      ? raw.acp.env_keys.filter((item): item is string => typeof item === 'string')
+      : [];
+    const mode = raw.acp.mode === null || typeof raw.acp.mode === 'string' ? raw.acp.mode : undefined;
+    acp = {
+      command: raw.acp.command,
+      args,
+      ...(mode !== undefined ? { mode } : {}),
+      env_keys: envKeys,
+    };
+  }
+
+  const models: WorkerModelOption[] = Array.isArray(raw.models)
+    ? raw.models.flatMap(entry => {
+        if (!isRecord(entry) || typeof entry.id !== 'string') return [];
+        const reasoningEfforts = Array.isArray(entry.reasoning_efforts)
+          ? entry.reasoning_efforts.filter((item): item is string => typeof item === 'string')
+          : undefined;
+        return [{
+          id: entry.id,
+          ...(typeof entry.display_name === 'string' ? { display_name: entry.display_name } : {}),
+          ...(typeof entry.is_default === 'boolean' ? { is_default: entry.is_default } : {}),
+          ...(reasoningEfforts ? { reasoning_efforts: reasoningEfforts } : {}),
+          ...(entry.default_reasoning_effort === null || typeof entry.default_reasoning_effort === 'string'
+            ? { default_reasoning_effort: entry.default_reasoning_effort }
+            : {}),
+        }];
+      })
+    : [];
+
+  const probeStatus =
+    raw.model_probe_status === 'ready'
+    || raw.model_probe_status === 'cached'
+    || raw.model_probe_status === 'unavailable'
+    || raw.model_probe_status === 'unprobed'
+      ? raw.model_probe_status
+      : 'unprobed';
+
+  const authStatus =
+    raw.auth_status === 'authenticated'
+    || raw.auth_status === 'unauthenticated'
+    || raw.auth_status === 'unknown'
+      ? raw.auth_status
+      : undefined;
+
+  const unreadyReason =
+    raw.unready_reason === null
+    || raw.unready_reason === 'not_installed'
+    || raw.unready_reason === 'not_logged_in'
+    || raw.unready_reason === 'auth_probe_failed'
+    || raw.unready_reason === 'no_llm_api'
+    || raw.unready_reason === 'acp_handshake_failed'
+      ? raw.unready_reason
+      : undefined;
+
+  return {
+    runtime,
+    ...(typeof raw.display_name === 'string' ? { display_name: raw.display_name } : {}),
+    source,
+    ...(acp ? { acp } : {}),
+    enabled: Boolean(raw.enabled),
+    available: Boolean(raw.available),
+    resolved_path: typeof raw.resolved_path === 'string' ? raw.resolved_path : null,
+    detail: typeof raw.detail === 'string' ? raw.detail : '',
+    model_probe_status: probeStatus,
+    default_model: typeof raw.default_model === 'string' ? raw.default_model : null,
+    models,
+    checked_at: typeof raw.checked_at === 'string' ? raw.checked_at : null,
+    ...(authStatus !== undefined ? { auth_status: authStatus } : {}),
+    ...(typeof raw.ready_for_main === 'boolean' ? { ready_for_main: raw.ready_for_main } : {}),
+    ...(unreadyReason !== undefined ? { unready_reason: unreadyReason } : {}),
+    ...(raw.auth_checked_at === null || typeof raw.auth_checked_at === 'string'
+      ? { auth_checked_at: raw.auth_checked_at }
+      : {}),
+  };
+}
+
+/** Normalize an array of worker runtime catalog entries returned by a node RPC. */
+export function normalizeNodeWorkerRuntimeCatalog(raw: unknown): NormalizedWorkerRuntimeItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(normalizeNodeWorkerRuntimeItem)
+    .filter((item): item is NormalizedWorkerRuntimeItem => item !== null);
+}
+
+/** Extract enabled worker runtime IDs in canonical display order. */
+export function enabledWorkerRuntimesFromCatalog(items: readonly WorkerRuntimeCatalogItem[]): WorkerRuntime[] {
+  return [...new Set(items.filter(item => item.enabled).map(item => item.runtime))].sort(compareWorkerRuntimes);
+}
+
+/** Refresh live worker runtime and model catalog on an owned online node. */
+export async function refreshNodeWorkers(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  options?: { structuredErrors?: boolean },
+): Promise<{ node_id: string; worker_runtimes: NormalizedWorkerRuntimeItem[] }> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    if (options?.structuredErrors) {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    fail(503, 'target_node_id is not connected');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Worker refresh timed out'), { statusCode: 504 })),
+    CLI_PROBE_REQUEST_TIMEOUT_MS,
+  );
+  try {
+    const response = await ctx.gateway.request(nodeId, 'node.workers.refresh', {}, controller.signal);
+    if (!response) {
+      if (options?.structuredErrors) {
+        fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+      }
+      fail(503, 'target_node_id is not connected');
+    }
+    if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+      const code = String(response.error_code);
+      const message = response.message || 'Worker model refresh failed';
+      if (options?.structuredErrors) {
+        if (code === 'node_updating') fail(409, { code, message });
+        fail(502, { code, message });
+      }
+      fail(502, message);
+    }
+    catalogReads(ctx).invalidateNode(nodeId);
+    return {
+      node_id: nodeId,
+      worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
+    };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (options?.structuredErrors) {
+        fail(504, { code: 'worker_refresh_timeout', message: 'Worker refresh timed out' });
+      }
+      fail(504, 'Worker refresh timed out');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Validate and apply online node runtime settings (`worker_runtimes` and/or `tool_approval_model`). */
+export async function updateNodeRuntimeSettings(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  raw: Record<string, unknown>,
+): Promise<{
+  node_id: string;
+  worker_runtimes: NormalizedWorkerRuntimeItem[];
+  tool_approval_model: string | null;
+}> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  const hasRuntimes = Object.prototype.hasOwnProperty.call(raw, 'worker_runtimes') && raw.worker_runtimes !== undefined;
+  const hasApproval = Object.prototype.hasOwnProperty.call(raw, 'tool_approval_model') && raw.tool_approval_model !== undefined;
+  if (!hasRuntimes && !hasApproval) {
+    fail(422, { code: 'invalid_node_runtime_settings', message: 'Provide worker_runtimes or tool_approval_model' });
+  }
+  let workerRuntimesInput: WorkerRuntime[] | undefined;
+  if (hasRuntimes) {
+    if (!Array.isArray(raw.worker_runtimes)) {
+      fail(422, { code: 'invalid_worker_runtimes', message: 'worker_runtimes must be a non-empty list' });
+    }
+    try {
+      const requestedCustom = new Set<CustomAcpWorkerRuntime>(
+        raw.worker_runtimes.filter((item): item is CustomAcpWorkerRuntime => isCustomAcpWorkerRuntime(item)),
+      );
+      workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes, undefined, requestedCustom);
+    } catch (error) {
+      fail(422, {
+        code: 'invalid_worker_runtimes',
+        message: error instanceof Error ? error.message : 'Invalid worker_runtimes',
+      });
+    }
+  }
+  let approvalModelInput: string | null | undefined;
+  if (hasApproval) {
+    if (raw.tool_approval_model !== null && typeof raw.tool_approval_model !== 'string') {
+      fail(422, { code: 'invalid_node_runtime_settings', message: 'tool_approval_model must be a string or null' });
+    }
+    approvalModelInput = raw.tool_approval_model === null ? null : raw.tool_approval_model.trim() || null;
+  }
+
+  const payload: NodeInput<'node.runtime_settings.update'> = {
+    ...(workerRuntimesInput !== undefined ? { worker_runtimes: workerRuntimesInput as [WorkerRuntime, ...WorkerRuntime[]] } : {}),
+    ...(approvalModelInput !== undefined ? { tool_approval_model: approvalModelInput } : {}),
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Node runtime settings update timed out'), { statusCode: 504 })),
+    15_000,
+  );
+  try {
+    const response = await ctx.gateway.request(nodeId, 'node.runtime_settings.update', payload, controller.signal);
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+      const code = response.error_code;
+      const message = response.message || 'Failed to update node runtime settings';
+      if (code === 'invalid_worker_runtimes' || code === 'unregistered_approval_model' || code === 'invalid_node_runtime_settings') {
+        fail(422, { code, message });
+      }
+      if (code === 'node_updating') fail(409, { code, message });
+      fail(502, { code, message });
+    }
+    catalogReads(ctx).invalidateNode(nodeId);
+    return {
+      node_id: nodeId,
+      worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
+      tool_approval_model: response.tool_approval_model ?? null,
+    };
+  } catch (error) {
+    if (controller.signal.aborted) fail(504, { code: 'runtime_settings_timeout', message: 'Node runtime settings update timed out' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Validate and save a custom ACP worker definition on an owned online node. */
+export async function upsertNodeAcpWorker(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  runtimeId: string,
+  raw: unknown,
+): Promise<{
+  node_id: string;
+  worker_runtimes: NormalizedWorkerRuntimeItem[];
+  catalog_item: NormalizedWorkerRuntimeItem;
+}> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  let normalized: ReturnType<typeof normalizeCustomAcpWorkerUpsert>;
+  try {
+    normalized = normalizeCustomAcpWorkerUpsert(runtimeId, raw);
+  } catch (error) {
+    fail(422, {
+      code: 'invalid_acp_worker',
+      message: error instanceof Error ? error.message : 'Invalid custom ACP worker configuration',
+    });
+  }
+  const payload: NodeInput<'node.acp_workers.upsert'> = {
+    runtime_id: normalized.runtimeId,
+    ...normalized.input,
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Custom ACP worker save timed out'), { statusCode: 504 })),
+    CLI_PROBE_REQUEST_TIMEOUT_MS,
+  );
+  try {
+    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.upsert', payload, controller.signal);
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+      const code = response.error_code;
+      const message = response.message || 'Failed to save custom ACP worker';
+      if (code === 'invalid_acp_worker' || code === 'invalid_worker_runtimes') fail(422, { code, message });
+      if (code === 'node_updating') fail(409, { code, message });
+      fail(502, { code, message });
+    }
+    catalogReads(ctx).invalidateNode(nodeId);
+    const workerRuntimes = normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []);
+    const catalogItem = normalizeNodeWorkerRuntimeItem(response.catalog_item)
+      ?? workerRuntimes.find(item => item.runtime === normalized.runtimeId);
+    if (!catalogItem) fail(502, { code: 'invalid_acp_worker_response', message: 'Node did not return saved custom ACP worker' });
+    return {
+      node_id: nodeId,
+      worker_runtimes: workerRuntimes,
+      catalog_item: catalogItem,
+    };
+  } catch (error) {
+    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker save timed out' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Delete a custom ACP worker definition from an owned online node. */
+export async function deleteNodeAcpWorker(
+  ctx: ImContext,
+  ownerId: string,
+  nodeId: string,
+  runtimeId: string,
+): Promise<{
+  node_id: string;
+  worker_runtimes: NormalizedWorkerRuntimeItem[];
+}> {
+  requireOwnedNode(ctx, nodeId, ownerId);
+  if (!isCustomAcpWorkerRuntime(runtimeId)) {
+    fail(422, { code: 'invalid_acp_worker', message: 'runtime_id must be a valid acp:<slug> identifier' });
+  }
+  if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
+  if (!settingsConnection(ctx, { owner_id: ownerId, node_id: nodeId })) {
+    fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(Object.assign(new Error('Custom ACP worker delete timed out'), { statusCode: 504 })),
+    15_000,
+  );
+  try {
+    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.delete', { runtime_id: runtimeId }, controller.signal);
+    if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+      const code = response.error_code;
+      const message = response.message || 'Failed to delete custom ACP worker';
+      if (code === 'invalid_acp_worker' || code === 'invalid_worker_runtimes') fail(422, { code, message });
+      if (code === 'acp_worker_not_found') fail(404, { code, message });
+      if (code === 'node_updating' || code === 'cannot_delete_last_enabled_runtime' || code === 'acp_worker_in_use_by_main_agent') {
+        fail(409, { code, message });
+      }
+      fail(502, { code, message });
+    }
+    catalogReads(ctx).invalidateNode(nodeId);
+    return {
+      node_id: nodeId,
+      worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
+    };
+  } catch (error) {
+    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}

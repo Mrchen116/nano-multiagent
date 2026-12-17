@@ -442,17 +442,64 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'PA only. List, then get or get_role by agent_id. Updates need owner source_message_id and either changes with expected_profile_version or role content with expected_role_version. Reload to verify uncertain changes.',
+    description: 'PA only. Load nano-agent-management when available. Call list, get, or get_role ONLY for an explicit owner management query or a prerequisite lookup strictly needed for an explicit owner request—never patrol proactively or query during background/scheduled/heartbeat/external-event/group-observation/non-owner turns. Prerequisite lookups need no extra confirmation. Writes (update, update_role, set_enabled, reconnect) require explicit owner authorization and owner source_message_id (plus expected_profile_version for update, expected_role_version for update_role, expected_lifecycle_revision for set_enabled unless retry_stop=true). For reconnect, never pass force_unverified=true first; only retry with force_unverified=true after verification_uncertain and explicit owner confirmation using the new confirmation message ID. Reload to verify uncertain changes.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role'] },
+        action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role', 'set_enabled', 'reconnect'] },
         agent_id: { type: 'string' },
         source_message_id: { type: 'string' },
-        expected_profile_version: { type: 'integer' },
+        expected_profile_version: { type: 'integer', minimum: 1 },
         changes: { type: 'object', properties: { execution_mode: { type: 'string', enum: ['native', 'super'], description: 'Global only. Native uses the main engine directly (default for new Agents). Super enables background Workers. Switching requires idle work and starts a new context.' } }, description: 'Partial configuration patch including main_runtime. Check target readiness with get. Switching resets omitted model and effort. Approval strategy, workspace_root and work_mode are read-only.', additionalProperties: true },
         expected_role_version: { type: ['string', 'null'] },
         content: { type: 'string' },
+        enabled: { type: 'boolean' },
+        expected_lifecycle_revision: { type: 'integer', minimum: 1 },
+        request_id: { type: 'string' },
+        retry_stop: { type: 'boolean' },
+        force_unverified: { type: 'boolean' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'node_management',
+    description: 'PA only. Load nano-node-management when available. Call list or get ONLY for an explicit owner management query or a prerequisite lookup strictly needed for an explicit owner request—never patrol proactively or query during background/scheduled/heartbeat/external-event/group-observation/non-owner turns. Prerequisite lookups need no extra confirmation. Writes (rename, refresh_workers, update_runtime_settings, upsert_acp_worker, delete_acp_worker) require explicit owner authorization and owner source_message_id. Never triggers/cancels node updates/reboots, never binds/revokes nodes, and never touches API keys or passwords. upsert_acp_worker replaces display_name/command/args/mode as a complete definition (load via get and preserve mode; omit env_updates to keep existing env vars). Report errors and degraded failure_category only in owner-only chats.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'rename', 'refresh_workers', 'update_runtime_settings', 'upsert_acp_worker', 'delete_acp_worker'] },
+        node_id: { type: 'string' },
+        source_message_id: { type: 'string' },
+        alias: { type: 'string' },
+        worker_runtimes: { type: 'array', items: { type: 'string' } },
+        tool_approval_model: { type: ['string', 'null'] },
+        runtime_id: { type: 'string' },
+        acp_worker: {
+          type: 'object',
+          properties: {
+            display_name: { type: 'string' },
+            command: { type: 'string' },
+            args: { type: 'array', items: { type: 'string' } },
+            mode: { type: ['string', 'null'] },
+            env_updates: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string' },
+                  value: { type: ['string', 'null'] },
+                },
+                required: ['key', 'value'],
+                additionalProperties: false,
+              },
+            },
+            enable: { type: 'boolean' },
+          },
+          required: ['display_name', 'command', 'args'],
+          additionalProperties: false,
+        },
       },
       required: ['action'],
       additionalProperties: false,
@@ -537,6 +584,7 @@ const DIRECT_PRODUCT_CALL_TOOLS = new Set<ProductCallMethod>([
   'personal_sources',
   'agent_creation',
   'agent_management',
+  'node_management',
 ]);
 
 /**
@@ -630,11 +678,11 @@ export class HostMcpGateway {
   listHostTools(): HostMcpToolSchema[] {
     const base = CORE_HOST_TOOL_SCHEMAS.filter(tool => {
       if (this.options.mode === 'single_thread') {
-        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
+        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
           return false;
         }
       }
-      if (!this.options.personal && ['send_user_message', 'personal_sources', 'agent_creation', 'agent_management'].includes(tool.name)) {
+      if (!this.options.personal && ['send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management'].includes(tool.name)) {
         return false;
       }
       if (!this.options.scheduler && tool.name.startsWith('schedule_')) return false;
@@ -720,7 +768,7 @@ export class HostMcpGateway {
   ): Promise<{ isError?: boolean; content: Array<Record<string, unknown>> }> {
     const turn = this.options.getActiveTurn();
     if (!turn) return { isError: true, content: [{ type: 'text', text: 'No active CLI turn.' }] };
-    this.options.onToolTrace?.({ phase: 'start', callId, tool: toolName, args });
+    this.options.onToolTrace?.({ phase: 'start', callId, tool: toolName, args: redactHostToolTraceArgs(toolName, args) });
 
     try {
       if (!this.listTools(mode).some(tool => tool.name === toolName)) {
@@ -945,6 +993,25 @@ async function fileExists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function redactHostToolTraceArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (toolName !== 'node_management') return args;
+  const acpWorker = args.acp_worker;
+  if (!acpWorker || typeof acpWorker !== 'object' || Array.isArray(acpWorker)) return args;
+  const workerObj = acpWorker as Record<string, unknown>;
+  if (!Array.isArray(workerObj.env_updates)) return args;
+  return {
+    ...args,
+    acp_worker: {
+      ...workerObj,
+      env_updates: workerObj.env_updates.map(entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+        const item = entry as Record<string, unknown>;
+        return typeof item.value === 'string' ? { ...item, value: '[REDACTED]' } : item;
+      }),
+    },
+  };
 }
 
 function toolResultFailed(tool: string, value: unknown): boolean {

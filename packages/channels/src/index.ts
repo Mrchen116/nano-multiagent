@@ -70,6 +70,7 @@ interface Pending {
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
   control: boolean;
+  timeoutMs?: number;
 }
 /** Owns the existing IM socket protocol; durable delivery and retry decisions belong to its caller. */
 export class WebRelayConnection {
@@ -123,7 +124,7 @@ export class WebRelayConnection {
    *   RelayDeliveryError: Carries rejected, not-sent, or unknown delivery status. The
    *   caller must reconcile unknown delivery before retrying; this transport never replays.
    */
-  request(type: string, payload: Record<string, unknown>, options: {priority?:'control'|'normal'} = {}): Promise<ProtocolFrame> {
+  request(type: string, payload: Record<string, unknown>, options: {priority?:'control'|'normal'; timeoutMs?: number} = {}): Promise<ProtocolFrame> {
     if (!this.ready || type === 'node.register' || type === 'node.heartbeat') {
       return Promise.reject(new RelayDeliveryError('Relay is not ready for this business request', 'not-sent'));
     }
@@ -131,7 +132,7 @@ export class WebRelayConnection {
     if (preserve) this.releaseServerRequest(payload.request_id as string);
     if (!preserve && typeof payload.request_id === 'string' && inspectionReplies.has(type))
       return Promise.reject(new RelayDeliveryError('Server inspection request expired', 'not-sent'));
-    return this.enqueue({ type, payload: this.correlated && !preserve ? {...payload,request_id:randomUUID()} : payload },options.priority);
+    return this.enqueue({ type, payload: this.correlated && !preserve ? {...payload,request_id:randomUUID()} : payload }, options.priority, options.timeoutMs);
   }
 
   /** Cancels timers, rejects outstanding work, and closes the owned socket without replay. */
@@ -226,7 +227,7 @@ export class WebRelayConnection {
     // Publications carry the same Agent identity in their stable operation scope.
     return String(frame.payload.agent_id ?? (typeof frame.payload.from_session_id === 'string' ? frame.payload.from_session_id.split('|')[0] : ''));
   }
-  private enqueue(frame: ProtocolFrame, priority?:'control'|'normal'): Promise<ProtocolFrame> {
+  private enqueue(frame: ProtocolFrame, priority?:'control'|'normal', timeoutMs?: number): Promise<ProtocolFrame> {
     frame = {type:frame.type,payload:{node_id:this.registrationPayload.node_id,...frame.payload,request_id:frame.payload.request_id ?? randomUUID()}};
     try { checkNodeChatOperation(frame.type,frame.payload); }
     catch (error) { return Promise.reject(new RelayDeliveryError(`${frame.type}: ${error instanceof Error ? error.message : 'invalid payload'}`, 'not-sent')); }
@@ -235,7 +236,7 @@ export class WebRelayConnection {
       || this.pending.has(String(frame.payload.request_id)) || this.queue.some(item => item.frame.payload.request_id === frame.payload.request_id)) {
       return Promise.reject(new RelayDeliveryError('Relay request window is full', 'not-sent'));
     }
-    return new Promise((resolve, reject) => { this.queue.push({ frame, control, resolve, reject }); this.pump(); });
+    return new Promise((resolve, reject) => { this.queue.push({ frame, control, timeoutMs, resolve, reject }); this.pump(); });
   }
   private pump(): void {
     if (this.socket?.readyState !== WebSocket.OPEN) return;
@@ -260,7 +261,7 @@ export class WebRelayConnection {
         pending.reject(new RelayDeliveryError('IM response deadline exceeded', 'unknown'));
         if (pending.frame.type === 'node.register') this.disconnect(generation, false, 'Node registration timeout', {error_type:'TimeoutError'});
         else this.pump();
-      }, this.options.ackTimeoutMs ?? 10000);
+      }, pending.timeoutMs ?? this.options.ackTimeoutMs ?? 10000);
       try {
         this.socket.send(JSON.stringify(nodeToImFrame(pending.frame)), error => {
           if (error) this.disconnect(generation, false, 'IM frame send failed');
