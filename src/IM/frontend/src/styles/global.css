@@ -2344,6 +2344,17 @@ body {
   box-shadow: 0 6px 18px -12px rgba(0, 0, 0, 0.4);
 }
 
+/* A short email label can sit entirely under the floating forward button. */
+.chat-bubble-card:has(a[href^="mailto:" i]) > .chat-message-toolbar {
+  top: auto;
+  bottom: 100%;
+}
+
+.chat-bubble--agent .chat-bubble-card:has(a[href^="mailto:" i]) > .chat-message-toolbar {
+  left: 0;
+  right: auto;
+}
+
 .chat-bubble-card:hover .chat-message-toolbar,
 .chat-bubble-card:focus-within .chat-message-toolbar,
 .chat-message-toolbar:focus-within {
