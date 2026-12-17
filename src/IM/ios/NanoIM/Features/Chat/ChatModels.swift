@@ -482,6 +482,8 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
+    /// Pre-computed single-pass wire content (preserving `@` inside task titles across deferred photo uploads).
+    var wireContent: String? = nil
     var attachments: [ChatAttachment]
     var requestBody: Data?
     var reply: ChatReply?

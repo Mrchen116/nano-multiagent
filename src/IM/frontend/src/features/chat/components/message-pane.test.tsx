@@ -2355,3 +2355,62 @@ it("merges retained text in order, keeps one topic entry, and replaces it with t
   expect(screen.getByTestId("message-bubble-m1")).toContainElement(screen.getByText("Online preview"));
   expect(container.querySelectorAll(".chat-thread-entry")).toHaveLength(1);
 });
+
+it("renders inline Markdown task links as clickable anchors in human message bubbles without raw syntax", () => {
+  const origin = window.location.origin;
+  const humanMsg: Message = {
+    ...SAMPLE_MESSAGES[0]!,
+    id: "m-human-task-link",
+    content: [
+      "[让 PA 私聊里更新后的结果容易找对](/tasks/tg_8c?scope=n1&node=n1) 这啥意思",
+      `[修复 \\[iOS\\] \`code\` 输入框](${origin}/tasks/tg_9?node=n2)`,
+      "[note [内层任务](/tasks/tg_inner?node=n3)",
+      "`[not a link](/tasks/tg_code)` arr[0](x) [bad](javascript:alert(1))",
+    ].join("\n"),
+  };
+  render(pane(DIRECT_CONV, { messages: [humanMsg] }));
+
+  const bubble = screen.getByTestId("message-bubble-m-human-task-link");
+  const relLink = within(bubble).getByRole("link", { name: "让 PA 私聊里更新后的结果容易找对" });
+  expect(relLink).toHaveAttribute("href", "/tasks/tg_8c?scope=n1&node=n1");
+  expect(relLink).toHaveAttribute("data-task-inline-tag", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-prefix")).toHaveAttribute("aria-hidden", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-prefix")).toHaveAttribute("data-clipboard-exclude", "true");
+  expect(relLink.querySelector(".im-task-inline-tag-title")).toHaveTextContent("让 PA 私聊里更新后的结果容易找对");
+
+  const absLink = within(bubble).getByRole("link", { name: "修复 [iOS] `code` 输入框" });
+  expect(absLink).toHaveAttribute("href", `${origin}/tasks/tg_9?node=n2`);
+  expect(absLink).toHaveAttribute("data-task-inline-tag", "true");
+
+  const innerLink = within(bubble).getByRole("link", { name: "内层任务" });
+  expect(innerLink).toHaveAttribute("href", "/tasks/tg_inner?node=n3");
+
+  expect(within(bubble).queryByText(/\]\(\/tasks\/tg_8c/)).toBeNull();
+  expect(within(bubble).getByText("[not a link](/tasks/tg_code)").tagName).toBe("CODE");
+  expect(bubble).toHaveTextContent("arr[0](x) [bad](javascript:alert(1))");
+});
+
+it("keeps ordinary non-task links out of inline task tag styling and excludes task tag prefix from copied text", async () => {
+  const { serializeMessageBody } = await import("./message-content-policy");
+  const msg: Message = {
+    ...SAMPLE_MESSAGES[1]!,
+    id: "m-agent-task-and-plain-links",
+    content: "查看 [整理发布说明](/tasks/tg_1?scope=n1&node=n1) 和 [原会话](/chat/c_1) 以及 [Docs](https://example.com)",
+  };
+  render(pane(DIRECT_CONV, { messages: [msg] }));
+  const bubble = screen.getByTestId("message-bubble-m-agent-task-and-plain-links");
+  const taskLink = within(bubble).getByRole("link", { name: "整理发布说明" });
+  expect(taskLink).toHaveAttribute("data-task-inline-tag", "true");
+  expect(taskLink.querySelector(".im-task-inline-tag-icon")).not.toBeNull();
+
+  const chatLink = within(bubble).getByRole("link", { name: "原会话" });
+  expect(chatLink).not.toHaveAttribute("data-task-inline-tag");
+  const extLink = within(bubble).getByRole("link", { name: /Docs/ });
+  expect(extLink).not.toHaveAttribute("data-task-inline-tag");
+
+  const body = bubble.querySelector(".chat-message-body") as HTMLElement;
+  const copied = serializeMessageBody(body);
+  expect(copied).toContain(`整理发布说明 (${window.location.origin}/tasks/tg_1?scope=n1&node=n1)`);
+  expect(copied).not.toContain("任务 ·");
+  expect(copied).not.toContain("Task ·");
+});

@@ -187,6 +187,29 @@ export const nodeCommands = {
   'agent.config.get':command('agent.config',agent,configuration.and(z.object({agent:configuration.nullish()}))),
   'agent.capabilities.resolve':{...inspection('agent.capabilities',target.extend({main_runtime:workerRuntimeSchema.optional()}),catalog),read:catalogRead},
   'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional(),main_runtime:workerRuntimeSchema.optional()}),catalog),read:catalogRead},
+  'node.models.catalog':command(
+    'node.models.catalog.result',
+    z.object({}),
+    z.object({
+      platform_default_model:text.nullable().optional(),
+      tool_approval_model:text.nullish(),
+      models:z.array(z.looseObject({
+        name:text,
+        provider:text,
+        display_name:text.optional(),
+        provider_display_name:text.optional(),
+        reasoning:z.discriminatedUnion('kind',[
+          z.object({kind:z.literal('fixed')}),
+          z.object({kind:z.literal('selectable'),default:text,levels:z.array(text)}),
+        ]).nullish(),
+      })).optional(),
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'models' | 'error_code'> => p.models !== undefined || !!p.error_code,
+    ),
+    {error_code:'model_catalog_unavailable',message:'Node model catalog is unavailable.'},
+  ),
   'node.workers.refresh':command(
     'node.workers.refresh.result',
     z.object({}),

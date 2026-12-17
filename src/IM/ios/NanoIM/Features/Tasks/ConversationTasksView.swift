@@ -10,7 +10,7 @@ private enum ConversationTaskScopeFilter: String, CaseIterable {
 struct ConversationTasksView: View {
     let client: IMClient
     let conversationID: String
-    var onReference: (String, String, String?) -> Void = { _, _, _ in }
+    var onReference: (String, TaskReferencePayload?, String?) -> Void = { _, _, _ in }
     var onDismissSheet: (() -> Void)? = nil
     var onRevoked: (() -> Void)? = nil
 
@@ -126,8 +126,8 @@ struct ConversationTasksView: View {
                                         client: client,
                                         graphID: item.graph_id,
                                         nodeID: item.node_id,
-                                        onReference: { chatID, text, threadRootID in
-                                            onReference(chatID, text, threadRootID)
+                                        onReference: { chatID, payload, threadRootID in
+                                            onReference(chatID, payload, threadRootID)
                                         },
                                         showsDismissButton: false,
                                         actionConversationID: canWrite ? conversationID : nil
@@ -378,9 +378,9 @@ struct ConversationTasksSheetModifier: ViewModifier {
                     ConversationTasksView(
                         client: store.client,
                         conversationID: conversationID,
-                        onReference: { id, text, threadRootID in
+                        onReference: { id, payload, threadRootID in
                             isPresented = false
-                            store.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
+                            store.prepareTaskReference(conversationID: id, taskReference: payload, threadRootID: threadRootID)
                             if id != conversationID { openChat(id) }
                         },
                         onDismissSheet: { isPresented = false },

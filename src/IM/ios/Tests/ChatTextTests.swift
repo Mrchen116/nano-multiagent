@@ -168,4 +168,117 @@ final class ChatTextTests: XCTestCase {
         // Emails and ASCII prefix collisions must remain untouched.
         XCTAssertEqual(ChatText.wire("mail a@Plan and @PlanTwo", participants: people), "mail a@Plan and @PlanTwo")
     }
+
+    func testWireSupportsCJKImmediatelyAfterAndFullWidthAtAndSymbols() {
+        let people = members + [ActorRef(type: "user", id: "u_person", display_name: "小陈", user_id: nil)]
+        XCTAssertEqual(
+            ChatText.wire("@Plan帮我看看", participants: people),
+            #"<mention type="user" target_id="u_one"/>帮我看看"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("＠Plan Two 你好", participants: people),
+            #"<mention type="user" target_id="u_two"/> 你好"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("Ask @Plan. Also @Plan+1 and @Plan-请看", participants: people),
+            #"Ask <mention type="user" target_id="u_one"/>. Also <mention type="user" target_id="u_one"/>+1 and <mention type="user" target_id="u_one"/>-请看"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("email a@Plan and @PlanTwo stay", participants: people),
+            "email a@Plan and @PlanTwo stay"
+        )
+    }
+
+    func testGroupSlashPreservesHumanLeadingMentionAndUsesReadableOrSafeTarget() throws {
+        let human = ActorRef(type: "user", id: "u_xm", display_name: "张小明", user_id: "u_xm")
+        let allParticipants = members + [human]
+        let commandSets = [
+            ChatCommandSet(
+                agent_id: "planner",
+                display_name: "Plan",
+                status: "online",
+                skills: [.init(skill_key: "shared_k", name: "review", description: "Shared review")],
+                commands: [.init(name: "effort", description: "Plan effort")]
+            ),
+            ChatCommandSet(
+                agent_id: "planner2",
+                display_name: "Plan Two",
+                status: "online",
+                skills: [.init(skill_key: "shared_k", name: "review", description: "Shared review")],
+                commands: [.init(name: "effort", description: "Plan Two effort")]
+            ),
+        ]
+
+        // `@张小明 /eff` -> preserves `@张小明 ` and inserts readable `@Plan Two /effort` (no double `@@`).
+        let humanLead = "@张小明 /eff"
+        let match = try XCTUnwrap(ChatText.completion(humanLead, selection: NSRange(location: (humanLead as NSString).length, length: 0), mentions: true, participants: allParticipants))
+        XCTAssertTrue(match.hasLeadingMention)
+        XCTAssertNil(match.leadingAgentID)
+        XCTAssertTrue(match.leadingAgentIDs.isEmpty)
+        let choices = ChatText.filterCommandChoices(commandSets, participants: allParticipants, isGroup: true, completion: match)
+        XCTAssertEqual(choices.count, 2)
+        XCTAssertEqual(choices[1].insertion, "@Plan Two /effort")
+        XCTAssertEqual(ChatText.replacing(humanLead, completion: match, with: choices[1].insertion).text, "@张小明 @Plan Two /effort ")
+
+        // `@张小明 @Plan Two /eff` -> single leading agent scoped to planner2, no duplicate `@Plan Two`.
+        let mixedLead = "@张小明 @Plan Two /eff"
+        let mixedMatch = try XCTUnwrap(ChatText.completion(mixedLead, selection: NSRange(location: (mixedLead as NSString).length, length: 0), mentions: true, participants: allParticipants))
+        XCTAssertEqual(mixedMatch.leadingAgentID, "planner2")
+        XCTAssertEqual(mixedMatch.leadingAgentIDs, ["planner2"])
+        let mixedChoices = ChatText.filterCommandChoices(commandSets, participants: allParticipants, isGroup: true, completion: mixedMatch)
+        XCTAssertEqual(mixedChoices.map(\.id), ["planner2/effort"])
+        XCTAssertEqual(mixedChoices[0].insertion, "/effort")
+        XCTAssertEqual(ChatText.replacing(mixedLead, completion: mixedMatch, with: mixedChoices[0].insertion).text, "@张小明 @Plan Two /effort ")
+
+        // Two leading agents -> both in `leadingAgentIDs`, selecting either skips duplicate `@` prefix.
+        let multiLead = "@Plan @Plan Two /eff"
+        let multiMatch = try XCTUnwrap(ChatText.completion(multiLead, selection: NSRange(location: (multiLead as NSString).length, length: 0), mentions: true, participants: allParticipants))
+        XCTAssertNil(multiMatch.leadingAgentID)
+        XCTAssertEqual(multiMatch.leadingAgentIDs, ["planner", "planner2"])
+        let multiChoices = ChatText.filterCommandChoices(commandSets, participants: allParticipants, isGroup: true, completion: multiMatch)
+        XCTAssertEqual(multiChoices.map(\.insertion), ["/effort", "/effort"])
+
+        // Skill deduplication across agents merges `source`.
+        let skillLead = "/skill:rev"
+        let skillMatch = try XCTUnwrap(ChatText.completion(skillLead, selection: NSRange(location: (skillLead as NSString).length, length: 0), mentions: true, participants: allParticipants))
+        let skillChoices = ChatText.filterCommandChoices(commandSets, participants: allParticipants, isGroup: true, completion: skillMatch)
+        XCTAssertEqual(skillChoices.count, 1)
+        XCTAssertEqual(skillChoices[0].source, "Plan, Plan Two")
+
+        // Ambiguous display names safely fall back to `@agent_id` without double `@@`.
+        let dupes = [
+            ActorRef(type: "agent", id: "one", display_name: "Helper", user_id: "u_one"),
+            ActorRef(type: "agent", id: "two", display_name: "Helper", user_id: "u_two"),
+        ]
+        let dupeSets = [ChatCommandSet(agent_id: "two", display_name: "Helper", status: "online", skills: [], commands: [.init(name: "effort", description: "Effort")])]
+        let bareSlash = try XCTUnwrap(ChatText.completion("/eff", selection: NSRange(location: 4, length: 0), mentions: true, participants: dupes))
+        let dupeChoices = ChatText.filterCommandChoices(dupeSets, participants: dupes, isGroup: true, completion: bareSlash)
+        XCTAssertEqual(dupeChoices.first?.insertion, "@two /effort")
+    }
+
+    func testMidTokenSlashReplacesFullAsciiTokenWithoutEatingCJKAndHandlesOfflineAndHumanDM() throws {
+        // Mid-token `/ef|fort high` replaces full `/effort`.
+        let midText = "/effort high"
+        let midMatch = try XCTUnwrap(ChatText.completion(midText, selection: NSRange(location: 3, length: 0), mentions: false, participants: members))
+        XCTAssertEqual(midMatch.query, "ef")
+        XCTAssertEqual(ChatText.replacing(midText, completion: midMatch, with: "/effort").text, "/effort high")
+
+        // `/|帮我看看` never swallows Chinese prose.
+        let cjkText = "/帮我看看"
+        let cjkMatch = try XCTUnwrap(ChatText.completion(cjkText, selection: NSRange(location: 1, length: 0), mentions: false, participants: members))
+        XCTAssertEqual(ChatText.replacing(cjkText, completion: cjkMatch, with: "/compact").text, "/compact 帮我看看")
+
+        // Offline built-in fallback when commandSets is empty and active agent exists.
+        let offlineMatch = try XCTUnwrap(ChatText.completion("/", selection: NSRange(location: 1, length: 0), mentions: false, participants: members))
+        let offlineChoices = ChatText.filterCommandChoices([], participants: members, isGroup: false, completion: offlineMatch)
+        XCTAssertEqual(offlineChoices.map(\.label), ["/stop", "/new", "/compact"])
+
+        // Pure human DM returns empty list.
+        let humans = [
+            ActorRef(type: "user", id: "u_me", display_name: "Me", user_id: "u_me"),
+            ActorRef(type: "user", id: "u_peer", display_name: "Peer", user_id: "u_peer"),
+        ]
+        let humanChoices = ChatText.filterCommandChoices([], participants: humans, isGroup: false, completion: offlineMatch)
+        XCTAssertTrue(humanChoices.isEmpty)
+    }
 }

@@ -1409,6 +1409,10 @@
       "refreshingEditable": "正在刷新 · 可以编辑，确认后保存",
       "failedEditable": "确认失败 · 可以继续编辑，重试确认后才能保存",
       "failed": "刷新失败",
+      "capabilityTimeoutRetrying": "能力目录刷新超时，正在自动重试…",
+      "capabilityTimeoutExhausted": "节点较忙，能力目录刷新超时（当前展示上次确认结果），请稍后点击刷新",
+      "capabilityRefreshing": "正在刷新能力目录，请稍候…",
+      "capabilityFailed": "能力目录暂时无法确认（当前展示上次确认结果），请点击刷新重试",
       "pending": "保存结果待确认",
       "retry": "刷新状态",
       "lastKnown": "上次确认 {{time}}",
@@ -2058,6 +2062,7 @@
     }
   },
   "tasks": {
+    "inlineTagLabel": "任务",
     "conversationPanel": {
       "heading": "本会话任务",
       "openAria": "打开本会话任务",

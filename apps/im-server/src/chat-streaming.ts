@@ -68,9 +68,11 @@ export class ChatStreaming<C extends ChatConnection> {
         const identity=records.streamIdentity(p.message_id);
         this.requireStreamWriter(c,identity,p.lifecycle_revision);
         const text=p.delta_text??'';
-        if(identity.delivery_status!=='running' || !records.appendDelta(identity.id,text,p.idempotency_key))return;
+        if(identity.delivery_status!=='running')return;
+        const offset=records.appendDelta(identity.id,text,p.idempotency_key);
+        if(offset===null)return;
         return records.chatEvent(identity.conversation_id,identity.id,{
-          type:'message.delta',data:{delta:text,delta_text:text,idempotency_key:p.idempotency_key},
+          type:'message.delta',data:{delta:text,delta_text:text,offset,idempotency_key:p.idempotency_key},
         },p.delivery_status??identity.delivery_status,false);
       });
       if(!frame)return {message_id:p.message_id};

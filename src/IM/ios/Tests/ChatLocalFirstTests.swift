@@ -46,7 +46,7 @@ final class ChatLocalFirstTests: XCTestCase {
         var reply = try message(1, conversation: "a")
         for root in ["m0", "other"] {
             reply.thread_root_message_id = root
-            try await repo.saveThreadReplies("a", rootID: root, replies: [reply], cleanupRevision: 0, write: context)
+            try await repo.saveThreadWindow("a", rootID: root, root: try message(0, conversation: "a"), replies: [reply], cleanupRevision: 0, write: context)
         }
         reply.thread_root_message_id = "m0"
         let body = try JSONSerialization.data(withJSONObject: [
@@ -63,17 +63,115 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.release()
         do { _ = try await delayed.value; XCTFail("delayed response restored the deleted thread") }
         catch is CancellationError {}
-        let deleted = await store.cachedThreadReplies(conversationID: "a", rootID: "m0")
-        let other = await store.cachedThreadReplies(conversationID: "a", rootID: "other")
-        XCTAssertTrue(deleted.isEmpty)
-        XCTAssertEqual(other.map(\.id), ["m1"])
+        let deleted = await store.cachedThreadWindow(conversationID: "a", rootID: "m0")
+        let other = await store.cachedThreadWindow(conversationID: "a", rootID: "other")
+        XCTAssertNil(deleted)
+        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        XCTAssertEqual(other?.replies.map(\.id), ["m1"])
 
         await stub.setDetail(nil, status: 403)
         do { _ = try await store.readThreadPage(conversationID: "a", rootID: "other"); XCTFail("room denial was accepted") }
         catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
         XCTAssertTrue(store.revokedChats.contains("a"))
-        let denied = try await repo.cachedThreadReplies("a", rootID: "other")
-        XCTAssertTrue(denied.isEmpty)
+        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "other"))
+        let denied = try await repo.cachedThreadWindow("a", rootID: "other")
+        XCTAssertNil(denied)
+    }
+
+    func testInMemoryThreadCacheSanitizesRetainedCursorAndInvalidatesOnResetOrDiscard() async throws {
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
+        let rootMsg = try message(0, conversation: "a")
+        var richReply = try message(1, conversation: "a")
+        richReply.thread_root_message_id = "m0"
+        richReply.interactive = MessageInteractive(
+            format: "openui",
+            catalog_version: "nano-iui-1",
+            source: #"root = Card([Title("PA 怎么管理设置", "md")])"#
+        )
+        richReply.task_cards = [TaskCardRef(graph_id: "g1", node_id: "n1")]
+        let fullBody = try JSONSerialization.data(withJSONObject: [
+            "root": JSONSerialization.jsonObject(with: wireFixture(rootMsg)),
+            "items": [JSONSerialization.jsonObject(with: wireFixture(TimelineItem(type: "message", message: richReply)))],
+            "following": true, "next_before": NSNull(),
+        ])
+        await stub.setDetail(fullBody)
+        _ = try await store.readThreadPage(conversationID: "a", rootID: "m0")
+
+        // Synchronous memory hit returns sanitized display structure without raw interactive source.
+        let memHit = try XCTUnwrap(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        XCTAssertEqual(memHit.replies.map(\.id), ["m1"])
+        XCTAssertEqual(memHit.replies.first?.interactive_summary?.title, "PA 怎么管理设置")
+        XCTAssertEqual(memHit.replies.first?.task_cards, [TaskCardRef(graph_id: "g1", node_id: "n1")])
+        XCTAssertNil(memHit.replies.first?.toDisplayMessage().interactive)
+
+        // A short retained-cursor refresh (`fromCursor != nil` with < 15 items) must not overwrite cached window.
+        let shortBody = try JSONSerialization.data(withJSONObject: [
+            "root": JSONSerialization.jsonObject(with: wireFixture(rootMsg)),
+            "items": [],
+            "following": true, "next_before": NSNull(),
+        ])
+        await stub.setDetail(shortBody)
+        _ = try await store.readThreadPage(conversationID: "a", rootID: "m0", fromCursor: "c1")
+        XCTAssertEqual(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.map(\.id), ["m1"])
+
+        // Discard event removes the discarded reply from memory cache immediately.
+        let discardEvent = try JSONDecoder().decode(UserEvent.self, from: Data("""
+            {"op":"event","event_id":99,"event_type":"message.discarded","data":{"conversation_id":"a","message_id":"m1"}}
+            """.utf8))
+        await store.consume(discardEvent)
+        XCTAssertEqual(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.count, 0)
+
+        // Logout / resetProjection wipes all in-memory thread windows.
+        store.resetProjection()
+        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        store.stop()
+    }
+
+    func testInMemoryThreadCacheRejectsStaleWriteAndEnforces16WindowLRU() async throws {
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
+        let repo = try XCTUnwrap(store.repository)
+
+        // 1. Stale write fence: if SQLite advances snapshot_seq while readThreadPage is in flight,
+        // saveThreadWindow throws staleWrite -> CancellationError and in-memory LRU must NOT be populated.
+        let root0 = try message(0, conversation: "a")
+        var reply0 = try message(1, conversation: "a")
+        reply0.thread_root_message_id = "m0"
+        let page0 = try JSONSerialization.data(withJSONObject: [
+            "root": JSONSerialization.jsonObject(with: wireFixture(root0)),
+            "items": [JSONSerialization.jsonObject(with: wireFixture(TimelineItem(type: "message", message: reply0)))],
+            "following": true, "next_before": NSNull(),
+        ])
+        await stub.hold("/im/v1/conversations/a/threads/m0", body: page0)
+        let inFlight = Task { try await store.readThreadPage(conversationID: "a", rootID: "m0") }
+        await stub.waitUntilHeld()
+        let ctx = try await repo.writeContext()
+        _ = try await repo.applySnapshot([try conversation("a")], maxEventID: 10, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+        await stub.release()
+        do {
+            _ = try await inFlight.value
+            XCTFail("Expected staleWrite to reject in-flight readThreadPage with CancellationError")
+        } catch is CancellationError {}
+        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"),
+                     "Rejected staleWrite must not leak into in-memory thread LRU")
+
+        // 2. Bounded 16-window in-memory LRU evicts the oldest window when the 17th thread is cached.
+        for idx in 1...17 {
+            let r = try message(idx * 10, conversation: "a")
+            var rep = try message(idx * 10 + 1, conversation: "a")
+            rep.thread_root_message_id = r.id
+            let body = try JSONSerialization.data(withJSONObject: [
+                "root": JSONSerialization.jsonObject(with: wireFixture(r)),
+                "items": [JSONSerialization.jsonObject(with: wireFixture(TimelineItem(type: "message", message: rep)))],
+                "following": true, "next_before": NSNull(),
+            ])
+            await stub.setDetail(body)
+            _ = try await store.readThreadPage(conversationID: "a", rootID: r.id)
+        }
+        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m10"),
+                     "Oldest 1st window must be evicted once 17th window enters the 16-entry LRU")
+        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m20"))
+        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m170"))
+        store.stop()
     }
 
     func testFirstSnapshotIsTheOnlyAuthorityForAbsence() async throws {

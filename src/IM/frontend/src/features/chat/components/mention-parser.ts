@@ -6,8 +6,22 @@ import {
   trimDraftWithMentions,
   type DraftMention,
 } from "./composer-mentions";
+import {
+  formatTaskLinkMarkdown,
+  getTaskLinkCanonicalTitle,
+  resolveTaskLinkSpans,
+  trimDraftWithEntities,
+  type DraftTaskLink,
+} from "./composer-task-links";
 
-export { resolveMentionSpans, trimDraftWithMentions, type DraftMention };
+export {
+  resolveMentionSpans,
+  resolveTaskLinkSpans,
+  trimDraftWithEntities,
+  trimDraftWithMentions,
+  type DraftMention,
+  type DraftTaskLink,
+};
 
 export type TextSegment = { kind: "text"; text: string };
 export type MentionSegment = { kind: "mention"; type: "user"; target_id: string };
@@ -91,24 +105,52 @@ export function plainPreviewText(content: string, names: ReadonlyMap<string, str
 export const MENTION_RE = MENTION_TRIGGER_RE;
 
 /**
- * Reconstruct wire content from visible draft + tracked mention spans.
+ * Reconstruct wire content from visible draft + tracked mention and task link spans.
  *
- * Uses resolved non-overlapping UTF-16 spans in ascending order so prefix-overlapping labels
- * (`@Al` vs `@Alice`), duplicate display names inserted out of order, and deleted mentions
- * never corrupt the outgoing message.
+ * Merges resolved non-overlapping UTF-16 spans in ascending order in a single pass so
+ * prefix-overlapping mention labels (`@Al` vs `@Alice`), duplicate display names, deleted
+ * spans, and `@` characters inside task titles never corrupt the outgoing message.
  */
-export function reconstructWireContent(draftText: string, mentions: readonly DraftMention[]): string {
-  const spans = resolveMentionSpans(draftText, mentions);
-  if (spans.length === 0) return draftText;
+export function reconstructWireContent(
+  draftText: string,
+  mentions: readonly DraftMention[],
+  taskLinks: readonly DraftTaskLink[] = [],
+): string {
+  const linkSpans = resolveTaskLinkSpans(draftText, taskLinks);
+  const mentionSpans = resolveMentionSpans(draftText, mentions).filter(
+    (m) => !linkSpans.some((l) => m.start < l.end && m.end > l.start),
+  );
+  if (mentionSpans.length === 0 && linkSpans.length === 0) return draftText;
+
+  type WireToken =
+    | { kind: "mention"; start: number; end: number; wire: string }
+    | { kind: "task_link"; start: number; end: number; wire: string };
+
+  const tokens: WireToken[] = [
+    ...mentionSpans.map((m) => ({
+      kind: "mention" as const,
+      start: m.start,
+      end: m.end,
+      wire: `<mention type="${m.type}" target_id="${m.target_id}"/>`,
+    })),
+    ...linkSpans.map((l) => ({
+      kind: "task_link" as const,
+      start: l.start,
+      end: l.end,
+      wire: formatTaskLinkMarkdown(getTaskLinkCanonicalTitle(l), l.url),
+    })),
+  ];
+  tokens.sort((a, b) => a.start - b.start);
 
   let wire = "";
   let last = 0;
-  for (const m of spans) {
-    if (m.start > last) {
-      wire += draftText.slice(last, m.start);
+  for (const token of tokens) {
+    if (token.start < last) continue;
+    if (token.start > last) {
+      wire += draftText.slice(last, token.start);
     }
-    wire += `<mention type="${m.type}" target_id="${m.target_id}"/>`;
-    last = m.end;
+    wire += token.wire;
+    last = token.end;
   }
   if (last < draftText.length) {
     wire += draftText.slice(last);

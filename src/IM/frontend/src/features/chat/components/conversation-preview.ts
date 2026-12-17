@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { i18n } from '../../../i18n';
 import type { Conversation } from '../chat-types';
 import { formatMessagePreviewText } from '../message-references';
 import { formatSystemNotice } from '../system-notice';
@@ -33,7 +34,7 @@ export function formatConversationDate(iso: string | null): string {
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (d.getDate() === yesterday.getDate() && d.getMonth() === yesterday.getMonth() && d.getFullYear() === yesterday.getFullYear()) {
-    return "Yesterday";
+    return i18n.language.startsWith("zh") ? "昨天" : "Yesterday";
   }
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

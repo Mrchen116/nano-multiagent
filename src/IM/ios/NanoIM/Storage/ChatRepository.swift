@@ -228,11 +228,32 @@ actor ChatRepository {
                 try db.execute(sql: "ALTER TABLE pending_sends ADD COLUMN error_code TEXT")
             }
         }
+        migrator.registerMigration("v13_thread_reply_cache") { db in
+            try db.execute(sql: """
+                DROP TABLE IF EXISTS thread_reply_text;
+                CREATE TABLE IF NOT EXISTS thread_window_cache(
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    root_id TEXT NOT NULL,
+                    root_payload_json TEXT,
+                    reply_count INTEGER,
+                    updated_seq INTEGER NOT NULL,
+                    PRIMARY KEY(conversation_id, root_id));
+                CREATE TABLE IF NOT EXISTS thread_reply_cache(
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    root_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    PRIMARY KEY(conversation_id, root_id, message_id),
+                    FOREIGN KEY(conversation_id, root_id) REFERENCES thread_window_cache(conversation_id, root_id) ON DELETE CASCADE);
+                CREATE INDEX IF NOT EXISTS thread_reply_cache_order ON thread_reply_cache(conversation_id, root_id, position);
+                """)
+        }
         try migrator.migrate(queue)
         let policy = try persistence.policy()
         let handoffs = try persistence.loadHandoffs()
         try queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '12')")
+            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '13')")
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.origin', ?)", arguments: [partition.origin.absoluteString])
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.user_id', ?)", arguments: [partition.userID])
             try applyPolicy(policy, db: db)
@@ -466,26 +487,40 @@ actor ChatRepository {
 
     private static let threadWindowCount = 64
 
-    func cachedThreadReplies(_ conversationID: String, rootID: String) throws -> [CachedThreadReply] {
+    /// Reads the structured cached window for one thread from this account partition.
+    func cachedThreadWindow(_ conversationID: String, rootID: String) throws -> CachedThreadWindow? {
         try read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT message_id,sender_name,body,created_at FROM thread_reply_text
-                WHERE conversation_id=? AND root_id=? ORDER BY rowid
+            guard let windowRow = try Row.fetchOne(db, sql: """
+                SELECT root_payload_json, reply_count FROM thread_window_cache
+                WHERE conversation_id=? AND root_id=?
+                """, arguments: [conversationID, rootID]) else {
+                return nil
+            }
+            let rootJSON: String? = windowRow["root_payload_json"]
+            let rootMessage = rootJSON.flatMap { try? Self.decode(CachedThreadMessage.self, from: $0) }
+            let replyCount: Int? = windowRow["reply_count"]
+            let replyRows = try Row.fetchAll(db, sql: """
+                SELECT payload_json FROM thread_reply_cache
+                WHERE conversation_id=? AND root_id=? ORDER BY position ASC
                 """, arguments: [conversationID, rootID])
-            return rows.map { CachedThreadReply(id: $0["message_id"], senderName: $0["sender_name"],
-                                               text: $0["body"], createdAt: $0["created_at"]) }
+            let replies = replyRows.compactMap { row -> CachedThreadMessage? in
+                guard let raw: String = row["payload_json"] else { return nil }
+                return try? Self.decode(CachedThreadMessage.self, from: raw)
+            }
+            let result = CachedThreadWindow(root: rootMessage, replies: replies, replyCount: replyCount)
+            return result.isEmpty ? nil : result
         }
     }
 
-    /// Only the latest confirmed page becomes a cold-open window. Earlier pagination never displaces it.
-    func saveThreadReplies(_ conversationID: String, rootID: String, replies: [ChatMessage], participants: [ActorRef] = [],
-                           replyCount: Int? = nil, cleanupRevision: Int, write context: ChatWriteContext) throws {
+    /// Persists the latest confirmed structured page for a thread. Earlier pagination never displaces it.
+    func saveThreadWindow(_ conversationID: String, rootID: String, root: ChatMessage? = nil, replies: [ChatMessage],
+                          replyCount: Int? = nil, cleanupRevision: Int, write context: ChatWriteContext) throws {
         try write { db in
             try validate(context, db: db)
             guard cleanupRevision == (try Self.executionCleanupRevision(conversationID, db: db)) else {
                 throw ChatRepositoryError.staleWrite
             }
-            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND root_id=?", arguments: [conversationID, rootID])
+            try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=? AND root_id=?", arguments: [conversationID, rootID])
             guard try !Self.isRevoked(conversationID, db: db) else { return }
             let member = try Bool.fetchOne(db, sql: """
                 SELECT dissolved_at IS NULL AND coalesce(is_observer,0)=0
@@ -503,19 +538,35 @@ actor ChatRepository {
                     WHERE id=? AND conversation_id=?
                     """, arguments: [replyCount, rootID, conversationID])
             }
-            for message in replies.suffix(15) {
-                guard message.conversation_id == conversationID, message.thread_root_message_id == rootID,
-                      !discarded.contains(message.id), let reply = CachedThreadReply(message, participants: participants) else { continue }
-                try db.execute(sql: """
-                    INSERT INTO thread_reply_text(conversation_id,root_id,message_id,sender_name,body,created_at)
-                    VALUES(?,?,?,?,?,?)
-                    """, arguments: [conversationID, rootID, reply.id, reply.senderName, reply.text, reply.createdAt])
+            let sanitizedRoot: CachedThreadMessage? = root.flatMap { candidate in
+                guard candidate.conversation_id == conversationID, candidate.id == rootID else { return nil }
+                return CachedThreadMessage(root: candidate)
             }
-            // Replacing a page refreshes its rowids; evict whole least-recently-written windows.
+            let sanitizedReplies: [CachedThreadMessage] = replies.suffix(15).compactMap { message in
+                guard message.conversation_id == conversationID,
+                      message.thread_root_message_id == rootID,
+                      !discarded.contains(message.id) else { return nil }
+                return CachedThreadMessage(reply: message)
+            }
+            guard sanitizedRoot != nil || !sanitizedReplies.isEmpty else { return }
+            let nextSeq = (try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(updated_seq), 0) + 1 FROM thread_window_cache")) ?? 1
+            let rootJSON = try sanitizedRoot.map { String(decoding: try Self.encode($0), as: UTF8.self) }
             try db.execute(sql: """
-                DELETE FROM thread_reply_text WHERE (conversation_id,root_id) IN
-                    (SELECT conversation_id,root_id FROM thread_reply_text GROUP BY conversation_id,root_id
-                     ORDER BY max(rowid) DESC LIMIT -1 OFFSET ?)
+                INSERT INTO thread_window_cache(conversation_id, root_id, root_payload_json, reply_count, updated_seq)
+                VALUES(?,?,?,?,?)
+                """, arguments: [conversationID, rootID, rootJSON, replyCount, nextSeq])
+            for (position, reply) in sanitizedReplies.enumerated() {
+                let encoded = String(decoding: try Self.encode(reply), as: UTF8.self)
+                try db.execute(sql: """
+                    INSERT INTO thread_reply_cache(conversation_id, root_id, message_id, position, payload_json)
+                    VALUES(?,?,?,?,?)
+                    """, arguments: [conversationID, rootID, reply.id, position, encoded])
+            }
+            // Evict whole least-recently-written windows; composite FK cascades child replies atomically.
+            try db.execute(sql: """
+                DELETE FROM thread_window_cache WHERE (conversation_id, root_id) IN (
+                    SELECT conversation_id, root_id FROM thread_window_cache
+                    ORDER BY updated_seq DESC LIMIT -1 OFFSET ?)
                 """, arguments: [Self.threadWindowCount])
         }
     }
@@ -523,7 +574,8 @@ actor ChatRepository {
     func clearThreadReplies(_ id: String, rootID: String, write context: ChatWriteContext) throws {
         try write { db in
             try validate(context, db: db)
-            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND root_id=?", arguments: [id, rootID])
+            try db.execute(sql: "DELETE FROM thread_reply_cache WHERE conversation_id=? AND root_id=?", arguments: [id, rootID])
+            try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=? AND root_id=?", arguments: [id, rootID])
         }
     }
 
@@ -750,8 +802,10 @@ actor ChatRepository {
                 let identityKey = "preview.message_id.\(conversation)"
                 let previewID = try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key=?", arguments: [identityKey])
                 try Self.deleteMessages([messageID], conversationID: conversation, db: db)
-                try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND (root_id=? OR message_id=?)",
+                try db.execute(sql: "DELETE FROM thread_reply_cache WHERE conversation_id=? AND (root_id=? OR message_id=?)",
                                arguments: [conversation, messageID, messageID])
+                try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=? AND root_id=?",
+                               arguments: [conversation, messageID])
                 try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=? AND before_message_id=?",
                                arguments: [conversation, messageID])
                 if previewID == nil || previewID == messageID {
@@ -920,7 +974,7 @@ actor ChatRepository {
     /// Diagnostics and tests: empty rows, keep the file.
     func reset() throws {
         try queue.write { db in
-            for table in ["messages", "conversation_boundaries", "conversation_members", "actors", "drafts",
+            for table in ["thread_reply_cache", "thread_window_cache", "messages", "conversation_boundaries", "conversation_members", "actors", "drafts",
                           "read_state", "pending_sends", "revoked_conversations", "discarded_messages", "migration_report", "task_card_cache", "conversations"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
@@ -984,7 +1038,7 @@ actor ChatRepository {
     }
 
     private static func clearRows(_ db: Database) throws {
-        for table in ["messages", "conversation_boundaries", "conversation_members", "actors", "drafts",
+        for table in ["thread_reply_cache", "thread_window_cache", "messages", "conversation_boundaries", "conversation_members", "actors", "drafts",
                       "read_state", "pending_sends", "revoked_conversations", "discarded_messages", "migration_report", "task_card_cache", "conversations"] {
             try db.execute(sql: "DELETE FROM \(table)")
         }
@@ -1141,7 +1195,8 @@ actor ChatRepository {
         // associate its card title with a previously cached row merely by equal timestamp.
         try db.execute(sql: "DELETE FROM cache_meta WHERE key IN (?,?)", arguments: ["preview.message_id.\(item.id)", "preview.awaiting_server.\(item.id)"])
         if !(item.is_member ?? item.participant_ids.contains(ownerID)) || item.dissolved_at != nil || item.is_observer == true {
-            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=?", arguments: [item.id])
+            try db.execute(sql: "DELETE FROM thread_reply_cache WHERE conversation_id=?", arguments: [item.id])
+            try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=?", arguments: [item.id])
         }
         let participants = members ?? item.participants
         for (position, actor) in participants.enumerated() {
@@ -1178,7 +1233,8 @@ actor ChatRepository {
     @discardableResult
     private static func applyExecutionCleanup(_ id: String, revision: Int, db: Database) throws -> Bool {
         guard revision > (try executionCleanupRevision(id, db: db)) else { return false }
-        try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=?", arguments: [id])
+        try db.execute(sql: "DELETE FROM thread_reply_cache WHERE conversation_id=?", arguments: [id])
+        try db.execute(sql: "DELETE FROM thread_window_cache WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM messages WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "UPDATE conversations SET trimmed_at=NULL, last_message_preview=NULL, last_message_sender_name=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?", arguments: [id])

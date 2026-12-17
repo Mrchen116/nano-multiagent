@@ -43,8 +43,8 @@ const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
   model_reasoning:z.record(text,resolvedReasoning).optional()});
 const preview = z.object({prompt:text,section_count:count,tools:ids,skills:z.array(named),catalog});
-const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional()});
-const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional()});
+const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
+const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
 const providers = z.record(id,z.custom<unknown>(v=>dataObject.safeParse(v).success));
 const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.record(text,text)});
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.

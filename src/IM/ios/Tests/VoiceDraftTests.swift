@@ -43,4 +43,12 @@ final class VoiceDraftTests: XCTestCase {
         XCTAssertEqual(VoiceDraft.normalizedLevel(decibels: 0), 1.0, accuracy: 0.001)
         XCTAssertEqual(VoiceDraft.normalizedLevel(decibels: .nan), 0.14, accuracy: 0.001)
     }
+
+    func testClearNoticeDismissesPersistentErrorBanner() {
+        let draft = VoiceDraft()
+        draft.notice = "Transcription failed."
+        XCTAssertNotNil(draft.notice)
+        draft.clearNotice()
+        XCTAssertNil(draft.notice)
+    }
 }

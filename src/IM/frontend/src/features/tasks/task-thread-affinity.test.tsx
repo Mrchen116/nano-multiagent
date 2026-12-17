@@ -220,8 +220,12 @@ describe("Web task thread affinity navigation & drafts", () => {
       expect(router.state.location.search).toBe("?thread=msg-root-42");
     });
     const store = composerStoreFor(TEST_AUTH_USER.id);
-    const threadDraft = store.get(threadDraftKey("conv-1", "msg-root-42"))?.draft ?? "";
-    expect(threadDraft).toContain("Thread root goal");
+    const threadSnap = store.get(threadDraftKey("conv-1", "msg-root-42"));
+    const expectedToken = "\u2003\u2060任务 · Thread root goal";
+    expect(threadSnap?.draft).toBe(expectedToken);
+    expect(threadSnap?.draftTaskLinks).toEqual([
+      { label: expectedToken, title: "Thread root goal", url: "/tasks/tg-threaded?scope=root&node=root", start: 0, end: expectedToken.length },
+    ]);
     expect(store.get("conv-1")?.draft ?? "").toBe("");
 
     // Now test child node whose last_chat_id !== graph.conversation.id: MUST NOT append thread_root_id

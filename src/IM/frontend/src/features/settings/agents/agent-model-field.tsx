@@ -76,7 +76,8 @@ interface AgentModelFieldProps {
   mainRuntimes?: readonly WorkerRuntimeCatalogItem[];
   personal?: boolean;
   onMainRuntimeChange?: (runtime: MainAgentRuntime) => void;
-  reasoning: Pick<ComponentProps<typeof ModelReasoningField>, "idPrefix" | "applyPending" | "capabilitiesKnown" | "lastKnownValue">;
+  mainRuntimeDisabled?: boolean;
+  reasoning: Pick<ComponentProps<typeof ModelReasoningField>, "idPrefix" | "applyPending" | "capabilitiesKnown" | "reasoningProbed" | "lastKnownValue">;
   catalogNotice?: ReactNode;
   children?: ReactNode;
   disabled?: boolean;
@@ -92,6 +93,7 @@ export function AgentModelField({
   mainRuntimes,
   personal = false,
   onMainRuntimeChange,
+  mainRuntimeDisabled,
   reasoning,
   catalogNotice,
   children,
@@ -160,7 +162,7 @@ export function AgentModelField({
         data-testid="main-runtime-select"
         className="im-input"
         value={mainRuntime}
-        disabled={disabled}
+        disabled={mainRuntimeDisabled ?? disabled}
         onChange={(event) => {
           const next = event.target.value as MainAgentRuntime;
           if (next === mainRuntime) return;
