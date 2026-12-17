@@ -211,7 +211,13 @@ enum ChatText {
     /// Uses UIKit's UTF-16 caret range. Mentions strictly replace `[triggerStart, selection.location)`
     /// so inserting `@` before prose never swallows following text; slash commands additionally cover
     /// the remaining ASCII command token tail after the caret.
-    static func completion(_ text: String, selection: NSRange, mentions: Bool, participants: [ActorRef] = []) -> Completion? {
+    static func completion(
+        _ text: String,
+        selection: NSRange,
+        mentions: Bool,
+        participants: [ActorRef] = [],
+        taskLinks: [DraftTaskLink] = []
+    ) -> Completion? {
         let string = text as NSString
         guard selection.length == 0, selection.location >= 0, selection.location <= string.length else { return nil }
         let prefix = string.substring(to: selection.location)
@@ -222,23 +228,31 @@ enum ChatText {
            let mentionRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9._%+-])[@＠]([^@＠\s]*)\z"#),
            let match = mentionRegex.firstMatch(in: prefix, range: prefixRange) {
             let start = match.range.location
+            let matchRange = NSRange(location: start, length: selection.location - start)
+            if ComposerTaskLink.isOffsetBlocked(in: text, cursor: selection.location, matchRange: matchRange, links: taskLinks) {
+                return nil
+            }
             let query = prefixNS.substring(with: match.range(at: 1))
             return Completion(
                 kind: .mention,
                 query: query,
-                range: NSRange(location: start, length: selection.location - start)
+                range: matchRange
             )
         }
 
         if let lineStartRegex = try? NSRegularExpression(pattern: #"^/(skill:)?([^\s/]*)\z"#),
            let match = lineStartRegex.firstMatch(in: prefix, range: prefixRange) {
+            let tailLength = commandTailLength(in: string, from: selection.location)
+            let replaceRange = NSRange(location: 0, length: selection.location + tailLength)
+            if ComposerTaskLink.isOffsetBlocked(in: text, cursor: selection.location, matchRange: replaceRange, links: taskLinks) {
+                return nil
+            }
             let skillMode = match.range(at: 1).location != NSNotFound
             let query = prefixNS.substring(with: match.range(at: 2))
-            let tailLength = commandTailLength(in: string, from: selection.location)
             return Completion(
                 kind: .command,
                 query: query,
-                range: NSRange(location: 0, length: selection.location + tailLength),
+                range: replaceRange,
                 skillMode: skillMode,
                 hasLeadingMention: false,
                 leadingAgentID: nil,
@@ -249,16 +263,20 @@ enum ChatText {
         if let trailingRegex = try? NSRegularExpression(pattern: #"(\s)/(skill:)?([^\s/]*)\z"#),
            let match = trailingRegex.firstMatch(in: prefix, range: prefixRange) {
             let slashStart = match.range.location + match.range(at: 1).length
+            let tailLength = commandTailLength(in: string, from: selection.location)
+            let replaceRange = NSRange(location: slashStart, length: (selection.location - slashStart) + tailLength)
+            if ComposerTaskLink.isOffsetBlocked(in: text, cursor: selection.location, matchRange: replaceRange, links: taskLinks) {
+                return nil
+            }
             let leading = prefixNS.substring(to: slashStart)
             let parsed = parseLeadingMentions(leading, participants: participants)
             if parsed.valid {
                 let skillMode = match.range(at: 2).location != NSNotFound
                 let query = prefixNS.substring(with: match.range(at: 3))
-                let tailLength = commandTailLength(in: string, from: selection.location)
                 return Completion(
                     kind: .command,
                     query: query,
-                    range: NSRange(location: slashStart, length: (selection.location - slashStart) + tailLength),
+                    range: replaceRange,
                     skillMode: skillMode,
                     hasLeadingMention: true,
                     leadingAgentID: parsed.leadingAgentID,

@@ -998,9 +998,9 @@ private struct RootTabs: View {
         switch sheet {
         case .task(let id, let scope, let node):
             NavigationStack {
-                TaskGraphView(client: client, graphID: id, scopeID: scope, initialNodeID: node, onReference: { chatID, text, threadRootID in
+                TaskGraphView(client: client, graphID: id, scopeID: scope, initialNodeID: node, onReference: { chatID, payload, threadRootID in
                     activeLinkSheet = nil
-                    reference(chatID, text, threadRootID)
+                    reference(chatID, payload, threadRootID)
                 })
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
             }
@@ -1140,10 +1140,15 @@ private struct RootTabs: View {
             dismissPresentedSheets()
             let location = route.chatMessageLocation
             if location == nil, let rootID = threadRootID, !rootID.isEmpty {
-                let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
-                    ? chat.pendingThreadTarget?.fallbackDraft
-                    : nil
-                chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
+                let isSameTarget = chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID
+                let existingFallback = isSameTarget ? chat.pendingThreadTarget?.fallbackDraft : nil
+                let existingFallbackRef = isSameTarget ? chat.pendingThreadTarget?.fallbackTaskReference : nil
+                chat.pendingThreadTarget = .init(
+                    conversationID: convID,
+                    rootMessageID: rootID,
+                    fallbackDraft: existingFallback,
+                    fallbackTaskReference: existingFallbackRef
+                )
             } else {
                 chat.pendingThreadTarget = nil
             }
@@ -1275,8 +1280,8 @@ private struct RootTabs: View {
             chatPath = [.conversation(id, requestID: requestID)]
         }
     }
-    private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {
-        chat.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
+    private func reference(_ id: String, _ payload: TaskReferencePayload?, _ threadRootID: String? = nil) {
+        chat.prepareTaskReference(conversationID: id, taskReference: payload, threadRootID: threadRootID)
         openChat(id)
     }
 }

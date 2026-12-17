@@ -1,4 +1,4 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, ListChecks } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -8,12 +8,17 @@ import React, {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 
+import { getDesktopImOrigin } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
+import { resolveInAppImRoute } from "../../navigation/in-app-im-link";
 import { AttachmentChip } from "../attachments/attachment-chip";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
 import { pasteComposerFiles } from "../attachments/use-attachment-upload";
@@ -29,6 +34,15 @@ import {
   tryAtomicMentionBackspace,
   type DraftMention,
 } from "./composer-mentions";
+import {
+  reconcileDraftTaskLinks,
+  resolveTaskLinkSpans,
+  shiftTaskLinksForEdit,
+  splitTaskLinkMirrorParts,
+  TASK_LINK_ICON_PLACEHOLDER,
+  tryAtomicTaskLinkDeletion,
+  type DraftTaskLink,
+} from "./composer-task-links";
 import { MentionPicker } from "./mention-picker";
 import {
   filterSlashCandidates,
@@ -39,27 +53,99 @@ import {
 } from "./slash-candidates";
 import { SlashPicker } from "./slash-picker";
 
+const EMPTY_TASK_LINKS: readonly DraftTaskLink[] = [];
+
+function RoutedTaskLinkBridge({ onBind }: { onBind: (fn: ((url: string) => void) | null) => void }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    onBind((url: string) => {
+      const route = resolveInAppImRoute(url, window.location.href, getDesktopImOrigin());
+      if (route) navigate(route.appPath);
+    });
+    return () => onBind(null);
+  }, [navigate, onBind]);
+  return null;
+}
+
 /**
- * Build the overlay mirror nodes highlighting only resolved, bound `@mention` spans
- * inside a group composer textarea so visual highlighting matches outgoing wire mentions.
+ * Build the overlay mirror nodes highlighting bound `@mention` spans (in groups) and
+ * inline clickable task links (in all chats) so visual styling matches outgoing messages.
  */
 export function buildMirrorNodes(
   text: string,
   mentions: readonly DraftMention[] = [],
   isGroup = true,
+  taskLinks: readonly DraftTaskLink[] = [],
+  hoveredTaskLinkIndex: number | null = null,
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
-  if (isGroup && mentions.length > 0) {
-    const spans = resolveMentionSpans(text, mentions);
+  const resolvedLinks = resolveTaskLinkSpans(text, taskLinks);
+  const resolvedMentions =
+    isGroup && mentions.length > 0
+      ? resolveMentionSpans(text, mentions).filter(
+          (m) => !resolvedLinks.some((l) => m.start < l.end && m.end > l.start),
+        )
+      : [];
+
+  type MirrorToken =
+    | { kind: "mention"; start: number; end: number; key: string }
+    | { kind: "task_link"; start: number; end: number; key: string; span: DraftTaskLink; index: number };
+
+  const tokens: MirrorToken[] = [
+    ...resolvedMentions.map((span) => ({
+      kind: "mention" as const,
+      start: span.start,
+      end: span.end,
+      key: `mention:${span.start}:${span.target_id}`,
+    })),
+    ...resolvedLinks.map((span, index) => ({
+      kind: "task_link" as const,
+      start: span.start,
+      end: span.end,
+      key: `task:${span.start}:${span.url}`,
+      span,
+      index,
+    })),
+  ];
+
+  if (tokens.length > 0) {
+    tokens.sort((a, b) => a.start - b.start);
     let last = 0;
-    for (const span of spans) {
-      if (span.start > last) nodes.push(text.slice(last, span.start));
-      nodes.push(
-        <mark key={`${span.start}:${span.target_id}`} className="chat-composer-mention-highlight">
-          {text.slice(span.start, span.end)}
-        </mark>,
-      );
-      last = span.end;
+    for (const token of tokens) {
+      if (token.start < last) continue;
+      if (token.start > last) nodes.push(text.slice(last, token.start));
+      if (token.kind === "mention") {
+        nodes.push(
+          <mark key={token.key} className="chat-composer-mention-highlight">
+            {text.slice(token.start, token.end)}
+          </mark>,
+        );
+      } else {
+        const hovered = hoveredTaskLinkIndex === token.index;
+        const parts = splitTaskLinkMirrorParts(token.span);
+        nodes.push(
+          <span
+            key={token.key}
+            className={
+              hovered ? "chat-composer-task-link chat-composer-task-link--hovered" : "chat-composer-task-link"
+            }
+            data-task-link-index={token.index}
+            data-task-link-url={token.span.url}
+          >
+            {parts.hasIconSlot && (
+              <span className="chat-composer-task-link-icon-slot">
+                {TASK_LINK_ICON_PLACEHOLDER}
+                <ListChecks className="chat-composer-task-link-icon" aria-hidden="true" />
+              </span>
+            )}
+            {parts.prefixText && (
+              <span className="chat-composer-task-link-prefix">{parts.prefixText}</span>
+            )}
+            <span className="chat-composer-task-link-title">{parts.titleText}</span>
+          </span>,
+        );
+      }
+      last = token.end;
     }
     if (last < text.length) nodes.push(text.slice(last));
   } else if (text.length > 0) {
@@ -87,6 +173,7 @@ export interface ChatComposerProps {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   draftMentions: DraftMention[];
+  draftTaskLinks?: readonly DraftTaskLink[];
   replyTo?: ReplyReference;
   pending: Attachment[];
   uploads: ComposerUpload[];
@@ -102,6 +189,7 @@ export interface ChatComposerProps {
   onRemoveUpload(item: ComposerUpload): void;
   onRetryUpload(item: ComposerUpload): void;
   onSubmit(onlyText?: boolean): void;
+  onOpenTaskLink?(url: string): void;
   onPickerOpenChange?(open: boolean): void;
 }
 
@@ -121,6 +209,7 @@ export function ChatComposer({
   inputRef,
   draft,
   draftMentions,
+  draftTaskLinks = EMPTY_TASK_LINKS,
   replyTo,
   pending,
   uploads,
@@ -136,12 +225,20 @@ export function ChatComposer({
   onRemoveUpload,
   onRetryUpload,
   onSubmit,
+  onOpenTaskLink,
   onPickerOpenChange,
 }: ChatComposerProps) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
+  const inRouter = useInRouterContext();
+  const routerOpenRef = useRef<((url: string) => void) | null>(null);
+  const bindRouterOpen = useCallback((fn: ((url: string) => void) | null) => {
+    routerOpenRef.current = fn;
+  }, []);
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
+  const [hoveredTaskLinkIndex, setHoveredTaskLinkIndex] = useState<number | null>(null);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [selectionState, setSelectionState] = useState(() => ({
     scopeKey: draftScopeKey,
@@ -162,14 +259,26 @@ export function ChatComposer({
 
   useEffect(() => {
     setDismissedMentionKey(null);
+    setHoveredTaskLinkIndex(null);
   }, [draftScopeKey]);
+
+  const resolvedTaskLinks = useMemo(
+    () => resolveTaskLinkSpans(draft, draftTaskLinks),
+    [draft, draftTaskLinks],
+  );
 
   const mentionMatch = useMemo(
     () =>
       isGroup
-        ? matchMentionTrigger(draft, currentSelection.start, currentSelection.end, draftMentions)
+        ? matchMentionTrigger(
+            draft,
+            currentSelection.start,
+            currentSelection.end,
+            draftMentions,
+            resolvedTaskLinks,
+          )
         : null,
-    [isGroup, draft, currentSelection.start, currentSelection.end, draftMentions],
+    [isGroup, draft, currentSelection.start, currentSelection.end, draftMentions, resolvedTaskLinks],
   );
   const mentionQuery = mentionMatch?.query ?? null;
   const filteredMentionCandidates = useMemo(
@@ -195,6 +304,7 @@ export function ChatComposer({
             currentSelection.end,
             draftMentions,
             mentionCandidates,
+            resolvedTaskLinks,
           )
         : null,
     [
@@ -205,6 +315,7 @@ export function ChatComposer({
       currentSelection.end,
       draftMentions,
       mentionCandidates,
+      resolvedTaskLinks,
     ],
   );
   const directControlCommand = Boolean(
@@ -268,6 +379,127 @@ export function ChatComposer({
       mirrorRef.current.scrollTop = inputRef.current.scrollTop;
     }
   }, [inputRef]);
+
+  const handleTextareaScroll = useCallback(() => {
+    syncMirrorScroll();
+    setHoveredTaskLinkIndex(null);
+  }, [syncMirrorScroll]);
+
+  const findTaskLinkAtPoint = useCallback(
+    (clientX: number, clientY: number): { index: number; url: string } | null => {
+      const mirror = mirrorRef.current;
+      if (!mirror || resolvedTaskLinks.length === 0) return null;
+      const clip = mirror.getBoundingClientRect();
+      if (
+        clip.width <= 0 ||
+        clip.height <= 0 ||
+        clientX < clip.left ||
+        clientX > clip.right ||
+        clientY < clip.top ||
+        clientY > clip.bottom
+      ) {
+        return null;
+      }
+      const spans = mirror.querySelectorAll<HTMLElement>("[data-task-link-index]");
+      for (const el of spans) {
+        const rects = el.getClientRects();
+        for (let i = 0; i < rects.length; i += 1) {
+          const rect = rects[i]!;
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const left = Math.max(rect.left, clip.left);
+          const right = Math.min(rect.right, clip.right);
+          const top = Math.max(rect.top, clip.top);
+          const bottom = Math.min(rect.bottom, clip.bottom);
+          if (clientX >= left && clientX <= right && clientY >= top && clientY <= bottom) {
+            const idx = Number(el.dataset.taskLinkIndex);
+            const url = el.dataset.taskLinkUrl ?? "";
+            if (Number.isInteger(idx) && url) {
+              return { index: idx, url };
+            }
+          }
+        }
+      }
+      return null;
+    },
+    [resolvedTaskLinks.length],
+  );
+
+  const openTaskLink = useCallback(
+    (url: string) => {
+      if (onOpenTaskLink) {
+        onOpenTaskLink(url);
+      } else {
+        routerOpenRef.current?.(url);
+      }
+    },
+    [onOpenTaskLink],
+  );
+
+  const applyAtomicTaskLinkDeletion = useCallback(
+    (selStart: number, selEnd: number, direction: "backward" | "forward"): boolean => {
+      const removed = tryAtomicTaskLinkDeletion(
+        draft,
+        draftMentions,
+        resolvedTaskLinks,
+        selStart,
+        selEnd,
+        direction,
+      );
+      if (!removed) return false;
+      setDismissedMentionKey(null);
+      setHoveredTaskLinkIndex(null);
+      setSelectionState({
+        scopeKey: draftScopeKey,
+        draft: removed.draft,
+        start: removed.cursor,
+        end: removed.cursor,
+      });
+      onDraftPatch({
+        draft: removed.draft,
+        draftMentions: removed.mentions,
+        draftTaskLinks: removed.taskLinks,
+        slashDismissed: false,
+      });
+      const el = inputRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.setSelectionRange(removed.cursor, removed.cursor);
+          syncMirrorScroll();
+        });
+      }
+      return true;
+    },
+    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedTaskLinks, syncMirrorScroll],
+  );
+
+  // React 19 JSX `onBeforeInput` does not dispatch `deleteContentBackward`/`deleteContentForward`;
+  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links atomically.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || resolvedTaskLinks.length === 0) return;
+    const onNativeBeforeInput = (event: InputEvent) => {
+      if (event.isComposing) return;
+      if (event.inputType !== "deleteContentBackward" && event.inputType !== "deleteContentForward") {
+        return;
+      }
+      const selStart = el.selectionStart ?? currentSelection.start;
+      const selEnd = el.selectionEnd ?? currentSelection.end;
+      const direction = event.inputType === "deleteContentBackward" ? "backward" : "forward";
+      if (applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
+        event.preventDefault();
+      }
+    };
+    el.addEventListener("beforeinput", onNativeBeforeInput as EventListener);
+    return () => {
+      el.removeEventListener("beforeinput", onNativeBeforeInput as EventListener);
+    };
+  }, [
+    applyAtomicTaskLinkDeletion,
+    currentSelection.end,
+    currentSelection.start,
+    inputRef,
+    resolvedTaskLinks.length,
+  ]);
 
   useLayoutEffect(() => {
     if (!visible) return;
@@ -353,6 +585,14 @@ export function ChatComposer({
           ]
         : [];
     const nextMentions: DraftMention[] = [...preservedBefore, ...injectedMention, ...shiftedAfter];
+    const nextTaskLinks = shiftTaskLinksForEdit(
+      draft,
+      resolvedTaskLinks,
+      replaceStart,
+      match.end,
+      delta,
+      nextDraft,
+    );
 
     setDismissedMentionKey(null);
     setSelectionState({
@@ -361,7 +601,12 @@ export function ChatComposer({
       start: nextCursor,
       end: nextCursor,
     });
-    onDraftPatch({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
+    onDraftPatch({
+      draft: nextDraft,
+      draftMentions: nextMentions,
+      draftTaskLinks: nextTaskLinks,
+      slashDismissed: false,
+    });
     const el = inputRef.current;
     if (el) {
       el.focus();
@@ -375,6 +620,15 @@ export function ChatComposer({
   function handleMentionSelect(c: MentionCandidate) {
     if (!mentionMatch) return;
     const next = applyMentionSelection(draft, draftMentions, mentionMatch, c);
+    const delta = next.draft.length - draft.length;
+    const nextTaskLinks = shiftTaskLinksForEdit(
+      draft,
+      resolvedTaskLinks,
+      mentionMatch.start,
+      mentionMatch.end,
+      delta,
+      next.draft,
+    );
     setDismissedMentionKey(null);
     setSelectionState({
       scopeKey: draftScopeKey,
@@ -385,6 +639,7 @@ export function ChatComposer({
     onDraftPatch({
       draft: next.draft,
       draftMentions: next.mentions,
+      draftTaskLinks: nextTaskLinks,
       slashDismissed: false,
     });
     const el = inputRef.current;
@@ -398,60 +653,169 @@ export function ChatComposer({
   }
 
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
-    const nextDraft = e.target.value;
-    const selStart = e.target.selectionStart ?? nextDraft.length;
-    const selEnd = e.target.selectionEnd ?? selStart;
+    const rawNextDraft = e.target.value;
+    const rawSelStart = e.target.selectionStart ?? rawNextDraft.length;
+    const rawSelEnd = e.target.selectionEnd ?? rawSelStart;
+    const reconciledLinks = reconcileDraftTaskLinks(
+      draft,
+      rawNextDraft,
+      resolvedTaskLinks,
+      rawSelStart,
+    );
+    const nextDraft = reconciledLinks.draft;
+    const selStart = reconciledLinks.expandedAtomic
+      ? (reconciledLinks.cursor ?? rawSelStart)
+      : rawSelStart;
+    const selEnd = reconciledLinks.expandedAtomic ? selStart : rawSelEnd;
     const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
     setDismissedMentionKey(null);
+    if (reconciledLinks.expandedAtomic) {
+      setHoveredTaskLinkIndex(null);
+    }
     setSelectionState({
       scopeKey: draftScopeKey,
       draft: nextDraft,
       start: selStart,
       end: selEnd,
     });
-    onDraftPatch({ draft: nextDraft, draftMentions: nextMentions, slashDismissed: false });
+    onDraftPatch({
+      draft: nextDraft,
+      draftMentions: nextMentions,
+      draftTaskLinks: reconciledLinks.taskLinks,
+      slashDismissed: false,
+    });
+    if (reconciledLinks.expandedAtomic) {
+      const el = inputRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.setSelectionRange(selStart, selStart);
+          syncMirrorScroll();
+        });
+      }
+    }
   }
 
   function handleSelectionSync(e: SyntheticEvent<HTMLTextAreaElement>) {
     syncSelectionFromElement(e.currentTarget);
   }
 
+  function handlePointerDown(e: ReactPointerEvent<HTMLTextAreaElement>) {
+    pointerDownRef.current = { x: e.clientX, y: e.clientY, button: e.button };
+  }
+
+  function handleMouseMove(e: ReactMouseEvent<HTMLTextAreaElement>) {
+    if (disabled || resolvedTaskLinks.length === 0) {
+      if (hoveredTaskLinkIndex !== null) setHoveredTaskLinkIndex(null);
+      return;
+    }
+    const hit = findTaskLinkAtPoint(e.clientX, e.clientY);
+    const nextIdx = hit ? hit.index : null;
+    if (nextIdx !== hoveredTaskLinkIndex) {
+      setHoveredTaskLinkIndex(nextIdx);
+    }
+  }
+
+  function handleMouseLeave() {
+    if (hoveredTaskLinkIndex !== null) {
+      setHoveredTaskLinkIndex(null);
+    }
+  }
+
+  function handleTextareaClick(e: ReactMouseEvent<HTMLTextAreaElement>) {
+    handleSelectionSync(e);
+    if (disabled || resolvedTaskLinks.length === 0) return;
+    if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) {
+      return;
+    }
+    const down = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (down && (down.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4)) {
+      return;
+    }
+    const el = e.currentTarget;
+    if (el.selectionStart !== el.selectionEnd) return;
+    const hit = findTaskLinkAtPoint(e.clientX, e.clientY);
+    if (!hit) return;
+    el.blur();
+    setHoveredTaskLinkIndex(null);
+    openTaskLink(hit.url);
+  }
+
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (handleNativeComposerEnter(e, isMobile)) return;
-    if (
-      e.key === "Backspace" &&
+    const plainNavKey =
       !e.shiftKey &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
       !e.nativeEvent.isComposing &&
-      e.nativeEvent.keyCode !== 229
-    ) {
+      e.nativeEvent.keyCode !== 229;
+
+    if (plainNavKey && (e.key === "Backspace" || e.key === "Delete")) {
       const selStart = e.currentTarget.selectionStart ?? currentSelection.start;
       const selEnd = e.currentTarget.selectionEnd ?? currentSelection.end;
-      const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
-      if (removed) {
+      const direction = e.key === "Backspace" ? "backward" : "forward";
+      if (applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
         e.preventDefault();
-        setDismissedMentionKey(null);
-        setSelectionState({
-          scopeKey: draftScopeKey,
-          draft: removed.draft,
-          start: removed.cursor,
-          end: removed.cursor,
-        });
-        onDraftPatch({
-          draft: removed.draft,
-          draftMentions: removed.mentions,
-          slashDismissed: false,
-        });
-        const el = inputRef.current;
-        if (el) {
-          requestAnimationFrame(() => {
-            el.setSelectionRange(removed.cursor, removed.cursor);
-            syncMirrorScroll();
-          });
-        }
         return;
+      }
+      if (e.key === "Backspace") {
+        const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
+        if (removed) {
+          e.preventDefault();
+          const removedLen = draft.length - removed.draft.length;
+          const nextTaskLinks = shiftTaskLinksForEdit(
+            draft,
+            resolvedTaskLinks,
+            removed.cursor,
+            removed.cursor + removedLen,
+            -removedLen,
+            removed.draft,
+          );
+          setDismissedMentionKey(null);
+          setSelectionState({
+            scopeKey: draftScopeKey,
+            draft: removed.draft,
+            start: removed.cursor,
+            end: removed.cursor,
+          });
+          onDraftPatch({
+            draft: removed.draft,
+            draftMentions: removed.mentions,
+            draftTaskLinks: nextTaskLinks,
+            slashDismissed: false,
+          });
+          const el = inputRef.current;
+          if (el) {
+            requestAnimationFrame(() => {
+              el.setSelectionRange(removed.cursor, removed.cursor);
+              syncMirrorScroll();
+            });
+          }
+          return;
+        }
+      }
+    }
+
+    if (plainNavKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && resolvedTaskLinks.length > 0) {
+      const selStart = e.currentTarget.selectionStart ?? currentSelection.start;
+      const selEnd = e.currentTarget.selectionEnd ?? currentSelection.end;
+      if (selStart === selEnd) {
+        const jumpTarget =
+          e.key === "ArrowLeft"
+            ? resolvedTaskLinks.find((span) => span.end === selStart)?.start
+            : resolvedTaskLinks.find((span) => span.start === selStart)?.end;
+        if (typeof jumpTarget === "number") {
+          e.preventDefault();
+          e.currentTarget.setSelectionRange(jumpTarget, jumpTarget);
+          setSelectionState({
+            scopeKey: draftScopeKey,
+            draft,
+            start: jumpTarget,
+            end: jumpTarget,
+          });
+          return;
+        }
       }
     }
     if (mentionVisible && e.key === "Escape") {
@@ -477,6 +841,7 @@ export function ChatComposer({
 
   return (
     <form className="chat-pane-composer" onSubmit={handleFormSubmit}>
+      {inRouter && <RoutedTaskLinkBridge onBind={bindRouterOpen} />}
       {replyTo && (
         <div className="chat-composer-reply" data-testid={replyTestId}>
           <div>
@@ -564,14 +929,23 @@ export function ChatComposer({
             )}
             <div className="chat-composer-highlight-wrapper">
               <div ref={mirrorRef} className="chat-composer-highlight-mirror" aria-hidden="true">
-                {buildMirrorNodes(draft, draftMentions, isGroup)}
+                {buildMirrorNodes(
+                  draft,
+                  draftMentions,
+                  isGroup,
+                  resolvedTaskLinks,
+                  hoveredTaskLinkIndex,
+                )}
               </div>
               <textarea
                 ref={inputRef}
                 value={draft}
                 onChange={handleChange}
                 onSelect={handleSelectionSync}
-                onClick={handleSelectionSync}
+                onPointerDown={handlePointerDown}
+                onMouseMove={handleMouseMove}
+                onMouseLeave={handleMouseLeave}
+                onClick={handleTextareaClick}
                 onKeyUp={handleSelectionSync}
                 onKeyDown={handleKeyDown}
                 enterKeyHint={isMobile ? "enter" : undefined}
@@ -579,12 +953,16 @@ export function ChatComposer({
                   if (!disabled) pasteComposerFiles(event, onAddFiles);
                 }}
                 disabled={disabled}
-                onScroll={syncMirrorScroll}
+                onScroll={handleTextareaScroll}
                 placeholder={placeholder}
                 aria-label={inputAriaLabel}
                 title={title}
                 rows={composerRows}
-                className="chat-pane-composer-input chat-composer-highlight-input"
+                className={
+                  hoveredTaskLinkIndex !== null
+                    ? "chat-pane-composer-input chat-composer-highlight-input chat-composer-highlight-input--link-hover"
+                    : "chat-pane-composer-input chat-composer-highlight-input"
+                }
               />
             </div>
             <button

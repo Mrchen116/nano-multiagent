@@ -98,9 +98,23 @@ struct ThreadView: View {
         let cleanup: Int
         let checkingAccess: Bool
     }
+    @Environment(\.openURL) private var openURL
     @State private var voice = VoiceDraft()
     @State private var composing = false
-    @State private var draft = ""
+    private var draftText: String { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftTaskLinksValue: [DraftTaskLink] { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftBinding: Binding<String> {
+        Binding(
+            get: { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
+            set: { store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: $0) }
+        )
+    }
+    private var draftTaskLinksBinding: Binding<[DraftTaskLink]> {
+        Binding(
+            get: { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
+            set: { store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id), taskLinks: $0) }
+        )
+    }
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var editing = false
     @State private var focusRequest: ComposerFocusRequest?
@@ -340,7 +354,7 @@ struct ThreadView: View {
             guard !selected.isEmpty else { return }
             Task { await addPickedPhotos(selected) }
         }
-        .onChange(of: draft) { _, _ in dismissedCompletion = false }
+        .onChange(of: draftText) { _, _ in dismissedCompletion = false }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: max(1, remainingPhotoSlots), matching: .images)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
@@ -403,16 +417,6 @@ struct ThreadView: View {
         }
         .onAppear {
             store.openThreadRoot = root.id
-            let stored = store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)
-            if draft != stored { draft = stored }
-        }
-        .onChange(of: draft) { _, next in
-            if store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) != next {
-                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: next)
-            }
-        }
-        .onChange(of: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)) { _, stored in
-            if draft != stored { draft = stored }
         }
         .onDisappear {
             paging?.cancel()
@@ -481,7 +485,7 @@ struct ThreadView: View {
                         showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
                         onRetry: { store.retryOptimistic(opt.key) },
                         onReedit: {
-                            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty || !threadUploads.isEmpty || quote != nil {
+                            if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty || !threadUploads.isEmpty || quote != nil {
                                 confirmReeditKey = opt.key
                             } else {
                                 applyReedit(opt.key)
@@ -589,10 +593,12 @@ struct ThreadView: View {
     }
 
     private func appendMention(_ actor: ActorRef) {
-        let separator = draft.isEmpty || draft.last?.isWhitespace == true ? "" : " "
-        let text = draft + separator + ChatText.mention(actor, participants: liveConversation.participants) + " "
-        draft = text
-        selection = NSRange(location: text.utf16.count, length: 0)
+        let current = draftText
+        let existingLinks = draftTaskLinksValue
+        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
+        let text = current + separator + ChatText.mention(actor, participants: liveConversation.participants) + " "
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: existingLinks)
+        selection = NSRange(location: (text as NSString).length, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }
 
@@ -703,10 +709,11 @@ struct ThreadView: View {
     private var completion: ChatText.Completion? {
         guard editing, !composing, !dismissedCompletion else { return nil }
         return ChatText.completion(
-            draft,
+            draftText,
             selection: selection,
             mentions: liveConversation.type == "group",
-            participants: liveConversation.participants
+            participants: liveConversation.participants,
+            taskLinks: draftTaskLinksValue
         )
     }
 
@@ -720,8 +727,19 @@ struct ThreadView: View {
     }
 
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
-        let result = ChatText.replacing(draft, completion: completion, with: value)
-        draft = result.text
+        let previous = draftText
+        let existingLinks = draftTaskLinksValue
+        let result = ChatText.replacing(previous, completion: completion, with: value)
+        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
+        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
+        let shiftedLinks = ComposerTaskLink.shift(
+            existingLinks,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text
+        )
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks)
         selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
@@ -863,8 +881,8 @@ struct ThreadView: View {
                completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
                 completionPanel(completion)
             }
-            VoiceDraftStatus(voice: voice, draft: draft)
-            let hasSendable = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty
+            VoiceDraftStatus(voice: voice, draft: draftText)
+            let hasSendable = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty
             if voice.isLocked {
                 VoiceLockedBar(voice: voice, client: store.client)
             } else {
@@ -881,11 +899,24 @@ struct ThreadView: View {
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(text: $draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording,
-                                         accessibilityName: L("写在话题里", "Reply in thread"), pastedImage: { image in addDraftImage(image) })
+                        ComposerTextView(
+                            text: draftBinding,
+                            taskLinks: draftTaskLinksBinding,
+                            selection: $selection,
+                            editing: $editing,
+                            composing: $composing,
+                            focusRequest: focusRequest,
+                            enabled: !voice.isRecording,
+                            accessibilityName: L("写在话题里", "Reply in thread"),
+                            pastedImage: { image in addDraftImage(image) },
+                            onUpdateDraft: { text, links in
+                                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links)
+                            },
+                            onOpenTaskLink: { url in openURL(url) }
+                        )
                             .fixedSize(horizontal: false, vertical: true)
                             .overlay(alignment: .topLeading) {
-                                if draft.isEmpty {
+                                if draftText.isEmpty {
                                     Text(liveConversation.type == "group" ? L("写在话题里，@ 提及成员", "Reply in thread, @ to mention") : L("写在话题里", "Reply in thread"))
                                         .foregroundStyle(NanoTheme.muted)
                                         .padding(.top, 9).padding(.leading, 5).allowsHitTesting(false)
@@ -895,7 +926,7 @@ struct ThreadView: View {
                             .opacity(voice.isHolding ? 0 : 1)
                             .allowsHitTesting(!voice.isHolding)
                         if hasSendable {
-                            VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: true, hasDraftPreview: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: true, hasDraftPreview: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 .padding(.bottom, 2)
                         }
                     }
@@ -925,7 +956,7 @@ struct ThreadView: View {
                 }
             }
         }
-        .voiceDraftLifecycle(voice, draft: $draft, enabled: true, composing: composing, scopeID: root.id)
+        .voiceDraftLifecycle(voice, draft: draftBinding, enabled: true, composing: composing, scopeID: root.id)
         .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
         .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
@@ -969,7 +1000,7 @@ struct ThreadView: View {
             uploadRows
             ScrollView { uploadRows }.frame(maxHeight: 140)
         }
-        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDraft = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !uploadingFiles && !voice.busy && !trimmedDraft.isEmpty && threadUploads.contains(where: { $0.error != nil }) {
             Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
                 send(textOnly: true)
@@ -1192,34 +1223,34 @@ struct ThreadView: View {
     }
 
     private func send(textOnly: Bool = false) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draftText
+        let links = draftTaskLinksValue
         let photos = textOnly ? [] : draftPhotos
         let files = textOnly ? [] : uploadedFiles
         guard canCompose, !uploadingFiles, (textOnly || threadUploads.isEmpty),
-              (!text.isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
+              (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
         let selectedQuote = quote
-        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
+        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, taskLinks: links, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
         voice.clearNotice()
-        draft = ""
         if !textOnly {
             store.threadDraftPhotos[threadScopeKey] = nil
             store.threadUploadedFiles[threadScopeKey] = nil
         }
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [])
         quote = nil
         followsTail = true
     }
 
     private func applyReedit(_ key: String) {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
-        draft = payload.content
+        let decoded = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
         store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
         store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
         store.threadUploadDrafts[threadScopeKey] = nil
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: decoded.text, taskLinks: decoded.links)
         quote = payload.reply
-        let end = (draft as NSString).length
+        let end = (decoded.text as NSString).length
         selection = NSRange(location: end, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }

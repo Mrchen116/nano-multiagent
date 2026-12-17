@@ -2084,6 +2084,7 @@
     }
   },
   "tasks": {
+    "inlineTagLabel": "Task",
     "conversationPanel": {
       "heading": "Conversation tasks",
       "openAria": "Open conversation tasks",

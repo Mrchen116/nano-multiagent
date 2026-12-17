@@ -28,6 +28,14 @@ export type ComposerDraftMention = {
   end?: number;
 };
 
+export type ComposerDraftTaskLink = {
+  label: string;
+  title?: string;
+  url: string;
+  start: number;
+  end: number;
+};
+
 export type ComposerUpload = {
   id: string;
   file: File;
@@ -42,6 +50,7 @@ export type ComposerSnapshot = {
   replyTo?: import("../chat-types").ReplyReference;
   draft: string;
   draftMentions: ComposerDraftMention[];
+  draftTaskLinks?: ComposerDraftTaskLink[];
   pending: Attachment[];
   uploads?: ComposerUpload[];
   slashDismissed: boolean;
@@ -50,6 +59,7 @@ export type ComposerSnapshot = {
 export const EMPTY_COMPOSER_SNAPSHOT: ComposerSnapshot = {
   draft: "",
   draftMentions: [],
+  draftTaskLinks: [],
   pending: [],
   uploads: [],
   slashDismissed: false
@@ -61,6 +71,7 @@ export function cloneComposerSnapshot(live: ComposerSnapshot): ComposerSnapshot 
     replyTo: live.replyTo,
     draft: live.draft,
     draftMentions: [...live.draftMentions],
+    draftTaskLinks: [...(live.draftTaskLinks ?? [])],
     pending: [...live.pending],
     uploads: [...(live.uploads ?? [])],
     slashDismissed: live.slashDismissed
@@ -107,6 +118,7 @@ function hasPersistedContent(snap: ComposerSnapshot): boolean {
   return (
     snap.draft.length > 0 ||
     snap.draftMentions.length > 0 ||
+    (snap.draftTaskLinks?.length ?? 0) > 0 ||
     Boolean(snap.replyTo) ||
     snap.pending.length > 0
   );
@@ -118,6 +130,7 @@ function toPersistedEntry(snap: ComposerSnapshot): PersistedComposerEntry {
     replyTo: snap.replyTo,
     draft: snap.draft,
     draftMentions: snap.draftMentions,
+    draftTaskLinks: snap.draftTaskLinks ?? [],
     pending: snap.pending,
     slashDismissed: snap.slashDismissed,
   };
@@ -134,6 +147,7 @@ function snapshotEqualsPersisted(
     existing.slashDismissed === Boolean(incoming.slashDismissed) &&
     existing.replyTo?.message_id === incoming.replyTo?.message_id &&
     JSON.stringify(existing.draftMentions) === JSON.stringify(incoming.draftMentions ?? []) &&
+    JSON.stringify(existing.draftTaskLinks ?? []) === JSON.stringify(incoming.draftTaskLinks ?? []) &&
     JSON.stringify(existing.pending) === JSON.stringify(incoming.pending ?? [])
   );
 }
@@ -176,6 +190,7 @@ function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | n
         replyTo: validEntry.replyTo,
         draft: validEntry.draft,
         draftMentions: Array.isArray(validEntry.draftMentions) ? validEntry.draftMentions : [],
+        draftTaskLinks: Array.isArray(validEntry.draftTaskLinks) ? validEntry.draftTaskLinks : [],
         pending: Array.isArray(validEntry.pending) ? validEntry.pending : [],
         uploads: preservedUploads,
         slashDismissed: Boolean(validEntry.slashDismissed),
@@ -307,6 +322,7 @@ function hydrateStoreFromStorage(
         replyTo: entry.replyTo,
         draft: entry.draft,
         draftMentions: Array.isArray(entry.draftMentions) ? entry.draftMentions : [],
+        draftTaskLinks: Array.isArray(entry.draftTaskLinks) ? entry.draftTaskLinks : [],
         pending: Array.isArray(entry.pending) ? entry.pending : [],
         uploads: [],
         slashDismissed: Boolean(entry.slashDismissed),
@@ -459,6 +475,7 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const uploads = current.uploads ?? [];
   const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
+    || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))
     || (patch.uploads && (patch.uploads.length !== uploads.length || patch.uploads.some((item, i) => item.id !== uploads[i]?.id)));
   if (changed) next.revision = randomUuid();
@@ -516,7 +533,7 @@ export function useComposerDraftPreviews(
   void version;
   for (const [key, snap] of store.entries()) {
     if (key.startsWith("thread/")) continue;
-    const trimmed = snap.draft.trim();
+    const trimmed = snap.draft.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "").trim();
     if (trimmed.length > 0) {
       map.set(key, trimmed.replace(/\s+/g, " "));
       continue;

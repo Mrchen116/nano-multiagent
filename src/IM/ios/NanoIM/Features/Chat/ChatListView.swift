@@ -22,7 +22,7 @@ struct ChatListView: View {
     /// Formats an unsent draft summary without polluting the pure-text `preview(_:)` used by search.
     static func draftSummary(text: String?, photoCount: Int, fileCount: Int = 0) -> String? {
         if let raw = text {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = ComposerTaskLink.stripIconAttachment(raw)
             if !trimmed.isEmpty {
                 return trimmed
                     .components(separatedBy: .whitespacesAndNewlines)

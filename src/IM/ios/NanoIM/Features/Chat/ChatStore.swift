@@ -22,6 +22,7 @@ final class ChatStore {
         let conversationID: String
         let rootMessageID: String
         var fallbackDraft: String? = nil
+        var fallbackTaskReference: TaskReferencePayload? = nil
     }
 
     var conversations: [Conversation] = []
@@ -39,7 +40,9 @@ final class ChatStore {
     /// Conversations with a known incomplete local window: older history needs the network.
     var olderNeedsNetwork: Set<String> = []
     var drafts: [String: String] = [:]
+    var draftTaskLinks: [String: [DraftTaskLink]] = [:]
     var threadDrafts: [String: String] = [:]
+    var threadDraftTaskLinks: [String: [DraftTaskLink]] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
     struct CachedMessagePreview: Equatable {
@@ -502,11 +505,13 @@ final class ChatStore {
             if readOnlyIDs.contains(id) {
                 if !body.isEmpty || seed.replies[id] != nil {
                     replies[id] = nil
-                    setDraft(id, "")
+                    setDraft(id, "", taskLinks: [])
                 }
                 continue
             }
-            drafts[id] = body
+            let decoded = ComposerTaskLink.decodeStoredDraft(body, origin: client.baseURL)
+            drafts[id] = decoded.text
+            draftTaskLinks[id] = decoded.links.isEmpty ? nil : decoded.links
             replies[id] = seed.replies[id]
         }
         for id in readOnlyIDs {
@@ -660,22 +665,40 @@ final class ChatStore {
     }
     func adoptCompose(_ target: String, text: String) {
         cancelDraftPhotoUploads(for: target)
-        setDraft(target, text); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
+        setDraft(target, text, taskLinks: []); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
         composeRequest = ComposeRequest(target: target, text: text)
+    }
+
+    /// Returns the Markdown-serialized draft string persisted in local storage for `id`.
+    func serializedDraftForStorage(_ id: String) -> String {
+        let text = drafts[id] ?? ""
+        let links = draftTaskLinks[id] ?? []
+        return ComposerTaskLink.markdownStorageText(text, links: links)
     }
 
     /// Composer edits land in memory only; the flush points below persist the newest text.
     func setReply(_ id: String, _ reply: ChatReply?) {
         guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
         replies[id] = reply
-        setDraft(id, drafts[id] ?? "")
+        setDraft(id, drafts[id] ?? "", taskLinks: draftTaskLinks[id] ?? [])
     }
 
-    func setDraft(_ id: String, _ text: String) {
+    func setDraft(_ id: String, _ text: String, taskLinks: [DraftTaskLink]? = nil) {
+        let previousText = drafts[id] ?? ""
+        let existingLinks = draftTaskLinks[id] ?? []
+        let nextLinks: [DraftTaskLink]
+        if let explicit = taskLinks {
+            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
+        } else if text.isEmpty {
+            nextLinks = []
+        } else {
+            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
+        }
         drafts[id] = text
+        draftTaskLinks[id] = nextLinks.isEmpty ? nil : nextLinks
         // One serial writer keeps "last text wins": a fire-and-forget task per keystroke could
         // commit an older snapshot after a newer one.
-        queuedDrafts[id] = text
+        queuedDrafts[id] = serializedDraftForStorage(id)
         dirtyDraftIDs.insert(id)
         guard draftFlush == nil else { return }
         let token = epoch
@@ -713,10 +736,10 @@ final class ChatStore {
                 do {
                     guard self.repository === repository else { throw ChatRepositoryError.databaseUnavailable("storage changed before draft flush") }
                     try await write(repository, id, body, frozenReplies[id])
-                    if self.drafts[id] == body, self.queuedDrafts[id] == nil { self.dirtyDraftIDs.remove(id) }
+                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.dirtyDraftIDs.remove(id) }
                 } catch {
                     guard owner == self.sendEpoch else { return }
-                    if self.drafts[id] == body, self.queuedDrafts[id] == nil { self.queuedDrafts[id] = body }
+                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.queuedDrafts[id] = body }
                     failure = error.localizedDescription
                 }
             }
@@ -776,7 +799,7 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
         threadDraftPhotos = [:]; threadUploadedFiles = [:]; threadUploadDrafts = [:]; threadReplies = [:]
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
@@ -1065,12 +1088,13 @@ final class ChatStore {
     /// conversation enters read-only state (`can_write == false` or `dissolved_at != nil`). Uses
     /// `setDraft(id, "")` so `flushDrafts()` erases the persisted SQLite row instead of letting it resurrect on cold restart.
     func clearReadOnlyDrafts(for id: String) {
-        let hadMainText = !(drafts[id] ?? "").isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
+        let hadMainText = !(drafts[id] ?? "").isEmpty || !(draftTaskLinks[id] ?? []).isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
         let hadMainReply = replies[id] != nil
         if hadMainText || hadMainReply {
             replies[id] = nil
-            setDraft(id, "")
+            setDraft(id, "", taskLinks: [])
         }
+        draftTaskLinks[id] = nil
         cancelDraftPhotoUploads(for: id)
         draftPhotos[id] = nil
         attachments[id] = nil
@@ -1078,6 +1102,9 @@ final class ChatStore {
         let threadPrefix = "\(id):"
         for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
             threadDrafts[key] = nil
+        }
+        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
+            threadDraftTaskLinks[key] = nil
         }
         let scopePrefix = "\(id)::"
         for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
@@ -1178,23 +1205,49 @@ final class ChatStore {
         threadDrafts[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? ""
     }
 
-    func setThreadDraft(conversationID: String, rootMessageID: String, text: String) {
+    func threadTaskLinks(conversationID: String, rootMessageID: String) -> [DraftTaskLink] {
+        threadDraftTaskLinks[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
+    }
+
+    func setThreadDraft(
+        conversationID: String,
+        rootMessageID: String,
+        text: String,
+        taskLinks: [DraftTaskLink]? = nil
+    ) {
         let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)
+        let previousText = threadDrafts[key] ?? ""
+        let existingLinks = threadDraftTaskLinks[key] ?? []
+        let nextLinks: [DraftTaskLink]
+        if let explicit = taskLinks {
+            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
+        } else if text.isEmpty {
+            nextLinks = []
+        } else {
+            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
+        }
         if text.isEmpty {
             threadDrafts[key] = nil
+            threadDraftTaskLinks[key] = nil
         } else {
             threadDrafts[key] = text
+            threadDraftTaskLinks[key] = nextLinks.isEmpty ? nil : nextLinks
         }
     }
 
     func appendThreadDraft(conversationID: String, rootMessageID: String, text: String) {
         guard !text.isEmpty else { return }
         let existing = threadDraft(conversationID: conversationID, rootMessageID: rootMessageID)
-        setThreadDraft(conversationID: conversationID, rootMessageID: rootMessageID,
-                       text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootMessageID)
+        setThreadDraft(
+            conversationID: conversationID,
+            rootMessageID: rootMessageID,
+            text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            taskLinks: existingLinks
+        )
     }
 
-    /// Prepare navigation + optional reference draft from a task entry back to its chat or thread.
+    /// Prepare navigation + optional raw-text reference draft (retained for legacy callers & unit tests).
     func prepareTaskReference(conversationID: String, text: String, threadRootID: String?) {
         if let rootID = threadRootID, !rootID.isEmpty {
             if !text.isEmpty {
@@ -1205,7 +1258,43 @@ final class ChatStore {
         } else {
             pendingThreadTarget = nil
             if !text.isEmpty {
-                setDraft(conversationID, [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                let existingLinks = draftTaskLinks[conversationID] ?? []
+                setDraft(
+                    conversationID,
+                    [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    taskLinks: existingLinks
+                )
+            }
+        }
+    }
+
+    /// Prepare navigation + structured clickable task link draft from native task views back into a chat or thread.
+    func prepareTaskReference(conversationID: String, taskReference: TaskReferencePayload?, threadRootID: String?) {
+        if let rootID = threadRootID, !rootID.isEmpty {
+            if let payload = taskReference {
+                let existing = threadDraft(conversationID: conversationID, rootMessageID: rootID)
+                let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootID)
+                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
+                setThreadDraft(
+                    conversationID: conversationID,
+                    rootMessageID: rootID,
+                    text: appended.text,
+                    taskLinks: appended.links
+                )
+            }
+            pendingThreadTarget = .init(
+                conversationID: conversationID,
+                rootMessageID: rootID,
+                fallbackDraft: nil,
+                fallbackTaskReference: taskReference
+            )
+        } else {
+            pendingThreadTarget = nil
+            if let payload = taskReference {
+                let existing = drafts[conversationID] ?? ""
+                let existingLinks = draftTaskLinks[conversationID] ?? []
+                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
+                setDraft(conversationID, appended.text, taskLinks: appended.links)
             }
         }
     }
@@ -1233,15 +1322,41 @@ final class ChatStore {
         // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
         guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
         pendingThreadTarget = nil
-        if loaded == nil, let fallback = target.fallbackDraft, !fallback.isEmpty {
-            // Stale thread root could not be loaded: preserve the reference draft on the main timeline.
+        if loaded == nil {
             let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
-            if threadDrafts[key] == fallback {
-                threadDrafts[key] = nil
-            } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
-                threadDrafts[key] = String(existing.dropLast(fallback.count + 2))
+            if let fallbackRef = target.fallbackTaskReference {
+                if let stripped = ComposerTaskLink.removeTrailingAppended(
+                    from: threadDrafts[key] ?? "",
+                    links: threadDraftTaskLinks[key] ?? [],
+                    payload: fallbackRef
+                ) {
+                    setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: stripped.text,
+                        taskLinks: stripped.links
+                    )
+                }
+                let appended = ComposerTaskLink.append(
+                    to: drafts[conversationID] ?? "",
+                    existingLinks: draftTaskLinks[conversationID] ?? [],
+                    payload: fallbackRef
+                )
+                setDraft(conversationID, appended.text, taskLinks: appended.links)
+            } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
+                // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
+                if threadDrafts[key] == fallback {
+                    threadDrafts[key] = nil
+                    threadDraftTaskLinks[key] = nil
+                } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
+                    setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: String(existing.dropLast(fallback.count + 2))
+                    )
+                }
+                setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             }
-            setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
         return loaded
     }
@@ -2671,18 +2786,24 @@ final class ChatStore {
         guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
         guard !(uploadDrafts[id] ?? []).contains(where: \.uploading),
               textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
-        let content = drafts[id] ?? ""
+        let visibleContent = drafts[id] ?? ""
+        let visibleLinks = ComposerTaskLink.resolve(visibleContent, links: draftTaskLinks[id] ?? [])
         let existingFiles = textOnly ? [] : (attachments[id] ?? [])
         let photos = textOnly ? [] : (draftPhotos[id] ?? [])
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
+        guard !visibleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
         let clickedReply = replies[id]
         let now = Date()
         let createdAt = ISO8601DateFormatter().string(from: now)
         let isDirect = !isGroupConversation(id)
         let needsPhotoUpload = photos.contains { $0.uploaded == nil }
         let readyAttachments = needsPhotoUpload ? existingFiles : (existingFiles + photos.compactMap(\.uploaded))
+        let displayContent = ComposerTaskLink.markdownStorageText(visibleContent, links: visibleLinks)
+        let frozenWire = visibleLinks.isEmpty
+            ? nil
+            : ComposerTaskLink.wireContent(visibleContent, links: visibleLinks, participants: chat?.participants ?? [])
         let rawDraft = PendingSend(
-            content: content,
+            content: displayContent,
+            wireContent: frozenWire,
             attachments: readyAttachments,
             requestBody: nil,
             reply: clickedReply,
@@ -2713,7 +2834,7 @@ final class ChatStore {
         errors[id] = nil
         // 0ms composer release: clear draft, quote, and sent media immediately so user can keep typing.
         replies[id] = nil
-        setDraft(id, "")
+        setDraft(id, "", taskLinks: [])
         if !textOnly {
             attachments[id] = []
             draftPhotos[id] = nil
@@ -2732,12 +2853,13 @@ final class ChatStore {
         _ id: String,
         rootID: String,
         text: String,
+        taskLinks: [DraftTaskLink] = [],
         reply: ChatReply? = nil,
         photos: [DraftPhoto] = [],
         attachments: [ChatAttachment] = []
     ) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
+        let trimmed = ComposerTaskLink.trim(text, links: taskLinks)
+        guard !trimmed.text.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
         let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
         guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
@@ -2748,8 +2870,13 @@ final class ChatStore {
         for photo in photos {
             cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         }
+        let displayContent = ComposerTaskLink.markdownStorageText(trimmed.text, links: trimmed.links)
+        let frozenWire = trimmed.links.isEmpty
+            ? nil
+            : ComposerTaskLink.wireContent(trimmed.text, links: trimmed.links, participants: chat?.participants ?? [])
         let rawDraft = PendingSend(
-            content: trimmed,
+            content: displayContent,
+            wireContent: frozenWire,
             attachments: readyAttachments,
             requestBody: nil,
             reply: reply,
@@ -2863,7 +2990,8 @@ final class ChatStore {
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
         cancelDraftPhotoUploads(for: cid)
-        setDraft(cid, payload.content)
+        let decoded = ComposerTaskLink.decodeStoredDraft(payload.content, origin: client.baseURL)
+        setDraft(cid, decoded.text, taskLinks: decoded.links)
         replies[cid] = payload.reply
         attachments[cid] = payload.attachments
         draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
@@ -3696,10 +3824,13 @@ final class ChatStore {
         localMediaImages.remove(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
-        timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
+        timelines[id] = nil; before[id] = nil; drafts[id] = nil; draftTaskLinks[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
         let threadPrefix = "\(id):"
         for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
             threadDrafts[key] = nil
+        }
+        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
+            threadDraftTaskLinks[key] = nil
         }
         let scopePrefix = "\(id)::"
         for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {

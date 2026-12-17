@@ -9,6 +9,7 @@ struct ConversationView: View {
     let openChat: (String) -> Void
     let openInbox: () -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
     @State private var voice = VoiceDraft()
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var previewDraftImage: UIImage?
@@ -103,10 +104,11 @@ struct ConversationView: View {
 
     private func appendMention(_ actor: ActorRef) {
         let current = draft.wrappedValue
+        let existingLinks = store.draftTaskLinks[conversationID] ?? []
         let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
         let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
-        draft.wrappedValue = text
-        selection = NSRange(location: text.utf16.count, length: 0)
+        store.setDraft(conversationID, text, taskLinks: existingLinks)
+        selection = NSRange(location: (text as NSString).length, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }
     @State private var selection = NSRange(location: 0, length: 0)
@@ -203,6 +205,12 @@ struct ConversationView: View {
     private var uploading: Bool { uploads.contains(where: \.uploading) }
     // Optimistic sends immediately move into the tail outbox, so the composer always owns the live draft.
     private var draft: Binding<String> { Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) }) }
+    private var draftTaskLinks: Binding<[DraftTaskLink]> {
+        Binding(
+            get: { store.draftTaskLinks[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0) }
+        )
+    }
     private var optimisticTail: [OptimisticMessage] {
         guard history == nil else { return [] }
         return store.optimisticTail(conversationID: conversationID, threadRootID: nil, confirmedMessages: items.compactMap(\.message))
@@ -477,7 +485,18 @@ struct ConversationView: View {
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording, pastedImage: { image in addDraftImage(image) })
+                        ComposerTextView(
+                            text: draft,
+                            taskLinks: draftTaskLinks,
+                            selection: $selection,
+                            editing: $editing,
+                            composing: $composing,
+                            focusRequest: focusRequest,
+                            enabled: !voice.isRecording,
+                            pastedImage: { image in addDraftImage(image) },
+                            onUpdateDraft: { text, links in store.setDraft(conversationID, text, taskLinks: links) },
+                            onOpenTaskLink: { url in openURL(url) }
+                        )
                             .fixedSize(horizontal: false, vertical: true)
                             .overlay(alignment: .topLeading) {
                                 if draft.wrappedValue.isEmpty {
@@ -969,7 +988,8 @@ struct ConversationView: View {
             draft.wrappedValue,
             selection: selection,
             mentions: conversation?.type == "group",
-            participants: conversation?.participants ?? []
+            participants: conversation?.participants ?? [],
+            taskLinks: store.draftTaskLinks[conversationID] ?? []
         )
     }
     private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
@@ -981,8 +1001,20 @@ struct ConversationView: View {
         )
     }
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
-        let result = ChatText.replacing(draft.wrappedValue, completion: completion, with: value)
-        draft.wrappedValue = result.text; selection = result.selection
+        let previous = draft.wrappedValue
+        let existingLinks = store.draftTaskLinks[conversationID] ?? []
+        let result = ChatText.replacing(previous, completion: completion, with: value)
+        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
+        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
+        let shiftedLinks = ComposerTaskLink.shift(
+            existingLinks,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text
+        )
+        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks)
+        selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
@@ -1398,6 +1430,7 @@ struct ComposerFocusRequest {
 
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
+    @Binding var taskLinks: [DraftTaskLink]
     @Binding var selection: NSRange
     @Binding var editing: Bool
     @Binding var composing: Bool
@@ -1405,57 +1438,361 @@ struct ComposerTextView: UIViewRepresentable {
     let enabled: Bool
     var accessibilityName = L("消息", "Message")
     var pastedImage: ((UIImage) -> Void)? = nil
+    var onUpdateDraft: ((String, [DraftTaskLink]) -> Void)? = nil
+    var onOpenTaskLink: ((URL) -> Void)? = nil
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
+
     func makeUIView(context: Context) -> PasteTextView {
-        let view = PasteTextView(); view.delegate = context.coordinator
-        view.font = .preferredFont(forTextStyle: .body); view.adjustsFontForContentSizeCategory = true
-        view.backgroundColor = .clear; view.textColor = UIColor(named: "Ink"); view.textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
-        view.accessibilityLabel = accessibilityName; view.imagePasted = pastedImage
+        let view = PasteTextView()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textColor = UIColor(named: "Ink") ?? .label
+        view.textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
+        view.accessibilityLabel = accessibilityName
+        view.imagePasted = pastedImage
+        view.onOpenTaskLink = onOpenTaskLink
+        context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, force: true)
         return view
     }
+
     func updateUIView(_ view: PasteTextView, context: Context) {
-        context.coordinator.parent = self; view.isEditable = enabled; view.imagePasted = pastedImage
-        context.coordinator.updating = true
-        if view.markedTextRange == nil && view.text != text { view.text = text }
-        context.coordinator.updating = false
+        context.coordinator.parent = self
+        view.isEditable = enabled
+        view.imagePasted = pastedImage
+        view.onOpenTaskLink = onOpenTaskLink
+        if view.markedTextRange == nil {
+            context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, force: false)
+        }
         if let request = focusRequest, context.coordinator.lastFocusRequest != request.id {
             context.coordinator.lastFocusRequest = request.id
-            view.selectedRange = request.selection
+            let totalLen = (view.text as NSString).length
+            let clampedLoc = max(0, min(request.selection.location, totalLen))
+            let clampedLen = max(0, min(request.selection.length, totalLen - clampedLoc))
+            view.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
             view.becomeFirstResponder()
             if view.isFirstResponder && !editing {
                 Task { @MainActor in editing = true }
             }
         }
     }
+
     static func dismantleUIView(_ uiView: PasteTextView, coordinator: Coordinator) {
         coordinator.parent.editing = false
         coordinator.parent.composing = false
     }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteTextView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         let height = min(130, max(40, uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
         return CGSize(width: width, height: height)
     }
+
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
         var updating = false
         var lastFocusRequest: UUID?
+        var lastSettledText = ""
+        var lastSettledLinks: [DraftTaskLink] = []
+        var lastRenderedText = ""
+        var lastRenderedLinks: [DraftTaskLink] = []
+
         init(_ parent: ComposerTextView) { self.parent = parent }
+
+        private func bodyFont() -> UIFont { .preferredFont(forTextStyle: .body) }
+        private func inkColor() -> UIColor { UIColor(named: "Ink") ?? .label }
+        private func accentColor() -> UIColor { UIColor(named: "Accent") ?? .tintColor }
+
+        private func resetTypingAttributes(_ textView: UITextView) {
+            textView.typingAttributes = [
+                .font: bodyFont(),
+                .foregroundColor: inkColor(),
+            ]
+        }
+
+        private func commitDraft(_ nextText: String, _ nextLinks: [DraftTaskLink]) {
+            if let onUpdateDraft = parent.onUpdateDraft {
+                onUpdateDraft(nextText, nextLinks)
+            } else {
+                parent.taskLinks = nextLinks
+                parent.text = nextText
+            }
+        }
+
+        func syncFromSwiftUI(_ view: PasteTextView, text: String, links: [DraftTaskLink], force: Bool) {
+            let resolved = ComposerTaskLink.resolve(text, links: links)
+            guard force || lastRenderedText != text || lastRenderedLinks != resolved || view.text != text else {
+                return
+            }
+            let savedSelection = view.selectedRange
+            let isFirstResponder = view.isFirstResponder
+            let targetSelection: NSRange
+            let nextLen = (text as NSString).length
+            if isFirstResponder {
+                let loc = max(0, min(savedSelection.location, nextLen))
+                let len = max(0, min(savedSelection.length, nextLen - loc))
+                targetSelection = NSRange(location: loc, length: len)
+            } else {
+                targetSelection = NSRange(location: nextLen, length: 0)
+            }
+            applyStyledText(to: view, text: text, links: resolved, selection: targetSelection)
+            lastSettledText = text
+            lastSettledLinks = resolved
+        }
+
+        private func applyStyledText(to view: PasteTextView, text: String, links: [DraftTaskLink], selection: NSRange) {
+            updating = true
+            let font = bodyFont()
+            let ink = inkColor()
+            let accent = accentColor()
+            if links.isEmpty {
+                view.text = text
+                view.font = font
+                view.textColor = ink
+            } else {
+                view.attributedText = ComposerTaskLink.attributedString(
+                    for: text,
+                    links: links,
+                    font: font,
+                    inkColor: ink,
+                    linkColor: accent
+                )
+            }
+            let totalLen = (text as NSString).length
+            let clampedLoc = max(0, min(selection.location, totalLen))
+            let clampedLen = max(0, min(selection.length, totalLen - clampedLoc))
+            view.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
+            resetTypingAttributes(view)
+            view.currentTaskLinks = links
+            view.refreshTaskAccessibilityActions()
+            view.refreshTaskTagPillLayers()
+            lastRenderedText = text
+            lastRenderedLinks = links
+            updating = false
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+            guard !updating,
+                  textView.markedTextRange == nil,
+                  replacement.isEmpty,
+                  range.length > 0,
+                  !lastSettledLinks.isEmpty,
+                  let pasteView = textView as? PasteTextView
+            else {
+                return true
+            }
+            let currentText = textView.text ?? ""
+            guard let deleted = ComposerTaskLink.tryAtomicDelete(
+                in: currentText,
+                links: lastSettledLinks,
+                range: range
+            ) else {
+                return true
+            }
+            lastSettledText = deleted.text
+            lastSettledLinks = deleted.links
+            applyStyledText(to: pasteView, text: deleted.text, links: deleted.links, selection: deleted.selection)
+            commitDraft(deleted.text, deleted.links)
+            parent.selection = deleted.selection
+            parent.composing = false
+            return false
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             guard !updating else { return }
-            parent.text = textView.text; updateSelection(textView)
+            if textView.markedTextRange != nil {
+                updateSelection(textView)
+                return
+            }
+            let nextText = textView.text ?? ""
+            let nextLinks = ComposerTaskLink.reconcile(
+                previousText: lastSettledText,
+                nextText: nextText,
+                links: lastSettledLinks,
+                nextCursor: textView.selectedRange.location
+            )
+            let hadLinks = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty
+            lastSettledText = nextText
+            lastSettledLinks = nextLinks
+            if hadLinks, let pasteView = textView as? PasteTextView {
+                applyStyledText(to: pasteView, text: nextText, links: nextLinks, selection: textView.selectedRange)
+            } else {
+                lastRenderedText = nextText
+                lastRenderedLinks = nextLinks
+                if let pasteView = textView as? PasteTextView {
+                    pasteView.currentTaskLinks = nextLinks
+                    pasteView.refreshTaskAccessibilityActions()
+                    pasteView.refreshTaskTagPillLayers()
+                }
+                resetTypingAttributes(textView)
+            }
+            commitDraft(nextText, nextLinks)
+            updateSelection(textView)
         }
-        func textViewDidChangeSelection(_ textView: UITextView) { if !updating { updateSelection(textView) } }
-        func textViewDidBeginEditing(_ textView: UITextView) { if !updating { parent.editing = true; updateSelection(textView) } }
-        func textViewDidEndEditing(_ textView: UITextView) { if !updating { parent.editing = false; parent.composing = false } }
-        private func updateSelection(_ textView: UITextView) { parent.selection = textView.selectedRange; parent.composing = textView.markedTextRange != nil }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !updating else { return }
+            if textView.markedTextRange == nil,
+               textView.selectedRange.length == 0,
+               !lastSettledLinks.isEmpty {
+                let loc = textView.selectedRange.location
+                if let inside = lastSettledLinks.first(where: { loc > $0.start && loc < $0.end }) {
+                    let snapped = (loc - inside.start) < (inside.end - loc) ? inside.start : inside.end
+                    updating = true
+                    textView.selectedRange = NSRange(location: snapped, length: 0)
+                    updating = false
+                }
+            }
+            if textView.markedTextRange == nil {
+                resetTypingAttributes(textView)
+            }
+            updateSelection(textView)
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !updating {
+                parent.editing = true
+                if textView.markedTextRange == nil { resetTypingAttributes(textView) }
+                updateSelection(textView)
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if !updating {
+                parent.editing = false
+                parent.composing = false
+            }
+        }
+
+        private func updateSelection(_ textView: UITextView) {
+            parent.selection = textView.selectedRange
+            parent.composing = textView.markedTextRange != nil
+        }
     }
+
     final class PasteTextView: UITextView {
+        /// Isolated delegate so `PasteTextView` never overrides `UIScrollView`/`UITextView`'s internal Obj-C delegate hooks.
+        private final class TaskLinkTapGate: NSObject, UIGestureRecognizerDelegate {
+            weak var textView: PasteTextView?
+
+            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                guard let textView, textView.isEditable, textView.onOpenTaskLink != nil else { return false }
+                return textView.taskLink(at: touch.location(in: textView)) != nil
+            }
+        }
+
         var imagePasted: ((UIImage) -> Void)?
+        var onOpenTaskLink: ((URL) -> Void)?
+        var currentTaskLinks: [DraftTaskLink] = []
+        private var taskTagPillLayers: [CAShapeLayer] = []
+        private let tapGate = TaskLinkTapGate()
+        private lazy var taskLinkTapGesture: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTaskLinkTap(_:)))
+            tap.cancelsTouchesInView = true
+            tapGate.textView = self
+            tap.delegate = tapGate
+            return tap
+        }()
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            addGestureRecognizer(taskLinkTapGesture)
+            registerStyleRefresh()
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            addGestureRecognizer(taskLinkTapGesture)
+            registerStyleRefresh()
+        }
+
+        private func registerStyleRefresh() {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: PasteTextView, _) in
+                view.refreshTaskTagPillLayers()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            refreshTaskTagPillLayers()
+        }
+
+        func refreshTaskTagPillLayers() {
+            taskTagPillLayers.forEach { $0.removeFromSuperlayer() }
+            taskTagPillLayers.removeAll()
+            guard !currentTaskLinks.isEmpty else { return }
+            let resolved = ComposerTaskLink.resolve(text ?? "", links: currentTaskLinks)
+            guard !resolved.isEmpty else { return }
+            let accent = UIColor(named: "Accent") ?? .tintColor
+            let fill = accent.withAlphaComponent(0.11).cgColor
+            let border = accent.withAlphaComponent(0.18).cgColor
+
+            for link in resolved {
+                guard let startPos = position(from: beginningOfDocument, offset: link.start),
+                      let endPos = position(from: beginningOfDocument, offset: link.end),
+                      let textRange = textRange(from: startPos, to: endPos)
+                else { continue }
+                for rect in selectionRects(for: textRange) where !rect.rect.isEmpty {
+                    let pillRect = rect.rect.insetBy(dx: -4, dy: -1.5).intersection(bounds)
+                    guard !pillRect.isNull, !pillRect.isEmpty else { continue }
+                    let shape = CAShapeLayer()
+                    shape.path = UIBezierPath(roundedRect: pillRect, cornerRadius: 6).cgPath
+                    shape.fillColor = fill
+                    shape.strokeColor = border
+                    shape.lineWidth = 0.75
+                    layer.insertSublayer(shape, at: 0)
+                    taskTagPillLayers.append(shape)
+                }
+            }
+        }
+
+        func refreshTaskAccessibilityActions() {
+            if currentTaskLinks.isEmpty {
+                accessibilityCustomActions = nil
+            } else {
+                accessibilityCustomActions = currentTaskLinks.map { link in
+                    UIAccessibilityCustomAction(name: L("打开任务：\(link.title)", "Open task: \(link.title)")) { [weak self] _ in
+                        self?.resignFirstResponder()
+                        self?.onOpenTaskLink?(link.url)
+                        return true
+                    }
+                }
+            }
+        }
+
+        func taskLink(at point: CGPoint) -> DraftTaskLink? {
+            guard !currentTaskLinks.isEmpty, bounds.contains(point) else { return nil }
+            let resolved = ComposerTaskLink.resolve(text ?? "", links: currentTaskLinks)
+            for link in resolved {
+                guard let startPos = position(from: beginningOfDocument, offset: link.start),
+                      let endPos = position(from: beginningOfDocument, offset: link.end),
+                      let textRange = textRange(from: startPos, to: endPos)
+                else { continue }
+                for rect in selectionRects(for: textRange) {
+                    let hitRect = rect.rect.insetBy(dx: -2, dy: -2).intersection(bounds)
+                    if !hitRect.isNull, !hitRect.isEmpty, hitRect.contains(point) {
+                        return link
+                    }
+                }
+            }
+            return nil
+        }
+
+        @objc private func handleTaskLinkTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let link = taskLink(at: recognizer.location(in: self))
+            else { return }
+            resignFirstResponder()
+            onOpenTaskLink?(link.url)
+        }
+
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if imagePasted != nil, action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
             return super.canPerformAction(action, withSender: sender)
         }
+
         override func paste(_ sender: Any?) {
             if isEditable, let imagePasted, let image = UIPasteboard.general.image { imagePasted(image) }
             else { super.paste(sender) }
