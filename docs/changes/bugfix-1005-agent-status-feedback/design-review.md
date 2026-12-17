@@ -42,3 +42,28 @@ Issues Found · 2 CRITICAL / 0 WARNING
 
 - R1-C1 accepted。两个管理入口都从共享常量派生可用原因，已在契约增量、M1、Runbook 补齐 PA 描述与随包指引、真实私聊及模型消费证据。
 - R1-C2 accepted。Runbook 区分协议场景与真实 Node 栈，加入受控上游故障、Web 设置、回执与历史、草稿及资源回收。
+
+## Round 2
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，受审版本 `125402e78`。
+- review_mode 为 delta。mode_reason 为 M1 补入 PA 工具说明、随包 Skill 以及隔离验收路径，变动限于既有分类的消费与验证，未改变用户目标、共享接口、阶段拆分或依赖。
+- started_at = 2026-12-17T20:37:54+09:00
+- completed_at = 2026-12-17T20:38:17+09:00
+- duration = 23s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+retained_from: Round 1。核对 `50938868d..125402e78` 只改动设计文档与审查记录。沿用上轮对 incident、两个 MODIFIED 文件的原场景、更新提示及重放、失败分类与设置边界、五端选择、原型和录屏的检查。单一 M1 新增的文案仍由现有工具描述和随包 Skill 承担，不新增跨包调用、授权或迁移。复核结果限于设计，实施审查仍需亲读原始请求和真实客户端证据。
+
+### 历史问题闭环
+
+- **R1-C1 · closed**。Author Resolution 已采纳。复核 `personal-agent-management.ts:379,416` 与 `personal-node-management.ts:25,41` 均按共享枚举输出。design.md 第 45、62 行覆盖工具描述和两个管理 Skill 的同步，保留主人私聊授权、离线省略故障以及不主动巡检。第 55 行要求真实 PA 查询后核对模型请求及答复，可判别是否正确解释内存不足和避免泄露。
+- **R1-C2 · closed**。Author Resolution 已采纳。design.md 第 53–56 行区分协议注入与必验的 Web → IM → 受审 Node。故障由模型上游触发，实际回执、等待收口、即时与刷新后结果可交叉核实。设置路径补入真实失败及配置、草稿检查，确定性测试补足自动验证和回收分支。对照 `scripts/e2e-up.sh:124-126,191,233-234`、`docs/development/worktree-runtime.md:71-86` 和 `scripts/e2e-down.sh:9`，版本、独立目录、账号、节点在线、现场留存和清理均有可执行入口。
+
+### Issues 与 Recommendations
+
+无。
