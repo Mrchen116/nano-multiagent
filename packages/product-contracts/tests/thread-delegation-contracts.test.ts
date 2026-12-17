@@ -55,6 +55,10 @@ describe('thread delegation runtime contracts', () => {
     expect(method).toBe('worker.thread.terminated');
     expect(notif).toMatchObject({ state: 'failed', workerId: 'worker-1' });
 
+    const bind = productCalls['thread_delegation.bind'].input;
+    const args = { worker_id: 'w-1', label: 'Task', runtime: 'dsh', thread_target: 'c_1:m_1', rebind: true };
+    expect(bind.parse(args)).toEqual(args);
+    expect(bind.safeParse({ ...args, rebind: 'true' }).success).toBe(false);
     for (const m of [
       'thread_delegation.bind',
       'thread_delegation.undelegate',

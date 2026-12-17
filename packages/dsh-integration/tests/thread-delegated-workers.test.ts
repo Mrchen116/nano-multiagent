@@ -110,6 +110,17 @@ export function apply(ctx) {
         return;
       }
       const lastUser = (o.messages ?? []).filter(m => m.role === 'user').map(m => JSON.stringify(m.content)).join('\\n');
+      const follow = lastUser.match(/continue-(private|direct):(worker-[0-9a-f]+)/g)?.at(-1);
+      if (follow && captured.lastFollow !== follow) {
+        captured.lastFollow = follow;
+        yield { type: 'block-end', index: 0, block: {
+          type: 'tool-call', id: 'send-' + rootTurns, name: 'delegate_worker',
+          arguments: JSON.stringify({ action:'send', worker_id:follow.split(':')[1], message:follow,
+            ...(follow.startsWith('continue-direct') ? {thread_target:'c_dm:m_root'} : {}) }),
+        } };
+        yield { type:'finish', reason:{kind:'tool-calls'} };
+        return;
+      }
       captured.rootWakeTexts.push(lastUser);
       writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(captured));
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'root-done' } };
@@ -144,6 +155,15 @@ export function apply(ctx) {
         },
       };
       yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    }
+    const direct = JSON.stringify(o.messages).includes('continue-direct:');
+    captured[direct ? 'direct' : 'background'] = { id:o.sessionId, tools:(o.tools ?? []).map(t=>t.name), prompt:JSON.stringify(o.messages) };
+    writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(captured));
+    if (direct && !captured.replied) {
+      captured.replied = true;
+      yield {type:'block-end', index:0, block:{type:'tool-call',id:'rebound-reply',name:'thread_reply',arguments:JSON.stringify({ text:'Resumed' })}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};
       return;
     }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: 'handed back' } };
@@ -278,6 +298,25 @@ export function apply(ctx) {
       // No duplicate subagent-settled wake after handback (root received only the single handback wake).
       const handbackWakes = finalCap.rootWakeTexts.filter((t: string) => t.includes('[Thread handback'));
       expect(handbackWakes).toHaveLength(1);
+
+      for (const mode of ['private', 'direct']) {
+        const text = `continue-${mode}:${boundWorkerId}`;
+        await client.rpc.request('session.submit', {
+          sessionId: 'root-pa', inputId: mode, mode: 'followup', content: [{ type:'text', text }],
+          source: { kind:'human', channel:'web', actorId:'owner-1', messageId:mode, directHumanText:text },
+        });
+        await vi.waitFor(async () => {
+          const snapshot = JSON.parse(await readFile(capturePath, 'utf8'))[mode === 'direct' ? 'direct' : 'background'];
+          expect(snapshot?.id).toBe(boundWorkerId);
+          expect(snapshot.prompt).toContain('Thanks, wrap it up!');
+          if (mode === 'private') expect(snapshot.tools).not.toContain('thread_reply');
+          else {
+            expect(snapshot.tools).toEqual(expect.arrayContaining(['thread_read','thread_reply','parent_report','thread_handback']));
+            expect(productCalls.filter(c => c.method === 'worker.thread.reply')).toHaveLength(2);
+          }
+        }, { timeout: 5000 });
+      }
+      expect(productCalls.filter(c => c.method === 'thread_delegation.bind').map(c => c.args.rebind)).toEqual([undefined, true]);
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-pa' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));

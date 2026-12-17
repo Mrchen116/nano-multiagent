@@ -128,6 +128,19 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
       }));
       expect(bindRes).toMatchObject({ ok: true, worker_id: 'w-1' });
 
+      const restore = { worker_id: 'w-1', label: 'Design', runtime: 'dsh', thread_target: 'conv-dm:root-1', rebind: true };
+      const bind = (args = restore) => product.call(callOf('thread_delegation.bind', args));
+      expect(await bind()).toMatchObject({ ok: false });
+      expect(await bind({ ...restore, worker_id: 'ordinary' })).toMatchObject({ ok: false });
+      await product.call(callOf('worker.thread.handback', {
+        worker_id: 'w-1', summary: 'First part delivered', worth_remembering: 'none',
+      }, 'w-1'));
+      expect(await bind({ ...restore, thread_target: 'conv-dm:root-2' })).toMatchObject({ ok: false });
+      expect(store.threadDelegations.activeByWorker('a', 'w-1')).toBeUndefined();
+      expect(await bind()).toMatchObject({ ok: true, worker_id: 'w-1' });
+      await product.call(callOf('thread_delegation.undelegate', { worker_id: 'w-1', reason: 'rebind_failed' }));
+      expect(await bind()).toMatchObject({ ok: true });
+
       // Write lock blocks concurrent root send_message to the delegated thread.
       const locked = await product.call(callOf('send_message', { target: 'conv-dm:root-1', text: 'duplicate' }));
       expect(locked).toMatchObject({ status: 'thread_delegated', worker_id: 'w-1' });
@@ -170,9 +183,55 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
       expect(replyRes).toMatchObject({ status: 'sent' });
       expect(String(published.at(-1)?.from_session_id)).toMatch(/^a\|tool_call:worker_thread:w-1:/);
 
+      await product.call(callOf('thread_delegation.undelegate', { worker_id: 'w-1' }));
+      expect(await bind()).toMatchObject({ ok: false });
+      expect(store.threadDelegations.activeByWorker('a', 'w-1')).toBeUndefined();
+
       // DSH subagent identity spoof rejected.
       await expect(product.call(callOf('worker.thread.reply', { worker_id: 'w-other', text: 'spoof' }, 'w-1')))
         .rejects.toThrow(/worker identity mismatch/i);
+    } finally {
+      await product.stop();
+      inbox.close();
+      store.close();
+    }
+  });
+
+  it('rechecks CLI main audience, unread input during follow, and the current holder before restoring', async () => {
+    const { store, inbox } = agentSessionStores();
+    const args = { worker_id: 'original', label: 'Plan', runtime: 'codex', thread_target: 'conv-dm:root-1' };
+    let owner = false;
+    let arrived = false;
+    const product = createGlobalAgent({
+      agents: [{ ...testAgent('global'), mainRuntime: 'codex' }], store, inbox,
+      runtime: { request: async () => ({ events: [], children: [] }) },
+      relay: { request: async (type, payload: any) => {
+        if (type !== 'conversation.query') return { type: 'ack', payload: {} };
+        if (arrived && payload.action === 'thread_follow') inbox.acceptRelay(makeInput(), false);
+        return { type: 'conversation.query.result', payload: { ok: true, result: {
+          id: 'conv-dm', type: owner ? 'direct' : 'group', channel: 'web',
+          members: [{ type: 'user', user_id: 'owner' }, { type: 'agent', user_id: 'agent-acct' }],
+        } } };
+      } },
+    });
+    const resume = () => product.call(callOf('thread_delegation.bind', { ...args, rebind: true }));
+    const release = () => product.call(callOf('worker.thread.handback', {
+      worker_id: 'original', summary: 'Delivered', worth_remembering: 'none',
+    }));
+    try {
+      expect(await product.call(callOf('thread_delegation.bind', args))).toMatchObject({ ok: true });
+      await release();
+      expect(await resume()).toMatchObject({ code: 'thread_review_unavailable' });
+      owner = true;
+      expect(await resume()).toMatchObject({ ok: true, worker_id: 'original' });
+      await release();
+      await product.call(callOf('thread_delegation.bind', { ...args, worker_id: 'other' }));
+      expect(await resume()).toMatchObject({ code: 'thread_already_delegated' });
+      expect(store.threadDelegations.activeByTarget('a', args.thread_target)?.workerId).toBe('other');
+      await product.call(callOf('thread_delegation.undelegate', { worker_id: 'other' }));
+      arrived = true;
+      expect(await resume()).toMatchObject({ code: 'thread_has_unread' });
+      expect(store.threadDelegations.activeByTarget('a', args.thread_target)).toBeUndefined();
     } finally {
       await product.stop();
       inbox.close();

@@ -198,7 +198,7 @@ export function threadWorkerInstructions(options: { runtime?: WorkerRuntime; int
     '',
     'Communication & tools (host locks your destination thread):',
     '- Your assistant prose is private and never sent to users. Always call thread_reply to speak in the thread (text, OpenUI interactive cards, local_images, local_files, or reply_to_message_id). Never call thread_reply more than once with duplicate content for the same message.',
-    '- After calling thread_reply when waiting for the user\'s next message in the thread, end your turn immediately with a brief private note—do NOT call wait_agent, sleep, or poll; the host wakes you automatically when the user replies.',
+    '- Use the conversation, the goal and participants’ intent to judge who should handle the next exchange. When continued direct work fits, keep the thread even between turns. When waiting for the next message after thread_reply, end your turn with a brief private note—do NOT call wait_agent, sleep, or poll; the host wakes you automatically when the user replies.',
     '- If a host fallback notice states your parent already replied once to an earlier message, do NOT duplicate-reply to that message.',
     ...(intelligentUiEnabled
       ? ['- When an interactive visualization, form, or decision card reduces effort, first read the nano-interactive-ui skill and pass interactive={ source } to thread_reply (map any send_message example in the skill to thread_reply without target).']
@@ -213,7 +213,7 @@ export function threadWorkerInstructions(options: { runtime?: WorkerRuntime; int
     '- parent_report(kind="needs_parent", message): you lack parent-held memory, cross-chat history, owner preferences, or facts the user says they shared outside this thread (such as in the main chat or another conversation). Never tell the user you cannot see their other chats and never guess—silently call parent_report(kind="needs_parent", message), end your turn to wait for your parent\'s reply, and then answer the user seamlessly in first person.',
     '- parent_report(kind="out_of_scope", message): the user raises a separate matter unrelated to this thread. Forward their request verbatim via parent_report, and briefly acknowledge in first person via thread_reply (for example confirming you will handle it in the main chat while keeping this thread focused)—never say you are forwarding it to "the main assistant" or "parent".',
     '- parent_report(kind="needs_decision", message): needs someone outside this thread or your parent\'s own decision.',
-    '- thread_handback(status, summary, worth_remembering): when finished (status="done") or paused awaiting external input (status="waiting"), send your complete, natural first-person closing reply via thread_reply FIRST (without mentioning any internal handback), then call thread_handback. Set worth_remembering="none" when there are no durable user preferences or lessons to store—never invent memories.',
+    '- thread_handback(status, summary, worth_remembering): only when it makes sense to return the conversation to your parent, whether finished (status="done") or paused (status="waiting"). Both release the thread. To hand back, send your complete, natural first-person closing reply via thread_reply FIRST (without mentioning any internal handback), then call thread_handback. Set worth_remembering="none" when there are no durable user preferences or lessons to store—never invent memories.',
     '',
     'Boundaries:',
     '- Do not read, create, or edit ROLE.md, MEMORY.md, or formal knowledge/memory files; your parent owns durable memory.',
@@ -660,6 +660,7 @@ export class LocalWorkers {
       const metadataChanged =
         !previous ||
         previous.updatedAt !== next.updatedAt ||
+        previous.delegatedThreadTarget !== next.delegatedThreadTarget ||
         previous.turnCount !== next.turnCount ||
         previous.totalTokens !== next.totalTokens ||
         previous.tokensPartial !== next.tokensPartial ||
@@ -898,6 +899,37 @@ export class LocalWorkers {
     }
   }
 
+  private async bindThread(
+    root: Agent,
+    worker: Pick<WorkerRecord, 'workerId' | 'runtime' | 'label'>,
+    target: string,
+    text: string,
+    exec: Pick<ToolRunContext, 'agent' | 'signal' | 'callId'>,
+    rebind = false,
+  ) {
+    const { workerId, runtime, label } = worker;
+    const result = await this.product().call('thread_delegation.bind', {
+      worker_id: workerId, label, runtime, thread_target: target.trim(), ...(rebind && { rebind: true }),
+    }, exec) as Record<string, unknown>;
+    if (!result || result.ok !== true) {
+      throw new ThreadDelegationRefusalError(result ?? { ok: false, error: 'thread_delegation_rejected' });
+    }
+    const canonical = String(result.canonical_thread_target ?? result.thread_target ?? target.trim());
+    const shortTarget = String(result.thread_target ?? canonical);
+    const classified = classifyDispatchTurn(root);
+    const threadDispatch: FrozenWorkerDispatch = {
+      dispatchCallId: exec.callId,
+      dispatchTurn: classified.dispatchTurn,
+      dispatchSeq: classified.dispatchSeq,
+      assignment: text.slice(0, 2000),
+      interactive: classified.interactive,
+      externalEvent: classified.externalEvent,
+      unattended: classified.unattended,
+    };
+    this.threadTargets.set(workerId, { rootId: root.id, target: canonical, shortTarget, dispatchSummary: threadDispatch.assignment });
+    return { delegatedThreadTarget: canonical, delegatedThreadShortTarget: shortTarget, threadDispatch };
+  }
+
   async start(
     root: Agent,
     runtime: WorkerRecord['runtime'],
@@ -925,33 +957,9 @@ export class LocalWorkers {
       const old = table.get(workerId);
       if (old) return old;
       exec.signal.throwIfAborted();
-      let boundThreadTarget: string | undefined;
-      let boundThreadShortTarget: string | undefined;
-      let threadDispatch: FrozenWorkerDispatch | undefined;
-      if (threadTarget?.trim()) {
-        const bindRes = await this.product().call(
-          'thread_delegation.bind',
-          { worker_id: workerId, label, runtime, thread_target: threadTarget.trim() },
-          exec,
-        ) as Record<string, unknown>;
-        if (!bindRes || bindRes.ok !== true) {
-          throw new ThreadDelegationRefusalError(
-            bindRes && typeof bindRes === 'object' ? bindRes : { ok: false, error: 'thread_delegation_rejected' },
-          );
-        }
-        boundThreadTarget = String(bindRes.canonical_thread_target ?? bindRes.thread_target ?? threadTarget.trim());
-        boundThreadShortTarget = String(bindRes.thread_target ?? boundThreadTarget);
-        const classified = classifyDispatchTurn(root);
-        threadDispatch = {
-          dispatchCallId: exec.callId,
-          ...(classified.dispatchTurn !== undefined ? { dispatchTurn: classified.dispatchTurn } : {}),
-          ...(classified.dispatchSeq !== undefined ? { dispatchSeq: classified.dispatchSeq } : {}),
-          assignment: text.slice(0, 2000),
-          interactive: classified.interactive,
-          externalEvent: classified.externalEvent,
-          unattended: classified.unattended,
-        };
-      }
+      const binding = threadTarget?.trim()
+        ? await this.bindThread(root, {workerId, label, runtime}, threadTarget, text, exec)
+        : undefined;
       const now = Date.now();
       const customDisplayName = isCustomAcpWorkerRuntime(runtime)
         ? (this.acpWorkers.get(runtime)?.display_name ??
@@ -978,21 +986,8 @@ export class LocalWorkers {
           ...(dshModel ? { model: dshModel } : {}),
         });
       }
-      if (boundThreadTarget) {
-        this.threadTargets.set(workerId, {
-          rootId: root.id,
-          target: boundThreadTarget,
-          ...(boundThreadShortTarget ? { shortTarget: boundThreadShortTarget } : {}),
-          ...(threadDispatch?.assignment ? { dispatchSummary: threadDispatch.assignment } : {}),
-        });
-      }
       await this.change(row, {
-        createdAt: now,
-        updatedAt: now,
-        turnCount: 0,
-        ...(boundThreadTarget ? { delegatedThreadTarget: boundThreadTarget } : {}),
-        ...(boundThreadShortTarget ? { delegatedThreadShortTarget: boundThreadShortTarget } : {}),
-        ...(threadDispatch ? { threadDispatch } : {}),
+        createdAt: now, updatedAt: now, turnCount: 0, ...binding,
       });
       try {
         if (runtime === 'dsh') {
@@ -1007,7 +1002,7 @@ export class LocalWorkers {
             provider: 'spawn',
             childId: SessionId(workerId),
             label,
-            delivery: boundThreadTarget ? 'caller' : 'parent',
+            delivery: binding ? 'caller' : 'parent',
             signal: exec.signal,
             parent: root,
             prompt: [{ type: 'text', text }],
@@ -1022,7 +1017,7 @@ export class LocalWorkers {
             exec.callId,
             exec.signal,
             false,
-            threadDispatch,
+            binding?.threadDispatch,
           );
           exec.signal.throwIfAborted();
           await this.change(row, { state: 'running', sessionId: cli.sessionId });
@@ -1034,7 +1029,7 @@ export class LocalWorkers {
         this.releaseDshSeat(workerId, true);
         await this.close(workerId);
         this.ctx.nanoComputer.releaseWorkerSeat?.(workerId, { clearAuth: true });
-        if (boundThreadTarget) {
+        if (binding) {
           this.threadTargets.delete(workerId);
           await this.clearStoredThreadBinding(workerId);
           await this.product().call(
@@ -1592,12 +1587,26 @@ export class LocalWorkers {
     text: string,
     signal: AbortSignal,
     dispatchCallId: string,
+    threadTarget?: string,
   ) {
     if (!this.bound(root.id)) throw new Error('Worker controls require the bound Global root');
     return this.serialize(this.commands, root.id, async () => {
-      const row = (await this.domain).table('workers').get(id);
+      let row = (await this.domain).table('workers').get(id);
       if (!row || row.rootId !== root.id) throw new Error('Worker does not belong to this Global session');
       signal.throwIfAborted();
+      let rebound: Awaited<ReturnType<LocalWorkers['bindThread']>> | undefined;
+      if (action === 'send' && threadTarget !== undefined) {
+        if (this.isThreadDelegated(id) || row.state === 'running' || row.state === 'starting') {
+          return { ok: false, code: 'worker_busy', message: 'Worker is active. Send without thread_target to follow up without changing ownership.' };
+        }
+        if (row.runtime !== 'dsh' && !row.sessionId) throw new Error('The original CLI session was never established');
+        try {
+          rebound = await this.bindThread(root, row, threadTarget, text, { agent: root, signal, callId: ToolCallId(dispatchCallId) }, true);
+        } catch (error) {
+          if (error instanceof ThreadDelegationRefusalError) return error.response;
+          throw error;
+        }
+      }
       if (action === 'send') {
         this.suppressNextSubagentSettled.delete(id);
         this.suppressNextCliTurnEnd.delete(id);
@@ -1613,7 +1622,13 @@ export class LocalWorkers {
           { agent: root, callId: ToolCallId(dispatchCallId), signal },
         ).catch(() => {});
       }
+      const receipt = rebound ? { ok: true, worker_id: id, thread_target: rebound.delegatedThreadShortTarget } : {};
       try {
+        if (rebound) {
+          row = await this.change(row, rebound);
+          this.onThreadBindingChanged?.(root.id, id);
+          signal.throwIfAborted();
+        }
         if (row.runtime === 'dsh') {
           if (action === 'send') {
             const hadSeat = this.dshSeats.has(id);
@@ -1630,7 +1645,7 @@ export class LocalWorkers {
               throw error;
             }
             await this.change(row, { updatedAt: Date.now() });
-            return { workerId: id, accepted: true };
+            return { ...receipt, workerId: id, accepted: true };
           }
           this.releaseDshSeat(id, true);
           if (!['running', 'starting'].includes(row.state)) return { workerId: id, state: row.state };
@@ -1669,7 +1684,16 @@ export class LocalWorkers {
           });
           throw safeMessage === rawMessage ? error : new Error(safeMessage);
         }
-        return { workerId: id, accepted: true, ...(computerDeferred ? { computerDeferred: true } : {}) };
+        return { ...receipt, workerId: id, accepted: true, ...(computerDeferred ? { computerDeferred: true } : {}) };
+      } catch (error) {
+        if (rebound && this.threadTargets.delete(id)) {
+          await this.clearStoredThreadBinding(id);
+          this.onThreadBindingChanged?.(root.id, id);
+          await this.product().call('thread_delegation.undelegate',
+            { worker_id: id, reason: 'rebind_failed' },
+            { agent: root, callId: ToolCallId(randomUUID()), signal: AbortSignal.timeout(10_000) });
+        }
+        throw error;
       } finally {
         this.mutedThreadStop.delete(id);
       }

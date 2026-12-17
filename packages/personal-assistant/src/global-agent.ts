@@ -2596,8 +2596,23 @@ export class GlobalAgent {
         message: `Worker ${workerId} already holds another active thread.`,
       };
     }
+    const rebind = args.rebind === true;
+    const canResume = () => this.options.store.threadDelegations.canRebind(binding.agentId, workerId, canonicalThreadTarget);
+    const mismatch = { ok: false, code: 'thread_rebind_unavailable', message: 'Only the same worker and its original handed-back thread can resume direct delivery.' };
+    if (rebind && !canResume()) return mismatch;
+    // An external main engine has no Nano classifier for non-owner outbound messages.
+    if (rebind && isExternalCliMainRuntime(config) && !config.approval?.dangerouslySkipPermissions) {
+      const context = await this.messageContext(binding, { target: canonicalThreadTarget });
+      if (context.recipient.kind !== 'owner') {
+        return { ok: false, code: 'thread_review_unavailable', message: 'Cannot review direct replies here. Keep the thread and continue with the worker in the background.' };
+      }
+    }
     // Authoritatively validate thread root + membership/write access on IM and follow group threads automatically.
     await this.query(binding, { action: 'thread_follow', target: canonicalThreadTarget });
+    if (rebind && !canResume()) return mismatch;
+    if (this.options.inbox.hasUnreadTarget(binding.agentId, canonicalThreadTarget)) {
+      return { ok: false, code: 'thread_has_unread', message: 'Read the new messages in this thread before delegating it.' };
+    }
     const record = this.options.store.threadDelegations.bind({
       agentId: binding.agentId,
       threadTarget: canonicalThreadTarget,
@@ -2630,7 +2645,7 @@ export class GlobalAgent {
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       binding.agentId,
       { workerId },
-      reason === 'stop' ? 'undelegate' : 'undelegate',
+      reason === 'rebind_failed' ? 'rebind_failed' : 'undelegate',
       this.clockNow(),
     );
     if (!released) {
@@ -2905,7 +2920,7 @@ export class GlobalAgent {
       ? `[Thread worker ${kind} | worker_id=${workerId} | label=${label} | thread=${shortTarget}]`
       : `[Worker ${kind} | worker_id=${workerId}]`;
     const guide = kind === 'needs_parent'
-      ? 'Supply the requested background/memory/context back to this worker using delegate_worker(action="send", worker_id, message).'
+      ? 'Use delegate_worker(action="send") without thread_target to give this worker the requested context.'
       : kind === 'out_of_scope'
         ? 'The user raised an out-of-scope request inside the delegated thread. Handle or dispatch it separately from the main session.'
         : 'Review the decision needed and respond to this worker via delegate_worker(action="send") or coordinate with the appropriate party.';
