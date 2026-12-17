@@ -68,7 +68,7 @@ try {
       headers:{ authorization:'Bearer ' + receiver.access_token }, redirect:'error',
     });
     assert.equal(response.status, 200);
-    const bytes = await response.arrayBuffer();
+    const bytes = Buffer.from(await response.arrayBuffer());
     const digest = hash(bytes);
     assert.equal(digest, hash(await readFile(file)));
     console.log(label, file_name, 'count=1 bytes=' + bytes.byteLength, 'sha256=' + digest);
