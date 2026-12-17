@@ -50,6 +50,8 @@ export interface HostScheduleTaskRow {
   updatedAt: string;
   /** A timed delivery has started but admission has not been confirmed. */
   attemptedAt?: string;
+  /** Written before submit. The target may differ from the current schedule binding. */
+  unconfirmed?: { messageId: string; sessionId: string };
   lastDelivery?: ScheduleDeliveryReceipt;
   deliveryHistory: HostScheduleDeliveryHistory;
 }
@@ -66,13 +68,20 @@ export interface ScheduleTriggerPayload {
   trigger: 'timed' | 'manual';
 }
 
+export interface ScheduleAttempt {
+  previousSessionId?: string;
+  /** Fence a timed submission against concurrent edits, deletion and session changes. */
+  begin(sessionId: string): boolean;
+  refused(): void;
+}
+
 export interface HostSchedulerOptions {
   /** Resolve `<agentHome>` for a given `agentId`. */
   resolveAgentHome: (agentId: string) => string;
   /** List all agent IDs currently registered on this node. */
   listAgentIds: () => readonly string[];
   /** Deliver a due schedule occurrence dynamically to the agent's current active partition & session. */
-  deliver: (payload: ScheduleTriggerPayload) => Promise<{ accepted: boolean; targetSessionId?: string }>;
+  deliver: (payload: ScheduleTriggerPayload, attempt?: ScheduleAttempt) => Promise<{ accepted: boolean; targetSessionId?: string }>;
   /** Optional check: skip wall-clock delivery while an agent is paused/degraded/disabled. */
   isAgentPaused?: (agentId: string) => boolean;
   /** Optional check: list legacy DSH partition homes (`<nodeDshHome>` + `<nodeDshHome>/pa/*`) for automatic one-time import. */
@@ -800,11 +809,33 @@ export class HostScheduler {
     const deliveredAt = new Date(nowMs).toISOString();
     const scheduledAt = due?.dueScheduledAt ?? deliveredAt;
     const messageId = due ? `schedule:${id}:${Date.parse(scheduledAt)}` : `sched_manual_${randomUUID()}`;
+    const previousSessionId = row.unconfirmed?.messageId === messageId ? row.unconfirmed.sessionId : undefined;
+    const attempt: ScheduleAttempt | undefined = due ? {
+      previousSessionId,
+      begin: target => {
+        const db = this.dbs.get(agentId);
+        const live = db && this.loadRowRaw(db, id);
+        if (!live || live.status !== 'active' || live.attemptedAt !== scheduledAt || live.sessionId !== sessionId ||
+            (previousSessionId && previousSessionId !== target)) return false;
+        live.unconfirmed = { messageId, sessionId: target };
+        this.updateRow(live);
+        return true;
+      },
+      refused: () => {
+        // A busy retry says nothing about admission of an earlier, unacknowledged submit.
+        if (previousSessionId) return;
+        const db = this.dbs.get(agentId);
+        const live = db && this.loadRowRaw(db, id);
+        if (live?.unconfirmed?.messageId !== messageId) return;
+        delete live.unconfirmed;
+        this.updateRow(live);
+      },
+    } : undefined;
     const result = await this.options.deliver({
       agentId, sessionId, scheduleId: id, title: record.title, prompt: record.prompt,
       scheduledAt, scheduledAtLocal: formatScheduleLocalTime(record, scheduledAt),
       messageId, trigger: due ? 'timed' : 'manual',
-    });
+    }, attempt);
 
     // Merge into the live row synchronously. A deletion cannot retract accepted input.
     const db = this.dbs.get(agentId);
@@ -816,7 +847,9 @@ export class HostScheduler {
       scheduledAt, deliveredAt, messageId, targetSessionId: result.targetSessionId ?? sessionId, prompt: record.prompt,
     };
     if (due) {
-      if (current.sessionId === sessionId) current.sessionId = receipt.targetSessionId;
+      if (current.unconfirmed?.messageId === messageId) delete current.unconfirmed;
+      // Settling an earlier admission must not undo a later migration.
+      if (!previousSessionId && current.sessionId === sessionId) current.sessionId = receipt.targetSessionId;
       // Edits can change the next occurrence even when the accepted occurrence is unchanged.
       const liveDue = current.updatedAt === row.updatedAt ? due :
         resolveDueOccurrence(current.record, current.attemptedAt ? Date.parse(current.attemptedAt) : nowMs);

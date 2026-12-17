@@ -100,6 +100,7 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         PRIMARY KEY (session_id, seq)
       );
+      CREATE INDEX IF NOT EXISTS queued_events ON events(session_id, seq) WHERE type = 'agent/inbox/spliced';
       CREATE TABLE IF NOT EXISTS inputs (
         input_id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -293,6 +294,21 @@ export class HostEventLedger {
       const run = runs.find(item => item.turn === turn);
       if (run) this.upsertModelRun(sessionId, { ...run, state: 'completed', terminal: reason });
     }
+  }
+
+  /** Admission references the splice until startTurnExecution records the user/message instead. */
+  pendingScheduledInput(sessionId: string, scheduleId: string) {
+    return this.db.prepare(`
+      SELECT i.input_id AS messageId, json_extract(e.payload_json, '$.inserted[0].source.schedule.scheduledAt') AS scheduledAt
+      FROM events e JOIN inputs i ON i.input_id = json_extract(e.payload_json, '$.inserted[0].id')
+        AND i.session_id = e.session_id AND i.seq = e.seq
+      WHERE e.session_id = ? AND e.type = 'agent/inbox/spliced' AND i.status = 'accepted'
+        AND json_extract(e.payload_json, '$.inserted[0].source.kind') = 'system'
+        AND json_extract(e.payload_json, '$.inserted[0].source.channel') = 'schedule'
+        AND json_extract(e.payload_json, '$.inserted[0].source.schedule.trigger') = 'timed'
+        AND json_extract(e.payload_json, '$.inserted[0].source.schedule.id') = ?
+      ORDER BY e.seq LIMIT 1
+    `).get(sessionId, scheduleId) as { messageId: string; scheduledAt: string } | undefined;
   }
 
   /** Record durable input acceptance for idempotency (`session.lookup` / `session.submit`). */

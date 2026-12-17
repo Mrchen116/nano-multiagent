@@ -1024,7 +1024,17 @@ export class CliMainRuntime {
         const sessionId = String(params.sessionId ?? '');
         const scheduleId = String(params.scheduleId ?? '');
         if (this.options.hostScheduler) {
-          return this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          if (!this.agents.has(agentId)) return {
+            valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'owner_or_session_mismatch',
+          };
+          const proof = this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          if (proof.reason_code === 'owner_or_session_mismatch') return proof;
+          const queued = this.ledgerFor(agentId).pendingScheduledInput(sessionId, scheduleId);
+          if (queued) return {
+            valid: true, checked_at: proof.checked_at, owner_agent_id: agentId, session_id: sessionId,
+            pending_occurrence_id: queued.messageId, next_check_at: queued.scheduledAt,
+          };
+          return proof;
         }
         return { valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'missing' };
       }

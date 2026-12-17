@@ -389,12 +389,12 @@ const hostScheduler: HostScheduler = new HostScheduler({
   isAgentPaused: agentId => stopping || recoveringRoots.has(agentId) || !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   legacyDshHomes: () => [home],
   onError: error => reportError(error),
-  deliver: async payload => {
+  deliver: async (payload, attempt) => {
     const agent = agents.find(a => a.agentId === payload.agentId);
     const available = () => !stopping && !recoveringRoots.has(payload.agentId) && runtime.availableFor(payload.agentId);
     if (!agent || !available()) return { accepted: false };
     return deliverScheduledReminder(payload, {
-      agent, store, single: product, global: globalProduct, runtime: runtime.product, available,
+      attempt, agent, store, single: product, global: globalProduct, runtime: runtime.product, available,
     });
   },
 });

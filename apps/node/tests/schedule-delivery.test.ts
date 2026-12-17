@@ -21,27 +21,28 @@ function setup(mode: AgentConfiguration['mode'] = 'single_thread') {
   store.markCanonical(bind('dm', 'owner-chat'));
   const group = bind('group', 'project-chat');
   const submit = vi.fn(async (_input: unknown): Promise<unknown> => ({ accepted: true, pending: true, durable: true }));
+  const lookup = vi.fn(async (_input: unknown) => ({ accepted: true, pending: true }));
   const ensure = vi.fn(async () => ({}));
   const runtime: RuntimePort = {
     onNotification: () => () => {},
-    request: vi.fn((method, input) => method === 'session.submit' ? submit(input) : ensure()) as RuntimePort['request'],
+    request: vi.fn((method, input) => method === 'session.submit' ? submit(input) : method === 'session.lookup' ? lookup(input) : ensure()) as RuntimePort['request'],
   };
   const single = new SingleThread({
     agents: [agent], store, ownerId: 'owner', nodeId: 'node', runtime,
     relay: { request: async () => { throw Error('unexpected relay'); } },
     onError: error => { throw error; }, image: async () => '',
   });
-  const global = { heartbeatBinding: async () => bind('current', 'global:a') };
+  const global = { heartbeatBinding: async () => store.bindingFor('a', 'global:a') ?? bind('current', 'global:a') };
   const scheduler = new HostScheduler({
     resolveAgentHome: () => home, listAgentIds: () => ['a'],
-    deliver: payload => deliverScheduledReminder(payload, { agent, store, single, global, runtime, available: () => true }),
+    deliver: (payload, attempt) => deliverScheduledReminder(payload, { attempt, agent, store, single, global, runtime, available: () => true }),
   });
   scheduler.useClock(() => start);
   cleanup.push(() => { scheduler.stop(); store.close(); rmSync(home, { recursive: true, force: true }); });
   const create = (sessionId = 'group') => scheduler.create('a', sessionId, {
     title: 'Follow up', prompt: 'Check the report', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=DAILY;COUNT=1',
   });
-  return { store, group, scheduler, create, submit, ensure, bind };
+  return { store, group, scheduler, create, submit, lookup, ensure, bind };
 }
 
 it.each([false, true])('delivers to the creating group instead of the canonical DM (reset=%s)', async reset => {
@@ -94,4 +95,48 @@ it('uses the active Global root after a runtime switch', async () => {
   await create('old');
   expect(await scheduler.tickDue(due)).toBe(1);
   expect(submit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current' }));
+});
+
+it('reconciles a lost ACK against the previous session after restart and rebinding', async () => {
+  const { create, bind, scheduler, submit, lookup } = setup();
+  const task = await create();
+  submit.mockRejectedValueOnce(Error('ACK lost'));
+  expect(await scheduler.tickDue(due)).toBe(0);
+  scheduler.stop();
+  bind('replacement', 'replacement-chat');
+  scheduler.rebindAgentSessions('a', 'replacement', 'group');
+  lookup.mockRejectedValueOnce(Error('old runtime offline')).mockResolvedValueOnce({ accepted: false, pending: false });
+  expect(await scheduler.tickDue(due + 1)).toBe(0);
+  expect(await scheduler.tickDue(due + 2)).toBe(0);
+  expect(await scheduler.tickDue(due + 3)).toBe(1);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(lookup).toHaveBeenCalledWith({ sessionId: 'group', inputId: `schedule:${task.id}:${due}` });
+  expect(scheduler.evidence('a', 'replacement')).toMatchObject([{ scheduleId: task.id }]);
+  expect(await scheduler.tickDue(due + 4)).toBe(0);
+});
+
+it('allows a new target after an explicit refusal', async () => {
+  const { create, bind, scheduler, submit, lookup } = setup();
+  await create();
+  submit.mockResolvedValueOnce({ accepted: false, busy: true });
+  expect(await scheduler.tickDue(due)).toBe(0);
+  bind('replacement', 'replacement-chat');
+  scheduler.rebindAgentSessions('a', 'replacement', 'group');
+  expect(await scheduler.tickDue(due + 1)).toBe(1);
+  expect(submit.mock.calls[1]?.[0]).toMatchObject({ sessionId: 'replacement' });
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it('keeps an earlier unknown admission pinned across a busy retry and a Global root change', async () => {
+  const { create, scheduler, submit, lookup, store } = setup('global');
+  await create('old');
+  submit.mockRejectedValueOnce(Error('lost')).mockResolvedValueOnce({ accepted: false, busy: true });
+  expect(await scheduler.tickDue(due)).toBe(0);
+  expect(await scheduler.tickDue(due + 1)).toBe(0);
+  const root = store.bindingFor('a', 'global:a')!;
+  store.reset(root, { ...root, sessionId: 'new-root' }, 'new');
+  scheduler.rebindAgentSessions('a', 'new-root');
+  expect(await scheduler.tickDue(due + 2)).toBe(1);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current' }));
 });
