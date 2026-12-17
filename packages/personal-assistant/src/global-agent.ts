@@ -2992,7 +2992,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       config.agentId,
@@ -3001,6 +3000,7 @@ export class GlobalAgent {
       now,
     );
     if (!released) return;
+    const binding = this.binding(config);
     await this.options.runtime.request('worker.thread.stop', {
       agentId: config.agentId,
       sessionId: binding.sessionId,
@@ -3025,6 +3025,7 @@ export class GlobalAgent {
     this.options.inbox.settleMessageRelays(config.agentId, input.message.id, 'completed');
     this.scheduleReceipts();
     this.armBackground();
+    await this.main(config);
     const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
     await this.submitThreadDelegationNotice(
       config,
@@ -3053,7 +3054,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const rawContent = String(input.message.content ?? '');
     if (!this.isAddressedOnlyElsewhere(config, input) && input.message.sender_type === 'user' && matchDelegatedStopPhrase(rawContent)) {
@@ -3064,6 +3064,7 @@ export class GlobalAgent {
         now,
       );
       if (!released) return;
+      const binding = this.binding(config);
       await this.options.runtime.request('worker.thread.stop', {
         agentId: config.agentId,
         sessionId: binding.sessionId,
@@ -3081,6 +3082,7 @@ export class GlobalAgent {
       }
       this.scheduleReceipts();
       this.armBackground();
+      await this.main(config);
       const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
       await this.submitThreadDelegationNotice(
         config,
@@ -3091,6 +3093,7 @@ export class GlobalAgent {
       await this.wake(config, binding);
       return;
     }
+    // Persist before session.ensure can yield to handback and its ordered replay.
     const enqueued = this.options.store.threadDelegations.enqueuePendingMessage({
       agentId: config.agentId,
       threadTarget: delegation.threadTarget,
@@ -3102,6 +3105,8 @@ export class GlobalAgent {
     });
     if (!enqueued.inserted) return;
     if (input.message.sender_type === 'user') this.armBackground();
+    const binding = await this.main(config);
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     const formatted = await this.formatDelegatedThreadMessage(config, input);
     // Attachment staging can outlive handback. The old message was already replayed.
     if (!this.options.store.threadDelegations.isCurrent(delegation)) return;

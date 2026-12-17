@@ -197,7 +197,7 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
     }
   });
 
-  it.each(['attachment', 'delivery'])('ignores late %s work from a handed-back binding', async delay => {
+  it.each(['ensure', 'attachment', 'delivery'])('ignores late %s work from a handed-back binding', async delay => {
     const { store, inbox } = agentSessionStores();
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -217,8 +217,14 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
         }
         return { local_path: '/tmp/file.txt', file_name: 'file.txt', content_type:'text/plain', byte_size:1, sha256:'aa' };
       },
-      runtime: { request: async method => method === 'worker.thread.deliver'
-        ? deliver() : { events: [], children: [], accepted: true, durable: true, acceptedSeq: 1 } },
+      runtime: { request: async method => {
+        if (method === 'worker.thread.deliver') return deliver();
+        if (method === 'session.ensure' && delay === 'ensure') {
+          started.resolve();
+          await resume.promise;
+        }
+        return { events: [], children: [], accepted: true, durable: true, acceptedSeq: 1 };
+      } },
       relay: { request: async () => ({ type:'conversation.query.result', payload:{ok:true,result:{ type:'direct',channel:'web' }} }) },
     });
     try {
@@ -234,7 +240,7 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
       expect(await product.call(callOf('thread_delegation.bind', { ...args, rebind:true }))).toMatchObject({ok:true});
       resume.resolve();
       await pending;
-      expect(deliver).toHaveBeenCalledTimes(delay === 'attachment' ? 0 : 1);
+      expect(deliver).toHaveBeenCalledTimes(delay === 'delivery' ? 1 : 0);
       expect(store.threadDelegations.activeByTarget('a', target)?.workerId).toBe('w');
       expect(inbox.hasUnreadTarget('a', target)).toBe(false);
     } finally {
