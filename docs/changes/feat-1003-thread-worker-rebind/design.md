@@ -22,6 +22,13 @@
 - 外部 Worker 在 DSH 根下沿用 activate 与原 sessionId，切换前关闭闲置旧桥，重新挂载 nano-thread、更新权限与审批上下文。外部 CLI 根经 host-gateway → LocalCliWorkers.delegate，复用现有存活的同一 CLI driver 与已挂载原话题工具桥，交还后清空活动标记并在桥上校验，未激活时工具拒绝；恢复成功再启用。无存活句柄明确拒绝。根侧更新 send 描述、回调和 read_worker 可见状态。校验 bind 回包，工具返回仅展示短目标。串行保护同 Worker 切换，避免重复投递。保留现有引擎选择、工具审批和来源校验。
 - 成功返回原 Worker 和已恢复的目标，受理不等于公开回复。交还即时撤销工具使用权，保留原 Worker 的续派能力。发送/恢复失败时清本次本地绑定，借现有 undelegate 释放本次路由、回放未答消息；失败回滚仅针对本次新绑定，不能清除已有持有者。进程异常/重启沿既有回收路径，不静默恢复。普通 turn_end、原话题直投和显式停止复用原机制。
 
+### 两条主引擎路径的边界与失败处理
+
+- [feat-932 Q2](../archive/feat-932-cli-main-agent-runtimes/spec.md#L45) 明确外部 CLI 根不挂 Nano 独立 LLM 工具审批分类器。DSH 根下所有 Worker 继续通过 NanoApproval.reviewThreadReply 按真实话题证据与当次派工审核，关闭审核时非本人直交拒发。独立 CLI 根当前缺失该审查器，不能将自律等同于通过分类。新增重绑在 PA bind 阶段先用 messageContext 核实本人私聊；该分支若需要独立出站审查而宿主无法提供，明确拒绝重绑，由主 Agent 持续接手，避免授予无法安全使用的权限。保留现有显式跳过审批策略，未查明身份时不得按本人豁免。不改已有首次派发权限策略。原有 CLI 根非本人首次派发缺独立审核另行记录。本次不在 CLI 中引入 DSH 或额外分类器。
+- CLI 根 MCP 增加 undelegate，stop/undelegate 由 LocalCliWorkers 显式调用 PA undelegate，清本地活动目标后 stop 才停 driver。Worker 自交还后由本地桥清标记并回传一次摘要，已交还回合结束不重复回调，普通持有时正常结束静默。PA 发起的 stop/release 只做本地清理。CLI driver 异常结束或异步发送失败经 cli-main-runtime.emit('worker.thread.terminated') 携带规范目标和身份，PA 匹配仍活跃绑定后按现有路径释放，已释放时跳过。验证根接管可回复、未答只回流一次及普通后台分支保持可用。
+- 新增内部结束原因 rebind_failed（复用 undelegate 的 reason），仅申请成功而续派尚未成功时用于补偿。查询最近历史时跳过该类失败，真实 undelegate/停词/失权等终止不得穿透；同一根的并发恢复串行或互斥，撤回仅命中对应 Worker 的本次活动记录。覆盖失败后重试和主动收回后拒绝。
+- 补验 CLI 根本人私聊、无审核器非主人拒绝、DSH 根非主人关闭及开启审核、停止/异常回收、重复交还与失败重试。适用范围明确到主引擎，外部 Worker 由 DSH 根托管时不触发 CLI 根限制。
+
 ## 五端对齐矩阵
 
 | 平台 | 处置方式 | 验证投影 |
