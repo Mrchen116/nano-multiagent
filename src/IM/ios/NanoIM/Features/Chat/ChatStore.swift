@@ -1876,13 +1876,7 @@ final class ChatStore {
                 page.next_before_message_id = previous.next_before_message_id
             }
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            let waiting = page.items.last { $0.message?.agent_wait != nil }?.message
-            if waiting != nil {
-                for index in page.items.indices where page.items[index].message?.agent_wait != nil {
-                    page.items[index].message?.agent_wait = nil
-                }
-            }
-            try await applyPage(id, page: page, older: older, request: request)
+            let waiting = try await applyNetworkPage(id, page: page, older: older, request: request)
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
             confirmMessageDelivery(page.items.compactMap(\.message).filter {
                 $0.receipts_requested == true && $0.sender_user_id != user.id
@@ -1897,9 +1891,7 @@ final class ChatStore {
             }
             readSucceeded(scope, request: request)
             if !older, selectedID == id, latestReadResult[scope] == request.sequence {
-                currentWait = waiting.flatMap { message in
-                    message.agent_wait.map { (message.id, $0, Date()) }
-                }
+                currentWait = waiting.map { ($0.messageID, $0.wait, Date()) }
             }
             await recoverPending(id)
         } catch {
@@ -1913,6 +1905,21 @@ final class ChatStore {
             guard token == epoch else { return }
             recordReadFailure(scope, error: error, request: request)
         }
+    }
+
+    // Keep volatile waits out of the offline cache. Return only the latest hint so the
+    // caller can confirm the request is still current after the repository write.
+    private func applyNetworkPage(_ id: String, page: MessagePage, older: Bool, request: ReadRequest) async throws
+        -> (messageID: String, wait: ChatAgentWait)? {
+        var page = page
+        var latest: (messageID: String, wait: ChatAgentWait)?
+        for index in page.items.indices {
+            guard let message = page.items[index].message, let wait = message.agent_wait else { continue }
+            latest = (message.id, wait)
+            page.items[index].message?.agent_wait = nil
+        }
+        try await applyPage(id, page: page, older: older, request: request)
+        return latest
     }
 
     /// Merge the durable window into the rendered projection. `TimelineMerge` supplies the
