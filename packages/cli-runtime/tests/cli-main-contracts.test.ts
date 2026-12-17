@@ -104,7 +104,7 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
     }
   });
 
-  it('keeps an ended timer valid only while its timed followup is queued', async () => {
+  it.each(['drain', 'cancel', 'restart'])('keeps a timed followup valid only while queued (%s)', async action => {
     const root = makeTmp('nano-cli-queue-');
     const scope = { agentId: 'agent', sessionId: 's' };
     const due = Date.parse('2026-07-01T09:00:00Z');
@@ -137,7 +137,15 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
         valid: true, pending_occurrence_id: `schedule:${task.id}:${due}`,
       });
       expect(await rt.request('schedule.wait.inspect', { ...args, sessionId: 'foreign' })).toMatchObject({ valid: false });
-      await rt.drainAgent('agent');
+      if (action === 'cancel') {
+        await rt.request('session.cancel', { sessionId: 's' });
+      } else if (action === 'restart') {
+        await rt.shutdown();
+        await rt.start();
+        await rt.request('session.ensure', { ...scope, ownerId: 'u', cwd: root, revision: '1' });
+      } else {
+        await rt.drainAgent('agent');
+      }
       expect(await rt.request('schedule.wait.inspect', args)).toMatchObject({ valid: false, reason_code: 'inactive' });
     } finally {
       await rt.shutdown();
