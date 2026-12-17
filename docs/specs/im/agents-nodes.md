@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: feat-989
+> 对齐: bugfix-1005
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -1617,6 +1617,10 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 编辑 API 连接草稿
 - **WHEN** Web、Desktop 或 iOS 用户更新地址或密钥
 - **THEN** 同一提交自动衔接验证和确认，验证中取消或离开不保存，只有原操作能确认。明确提示可能使用少量额度和应用结果，风险例外保存不得显示为已验证。
+
+#### Scenario: 已明确的应用拒绝与重连失败
+- **WHEN** 已知助手被停用、引擎未就绪、连接验证或重置失败
+- **THEN** 显示已确认的原因与可执行的下一步，不回显原始异常，不把未确认的切换当成已拒绝或已成功。
 
 ### Requirement: Global 与 PA 的执行架构
 #### Scenario: 选择与了解架构
