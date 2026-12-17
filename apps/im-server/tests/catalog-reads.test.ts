@@ -44,7 +44,7 @@ it('bounds hung loaders, applies failure cooldown and recovers after it',async()
   vi.useFakeTimers(); const reads=new CatalogReads();
   const load=vi.fn(()=>new Promise<any>(()=>{}));
   const failed=expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
-  await vi.advanceTimersByTimeAsync(9000); await failed;
+  await vi.advanceTimersByTimeAsync(inspectionTimeouts(false, false).rpcMs); await failed;
   await expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504}); expect(load).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1000);
   expect((await reads.read(scope,async()=>({models:[],skills:[],tools:[]}))).current()).toBe(true);

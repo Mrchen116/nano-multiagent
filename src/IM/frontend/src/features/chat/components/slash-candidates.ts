@@ -22,6 +22,8 @@ export interface SlashCommandCandidate {
   fromAgents?: string[];
   /** Agent to mention when selecting a group-scoped command. */
   targetAgentId?: string;
+  /** Agent IDs that support this command (used for single-leading-Agent filtering). */
+  agentIds?: string[];
 }
 
 export interface SlashSkillCandidate {
@@ -32,6 +34,8 @@ export interface SlashSkillCandidate {
   location: string | null;
   /** Display names of the agents that expose this skill (group source labels). */
   fromAgents: string[];
+  /** Agent IDs that expose this skill (used for single-leading-Agent filtering). */
+  agentIds?: string[];
 }
 
 export type SlashCandidate = SlashCommandCandidate | SlashSkillCandidate;
@@ -56,11 +60,17 @@ export function buildSlashCommands(
           ...command,
           fromAgents: [agentDisplayName],
           targetAgentId: agentId,
+          agentIds: [agentId],
         });
         continue;
       }
-      if (!byName.has(command.name)) {
-        byName.set(command.name, { kind: "command", ...command });
+      const existing = byName.get(command.name);
+      if (existing) {
+        if (existing.agentIds && !existing.agentIds.includes(agentId)) {
+          existing.agentIds.push(agentId);
+        }
+      } else {
+        byName.set(command.name, { kind: "command", ...command, agentIds: [agentId] });
       }
     }
   }
@@ -75,6 +85,7 @@ export function buildSlashCommands(
  * One conversation agent's enabled skills, ready for union/dedup.
  */
 export interface AgentEnabledSkills {
+  agentId?: string;
   agentDisplayName: string;
   skills: (AgentAllowlistOption & { skill_key?: string })[];
 }
@@ -99,7 +110,7 @@ export function resolveEnabledSkills(
  */
 export function buildSlashSkills(perAgent: AgentEnabledSkills[]): SlashSkillCandidate[] {
   const byKey = new Map<string, SlashSkillCandidate>();
-  for (const { agentDisplayName, skills } of perAgent) {
+  for (const { agentId, agentDisplayName, skills } of perAgent) {
     for (const skill of skills) {
       const location = skill.location ?? null;
       const key = skill.skill_key ?? location ?? `name:${skill.name}`;
@@ -107,6 +118,12 @@ export function buildSlashSkills(perAgent: AgentEnabledSkills[]): SlashSkillCand
       if (existing) {
         if (!existing.fromAgents.includes(agentDisplayName)) {
           existing.fromAgents.push(agentDisplayName);
+        }
+        if (agentId) {
+          existing.agentIds ??= [];
+          if (!existing.agentIds.includes(agentId)) {
+            existing.agentIds.push(agentId);
+          }
         }
         // Prefer a non-empty description if the first source lacked one.
         if (!existing.description && skill.description) {
@@ -120,6 +137,7 @@ export function buildSlashSkills(perAgent: AgentEnabledSkills[]): SlashSkillCand
         description: skill.description ?? "",
         location,
         fromAgents: [agentDisplayName],
+        ...(agentId ? { agentIds: [agentId] } : {}),
       });
     }
   }
@@ -130,7 +148,7 @@ export function buildSlashSkills(perAgent: AgentEnabledSkills[]): SlashSkillCand
 export interface SlashMatch {
   /** UTF-16 start offset of the `/` trigger in the draft. */
   start: number;
-  /** UTF-16 end offset (collapsed caret position) of the trigger in the draft. */
+  /** UTF-16 end offset covering the full `/` token (extending past mid-token caret). */
   end: number;
   /** True when already in the `/skill:` namespace → filter skills only. */
   skillMode: boolean;
@@ -140,11 +158,15 @@ export interface SlashMatch {
   hasLeadingMention: boolean;
   /** Unique Agent ID when leading bound mentions target a single Agent participant. */
   leadingAgentId: string | null;
+  /** All distinct Agent IDs present in leading bound mentions. */
+  leadingAgentIds: string[];
 }
 
 const LINE_START_SLASH_RE = /^\/(skill:)?([^\s/]*)$/;
 const TRAILING_SLASH_RE = /(^|\s)\/(skill:)?([^\s/]*)$/;
 const UNBOUND_LEADING_MENTIONS_RE = /^(?:\s*@[^\s@]+)+\s+$/;
+const SLASH_TAIL_RE = /^[^\s/]*/;
+const BUILT_IN_SLASH_NAMES = new Set(["stop", "new", "compact"]);
 
 /**
  * Detect a slash trigger at the START of the composer or immediately after
@@ -164,26 +186,29 @@ export function matchSlashTrigger(
   if (selectionEnd !== cursor) return null;
   const safeCursor = Math.max(0, Math.min(cursor, text.length));
   const before = text.slice(0, safeCursor);
+  const tailExtension = SLASH_TAIL_RE.exec(text.slice(safeCursor))?.[0].length ?? 0;
+  const tokenEnd = safeCursor + tailExtension;
 
   const lineStart = LINE_START_SLASH_RE.exec(before);
   if (lineStart) {
-    if (isOffsetBlockedByTaskLinks(text, safeCursor, 0, safeCursor, taskLinks)) {
+    if (isOffsetBlockedByTaskLinks(text, safeCursor, 0, tokenEnd, taskLinks)) {
       return null;
     }
     return {
       start: 0,
-      end: safeCursor,
+      end: tokenEnd,
       skillMode: Boolean(lineStart[1]),
       prefix: lineStart[2] ?? "",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     };
   }
 
   const tail = TRAILING_SLASH_RE.exec(before);
   if (!tail || !tail[1]) return null;
   const slashStart = tail.index + tail[1].length;
-  if (isOffsetBlockedByTaskLinks(text, safeCursor, slashStart, safeCursor, taskLinks)) {
+  if (isOffsetBlockedByTaskLinks(text, safeCursor, slashStart, tokenEnd, taskLinks)) {
     return null;
   }
   const leading = before.slice(0, slashStart);
@@ -207,21 +232,24 @@ export function matchSlashTrigger(
     }
     const tailGap = leading.slice(pos);
     if (valid && matchedCount > 0 && tailGap.length > 0 && tailGap.trim().length === 0) {
-      let leadingAgentId: string | null = null;
-      if (leadingTargetIds.size === 1) {
-        const onlyTargetId = [...leadingTargetIds][0];
+      const leadingAgentIds: string[] = [];
+      for (const targetId of leadingTargetIds) {
         const matchedCandidate = mentionCandidates.find(
-          (candidate) => candidate.user_id === onlyTargetId && candidate.agent_id,
+          (candidate) => candidate.user_id === targetId && candidate.agent_id,
         );
-        leadingAgentId = matchedCandidate?.agent_id ?? null;
+        if (matchedCandidate?.agent_id && !leadingAgentIds.includes(matchedCandidate.agent_id)) {
+          leadingAgentIds.push(matchedCandidate.agent_id);
+        }
       }
+      const leadingAgentId = leadingAgentIds.length === 1 ? leadingAgentIds[0] : null;
       return {
         start: slashStart,
-        end: safeCursor,
+        end: tokenEnd,
         skillMode: Boolean(tail[2]),
         prefix: tail[3] ?? "",
         hasLeadingMention: true,
         leadingAgentId,
+        leadingAgentIds,
       };
     }
   }
@@ -230,11 +258,12 @@ export function matchSlashTrigger(
   if (mentions.length === 0 && UNBOUND_LEADING_MENTIONS_RE.test(leading)) {
     return {
       start: slashStart,
-      end: safeCursor,
+      end: tokenEnd,
       skillMode: Boolean(tail[2]),
       prefix: tail[3] ?? "",
       hasLeadingMention: true,
       leadingAgentId: null,
+      leadingAgentIds: [],
     };
   }
 
@@ -285,15 +314,31 @@ export function filterSlashCandidates({
   builtInDescriptions,
   leadingAgentId = null,
 }: FilterSlashCandidatesOptions): SlashCandidate[] {
-  const matchedSkills = rankByNameMatch(skills, query);
+  const scopedSkills =
+    isGroup && leadingAgentId
+      ? skills.filter(
+          (skill) =>
+            !skill.agentIds ||
+            skill.agentIds.length === 0 ||
+            skill.agentIds.includes(leadingAgentId),
+        )
+      : skills;
+  const matchedSkills = rankByNameMatch(scopedSkills, query);
   if (skillMode) return matchedSkills;
 
+  const nonBuiltInDynamic = dynamicCommands.filter(
+    (command) => !BUILT_IN_SLASH_NAMES.has(command.name),
+  );
   const scopedDynamic =
     isGroup && leadingAgentId
-      ? dynamicCommands.filter(
-          (command) => !command.targetAgentId || command.targetAgentId === leadingAgentId,
+      ? nonBuiltInDynamic.filter((command) =>
+          command.targetAgentId
+            ? command.targetAgentId === leadingAgentId
+            : !command.agentIds ||
+              command.agentIds.length === 0 ||
+              command.agentIds.includes(leadingAgentId),
         )
-      : dynamicCommands;
+      : nonBuiltInDynamic;
 
   const allCommands: SlashCommandCandidate[] = [
     { kind: "command", name: "stop", description: builtInDescriptions.stop },

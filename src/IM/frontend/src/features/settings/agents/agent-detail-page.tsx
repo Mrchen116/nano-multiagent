@@ -89,6 +89,30 @@ function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: Capab
 }
 
 // Presence, timestamps and server revisions never turn an untouched form into a draft.
+function hasCapabilityOrEnvironmentDiff(
+  a: AgentConfigFormState | null | undefined,
+  b: AgentConfigFormState | null | undefined,
+  capabilities?: CapabilitySnapshot,
+  personal = false,
+): boolean {
+  if (!a || !b) return false;
+  const pickCap = (config: AgentConfigFormState) => {
+    const editable = normalizeAgentConfig(config, capabilities, personal);
+    const catalog = capabilityCatalog(capabilities, config.work_mode, personal, config);
+    const features = effectiveCapabilityFeatures(editable, catalog.features, catalog);
+    return {
+      features,
+      tool_allowlist: [...editable.tool_allowlist].sort(),
+      skills: [...editable.skills].sort(),
+      skills_selection_mode: editable.skills_selection_mode ?? "explicit_denylist",
+      workspace_root: config.workspace_root ?? null,
+      execution_mode: config.execution_mode ?? "super",
+      main_runtime: config.main_runtime ?? "dsh",
+    };
+  };
+  return JSON.stringify(pickCap(a)) !== JSON.stringify(pickCap(b));
+}
+
 function sameEditableConfig(
   a: AgentConfig,
   b: AgentConfig,
@@ -1177,9 +1201,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const canManageRole = canManageOwner;
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
-  const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
+  const basicReadOnly = settings.basicReadOnly || confirmationPending || deleting || roleEditor.saving;
+  const capabilitiesReadOnly = settings.capabilitiesReadOnly || confirmationPending || deleting || roleEditor.saving;
+  const readOnly = basicReadOnly || (!detailQuery.data?.ready && !settings.liveModelsReady && settings.readOnly);
   const reconnectDisabled = !canManageRole || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
-  const settingsReason = confirmationPending && (!settings.reason || settings.reason === 'refreshingEditable') ? 'pending' : settings.reason;
+  const settingsReason = confirmationPending && !settings.reason ? 'pending' : settings.reason;
 
   const capabilities = detailQuery.data?.capabilities;
   useEffect(() => {
@@ -1208,10 +1234,13 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const isExternalCli = (draft?.main_runtime ?? "dsh") !== "dsh";
   const mainRuntimes = capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? [];
-  const hasStaleReasoning = !isExternalCli && detailQuery.data?.liveCapabilities === true && !readOnly && isStaleReasoningEffort(
+  const liveCapabilitiesConfirmed = detailQuery.data?.liveCapabilities === true;
+  const modelsReady = Boolean(liveCapabilitiesConfirmed || settings.liveModelsReady);
+  const hasStaleReasoning = !isExternalCli && modelsReady && !basicReadOnly && isStaleReasoningEffort(
     modelOptions,
     effectiveReasoningModel(draft?.default_model ?? null, platformDefaultModel),
     draft?.reasoning_effort ?? null,
+    !liveCapabilitiesConfirmed,
   );
   const catalog = useMemo(
     () => capabilityCatalog(capabilities, draft?.work_mode, personal, draft),
@@ -1232,8 +1261,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     [draft, sanitizedAllowlist, catalog],
   );
   const missingSkills = absent(draft?.skills ?? [], capabilities?.skills ?? []);
-  const catalogCurrent = detailQuery.data?.liveCapabilities === true && !readOnly;
-  const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0);
+  const catalogCurrent = detailQuery.data?.liveCapabilities === true && !capabilitiesReadOnly;
+  const modelCatalogCurrent = modelsReady && !basicReadOnly;
+  const catalogInvalid = (catalogCurrent && missingTools.length > 0) || (modelCatalogCurrent && missingModels.length > 0);
+  const capabilityChanges = hasCapabilityOrEnvironmentDiff(draft, baseConfig.current, capabilities, personal);
   const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
   const isDirty = configDirty || roleEditor.dirty;
 
@@ -1296,7 +1327,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       setRefreshWorkersError(err instanceof Error ? err.message : "Failed to refresh worker models");
     },
   });
-  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
+  const lightweightSaveAllowed = !capabilityChanges && !basicReadOnly && !versionConflict && (detailQuery.data?.ready === true || settings.liveModelsReady || !settings.readOnly);
+  const configSaveBlocked = (capabilityChanges
+    ? (capabilitiesReadOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching)
+    : !lightweightSaveAllowed)
+    || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
   function recoveryError(code?: string | null) {
     switch (code) {
       case "agent_busy": return zh ? "助手还有工作在进行，请等它完成后重试。" : "The assistant is still working. Wait for it to finish and retry.";
@@ -1308,7 +1343,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   }
   const mutation = useMutation({
     mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean; runtime_verification?: RuntimeVerification }) => {
-      if (settings.readOnly || confirmationPending || deleting || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
+      const nextHasCapabilityChanges = hasCapabilityOrEnvironmentDiff(next, baseConfig.current, capabilities, personal);
+      if (settings.basicReadOnly || confirmationPending || deleting || versionConflict) throw new Error(t("agents.settings.refreshing"));
+      if (nextHasCapabilityChanges && (settings.capabilitiesReadOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching)) {
+        throw new Error(t("agents.settings.refreshing"));
+      }
       const {
         updated_at: _updatedAt,
         owner_id: _ownerId,
@@ -1352,6 +1391,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         queryClient.setQueryData(["settings", "agents", agentId, "detail-state"], {
           ...detailQuery.data, config: nextConfig, ready: false,
         });
+        queryClient.setQueryData<AgentDetailState | undefined>(["settings", "agents", agentId, "saved"], prev => prev ? { ...prev, config: nextConfig } : prev);
+        queryClient.setQueryData<AgentDetailState | undefined>(["settings", "agents", agentId, "models"], prev => prev ? { ...prev, config: nextConfig } : prev);
         void detailQuery.refetch();
       }
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
@@ -1381,6 +1422,18 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         setErrorMessage(zh
           ? "执行架构未切换。请等待助手完成当前任务，结束后台工作或收回已交给 Worker 的话题后重试。"
           : "Execution mode unchanged. Wait for the assistant to finish, stop background work or reclaim delegated topics, then retry.");
+        return;
+      }
+      if (code === "catalog_timeout") {
+        setErrorMessage(zh
+          ? "节点响应超时，未能完成配置校验。修改未保存，请稍后重试。"
+          : "The node timed out while validating settings. Changes were not saved. Try again shortly.");
+        return;
+      }
+      if (code === "catalog_busy") {
+        setErrorMessage(zh
+          ? "节点当前较忙，未能完成配置校验。修改未保存，请稍后重试。"
+          : "The node is busy validating capabilities. Changes were not saved. Try again shortly.");
         return;
       }
       if (code === "capability_usage_unavailable") {
@@ -1718,7 +1771,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       features={automation === undefined ? features : features.filter(feature => scheduled(feature.key) === automation)}
       enabled={effectiveFeatures}
       personal={personal}
-      readOnly={readOnly}
+      readOnly={capabilitiesReadOnly}
       capabilitiesKnown={capabilitiesKnown}
       unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
       onToggle={(key, value) => {
@@ -1728,6 +1781,30 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       }}
     />
   );
+  const showCapabilityInPlaceNotice = settings.streamReady
+    && settings.nodeState === "online"
+    && !confirmationPending
+    && !settingsReason
+    && settings.capabilityStatus !== "current";
+  const capabilityInPlaceNotice = showCapabilityInPlaceNotice ? (
+    <div className="im-settings-availability mb-3" role="status" data-testid="capabilities-availability-notice">
+      <p className="text-sm text-slate-600">
+        {settings.capabilityStatus === "timeout_retrying"
+          ? t("agents.settings.capabilityTimeoutRetrying")
+          : settings.capabilityStatus === "timeout_exhausted"
+            ? t("agents.settings.capabilityTimeoutExhausted")
+            : settings.capabilityStatus === "refreshing"
+              ? t("agents.settings.capabilityRefreshing")
+              : t("agents.settings.capabilityFailed")}
+      </p>
+      <SettingsReadNotice read={detailQuery.data?.display} showError={false} />
+      {!detailQuery.isFetching && (
+        <button type="button" className="im-settings-action" onClick={settings.retryCapabilities}>
+          {t("agents.settings.retry")}
+        </button>
+      )}
+    </div>
+  ) : null;
   const editDraft = (patch: Partial<AgentConfigFormState>) => {
     setSaved(false);
     setErrorMessage(null);
@@ -1876,17 +1953,19 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             onMainRuntimeChange={(nextRuntime) => {
               editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal, capabilities));
             }}
-            disabled={readOnly}
+            disabled={basicReadOnly}
+            mainRuntimeDisabled={capabilitiesReadOnly}
             reasoning={{
-              idPrefix: "detail-agent", applyPending, capabilitiesKnown: detailQuery.data?.liveCapabilities === true && !readOnly,
+              idPrefix: "detail-agent", applyPending, capabilitiesKnown: modelsReady && !basicReadOnly,
+              reasoningProbed: liveCapabilitiesConfirmed,
               lastKnownValue: detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null,
             }}
-            catalogNotice={catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
+            catalogNotice={modelCatalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
             onChange={editDraft}
           >
             {globalEngine && <ExecutionModeField
               value={draft.execution_mode ?? "super"}
-              saved={savedConfig.execution_mode ?? "super"} disabled={readOnly}
+              saved={savedConfig.execution_mode ?? "super"} disabled={capabilitiesReadOnly}
               onChange={execution_mode => editDraft({execution_mode})}
             />}
             {globalEngine && draft.execution_mode !== "native" && <WorkerPolicyField compact
@@ -1898,7 +1977,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               platformDefaultModel={platformDefaultModel}
               agentDefaultModel={draft.default_model ?? null}
               serverRevokedRuntimes={detailQuery.data?.display.data?.revoked_runtimes}
-              disabled={readOnly}
+              disabled={basicReadOnly}
               offlineNotice={settings.nodeState === "offline"}
               onChange={(workerPolicy) => {
                 setSaved(false);
@@ -1941,7 +2020,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             readOnly={readOnly}
             onChange={collaboration_scope => editDraft({ collaboration_scope })}
           />
-          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
+          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={capabilitiesReadOnly} />
         </section>
         <section className="im-agent-card" tabIndex={-1} data-group="workspace">
           <div>
@@ -1970,6 +2049,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               </div>
             )}
             </> : activeSection==="abilities" ? <>
+        {capabilityInPlaceNotice}
         <section className="im-agent-card" tabIndex={-1} data-group="features">
           <h3 className="im-agent-card-title">{zh?"助手能做什么":"Features"}</h3>
           {featureControls(false)}
@@ -1994,7 +2074,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                 {t("agents.redesign.viewSkillStats")} <span aria-hidden="true">→</span>
               </button>}
               testId="pill-selector-skills"
-              readOnly={readOnly}
+              readOnly={capabilitiesReadOnly}
               label={t("agents.form.access.skills")}
               selected={draft.skills}
               selectionMode="explicit_denylist"
@@ -2016,7 +2096,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             <PillSelector
               testId="pill-selector-tools"
               discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
-              readOnly={readOnly}
+              readOnly={capabilitiesReadOnly}
               label={t("agents.form.access.tools")}
               labelAction={
                 !isExternalCli ? (
@@ -2045,6 +2125,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         </section>
 
             </> : <>
+              {capabilityInPlaceNotice}
               <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly}
                 arrange={{enabled: Boolean(effectiveFeatures.cron_scheduling && detailQuery.data?.config.features?.cron_scheduling),
                   pending: saving || openDirectChatMutation.isPending, openChat}} />
@@ -2053,7 +2134,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           {featureControls(true)}
           {!capabilities.features?.some(feature => feature.key === "cron_scheduling") && (
             <label className="flex items-center gap-3">
-              <input type="checkbox" disabled={readOnly} data-testid="cron-enabled-toggle"
+              <input type="checkbox" disabled={capabilitiesReadOnly} data-testid="cron-enabled-toggle"
                 checked={draft.features?.cron_scheduling ?? false} className="im-feature-checkbox"
                 onChange={event => {
                   setSaved(false);
@@ -2075,7 +2156,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           return (
             <HeartbeatCard
               agentId={agentId}
-              readOnly={readOnly}
+              readOnly={capabilitiesReadOnly}
               draft={draft}
               onToggle={(enabled) => {
                 // feat-394 M9-E: enable is in features["heartbeat"]; toggle via features only.

@@ -16,7 +16,7 @@ const stream = z.discriminatedUnion('type', [
 export const runtimeNotifications = {
   'configuration.cancel': z.object({}),
   'configuration.startup.progress': z.object({modules:count}),
-  'configuration.catalog.changed': z.object(agent),
+  'configuration.catalog.changed': z.object({agentId:id.optional()}),
   'session.work.changed': z.object({...origin, childId:id.optional()}),
   'model.changed': z.object(origin),
   'session.event': z.object({...origin, event:z.object({

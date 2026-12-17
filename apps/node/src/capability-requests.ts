@@ -5,8 +5,8 @@ import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError} from '@nano/dsh-integration/client';
 import {CliCatalogInspector} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
-import {projectCapabilities} from './capabilities.js';
-import {providerProfiles} from './providers.js';
+import {projectCapabilities, projectModelCatalog} from './capabilities.js';
+import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
 import type {installedPackageManager} from './release.js';
 
 interface Options {
@@ -23,11 +23,24 @@ type Reply<T> = (value:T)=>Promise<void>;
 export class CapabilityRequests {
   private readonly requests = new Map<string,AbortController>();
   private readonly cliInspector = new CliCatalogInspector();
+  private modelReasoningCache?: { revision: string; map: Record<string, RuntimeModelReasoningFallback> };
   constructor(private readonly options: Options) {}
   cancel(id:unknown):void {
     if (typeof id === 'string') this.requests.get(id)?.abort(new InspectionError('catalog_cancelled','Capability request cancelled'));
   }
   cancelAll():void { for (const id of this.requests.keys()) this.cancel(id); }
+  invalidateModelReasoning():void { this.modelReasoningCache = undefined; }
+
+  /** Return pure in-memory node model catalog without launching any inspection worker. */
+  async modelCatalog() {
+    const config = this.options.configuration.value;
+    const revision = this.options.configuration.modelRevision;
+    const cached = this.modelReasoningCache?.revision === revision ? this.modelReasoningCache.map : undefined;
+    const workerRuntimesCatalog = this.options.workerCatalogSnapshot
+      ? await this.options.workerCatalogSnapshot().catch(() => undefined)
+      : undefined;
+    return projectModelCatalog(config, workerRuntimesCatalog, cached);
+  }
 
   private target(payload:Target) {
     const configuration = this.options.configuration, config = configuration.value;
@@ -74,9 +87,13 @@ export class CapabilityRequests {
             workflows: [],
           };
         } else {
+          const revisionBefore = this.options.configuration.modelRevision;
           catalog = await this.options.inspector.inspect({method:'catalog',nodeCatalog,config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
             packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
             ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
+          if (catalog.model_reasoning && this.options.configuration.modelRevision === revisionBefore) {
+            this.modelReasoningCache = { revision: revisionBefore, map: { ...catalog.model_reasoning } };
+          }
           // An existing preview directory needs its own native cwd. Do not race a new spare against that cold read.
           if (nodeDefaults) this.options.inspector.prewarm();
         }

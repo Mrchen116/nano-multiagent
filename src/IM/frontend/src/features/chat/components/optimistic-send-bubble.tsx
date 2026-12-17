@@ -277,7 +277,10 @@ export function useOptimisticReedit({
     (itemKey: string) => {
       const current = readDraft();
       const hasConflict = Boolean(
-        current.draft.trim() || current.pending.length > 0 || (current.uploads?.length ?? 0) > 0,
+        current.draft.trim() ||
+          current.pending.length > 0 ||
+          (current.uploads?.length ?? 0) > 0 ||
+          current.replyTo,
       );
       if (hasConflict) {
         setPendingReeditKey(itemKey);

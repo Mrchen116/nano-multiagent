@@ -78,7 +78,7 @@ import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
-import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import { clearLocalUnreadFeedback, useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
@@ -130,7 +130,7 @@ import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
+import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
@@ -795,7 +795,7 @@ export function ChatWorkspacePage() {
     queryFn: async ({signal}) => {
       const agents = await getConversationCommands(conversationId!, signal);
       return {
-        skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
+        skills: buildSlashSkills(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))
       };
     }
@@ -1862,9 +1862,21 @@ export function ChatWorkspacePage() {
   // These four feed GroupSettings via mutateAsync so a rejection propagates to the
   // panel, which renders the error inline (the global workspace error toast sits below
   // the panel's z-index and would be hidden by the scrim / mobile full-screen).
+  const syncConversationDetailCache = useCallback(
+    (updated: Conversation | undefined) => {
+      if (!updated) return;
+      queryClient.setQueriesData<Conversation>(
+        { queryKey: ["chat", "conversation-detail", updated.id] },
+        (previous) => (previous ? { ...previous, ...updated } : previous),
+      );
+    },
+    [queryClient],
+  );
+
   const renameMutation = useMutation({
     mutationFn: (title: string) => updateConversation(conversationId!, { title }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      syncConversationDetailCache(updated);
       invalidateConversations();
       void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] });
     }
@@ -2126,31 +2138,54 @@ export function ChatWorkspacePage() {
     image: i18n.language.startsWith("zh") ? "[图片]" : "[Image]",
     file: i18n.language.startsWith("zh") ? "[文件]" : "[File]",
   });
+  useEffect(() => {
+    for (const c of localConversations) {
+      if (c.can_write === false || Boolean(c.dissolved_at)) {
+        clearComposerConversationDraft(composerStore, c.id);
+      }
+    }
+    if (activeConversation && (activeConversation.can_write === false || Boolean(activeConversation.dissolved_at))) {
+      clearComposerConversationDraft(composerStore, activeConversation.id);
+    }
+  }, [composerStore, localConversations, activeConversation]);
+  const personalConversationId = personalBinding?.conversation_id ?? null;
   const handleSidebarTogglePin = useCallback(
     (target: Conversation) => {
-      if (!isOnlineAuth) return;
+      if (!isOnlineAuth || target.id === personalConversationId) return;
       void updateConversation(target.id, { is_pinned: !target.is_pinned })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, personalConversationId, queryClient, syncConversationDetailCache],
   );
   const handleSidebarToggleMute = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
       void updateConversation(target.id, { is_muted: !target.is_muted })
-        .then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))
+        .then((updated) => {
+          syncConversationDetailCache(updated);
+          return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        })
         .catch(() => undefined);
     },
-    [isOnlineAuth, queryClient],
+    [isOnlineAuth, queryClient, syncConversationDetailCache],
   );
   const handleSidebarMarkRead = useCallback(
     (target: Conversation) => {
       if (!isOnlineAuth) return;
+      clearLocalUnreadFeedback(target.id);
       void markConversationAllRead(target)
         .then(() => {
+          clearLocalUnreadFeedback(target.id);
+          if (target.id === conversationIdRef.current) {
+            setUnreadThreads([]);
+          }
           void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-          void queryClient.invalidateQueries({ queryKey: ["chat", "unread-threads", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", target.id] });
+          void queryClient.invalidateQueries({ queryKey: ["chat", "messages", target.id] });
         })
         .catch(() => undefined);
     },
@@ -2283,6 +2318,7 @@ export function ChatWorkspacePage() {
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
           draftPreviews={draftPreviews}
+          personalConversationId={personalConversationId}
           onTogglePin={isOnlineAuth ? handleSidebarTogglePin : undefined}
           onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
           onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}
@@ -2596,7 +2632,7 @@ export function ChatWorkspacePage() {
           onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
           isPinned={activeConversation.is_pinned}
           isMuted={activeConversation.is_muted}
-          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))}
+          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then((updated) => { syncConversationDetailCache(updated); return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); })}
           members={groupMembers}
           addableAgents={addableAgents}
           isMobile={isMobile}

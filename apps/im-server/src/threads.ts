@@ -81,10 +81,16 @@ function adjustUnread(db:DatabaseSync,cid:string,root:string,userId:string,delta
   db.prepare('UPDATE conversation_participants SET unread_count=max(0,unread_count+?) WHERE conversation_id=? AND user_id=?').run(delta,cid,userId);
 }
 
-/** Undo only outstanding deliveries of a discarded provisional topic bubble. */
+/** Undo outstanding deliveries and repair dangling read watermarks for a discarded provisional topic bubble. */
 export function discardThreadUnread(db:DatabaseSync,cid:string,root:string,id:string):void {
-  for(const row of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
-    adjustUnread(db,cid,root,row.user_id,-1);
+  const row=one(db,'SELECT rowid FROM messages WHERE id=?',id);
+  const prevReply=row
+    ? one(db,'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid<? ORDER BY rowid DESC LIMIT 1',cid,root,row.rowid)
+    : undefined;
+  db.prepare('UPDATE thread_follows SET last_read_message_id=? WHERE conversation_id=? AND root_message_id=? AND last_read_message_id=?')
+    .run(prevReply?.id??null,cid,root,id);
+  for(const r of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
+    adjustUnread(db,cid,root,r.user_id,-1);
 }
 
 /** Clear any remaining unread deliveries for a thread when the user explicitly unfollows it. */

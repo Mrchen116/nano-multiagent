@@ -566,7 +566,8 @@ export function MessagePane({
     setActiveMessageAction((current) => {
       if (!current) return null;
       const trigger = current.trigger;
-      const shouldRestoreFocus = reason !== "copy-success" || trigger?.isConnected === true;
+      const shouldRestoreFocus =
+        reason !== "branch" && (reason !== "copy-success" || trigger?.isConnected === true);
       if (shouldRestoreFocus && trigger?.isConnected) {
         requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
       }
@@ -653,7 +654,7 @@ export function MessagePane({
 
   const openForwardModal = useCallback((message: Message) => {
     if (!canShareMessage(message)) return;
-    closeActionSurface("dismiss");
+    closeActionSurface("branch");
     setForwardingMessage(message);
   }, [closeActionSurface]);
 
@@ -921,10 +922,59 @@ export function MessagePane({
 
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
-  const scrollingToBottomRef = useRef<{ active: boolean; lastScrollTop: number }>({
+  const scrollingToBottomRef = useRef<{
+    active: boolean;
+    lastScrollTop: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    cleanupScrollEnd: (() => void) | null;
+  }>({
     active: false,
     lastScrollTop: 0,
+    timer: null,
+    cleanupScrollEnd: null,
   });
+
+  const cancelScrollToBottomTracking = useCallback(() => {
+    const tracker = scrollingToBottomRef.current;
+    tracker.active = false;
+    if (tracker.timer !== null) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    if (tracker.cleanupScrollEnd) {
+      tracker.cleanupScrollEnd();
+      tracker.cleanupScrollEnd = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelScrollToBottomTracking();
+  }, [conversation.id, cancelScrollToBottomTracking]);
+
+  const settleScrollToBottomRef = useRef<() => void>(() => {});
+  settleScrollToBottomRef.current = () => {
+    if (!scrollingToBottomRef.current.active) return;
+    cancelScrollToBottomTracking();
+    updateNearBottom();
+    reportReadBoundary();
+  };
+
+  function scheduleScrollToBottomSettle(el: HTMLDivElement) {
+    const tracker = scrollingToBottomRef.current;
+    if (tracker.timer !== null) {
+      clearTimeout(tracker.timer);
+      tracker.timer = null;
+    }
+    if (!tracker.cleanupScrollEnd) {
+      const onScrollEnd = () => settleScrollToBottomRef.current();
+      el.addEventListener("scrollend", onScrollEnd, { once: true });
+      tracker.cleanupScrollEnd = () => {
+        el.removeEventListener("scrollend", onScrollEnd);
+      };
+    }
+    tracker.timer = setTimeout(() => settleScrollToBottomRef.current(), 700);
+  }
+
   const seenTailRef = useRef<{
     conversationId: string;
     hydrated: boolean;
@@ -943,13 +993,14 @@ export function MessagePane({
     const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
     if (scrollingToBottomRef.current.active) {
       if (distanceFromBottom <= NEAR_BOTTOM_PX) {
-        scrollingToBottomRef.current.active = false;
+        cancelScrollToBottomTracking();
       } else if (el.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
-        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking.
-        scrollingToBottomRef.current.active = false;
+        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking immediately.
+        cancelScrollToBottomTracking();
       } else {
-        // Intermediate downward frame of smooth scroll-to-bottom: keep pill hidden and stay near-bottom.
+        // Intermediate downward frame of smooth scroll-to-bottom: renew fallback timer and keep pill hidden.
         scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
+        scheduleScrollToBottomSettle(el);
         return;
       }
     }
@@ -962,8 +1013,8 @@ export function MessagePane({
   }
 
   function scrollToLatestBottom() {
+    cancelScrollToBottomTracking();
     if (onExitContext) {
-      scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
       setUnseenWhileScrolledUp(0);
       setIsScrolledUp(false);
       nearBottomRef.current = true;
@@ -972,17 +1023,23 @@ export function MessagePane({
     }
     const el = messagesContainerRef.current;
     if (!el) return;
-    scrollingToBottomRef.current = { active: true, lastScrollTop: el.scrollTop };
-    nearBottomRef.current = true;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
+    scrollingToBottomRef.current.active = true;
+    scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
     if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
       el.scrollTop = el.scrollHeight;
-      scrollingToBottomRef.current.active = false;
     }
-    reportReadBoundary();
+    const distanceAfter = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (distanceAfter <= NEAR_BOTTOM_PX) {
+      cancelScrollToBottomTracking();
+      nearBottomRef.current = true;
+      reportReadBoundary();
+      return;
+    }
+    scheduleScrollToBottomSettle(el);
   }
 
   function reportReadBoundary() {
@@ -1032,7 +1089,8 @@ export function MessagePane({
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
-    scrollingToBottomRef.current = { active: false, lastScrollTop: 0 };
+    cancelScrollToBottomTracking();
+    scrollingToBottomRef.current.lastScrollTop = 0;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
     seenTailRef.current = {
@@ -1642,9 +1700,12 @@ export function MessagePane({
 
       {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
+      {(() => {
+        const showScrollBottomPill = isScrolledUp || unseenWhileScrolledUp > 0 || Boolean(onExitContext);
+        return (
       <div
         className={`chat-pane-messages-stage${
-          isScrolledUp || unseenWhileScrolledUp > 0 ? " chat-pane-messages-stage--has-scroll-bottom" : ""
+          showScrollBottomPill ? " chat-pane-messages-stage--has-scroll-bottom" : ""
         }`}
       >
       {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
@@ -1820,7 +1881,7 @@ export function MessagePane({
           {collaborationContent}
         </div>
       </div>
-      {(isScrolledUp || unseenWhileScrolledUp > 0) && (
+      {showScrollBottomPill && (
         <button
           type="button"
           className="chat-scroll-to-bottom-pill"
@@ -1849,6 +1910,8 @@ export function MessagePane({
         </button>
       )}
       </div>
+        );
+      })()}
 
       {readOnlyBanner}
       {conversation.can_write !== false && (
@@ -1912,106 +1975,6 @@ export function MessagePane({
           />
         );
       })()}
-      {/* feat-484-M1: single pane-level copy snackbar / live region. */}
-      {copyNotice && (
-        <div
-          className={`chat-copy-notice chat-copy-notice--${copyNotice.kind}`}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {copyNotice.message}
-        </div>
-      )}
-      {forwardBanner && (
-        <div
-          className="chat-forward-toast"
-          role="status"
-          aria-live="polite"
-          data-testid="forward-success-toast"
-        >
-          <span>{t("chat.forward.sentToast", { title: forwardBanner.targetTitle })}</span>
-          <Link
-            to={`/chat/${encodeURIComponent(forwardBanner.targetId)}`}
-            className="chat-forward-toast-link"
-            onClick={() => setForwardBanner(null)}
-          >
-            {t("chat.forward.openTarget")}
-          </Link>
-        </div>
-      )}
-      <ForwardMessageModal
-        open={Boolean(forwardingMessage)}
-        sourceConversation={conversation}
-        sourceMessage={forwardingMessage}
-        conversations={forwardTargets ?? [conversation]}
-        selfUserId={selfUserId ?? ""}
-        onClose={() => setForwardingMessage(null)}
-        onForwarded={handleForwarded}
-      />
-
-      {/* Message actions are shared by mouse, keyboard and touch across timeline & thread. */}
-      {activeSurface && activeMessage && (
-        <ContextMenu
-          anchor={activeSurface.anchor}
-          onClose={dismissActionSurface}
-        >
-          <MessageActionList
-            message={activeMessage}
-            workHref={workHrefFor(activeMessage)}
-            onOpenWork={dismissActionSurface}
-            onReply={
-              activeSurface.source === "thread"
-                ? activeSurface.onReply && canReplyMessage(activeMessage)
-                  ? () => {
-                      const handler = activeSurface.onReply!;
-                      closeActionSurface("branch");
-                      handler(activeMessage);
-                    }
-                  : undefined
-                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
-                  ? () => replyToMessage(activeMessage)
-                  : undefined
-            }
-            onOpenThread={
-              activeSurface.source === "timeline" && canStartThread(activeMessage)
-                ? () => { openThread(activeMessage.id); dismissActionSurface(); }
-                : undefined
-            }
-            copyAvailable={activeSurface.bodyElement !== null}
-            readOnly={conversation.can_write === false}
-            isDirectChat={isDirectChat}
-            allowFork={activeSurface.source !== "thread"}
-            agentOnline={agentOnline}
-            forkPending={forkPending}
-            surface="context-menu"
-            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
-            onCopy={() =>
-              requestCopy({
-                conversationId: activeSurface.conversationId,
-                messageId: activeSurface.messageId,
-                bodyElement: activeSurface.bodyElement ?? undefined,
-                surfaceToken: activeSurface.surfaceToken,
-              })
-            }
-            onCopyLink={
-              canShareMessage(activeMessage)
-                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
-                : undefined
-            }
-            onForward={
-              canShareMessage(activeMessage)
-                ? () => openForwardModal(activeMessage)
-                : undefined
-            }
-            onFork={() => {
-              closeActionSurface("branch");
-              onFork?.(activeSurface.messageId);
-            }}
-          />
-        </ContextMenu>
-      )}
-
       </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
@@ -2088,6 +2051,103 @@ export function MessagePane({
         onCancel={cancelReeditOptimistic}
         onConfirm={confirmReeditOptimistic}
       />
+      {/* Pane-level notices, forward modal and context menu live outside `.chat-pane-main` so mobile thread view keeps them visible. */}
+      {copyNotice && (
+        <div
+          className={`chat-copy-notice chat-copy-notice--${copyNotice.kind}`}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {copyNotice.message}
+        </div>
+      )}
+      {forwardBanner && (
+        <div
+          className="chat-forward-toast"
+          role="status"
+          aria-live="polite"
+          data-testid="forward-success-toast"
+        >
+          <span>{t("chat.forward.sentToast", { title: forwardBanner.targetTitle })}</span>
+          <Link
+            to={`/chat/${encodeURIComponent(forwardBanner.targetId)}`}
+            className="chat-forward-toast-link"
+            onClick={() => setForwardBanner(null)}
+          >
+            {t("chat.forward.openTarget")}
+          </Link>
+        </div>
+      )}
+      <ForwardMessageModal
+        open={Boolean(forwardingMessage)}
+        sourceConversation={conversation}
+        sourceMessage={forwardingMessage}
+        conversations={forwardTargets ?? [conversation]}
+        selfUserId={selfUserId ?? ""}
+        onClose={() => setForwardingMessage(null)}
+        onForwarded={handleForwarded}
+      />
+      {activeSurface && activeMessage && (
+        <ContextMenu
+          anchor={activeSurface.anchor}
+          onClose={dismissActionSurface}
+        >
+          <MessageActionList
+            message={activeMessage}
+            workHref={workHrefFor(activeMessage)}
+            onOpenWork={dismissActionSurface}
+            onReply={
+              activeSurface.source === "thread"
+                ? activeSurface.onReply && canReplyMessage(activeMessage)
+                  ? () => {
+                      const handler = activeSurface.onReply!;
+                      closeActionSurface("branch");
+                      handler(activeMessage);
+                    }
+                  : undefined
+                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
+                  ? () => replyToMessage(activeMessage)
+                  : undefined
+            }
+            onOpenThread={
+              activeSurface.source === "timeline" && canStartThread(activeMessage)
+                ? () => { openThread(activeMessage.id); closeActionSurface("branch"); }
+                : undefined
+            }
+            copyAvailable={activeSurface.bodyElement !== null}
+            readOnly={conversation.can_write === false}
+            isDirectChat={isDirectChat}
+            allowFork={activeSurface.source !== "thread"}
+            agentOnline={agentOnline}
+            forkPending={forkPending}
+            surface="context-menu"
+            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
+            onCopy={() =>
+              requestCopy({
+                conversationId: activeSurface.conversationId,
+                messageId: activeSurface.messageId,
+                bodyElement: activeSurface.bodyElement ?? undefined,
+                surfaceToken: activeSurface.surfaceToken,
+              })
+            }
+            onCopyLink={
+              canShareMessage(activeMessage)
+                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
+                : undefined
+            }
+            onForward={
+              canShareMessage(activeMessage)
+                ? () => openForwardModal(activeMessage)
+                : undefined
+            }
+            onFork={() => {
+              closeActionSurface("branch");
+              onFork?.(activeSurface.messageId);
+            }}
+          />
+        </ContextMenu>
+      )}
     </section>
     </AvatarIdentities>
   );

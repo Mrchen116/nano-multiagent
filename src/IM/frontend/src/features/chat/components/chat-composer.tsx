@@ -295,10 +295,9 @@ export function ChatComposer({
     !mentionDismissed &&
     (mentionCandidates.length === 0 || filteredMentionCandidates.length > 0);
   const hasSelectableMention = mentionVisible && filteredMentionCandidates.length > 0;
-  const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
-  const slashMatch = useMemo(
+  const rawSlashMatch = useMemo(
     () =>
-      !mentionVisible && !slashDismissed && !directControlCommand
+      !mentionVisible && !slashDismissed
         ? matchSlashTrigger(
             draft,
             currentSelection.start,
@@ -311,7 +310,6 @@ export function ChatComposer({
     [
       mentionVisible,
       slashDismissed,
-      directControlCommand,
       draft,
       currentSelection.start,
       currentSelection.end,
@@ -320,6 +318,16 @@ export function ChatComposer({
       resolvedTaskLinks,
     ],
   );
+  const directControlCommand = Boolean(
+    rawSlashMatch &&
+      !rawSlashMatch.skillMode &&
+      rawSlashMatch.end === draft.trimEnd().length &&
+      currentSelection.start === draft.trimEnd().length &&
+      (rawSlashMatch.prefix === "stop" ||
+        rawSlashMatch.prefix === "new" ||
+        rawSlashMatch.prefix === "compact"),
+  );
+  const slashMatch = directControlCommand ? null : rawSlashMatch;
   const filteredSlashCandidates = useMemo(
     () =>
       slashMatch !== null
@@ -528,6 +536,7 @@ export function ChatComposer({
       prefix: "",
       hasLeadingMention: false,
       leadingAgentId: null,
+      leadingAgentIds: [],
     };
     const baseToken = c.kind === "command" ? `/${c.name}` : `/skill:${c.name}`;
     const after = draft.slice(match.end);
@@ -537,13 +546,15 @@ export function ChatComposer({
         ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
         : undefined;
 
-    // When a group Agent-scoped command (like `/effort`) is chosen:
-    // - If a single leading mention already targets that exact Agent, keep the leading mention and insert only `/<cmd>`.
-    // - Otherwise replace from index 0 with `@Target /<cmd>` so the command never silently targets the wrong Agent.
+    // Always replace only the `/...` token (`match.start`) so prior `@mentions` (e.g. `@张小明 `) are
+    // never wiped. If the selected Agent-scoped command's target is not already in leading `@` mentions,
+    // prepend `@Target ` right at `match.start`.
     const reuseLeadingTarget = Boolean(
-      target && match.hasLeadingMention && match.leadingAgentId === target.agent_id,
+      target?.agent_id &&
+        (match.leadingAgentIds.includes(target.agent_id) ||
+          (match.hasLeadingMention && match.leadingAgentId === target.agent_id)),
     );
-    const replaceStart = target && !reuseLeadingTarget ? 0 : match.start;
+    const replaceStart = match.start;
     const prefixBefore = draft.slice(0, replaceStart);
     const label = target && !reuseLeadingTarget ? `@${target.display_name}` : "";
     const insertionCore = label ? `${label} ${baseToken}` : baseToken;
@@ -902,20 +913,19 @@ export function ChatComposer({
               />
             )}
             {slashMatch !== null && (
-              <div ref={slashWrapRef}>
-                <SlashPicker
-                  skills={slashSkills}
-                  commands={slashCommands}
-                  query={slashMatch.prefix}
-                  skillMode={slashMatch.skillMode}
-                  isGroup={isGroup}
-                  isMobile={isMobile}
-                  leadingAgentId={slashMatch.leadingAgentId}
-                  ownerInputRef={inputRef}
-                  onSelect={handleSlashSelect}
-                  onClose={() => onDraftPatch({ slashDismissed: true })}
-                />
-              </div>
+              <SlashPicker
+                containerRef={slashWrapRef}
+                skills={slashSkills}
+                commands={slashCommands}
+                query={slashMatch.prefix}
+                skillMode={slashMatch.skillMode}
+                isGroup={isGroup}
+                isMobile={isMobile}
+                leadingAgentId={slashMatch.leadingAgentId}
+                ownerInputRef={inputRef}
+                onSelect={handleSlashSelect}
+                onClose={() => onDraftPatch({ slashDismissed: true })}
+              />
             )}
             <div className="chat-composer-highlight-wrapper">
               <div ref={mirrorRef} className="chat-composer-highlight-mirror" aria-hidden="true">
