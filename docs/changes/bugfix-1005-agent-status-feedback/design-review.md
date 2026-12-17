@@ -106,3 +106,23 @@ Issues Found · 0 CRITICAL / 1 WARNING
 ### Author Resolutions
 
 - R3-W1 · accepted。矩阵、证据计划与 Runbook 第 4 步补充独立模拟器操作，核对长文滚动、原样复制、关闭与重试，保存原生画面。
+
+## Round 4
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，受审版本 `8f9066e52`。
+- review_mode 为 closure。mode_reason 为 `d2d0ed3b9..8f9066e52` 仅补充原生验收安排及审查记录，未改变设计决定、契约、接口或 M1 范围。
+- started_at = 2026-12-18T01:28:20+09:00
+- completed_at = 2026-12-18T01:28:33+09:00
+- duration = 13s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- **R3-W1 · closed**。Author Resolution 已采纳。核对 design.md 第 34、43、59 行，矩阵指定隔离 iOS 模拟器，Runbook 第 4 步从实际聊天失败行打开详情，滚动长文至末尾，逐字比对剪贴板和含换行的输入，关闭后返回原聊天，并在前后检查重试可用。原生失败行、展开及滚动后画面和操作记录纳入交接，足以支持 M1 第 65 行的原生交互验收。此轮确认验证方案，实际操作结果由实施审查核实。
+
+### Issues 与 Recommendations
+
+无。
