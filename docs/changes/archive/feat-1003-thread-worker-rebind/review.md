@@ -5,7 +5,7 @@
 - [需求](spec.md)两条 Requirement 及六个场景，[设计](design.md) M1 涵盖两个主引擎、运行时、模型上下文、PA 路由与契约。设计独立复审见 [Round 2](design-review.md#round-2)。
 - executed_base 为 423fd0205，首轮 validated_at 为 e41ea8802。合入 develop 的来源消息定位变更后，增量 executed_base 为 1fbadf51e。
 - validated_at: d9a2aa403ecb86798f371e3826a7892b4829a7db
-- effective_base 为 1fbadf51e，effective_through 为 d9a2aa403。后续仅归并契约、整理审查证据及归档。
+- effective_base 为 1fbadf51e，effective_through 为 d9a2aa403。至 35f381dd5 仅归并契约、整理审查证据及归档。后续同步见文末。
 - 整体结论: Approved
 
 ## 审查结果
@@ -35,4 +35,15 @@
 - 最终 delta 校对为 aligned。首轮保留普通后台与主动收回观察。合入上游后复核来源链接，最后一次宿主时序变化后重跑真实直连、交还、停止与根接手。提示与工具装配未变，保留此前实际加载证据。
 - 最终版关键旅程见本机证据目录 nano-evidence/journeys/feat-1003-thread-worker-rebind 的 01-thread-rebind.mp4、02-root-takeover.png 与 README.md。合成身份、真实模型，Web 1440×900 原速约两分钟。
 - 两套独占 daily 栈均经 e2e-down 停止，确认四个服务进程退出且 59437、62941 无监听，已清理临时运行数据。
-- 本地分支交付。未运行全量 CI、跨平台实机或生产部署。
+- 原审查阶段完成本地验证。未做跨平台实机或生产部署。
+
+## 交还时机的补充实验
+
+[交还时机配对实验与反例](milestones/M1/evidence/handback-timing.md) 比较 1fbadf51e 与 35f381dd5。内置 Worker 在 12 次应继续合作的测试中，提前交还从 5 次降至 0 次。旧版 5 次均以 waiting 交还，无法据此断言外部 CLI 对 done 的判断已改善。48 次指引回放单列，包含新版在明确由用户接手时保留话题的反例。
+
+## 合入前集成复核
+
+- 原审查后 develop 从 1fbadf51e 推进至 645da22fd，新增 PA 节点管理及 IM 视频收发。组合树 7291d51ad，文档修正至 83b90cc5f。integration_1003 独立执行 change-code-review 增量审查，结论 Approved，契约 aligned。
+- 恢复只挂载四项话题工具。DSH、CLI 和宿主的 PA 根身份校验仍限制节点管理。视频仍按非图片附件下载，不向 Worker 提供额外流播放权限。迟到投递、停止和回流沿用绑定代次检查。
+- Global 契约保留双方规则。内置工具说明合并时漏掉原句主语，已恢复并独立复核。去掉本次新增三句后，该文件与 645da22fd 全文一致。
+- 组合树通过各包构建、类型检查、32 个文件 248 项定向测试及 23 项 Python 检查。工具说明修正后又单跑内置 Skill 同步测试 2 项，通过且不重复计数。未重跑外部 CLI 真实账号或视频实机旅程。
