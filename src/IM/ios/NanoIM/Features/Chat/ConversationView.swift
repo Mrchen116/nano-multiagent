@@ -875,7 +875,7 @@ struct ConversationView: View {
             ForEach(optimisticTail) { opt in
                 optimisticRow(opt)
             }
-            if let agent = conversation?.peerAgent, conversation?.is_observer != true,
+            if optimisticTail.isEmpty, let agent = conversation?.peerAgent, conversation?.is_observer != true,
                let label = handlingLabel(items, agentID: agent.id) {
                 HStack(spacing: 8) {
                     AvatarView(id: .actor(agent), size: 24)
