@@ -10,7 +10,8 @@ import {
 } from "./html-preview-bridge";
 
 export interface HtmlPreviewFrameProps {
-  previewUrl: string;
+  previewUrl?: string;
+  srcDocHtml?: string;
   fileName: string;
   active: boolean;
   zh: boolean;
@@ -19,6 +20,7 @@ export interface HtmlPreviewFrameProps {
 /** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
 export function HtmlPreviewFrame({
   previewUrl,
+  srcDocHtml,
   fileName,
   active,
   zh,
@@ -46,9 +48,17 @@ export function HtmlPreviewFrame({
     ready,
     activateDocument,
     buildFramedSrc,
+    buildFramedSrcDoc,
   } = useHtmlPreviewBridge({ active, viewportRef: stageRef });
 
-  const framedSrc = useMemo(() => buildFramedSrc(previewUrl), [buildFramedSrc, previewUrl]);
+  const framedSrc = useMemo(
+    () => (previewUrl ? buildFramedSrc(previewUrl) : undefined),
+    [buildFramedSrc, previewUrl],
+  );
+  const framedSrcDoc = useMemo(
+    () => (!previewUrl && typeof srcDocHtml === "string" ? buildFramedSrcDoc(srcDocHtml) : undefined),
+    [buildFramedSrcDoc, previewUrl, srcDocHtml],
+  );
 
   const handleLoad = useCallback(() => {
     activateDocument();
@@ -107,6 +117,7 @@ export function HtmlPreviewFrame({
       <iframe
         ref={iframeRef}
         src={framedSrc}
+        srcDoc={framedSrcDoc}
         title={zh ? `HTML 预览：${fileName}` : `HTML preview: ${fileName}`}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"

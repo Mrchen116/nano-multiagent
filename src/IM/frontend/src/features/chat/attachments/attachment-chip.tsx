@@ -12,8 +12,10 @@ import {
 import { useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { MessageImage } from "../components/message-image";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { classifyArtifactKind } from "../artifacts/artifact-types";
 import { AttachmentLink } from "./attachment-link";
-import { attachmentPreviewKind } from "./attachment-preview";
+import { attachmentPreviewKind, parseProtectedAttachmentParams } from "./attachment-preview";
 import { AttachmentPreviewModal } from "./attachment-preview-modal";
 import { MessageVideo } from "./message-video";
 import type { Attachment } from "../chat-types";
@@ -102,6 +104,7 @@ export function FileTypeBadge({ fileName, contentType }: { fileName: string; con
 export function AttachmentChip({ attachment, onRemove, removeDisabled = false }: AttachmentChipProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const [previewOpen, setPreviewOpen] = useState(false);
   const name = attachment.file_name ?? attachment.url.split("/").pop() ?? "file";
   if (isRasterImageMime(attachment.content_type)) {
@@ -130,16 +133,31 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
     );
   }
   const { ext } = fileAttachmentMeta(name, attachment.content_type);
+  const artifactKind = !onRemove ? classifyArtifactKind(name, attachment.content_type) : "unsupported";
   const previewKind = !onRemove ? attachmentPreviewKind(name, attachment.content_type) : null;
+  const canOpenInWorkspace = Boolean(artifactWorkspace && artifactKind !== "unsupported");
 
-  if (previewKind) {
+  if (canOpenInWorkspace || previewKind) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--doc chat-attachment-chip--previewable">
         <button
           type="button"
           className="chat-attachment-card-action chat-attachment-card-action--preview"
           title={name}
-          onClick={() => setPreviewOpen(true)}
+          onClick={() => {
+            if (canOpenInWorkspace && artifactWorkspace) {
+              const params = parseProtectedAttachmentParams(attachment.url);
+              artifactWorkspace.openArtifact({
+                kind: "im_attachment",
+                href: attachment.url,
+                fileName: name,
+                contentType: attachment.content_type ?? null,
+                conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+              });
+            } else {
+              setPreviewOpen(true);
+            }
+          }}
         >
           <FileTypeBadge fileName={name} contentType={attachment.content_type} />
           <span className="chat-attachment-file-meta">
@@ -154,6 +172,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
         <AttachmentLink
           href={attachment.url}
           fileName={name}
+          forceDownload
           title={zh ? `下载 ${name}` : `Download ${name}`}
           ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
           className="chat-attachment-card-dl-btn"
@@ -161,14 +180,16 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
         >
           <Download size={14} strokeWidth={1.85} aria-hidden="true" />
         </AttachmentLink>
-        <AttachmentPreviewModal
-          open={previewOpen}
-          onOpenChange={setPreviewOpen}
-          href={attachment.url}
-          fileName={name}
-          contentType={attachment.content_type}
-          kind={previewKind}
-        />
+        {!canOpenInWorkspace && previewKind && (
+          <AttachmentPreviewModal
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
+            href={attachment.url}
+            fileName={name}
+            contentType={attachment.content_type}
+            kind={previewKind}
+          />
+        )}
       </div>
     );
   }

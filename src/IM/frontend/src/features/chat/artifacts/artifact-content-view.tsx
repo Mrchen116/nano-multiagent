@@ -1,0 +1,1601 @@
+import { mediaHttp } from "@nano/product-contracts/im-media-http";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  Grid,
+  MessageSquareQuote,
+  Paperclip,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  WrapText,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  DesktopApiError,
+  getDesktopWorkspaceFileMeta,
+  openDesktopExternal,
+  openDesktopWorkspacePath,
+  readDesktopWorkspaceFile,
+  type DesktopWorkspaceFileMetaResponse,
+} from "../../../desktop/desktop-api";
+import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
+import { useTranslation } from "../../../i18n";
+import { authFetch } from "../../auth/auth-fetch";
+import { useAuthStore } from "../../auth/auth-store";
+import { FileTypeBadge, fileAttachmentMeta } from "../attachments/attachment-chip";
+import {
+  HTML_PREVIEW_MAX_BYTES,
+  PDF_PREVIEW_MAX_BYTES,
+  TEXT_PREVIEW_MAX_BYTES,
+  formatByteSize,
+  isTsvFile,
+  parseDelimitedTable,
+  parseProtectedAttachmentParams,
+  readBoundedTextPreview,
+} from "../attachments/attachment-preview";
+import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
+import { protectedResourceUrl } from "../components/message-image";
+import {
+  AUDIO_PREVIEW_MAX_BYTES,
+  IMAGE_PREVIEW_MAX_BYTES,
+  SVG_PREVIEW_MAX_BYTES,
+  classifyArtifactKind,
+  inferHighlightLanguage,
+  type ArtifactKind,
+  type ArtifactTab,
+} from "./artifact-types";
+import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
+import { JsonTreeView } from "./json-tree-view";
+import { MarkdownArtifactView } from "./markdown-artifact-view";
+
+const FRESHNESS_THROTTLE_MS = 1500;
+
+type LoadedContent =
+  | { status: "loading" }
+  | {
+      status: "text";
+      text: string;
+      truncated: boolean;
+      byteLength: number;
+      totalBytes: number | null;
+    }
+  | {
+      status: "html_url";
+      previewUrl: string;
+      byteLength: number;
+    }
+  | {
+      status: "html_srcdoc";
+      html: string;
+      byteLength: number;
+    }
+  | {
+      status: "svg";
+      blobUrl: string;
+      xml: string;
+      truncated: boolean;
+      byteLength: number;
+      totalBytes: number | null;
+    }
+  | {
+      status: "image";
+      blobUrl: string;
+      byteLength: number;
+    }
+  | {
+      status: "pdf";
+      blobUrl: string;
+      byteLength: number;
+    }
+  | {
+      status: "audio";
+      blobUrl: string;
+      byteLength: number;
+    }
+  | {
+      status: "video";
+      srcUrl: string;
+      byteLength: number;
+    }
+  | {
+      status: "directory";
+      relativePath: string;
+    }
+  | {
+      status: "binary";
+      byteLength: number;
+    }
+  | {
+      status: "unsupported";
+      byteLength: number | null;
+    }
+  | {
+      status: "too_large";
+      totalBytes: number | null;
+      limitBytes: number;
+    }
+  | {
+      status: "error";
+      message?: string;
+    };
+
+type HtmlSourceState =
+  | { status: "idle" | "loading" }
+  | {
+      status: "text";
+      text: string;
+      truncated: boolean;
+      byteLength: number;
+      totalBytes: number | null;
+    }
+  | { status: "binary" }
+  | { status: "error" };
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") {
+    return blob.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function readFileAsBoundedText(
+  file: File,
+  maxBytes = TEXT_PREVIEW_MAX_BYTES,
+): Promise<{ status: "ok"; text: string; truncated: boolean; byteLength: number; totalBytes: number } | { status: "binary"; byteLength: number }> {
+  const truncated = file.size > maxBytes;
+  const slice = truncated ? file.slice(0, maxBytes) : file;
+  return blobToArrayBuffer(slice).then(buf => {
+    const view = new Uint8Array(buf);
+    for (let i = 0; i < view.length; i += 1) {
+      if (view[i] === 0) return { status: "binary", byteLength: view.byteLength };
+    }
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
+      return { status: "ok", text, truncated, byteLength: view.byteLength, totalBytes: file.size };
+    } catch {
+      return { status: "binary", byteLength: view.byteLength };
+    }
+  });
+}
+
+function localizeDesktopReadError(err: unknown, zh: boolean): string {
+  const code = err instanceof DesktopApiError ? err.code : undefined;
+  const msg = err instanceof Error ? err.message : "";
+  if (code === "outside_workspace" || msg.includes("outside the Agent workspace")) {
+    return zh ? "该路径超出当前助手工作区范围，已拒绝读取。" : "Target path is outside this assistant's workspace.";
+  }
+  if (code === "path_not_found" || msg.includes("no longer exists") || (err instanceof DesktopApiError && err.status === 404)) {
+    return zh ? "本机未找到该文件，可能已被移动或删除。" : "File no longer exists on this computer.";
+  }
+  if (code === "foreign_owner" || (err instanceof DesktopApiError && err.status === 403)) {
+    return zh ? "当前账号无权读取该本机工作区文件。" : "Your account is not authorized to read this local workspace file.";
+  }
+  return msg || (zh ? "暂时无法加载本机文件" : "Unable to load local file.");
+}
+
+export interface ArtifactContentViewProps {
+  tab: ArtifactTab;
+  isDrawer: boolean;
+  canWrite: boolean;
+  onQuoteToChat(text: string): boolean;
+  onAttachFileToChat(file: File): boolean;
+  onInAppNavigate?(): void;
+}
+
+/** Unified multi-source, multi-format viewer for the right-side Artifact Panel. */
+export function ArtifactContentView({
+  tab,
+  isDrawer,
+  canWrite,
+  onQuoteToChat,
+  onAttachFileToChat,
+  onInAppNavigate,
+}: ArtifactContentViewProps) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const self = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
+  const boot = getDesktopBootContext();
+  const revealLabel =
+    boot?.platform === "win32-x64"
+      ? zh
+        ? "在资源管理器中显示"
+        : "Show in Explorer"
+      : zh
+        ? "在 Finder 中显示"
+        : "Show in Finder";
+
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [state, setState] = useState<LoadedContent>({ status: "loading" });
+  const [desktopMeta, setDesktopMeta] = useState<DesktopWorkspaceFileMetaResponse | null>(null);
+  const [staleOnDisk, setStaleOnDisk] = useState(false);
+  const [htmlSourceState, setHtmlSourceState] = useState<HtmlSourceState>({ status: "idle" });
+  const [viewMode, setViewMode] = useState<"rich" | "raw">("rich");
+  const [wordWrap, setWordWrap] = useState(false);
+  const [showFind, setShowFind] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [csvFilter, setCsvFilter] = useState("");
+  const [imageZoom, setImageZoom] = useState<number | "fit">("fit");
+  const [imageNaturalSize, setImageNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [checkerboard, setCheckerboard] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [quoted, setQuoted] = useState(false);
+  const [attachedNotice, setAttachedNotice] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const cachedBlobRef = useRef<Blob | null>(null);
+  const htmlSourceLoadedRef = useRef(false);
+  const htmlSourceAbortRef = useRef<AbortController | null>(null);
+  const lastFreshnessCheckRef = useRef(0);
+  const loadedMtimeRef = useRef<{ mtimeMs: number; byteSize: number } | null>(null);
+
+  const effectiveFileName = desktopMeta?.file_name ?? tab.title;
+  const effectiveContentType =
+    tab.source.kind === "im_attachment"
+      ? tab.source.contentType
+      : tab.source.kind === "local_file"
+        ? tab.source.contentType || tab.source.file.type
+        : desktopMeta?.mime_type ?? null;
+  const effectiveKind: ArtifactKind = useMemo(() => {
+    if (tab.source.kind === "inline_snippet") {
+      return classifyArtifactKind(effectiveFileName, null, tab.source.language);
+    }
+    return classifyArtifactKind(effectiveFileName, effectiveContentType);
+  }, [effectiveFileName, effectiveContentType, tab.source]);
+
+  const { ext } = fileAttachmentMeta(effectiveFileName, effectiveContentType);
+
+  // Reset per-tab view controls when switching tabs.
+  useEffect(() => {
+    setViewMode("rich");
+    setWordWrap(false);
+    setShowFind(false);
+    setFindQuery("");
+    setCsvFilter("");
+    setImageZoom("fit");
+    setImageNaturalSize(null);
+    setCheckerboard(effectiveKind === "svg");
+    setCopied(false);
+    setQuoted(false);
+    setAttachedNotice(false);
+    setActionError(null);
+    setStaleOnDisk(false);
+    setDesktopMeta(null);
+    loadedMtimeRef.current = null;
+    htmlSourceAbortRef.current?.abort();
+    htmlSourceAbortRef.current = null;
+    htmlSourceLoadedRef.current = false;
+    setHtmlSourceState({ status: "idle" });
+  }, [tab.key, effectiveKind]);
+
+  // Main loader for all 4 ArtifactSource kinds.
+  useEffect(() => {
+    const controller = new AbortController();
+    const createdBlobUrls: string[] = [];
+    cachedBlobRef.current = null;
+    setState({ status: "loading" });
+    setActionError(null);
+    setStaleOnDisk(false);
+    htmlSourceAbortRef.current?.abort();
+    htmlSourceAbortRef.current = null;
+    htmlSourceLoadedRef.current = false;
+    setHtmlSourceState({ status: "idle" });
+
+    const trackBlob = (blob: Blob) => {
+      const url = URL.createObjectURL(blob);
+      createdBlobUrls.push(url);
+      return url;
+    };
+
+    async function load() {
+      try {
+        const src = tab.source;
+
+        // 1. Inline code/artifact snippet from chat
+        if (src.kind === "inline_snippet") {
+          const byteLength = new TextEncoder().encode(src.content).byteLength;
+          const kind = classifyArtifactKind(tab.title, null, src.language);
+          if (kind === "html") {
+            setState({ status: "html_srcdoc", html: src.content, byteLength });
+            return;
+          }
+          if (kind === "svg") {
+            const svgBlob = new Blob([src.content], { type: "image/svg+xml;charset=utf-8" });
+            cachedBlobRef.current = svgBlob;
+            setState({
+              status: "svg",
+              blobUrl: trackBlob(svgBlob),
+              xml: src.content,
+              truncated: false,
+              byteLength,
+              totalBytes: byteLength,
+            });
+            return;
+          }
+          cachedBlobRef.current = new Blob([src.content], { type: "text/plain;charset=utf-8" });
+          setState({
+            status: "text",
+            text: src.content,
+            truncated: false,
+            byteLength,
+            totalBytes: byteLength,
+          });
+          return;
+        }
+
+        // 2. User-picked local file via File API (works on both Desktop & Web)
+        if (src.kind === "local_file") {
+          const file = src.file;
+          const kind = classifyArtifactKind(src.fileName, src.contentType || file.type);
+          cachedBlobRef.current = file;
+          if (kind === "unsupported") {
+            setState({ status: "unsupported", byteLength: file.size });
+            return;
+          }
+          if (kind === "html") {
+            if (file.size > HTML_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: HTML_PREVIEW_MAX_BYTES });
+              return;
+            }
+            const html = await file.text();
+            if (controller.signal.aborted) return;
+            setState({ status: "html_srcdoc", html, byteLength: file.size });
+            return;
+          }
+          if (kind === "svg") {
+            if (file.size > SVG_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: SVG_PREVIEW_MAX_BYTES });
+              return;
+            }
+            const res = await readFileAsBoundedText(file, TEXT_PREVIEW_MAX_BYTES);
+            if (controller.signal.aborted) return;
+            if (res.status === "binary") {
+              setState({ status: "binary", byteLength: res.byteLength });
+              return;
+            }
+            const svgBlob = new Blob([file], { type: "image/svg+xml" });
+            setState({
+              status: "svg",
+              blobUrl: trackBlob(svgBlob),
+              xml: res.text,
+              truncated: res.truncated,
+              byteLength: res.byteLength,
+              totalBytes: file.size,
+            });
+            return;
+          }
+          if (kind === "image") {
+            if (file.size > IMAGE_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: IMAGE_PREVIEW_MAX_BYTES });
+              return;
+            }
+            setState({ status: "image", blobUrl: trackBlob(file), byteLength: file.size });
+            return;
+          }
+          if (kind === "pdf") {
+            if (file.size > PDF_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: PDF_PREVIEW_MAX_BYTES });
+              return;
+            }
+            const pdfBlob = file.type === "application/pdf" ? file : new Blob([file], { type: "application/pdf" });
+            setState({ status: "pdf", blobUrl: trackBlob(pdfBlob), byteLength: file.size });
+            return;
+          }
+          if (kind === "audio") {
+            if (file.size > AUDIO_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: AUDIO_PREVIEW_MAX_BYTES });
+              return;
+            }
+            setState({ status: "audio", blobUrl: trackBlob(file), byteLength: file.size });
+            return;
+          }
+          if (kind === "video") {
+            setState({ status: "video", srcUrl: trackBlob(file), byteLength: file.size });
+            return;
+          }
+          const res = await readFileAsBoundedText(file, TEXT_PREVIEW_MAX_BYTES);
+          if (controller.signal.aborted) return;
+          if (res.status === "binary") {
+            setState({ status: "binary", byteLength: res.byteLength });
+            return;
+          }
+          setState({
+            status: "text",
+            text: res.text,
+            truncated: res.truncated,
+            byteLength: res.byteLength,
+            totalBytes: res.totalBytes,
+          });
+          return;
+        }
+
+        // 3. Desktop authorized local workspace file
+        if (src.kind === "desktop_workspace") {
+          if (!self) {
+            setState({ status: "error", message: zh ? "请先登录后查看本机文件。" : "Sign in to view local workspace files." });
+            return;
+          }
+          const meta = await getDesktopWorkspaceFileMeta({ agent_id: src.agentId, path: src.path });
+          if (controller.signal.aborted) return;
+          setDesktopMeta(meta);
+          loadedMtimeRef.current = { mtimeMs: meta.mtime_ms, byteSize: meta.byte_size };
+
+          if (meta.is_directory) {
+            setState({ status: "directory", relativePath: meta.relative_path });
+            return;
+          }
+
+          const kind = classifyArtifactKind(meta.file_name, meta.mime_type);
+          if (kind === "unsupported") {
+            setState({ status: "unsupported", byteLength: meta.byte_size });
+            return;
+          }
+          if (kind === "html") {
+            if (meta.byte_size > HTML_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: meta.byte_size, limitBytes: HTML_PREVIEW_MAX_BYTES });
+              return;
+            }
+            if (meta.html_preview_url) {
+              setState({ status: "html_url", previewUrl: meta.html_preview_url, byteLength: meta.byte_size });
+              return;
+            }
+            setState({ status: "error", message: zh ? "无法生成本机 HTML 安全预览地址。" : "Unable to create local HTML sandbox preview." });
+            return;
+          }
+          if (kind === "pdf" || kind === "image" || kind === "audio" || kind === "video") {
+            const limit = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : kind === "audio" ? AUDIO_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES;
+            if (meta.byte_size > limit) {
+              setState({ status: "too_large", totalBytes: meta.byte_size, limitBytes: limit });
+              return;
+            }
+            const res = await readDesktopWorkspaceFile(
+              { agent_id: src.agentId, path: src.path, max_bytes: limit },
+              controller.signal,
+            );
+            const rawBlob = await res.blob();
+            if (controller.signal.aborted) return;
+            const typedBlob = meta.mime_type ? new Blob([rawBlob], { type: meta.mime_type }) : rawBlob;
+            cachedBlobRef.current = typedBlob;
+            const blobUrl = trackBlob(typedBlob);
+            if (kind === "pdf") setState({ status: "pdf", blobUrl, byteLength: typedBlob.size });
+            else if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
+            else if (kind === "audio") setState({ status: "audio", blobUrl, byteLength: typedBlob.size });
+            else setState({ status: "video", srcUrl: blobUrl, byteLength: typedBlob.size });
+            return;
+          }
+          if (kind === "svg") {
+            if (meta.byte_size > SVG_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: meta.byte_size, limitBytes: SVG_PREVIEW_MAX_BYTES });
+              return;
+            }
+            const res = await readDesktopWorkspaceFile(
+              { agent_id: src.agentId, path: src.path, max_bytes: SVG_PREVIEW_MAX_BYTES },
+              controller.signal,
+            );
+            const readRes = await readBoundedTextPreview(res, SVG_PREVIEW_MAX_BYTES);
+            if (controller.signal.aborted) return;
+            if (readRes.status === "binary") {
+              setState({ status: "binary", byteLength: readRes.byteLength });
+              return;
+            }
+            const svgBlob = new Blob([new Uint8Array(readRes.bytes)], { type: "image/svg+xml" });
+            cachedBlobRef.current = svgBlob;
+            setState({
+              status: "svg",
+              blobUrl: trackBlob(svgBlob),
+              xml: readRes.text,
+              truncated: readRes.truncated,
+              byteLength: readRes.byteLength,
+              totalBytes: meta.byte_size,
+            });
+            return;
+          }
+
+          // Text / Markdown / CSV / JSON / Diff / Code
+          const res = await readDesktopWorkspaceFile(
+            { agent_id: src.agentId, path: src.path, max_bytes: TEXT_PREVIEW_MAX_BYTES },
+            controller.signal,
+          );
+          const readRes = await readBoundedTextPreview(res, TEXT_PREVIEW_MAX_BYTES);
+          if (controller.signal.aborted) return;
+          if (readRes.status === "binary") {
+            setState({ status: "binary", byteLength: readRes.byteLength });
+            return;
+          }
+          const serverTruncated = res.headers.get("x-crewden-truncated") === "true";
+          const totalHeader = Number.parseInt(res.headers.get("x-crewden-total-bytes") ?? "", 10);
+          const totalBytes = Number.isFinite(totalHeader) ? totalHeader : meta.byte_size;
+          if (!readRes.truncated && !serverTruncated) {
+            cachedBlobRef.current = new Blob([new Uint8Array(readRes.bytes)], {
+              type: meta.mime_type || "text/plain;charset=utf-8",
+            });
+          }
+          setState({
+            status: "text",
+            text: readRes.text,
+            truncated: readRes.truncated || serverTruncated,
+            byteLength: readRes.byteLength,
+            totalBytes,
+          });
+          return;
+        }
+
+        // 4. IM protected attachment / media
+        const privateUrl = protectedResourceUrl(src.href);
+        const attachmentParams = parseProtectedAttachmentParams(src.href);
+        const kind = classifyArtifactKind(src.fileName, src.contentType);
+
+        if (kind === "unsupported") {
+          setState({ status: "unsupported", byteLength: null });
+          return;
+        }
+        if (!self || !privateUrl) {
+          setState({ status: "error" });
+          return;
+        }
+
+        if (kind === "html") {
+          if (!attachmentParams) {
+            setState({ status: "error" });
+            return;
+          }
+          const op = mediaHttp.htmlPreviewUrl.request({ params: attachmentParams });
+          const response = await authFetch(op.path, {
+            signal: controller.signal,
+            cache: "no-store",
+            redirect: "error",
+          });
+          if (controller.signal.aborted) return;
+          if (response.status === 413) {
+            setState({ status: "too_large", totalBytes: null, limitBytes: HTML_PREVIEW_MAX_BYTES });
+            return;
+          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = op.decode(await response.json());
+          if (controller.signal.aborted) return;
+          setState({ status: "html_url", previewUrl: data.url, byteLength: data.byte_size });
+          return;
+        }
+
+        if (kind === "video") {
+          if (!attachmentParams) {
+            setState({ status: "error" });
+            return;
+          }
+          const op = mediaHttp.videoStreamUrl.request({ params: attachmentParams });
+          const response = await authFetch(op.path, {
+            signal: controller.signal,
+            cache: "no-store",
+            redirect: "error",
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = op.decode(await response.json());
+          if (controller.signal.aborted) return;
+          setState({
+            status: "video",
+            srcUrl: new URL(data.url, window.location.origin).href,
+            byteLength: data.byte_size,
+          });
+          return;
+        }
+
+        const response = await authFetch(privateUrl, {
+          signal: controller.signal,
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (controller.signal.aborted) return;
+
+        const lenHeader = response.headers?.get("content-length");
+        const parsedLen = lenHeader ? Number.parseInt(lenHeader, 10) : Number.NaN;
+
+        if (kind === "pdf" || kind === "image" || kind === "audio") {
+          const limit = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : kind === "audio" ? AUDIO_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES;
+          if (Number.isFinite(parsedLen) && parsedLen > limit) {
+            setState({ status: "too_large", totalBytes: parsedLen, limitBytes: limit });
+            return;
+          }
+          const rawBlob = await response.blob();
+          if (controller.signal.aborted) return;
+          if (rawBlob.size > limit) {
+            setState({ status: "too_large", totalBytes: rawBlob.size, limitBytes: limit });
+            return;
+          }
+          const typedBlob =
+            kind === "pdf" && rawBlob.type !== "application/pdf"
+              ? new Blob([rawBlob], { type: "application/pdf" })
+              : rawBlob;
+          cachedBlobRef.current = typedBlob;
+          const blobUrl = trackBlob(typedBlob);
+          if (kind === "pdf") setState({ status: "pdf", blobUrl, byteLength: typedBlob.size });
+          else if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
+          else setState({ status: "audio", blobUrl, byteLength: typedBlob.size });
+          return;
+        }
+
+        if (kind === "svg") {
+          if (Number.isFinite(parsedLen) && parsedLen > SVG_PREVIEW_MAX_BYTES) {
+            setState({ status: "too_large", totalBytes: parsedLen, limitBytes: SVG_PREVIEW_MAX_BYTES });
+            return;
+          }
+          const readRes = await readBoundedTextPreview(response, SVG_PREVIEW_MAX_BYTES);
+          if (controller.signal.aborted) return;
+          if (readRes.status === "binary") {
+            setState({ status: "binary", byteLength: readRes.byteLength });
+            return;
+          }
+          const svgBlob = new Blob([new Uint8Array(readRes.bytes)], { type: "image/svg+xml" });
+          cachedBlobRef.current = svgBlob;
+          setState({
+            status: "svg",
+            blobUrl: trackBlob(svgBlob),
+            xml: readRes.text,
+            truncated: readRes.truncated,
+            byteLength: readRes.byteLength,
+            totalBytes: readRes.totalBytes,
+          });
+          return;
+        }
+
+        const readRes = await readBoundedTextPreview(response, TEXT_PREVIEW_MAX_BYTES);
+        if (controller.signal.aborted) return;
+        if (readRes.status === "binary") {
+          setState({ status: "binary", byteLength: readRes.byteLength });
+          return;
+        }
+        if (!readRes.truncated) {
+          cachedBlobRef.current = new Blob([new Uint8Array(readRes.bytes)], {
+            type: src.contentType || "text/plain;charset=utf-8",
+          });
+        }
+        setState({
+          status: "text",
+          text: readRes.text,
+          truncated: readRes.truncated,
+          byteLength: readRes.byteLength,
+          totalBytes: readRes.totalBytes,
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (tab.source.kind === "desktop_workspace") {
+          setState({ status: "error", message: localizeDesktopReadError(err, zh) });
+        } else {
+          setState({ status: "error" });
+        }
+      }
+    }
+
+    void load();
+
+    return () => {
+      controller.abort();
+      for (const url of createdBlobUrls) URL.revokeObjectURL(url);
+    };
+  }, [tab.key, tab.source, tab.title, self, reloadSeq, zh]);
+
+  // Lazy-load raw HTML source when switching an `html_url` tab to Source view.
+  useEffect(() => {
+    if (state.status !== "html_url" || viewMode !== "raw" || htmlSourceLoadedRef.current) return;
+    htmlSourceLoadedRef.current = true;
+    const controller = new AbortController();
+    htmlSourceAbortRef.current = controller;
+    setHtmlSourceState({ status: "loading" });
+
+    async function loadSource() {
+      try {
+        let response: Response;
+        if (tab.source.kind === "desktop_workspace") {
+          response = await readDesktopWorkspaceFile(
+            { agent_id: tab.source.agentId, path: tab.source.path, max_bytes: TEXT_PREVIEW_MAX_BYTES },
+            controller.signal,
+          );
+        } else if (tab.source.kind === "im_attachment") {
+          const privateUrl = protectedResourceUrl(tab.source.href);
+          if (!privateUrl) throw new Error("Invalid attachment URL");
+          response = await authFetch(privateUrl, {
+            signal: controller.signal,
+            cache: "no-store",
+            redirect: "error",
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        } else {
+          throw new Error("Unsupported HTML source");
+        }
+        const res = await readBoundedTextPreview(response, TEXT_PREVIEW_MAX_BYTES);
+        if (controller.signal.aborted) return;
+        if (res.status === "binary") {
+          setHtmlSourceState({ status: "binary" });
+          return;
+        }
+        if (!res.truncated) {
+          cachedBlobRef.current = new Blob([new Uint8Array(res.bytes)], { type: "text/html;charset=utf-8" });
+        }
+        setHtmlSourceState({
+          status: "text",
+          text: res.text,
+          truncated: res.truncated,
+          byteLength: res.byteLength,
+          totalBytes: res.totalBytes,
+        });
+      } catch {
+        htmlSourceLoadedRef.current = false;
+        if (!controller.signal.aborted) setHtmlSourceState({ status: "error" });
+      }
+    }
+
+    void loadSource();
+  }, [state.status, viewMode, tab.source]);
+
+  // Throttled (>= 1500ms) freshness check on window focus / visibilitychange for Desktop local files.
+  useEffect(() => {
+    if (tab.source.kind !== "desktop_workspace" || !self) return;
+    const { agentId, path } = tab.source;
+    const checkFreshness = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastFreshnessCheckRef.current < FRESHNESS_THROTTLE_MS) return;
+      if (!loadedMtimeRef.current) return;
+      lastFreshnessCheckRef.current = now;
+      void getDesktopWorkspaceFileMeta({ agent_id: agentId, path })
+        .then(meta => {
+          const prev = loadedMtimeRef.current;
+          if (prev && (meta.mtime_ms !== prev.mtimeMs || meta.byte_size !== prev.byteSize)) {
+            setStaleOnDisk(true);
+          }
+        })
+        .catch(() => {
+          // Ignore transient focus probe errors; user can still click Reload explicitly.
+        });
+    };
+    window.addEventListener("focus", checkFreshness);
+    document.addEventListener("visibilitychange", checkFreshness);
+    return () => {
+      window.removeEventListener("focus", checkFreshness);
+      document.removeEventListener("visibilitychange", checkFreshness);
+    };
+  }, [tab.source, self]);
+
+  const activeText = useMemo(() => {
+    if (state.status === "text") return state;
+    if (state.status === "svg") {
+      return {
+        text: state.xml,
+        truncated: state.truncated,
+        byteLength: state.byteLength,
+        totalBytes: state.totalBytes,
+      };
+    }
+    if (state.status === "html_srcdoc") {
+      return {
+        text: state.html,
+        truncated: false,
+        byteLength: state.byteLength,
+        totalBytes: state.byteLength,
+      };
+    }
+    if (state.status === "html_url" && viewMode === "raw" && htmlSourceState.status === "text") {
+      return htmlSourceState;
+    }
+    return null;
+  }, [state, viewMode, htmlSourceState]);
+
+  const lines = useMemo(() => (activeText ? activeText.text.split(/\r\n|\n|\r/) : []), [activeText]);
+
+  const parsedCsv = useMemo(() => {
+    if (effectiveKind !== "csv" || state.status !== "text") return null;
+    const delimiter = isTsvFile(effectiveFileName, effectiveContentType) ? "\t" : ",";
+    return parseDelimitedTable(state.text, delimiter);
+  }, [effectiveKind, state, effectiveFileName, effectiveContentType]);
+
+  const filteredCsvRows = useMemo(() => {
+    if (!parsedCsv) return [];
+    const q = csvFilter.trim().toLowerCase();
+    if (!q) return parsedCsv.rows.map((cells, idx) => ({ rowNum: idx + 1, cells }));
+    return parsedCsv.rows
+      .map((cells, idx) => ({ rowNum: idx + 1, cells }))
+      .filter(row => row.cells.some(c => c.toLowerCase().includes(q)));
+  }, [parsedCsv, csvFilter]);
+
+  const findMatches = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q || !activeText) return new Set<number>();
+    const hits = new Set<number>();
+    lines.forEach((line, idx) => {
+      if (line.toLowerCase().includes(q)) hits.add(idx);
+    });
+    return hits;
+  }, [findQuery, activeText, lines]);
+
+  const highlightLang = useMemo(() => {
+    const hint = tab.source.kind === "inline_snippet" ? tab.source.language : null;
+    return inferHighlightLanguage(effectiveFileName, hint);
+  }, [effectiveFileName, tab.source]);
+
+  const subtitle = useMemo(() => {
+    const parts: string[] = [];
+    if (tab.source.kind === "desktop_workspace") {
+      parts.push(desktopMeta?.relative_path ?? tab.source.path);
+    } else if (tab.source.kind === "local_file") {
+      parts.push(zh ? "本地打开" : "Local file");
+    } else if (tab.source.kind === "inline_snippet") {
+      parts.push(zh ? "消息片段" : "Snippet");
+    } else {
+      parts.push(ext);
+    }
+    if (state.status === "text") {
+      if (effectiveKind === "csv" && parsedCsv) {
+        parts.push(zh ? `${parsedCsv.totalRows} 行 · ${parsedCsv.headers.length} 列` : `${parsedCsv.totalRows} rows · ${parsedCsv.headers.length} cols`);
+      } else {
+        parts.push(zh ? `${lines.length} 行` : `${lines.length} lines`);
+      }
+      parts.push(formatByteSize(state.totalBytes ?? state.byteLength));
+    } else if (state.status === "image") {
+      if (imageNaturalSize) parts.push(`${imageNaturalSize.w}×${imageNaturalSize.h}`);
+      parts.push(formatByteSize(state.byteLength));
+    } else if (state.status === "svg") {
+      parts.push(formatByteSize(state.totalBytes ?? state.byteLength));
+    } else if (state.status === "html_url" || state.status === "html_srcdoc" || state.status === "pdf" || state.status === "audio" || state.status === "video") {
+      if (state.byteLength > 0) parts.push(formatByteSize(state.byteLength));
+    }
+    return parts.join(" · ");
+  }, [tab.source, desktopMeta, ext, state, effectiveKind, parsedCsv, lines.length, imageNaturalSize, zh]);
+
+  const showModeToggle =
+    (state.status === "text" && (effectiveKind === "markdown" || effectiveKind === "csv" || effectiveKind === "json" || effectiveKind === "diff")) ||
+    state.status === "html_url" ||
+    state.status === "html_srcdoc" ||
+    state.status === "svg";
+
+  const isCodeViewActive =
+    (state.status === "text" && (effectiveKind === "code" || viewMode === "raw")) ||
+    (state.status === "svg" && viewMode === "raw") ||
+    ((state.status === "html_url" || state.status === "html_srcdoc") && viewMode === "raw");
+
+  const handleCopy = useCallback(async () => {
+    if (!activeText) return;
+    try {
+      await navigator.clipboard.writeText(activeText.text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setActionError(zh ? "无法写入剪贴板" : "Unable to copy to clipboard");
+    }
+  }, [activeText, zh]);
+
+  const handleDownload = useCallback(async () => {
+    if (downloading) return;
+    setActionError(null);
+    if (cachedBlobRef.current) {
+      triggerBlobDownload(cachedBlobRef.current, effectiveFileName);
+      return;
+    }
+    if (tab.source.kind === "im_attachment") {
+      const privateUrl = protectedResourceUrl(tab.source.href);
+      if (!privateUrl) {
+        if (isDesktopClient()) {
+          void openDesktopExternal(tab.source.href).catch(() => setActionError(zh ? "打开失败" : "Failed to open"));
+        } else {
+          window.open(tab.source.href, "_blank", "noreferrer");
+        }
+        return;
+      }
+      setDownloading(true);
+      try {
+        const res = await authFetch(privateUrl, { cache: "no-store", redirect: "error" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        triggerBlobDownload(await res.blob(), effectiveFileName);
+      } catch {
+        setActionError(zh ? "下载失败，请稍后重试。" : "Download failed. Please try again.");
+      } finally {
+        setDownloading(false);
+      }
+      return;
+    }
+    if (tab.source.kind === "desktop_workspace") {
+      setDownloading(true);
+      try {
+        const res = await readDesktopWorkspaceFile({
+          agent_id: tab.source.agentId,
+          path: tab.source.path,
+          max_bytes: IMAGE_PREVIEW_MAX_BYTES,
+        });
+        triggerBlobDownload(await res.blob(), effectiveFileName);
+      } catch {
+        setActionError(zh ? "读取本机文件失败" : "Failed to read local file");
+      } finally {
+        setDownloading(false);
+      }
+    }
+  }, [downloading, effectiveFileName, tab.source, zh]);
+
+  const handleDesktopAction = useCallback(
+    async (action: "open" | "reveal") => {
+      if (tab.source.kind !== "desktop_workspace") return;
+      setActionError(null);
+      try {
+        await openDesktopWorkspacePath({
+          agent_id: tab.source.agentId,
+          path: tab.source.path,
+          action,
+        });
+      } catch (err) {
+        setActionError(localizeDesktopReadError(err, zh));
+      }
+    },
+    [tab.source, zh],
+  );
+
+  const handleQuote = useCallback(() => {
+    const label =
+      tab.source.kind === "desktop_workspace" && desktopMeta?.relative_path
+        ? desktopMeta.relative_path
+        : effectiveFileName;
+    let selected = "";
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && bodyRef.current && sel.anchorNode && bodyRef.current.contains(sel.anchorNode)) {
+      selected = sel.toString().trim();
+    }
+    let snippet: string;
+    if (selected) {
+      const clipped = selected.length > 600 ? `${selected.slice(0, 600)}…` : selected;
+      const quotedLines = clipped
+        .split(/\r?\n/)
+        .map(l => `> ${l}`)
+        .join("\n");
+      snippet = zh
+        ? `关于 \`${label}\`：\n${quotedLines}\n`
+        : `Regarding \`${label}\`:\n${quotedLines}\n`;
+    } else {
+      snippet = zh ? `关于 \`${label}\`：` : `Regarding \`${label}\`: `;
+    }
+    if (onQuoteToChat(snippet)) {
+      setQuoted(true);
+      window.setTimeout(() => setQuoted(false), 1600);
+    }
+  }, [tab.source, desktopMeta, effectiveFileName, onQuoteToChat, zh]);
+
+  const handleAttachToChat = useCallback(() => {
+    if (tab.source.kind !== "local_file") return;
+    if (onAttachFileToChat(tab.source.file)) {
+      setAttachedNotice(true);
+      window.setTimeout(() => setAttachedNotice(false), 1800);
+    }
+  }, [tab.source, onAttachFileToChat]);
+
+  const richModeLabel =
+    effectiveKind === "csv"
+      ? zh
+        ? "表格"
+        : "Table"
+      : effectiveKind === "json"
+        ? zh
+          ? "结构"
+          : "Tree"
+        : effectiveKind === "diff"
+          ? "Diff"
+          : zh
+            ? "预览"
+            : "Preview";
+  const rawModeLabel =
+    effectiveKind === "csv" || effectiveKind === "json" || effectiveKind === "diff"
+      ? zh
+        ? "原文"
+        : "Raw"
+      : zh
+        ? "源码"
+        : "Source";
+
+  return (
+    <div className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
+      <div className="artifact-toolbar">
+        <div className="artifact-toolbar-heading">
+          <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
+          <div className="artifact-toolbar-title-block">
+            <div className="artifact-toolbar-title-row">
+              <span className="artifact-toolbar-title" title={effectiveFileName}>
+                {effectiveFileName}
+              </span>
+              {tab.source.kind === "desktop_workspace" && (
+                <span className="artifact-source-pill artifact-source-pill--local">
+                  {zh ? "本机" : "Local"}
+                </span>
+              )}
+              {tab.source.kind === "local_file" && (
+                <span className="artifact-source-pill artifact-source-pill--picked">
+                  {zh ? "本地" : "Picked"}
+                </span>
+              )}
+            </div>
+            <span className="artifact-toolbar-subtitle" title={subtitle}>
+              {subtitle}
+            </span>
+          </div>
+        </div>
+
+        <div className="artifact-toolbar-actions">
+          {showModeToggle && (
+            <div className="chat-file-preview-tabs" role="tablist" aria-label={zh ? "预览模式" : "Preview mode"}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "rich"}
+                className={`chat-file-preview-tab${viewMode === "rich" ? " is-active" : ""}`}
+                onClick={() => setViewMode("rich")}
+              >
+                {richModeLabel}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "raw"}
+                className={`chat-file-preview-tab${viewMode === "raw" ? " is-active" : ""}`}
+                onClick={() => setViewMode("raw")}
+              >
+                {rawModeLabel}
+              </button>
+            </div>
+          )}
+
+          {isCodeViewActive && activeText && (
+            <>
+              <button
+                type="button"
+                className={`artifact-icon-btn${showFind ? " is-active" : ""}`}
+                onClick={() => {
+                  setShowFind(prev => !prev);
+                  if (showFind) setFindQuery("");
+                }}
+                title={zh ? "页内查找" : "Find in file"}
+                aria-label={zh ? "页内查找" : "Find in file"}
+              >
+                <Search size={14} strokeWidth={1.9} />
+              </button>
+              <button
+                type="button"
+                className={`artifact-icon-btn${wordWrap ? " is-active" : ""}`}
+                onClick={() => setWordWrap(prev => !prev)}
+                title={zh ? "自动换行" : "Toggle word wrap"}
+                aria-label={zh ? "自动换行" : "Toggle word wrap"}
+                aria-pressed={wordWrap}
+              >
+                <WrapText size={14} strokeWidth={1.9} />
+              </button>
+            </>
+          )}
+
+          {(state.status === "image" || (state.status === "svg" && viewMode === "rich")) && (
+            <div className="artifact-zoom-group" role="group" aria-label={zh ? "缩放控制" : "Zoom controls"}>
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                onClick={() => setImageZoom(z => Math.max(25, (z === "fit" ? 100 : z) - 25))}
+                title={zh ? "缩小" : "Zoom out"}
+                aria-label={zh ? "缩小" : "Zoom out"}
+              >
+                <ZoomOut size={14} strokeWidth={1.9} />
+              </button>
+              <button
+                type="button"
+                className="artifact-zoom-readout"
+                onClick={() => setImageZoom(z => (z === "fit" ? 100 : "fit"))}
+                title={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
+              >
+                {imageZoom === "fit" ? (zh ? "适应" : "Fit") : `${imageZoom}%`}
+              </button>
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                onClick={() => setImageZoom(z => Math.min(300, (z === "fit" ? 100 : z) + 25))}
+                title={zh ? "放大" : "Zoom in"}
+                aria-label={zh ? "放大" : "Zoom in"}
+              >
+                <ZoomIn size={14} strokeWidth={1.9} />
+              </button>
+              <button
+                type="button"
+                className={`artifact-icon-btn${checkerboard ? " is-active" : ""}`}
+                onClick={() => setCheckerboard(prev => !prev)}
+                title={zh ? "透明网格背景" : "Toggle checkerboard background"}
+                aria-label={zh ? "透明网格背景" : "Toggle checkerboard background"}
+                aria-pressed={checkerboard}
+              >
+                <Grid size={14} strokeWidth={1.85} />
+              </button>
+            </div>
+          )}
+
+          {canWrite && (
+            <button
+              type="button"
+              className="artifact-action-btn"
+              data-testid="artifact-quote-btn"
+              onClick={handleQuote}
+              title={zh ? "引用当前文件或选中文本到聊天输入框" : "Quote file or selected text into chat"}
+              aria-label={zh ? "引用到对话" : "Quote to chat"}
+            >
+              {quoted ? <Check size={14} strokeWidth={2} /> : <MessageSquareQuote size={14} strokeWidth={1.85} />}
+              <span>{quoted ? (zh ? "已带入" : "Quoted") : zh ? "引用" : "Quote"}</span>
+            </button>
+          )}
+
+          {canWrite && tab.source.kind === "local_file" && (
+            <button
+              type="button"
+              className="artifact-action-btn artifact-action-btn--accent"
+              data-testid="artifact-attach-chat-btn"
+              onClick={handleAttachToChat}
+              title={zh ? "作为附件添加到当前聊天输入框" : "Attach this local file to chat"}
+            >
+              {attachedNotice ? <Check size={14} strokeWidth={2} /> : <Paperclip size={14} strokeWidth={1.85} />}
+              <span>{attachedNotice ? (zh ? "已添加" : "Added") : zh ? "发送到聊天" : "Attach"}</span>
+            </button>
+          )}
+
+          {activeText && (
+            <button
+              type="button"
+              className="artifact-icon-btn"
+              onClick={() => void handleCopy()}
+              title={copied ? (zh ? "已复制" : "Copied") : zh ? "复制内容" : "Copy content"}
+              aria-label={zh ? "复制内容" : "Copy content"}
+            >
+              {copied ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={1.85} />}
+            </button>
+          )}
+
+          {tab.source.kind === "desktop_workspace" && (
+            <>
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                data-testid="artifact-local-refresh"
+                onClick={() => setReloadSeq(n => n + 1)}
+                title={zh ? "重新读取本机文件" : "Reload local file"}
+                aria-label={zh ? "刷新" : "Reload"}
+              >
+                <RefreshCw size={14} strokeWidth={1.9} />
+              </button>
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                data-testid="artifact-local-reveal"
+                onClick={() => void handleDesktopAction("reveal")}
+                title={revealLabel}
+                aria-label={revealLabel}
+              >
+                <FolderOpen size={14} strokeWidth={1.85} />
+              </button>
+              {desktopMeta && !desktopMeta.is_directory && !desktopMeta.blocked_external_open && (
+                <button
+                  type="button"
+                  className="artifact-icon-btn"
+                  data-testid="artifact-local-open-external"
+                  onClick={() => void handleDesktopAction("open")}
+                  title={zh ? "用默认应用打开" : "Open with default app"}
+                  aria-label={zh ? "用默认应用打开" : "Open with default app"}
+                >
+                  <ExternalLink size={14} strokeWidth={1.85} />
+                </button>
+              )}
+            </>
+          )}
+
+          {tab.source.kind === "im_attachment" && (
+            <button
+              type="button"
+              className="artifact-icon-btn"
+              onClick={() => void handleDownload()}
+              disabled={downloading}
+              title={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+              aria-label={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+            >
+              <Download size={14} strokeWidth={1.9} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {staleOnDisk && tab.source.kind === "desktop_workspace" && (
+        <div className="artifact-banner artifact-banner--info" role="status" data-testid="artifact-stale-banner">
+          <RefreshCw size={14} strokeWidth={1.9} />
+          <span>{zh ? "磁盘上的文件已更新。" : "This file has changed on disk."}</span>
+          <button
+            type="button"
+            className="artifact-banner-btn"
+            onClick={() => setReloadSeq(n => n + 1)}
+          >
+            {zh ? "刷新内容" : "Reload"}
+          </button>
+        </div>
+      )}
+
+      {activeText?.truncated && (
+        <div className="chat-file-preview-banner" role="status">
+          <AlertCircle size={15} strokeWidth={1.9} />
+          <span>
+            {zh
+              ? `文件较大，当前仅预览前 ${formatByteSize(TEXT_PREVIEW_MAX_BYTES)}。`
+              : `Showing first ${formatByteSize(TEXT_PREVIEW_MAX_BYTES)} of this file.`}
+          </span>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="chat-file-preview-banner chat-file-preview-banner--error" role="alert">
+          <AlertCircle size={15} strokeWidth={1.9} />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {showFind && isCodeViewActive && activeText && (
+        <div className="artifact-subbar" data-testid="artifact-find-bar">
+          <Search size={13} className="artifact-subbar-icon" aria-hidden="true" />
+          <input
+            type="search"
+            className="artifact-subbar-input"
+            value={findQuery}
+            onChange={e => setFindQuery(e.target.value)}
+            placeholder={zh ? "在文件中查找…" : "Find in file…"}
+            aria-label={zh ? "在文件中查找" : "Find in file"}
+            autoFocus
+          />
+          {findQuery.trim() && (
+            <span className="artifact-subbar-count">
+              {zh ? `${findMatches.size} 行命中` : `${findMatches.size} lines`}
+            </span>
+          )}
+        </div>
+      )}
+
+      {effectiveKind === "csv" && viewMode === "rich" && state.status === "text" && parsedCsv && parsedCsv.headers.length > 0 && (
+        <div className="artifact-subbar">
+          <Search size={13} className="artifact-subbar-icon" aria-hidden="true" />
+          <input
+            type="search"
+            className="artifact-subbar-input"
+            value={csvFilter}
+            onChange={e => setCsvFilter(e.target.value)}
+            placeholder={zh ? "筛选表格行…" : "Filter rows…"}
+            aria-label={zh ? "筛选表格行" : "Filter rows"}
+          />
+          {csvFilter.trim() && (
+            <span className="artifact-subbar-count">
+              {filteredCsvRows.length} / {parsedCsv.rows.length}
+            </span>
+          )}
+        </div>
+      )}
+
+      <div
+        ref={bodyRef}
+        className={`artifact-body artifact-body--${effectiveKind}${state.status === "pdf" ? " chat-file-preview-body--pdf" : ""}`}
+      >
+        {state.status === "loading" ? (
+          <div className="chat-file-preview-state" role="status">
+            <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+            <span>{zh ? "正在加载预览…" : "Loading preview…"}</span>
+          </div>
+        ) : state.status === "directory" ? (
+          <div className="chat-file-preview-state">
+            <FolderOpen size={28} strokeWidth={1.6} className="chat-file-preview-state-icon" />
+            <p className="chat-file-preview-state-title">
+              {zh ? `这是一个文件夹（${state.relativePath}）` : `This path is a folder (${state.relativePath}).`}
+            </p>
+            <button
+              type="button"
+              className="chat-file-preview-btn chat-file-preview-btn--primary"
+              onClick={() => void handleDesktopAction("reveal")}
+            >
+              <FolderOpen size={15} strokeWidth={1.85} />
+              <span>{revealLabel}</span>
+            </button>
+          </div>
+        ) : state.status === "error" || state.status === "binary" || state.status === "unsupported" || state.status === "too_large" ? (
+          <div className="chat-file-preview-state">
+            <AlertCircle size={26} strokeWidth={1.7} className="chat-file-preview-state-icon" />
+            <p className="chat-file-preview-state-title">
+              {state.status === "binary"
+                ? zh
+                  ? "该文件为二进制或非 UTF-8 编码，暂不支持在线预览"
+                  : "This file is binary or not UTF-8 encoded and cannot be previewed inline."
+                : state.status === "unsupported"
+                  ? zh
+                    ? "该文件格式暂不支持端内预览"
+                    : "Inline preview is not available for this file format."
+                  : state.status === "too_large"
+                    ? zh
+                      ? `文件超过端内预览上限（${formatByteSize(state.limitBytes)}）`
+                      : `This file exceeds the ${formatByteSize(state.limitBytes)} inline preview limit.`
+                    : state.message || (zh ? "暂时无法加载文件预览" : "Unable to load file preview.")}
+            </p>
+            <div className="artifact-state-actions">
+              {state.status === "error" && (
+                <button
+                  type="button"
+                  className="chat-file-preview-btn"
+                  onClick={() => setReloadSeq(n => n + 1)}
+                >
+                  <RotateCcw size={14} strokeWidth={1.9} />
+                  <span>{zh ? "重试" : "Retry"}</span>
+                </button>
+              )}
+              {tab.source.kind === "im_attachment" && (
+                <button
+                  type="button"
+                  className="chat-file-preview-btn chat-file-preview-btn--primary"
+                  onClick={() => void handleDownload()}
+                  disabled={downloading}
+                >
+                  <Download size={15} strokeWidth={1.85} />
+                  <span>{zh ? "下载原文件" : "Download file"}</span>
+                </button>
+              )}
+              {tab.source.kind === "desktop_workspace" && (
+                <button
+                  type="button"
+                  className="chat-file-preview-btn chat-file-preview-btn--primary"
+                  onClick={() => void handleDesktopAction("reveal")}
+                >
+                  <FolderOpen size={15} strokeWidth={1.85} />
+                  <span>{revealLabel}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : state.status === "html_url" || state.status === "html_srcdoc" ? (
+          <>
+            <HtmlPreviewFrame
+              previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
+              srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
+              fileName={effectiveFileName}
+              active={viewMode === "rich"}
+              zh={zh}
+            />
+            {viewMode === "raw" && (
+              state.status === "html_url" && (htmlSourceState.status === "loading" || htmlSourceState.status === "idle") ? (
+                <div className="chat-file-preview-state" role="status">
+                  <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+                  <span>{zh ? "正在加载源码…" : "Loading source…"}</span>
+                </div>
+              ) : state.status === "html_url" && (htmlSourceState.status === "binary" || htmlSourceState.status === "error") ? (
+                <div className="chat-file-preview-state">
+                  <AlertCircle size={26} strokeWidth={1.7} className="chat-file-preview-state-icon" />
+                  <p className="chat-file-preview-state-title">
+                    {htmlSourceState.status === "binary"
+                      ? zh
+                        ? "该 HTML 文件不是 UTF-8 编码，暂不支持源码预览"
+                        : "This HTML file is not UTF-8 encoded and cannot be shown as source."
+                      : zh
+                        ? "暂时无法加载 HTML 源码"
+                        : "Unable to load HTML source."}
+                  </p>
+                </div>
+              ) : (
+                <CodeLinesTable
+                  lines={lines}
+                  lang="html"
+                  fileName={effectiveFileName}
+                  wordWrap={wordWrap}
+                  matchedLines={findMatches}
+                />
+              )
+            )}
+          </>
+        ) : state.status === "svg" ? (
+          viewMode === "rich" ? (
+            <div className={`artifact-image-stage${checkerboard ? " artifact-image-stage--checker" : ""}`}>
+              <img
+                src={state.blobUrl}
+                alt={effectiveFileName}
+                className={`artifact-image-img${imageZoom === "fit" ? " artifact-image-img--fit" : ""}`}
+                style={imageZoom === "fit" ? undefined : { width: `${imageZoom}%`, maxWidth: "none", maxHeight: "none" }}
+                onLoad={e => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                  }
+                }}
+              />
+            </div>
+          ) : (
+            <CodeLinesTable
+              lines={lines}
+              lang="html"
+              fileName={effectiveFileName}
+              wordWrap={wordWrap}
+              matchedLines={findMatches}
+            />
+          )
+        ) : state.status === "image" ? (
+          <div className={`artifact-image-stage${checkerboard ? " artifact-image-stage--checker" : ""}`}>
+            <img
+              src={state.blobUrl}
+              alt={effectiveFileName}
+              className={`artifact-image-img${imageZoom === "fit" ? " artifact-image-img--fit" : ""}`}
+              style={imageZoom === "fit" ? undefined : { width: `${imageZoom}%`, maxWidth: "none", maxHeight: "none" }}
+              onLoad={e => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                }
+              }}
+            />
+          </div>
+        ) : state.status === "pdf" ? (
+          <iframe src={state.blobUrl} title={effectiveFileName} className="chat-file-preview-pdf" />
+        ) : state.status === "audio" ? (
+          <div className="artifact-media-stage">
+            <div className="artifact-audio-card">
+              <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
+              <div className="artifact-audio-name">{effectiveFileName}</div>
+              <audio controls src={state.blobUrl} className="artifact-audio-player" aria-label={effectiveFileName} />
+            </div>
+          </div>
+        ) : state.status === "video" ? (
+          <div className="artifact-media-stage artifact-media-stage--video">
+            <video
+              controls
+              playsInline
+              src={state.srcUrl}
+              className="artifact-video-player"
+              aria-label={effectiveFileName}
+            />
+          </div>
+        ) : state.status === "text" && effectiveKind === "markdown" && viewMode === "rich" ? (
+          <MarkdownArtifactView text={state.text} onInAppNavigate={isDrawer ? onInAppNavigate : undefined} />
+        ) : state.status === "text" && effectiveKind === "json" && viewMode === "rich" ? (
+          <JsonTreeView text={state.text} zh={zh} />
+        ) : state.status === "text" && effectiveKind === "diff" && viewMode === "rich" ? (
+          <DiffLinesTable lines={lines} fileName={effectiveFileName} wordWrap={wordWrap} />
+        ) : state.status === "text" && effectiveKind === "csv" && viewMode === "rich" && parsedCsv && parsedCsv.headers.length > 0 ? (
+          <div className="chat-file-preview-table-wrap">
+            <table className="chat-file-preview-table">
+              <thead>
+                <tr>
+                  <th className="chat-file-preview-table-rownum" scope="col">#</th>
+                  {parsedCsv.headers.map((header, idx) => (
+                    <th key={idx} scope="col">{header}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredCsvRows.map(row => (
+                  <tr key={row.rowNum}>
+                    <td className="chat-file-preview-table-rownum">{row.rowNum}</td>
+                    {row.cells.map((cell, colIdx) => (
+                      <td key={colIdx}>{cell}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {parsedCsv.rowsTruncated && (
+              <div className="chat-file-preview-table-foot">
+                {zh
+                  ? `仅展示前 ${parsedCsv.rows.length} 行（共 ${parsedCsv.totalRows} 行）。`
+                  : `Showing first ${parsedCsv.rows.length} of ${parsedCsv.totalRows} rows.`}
+              </div>
+            )}
+          </div>
+        ) : (
+          <CodeLinesTable
+            lines={lines}
+            lang={highlightLang}
+            fileName={effectiveFileName}
+            wordWrap={wordWrap}
+            matchedLines={findMatches}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CodeLinesTable({
+  lines,
+  lang,
+  fileName,
+  wordWrap,
+  matchedLines,
+}: {
+  lines: string[];
+  lang: string;
+  fileName: string;
+  wordWrap: boolean;
+  matchedLines: ReadonlySet<number>;
+}) {
+  return (
+    <div className="chat-file-preview-code-wrap">
+      <table
+        className={`chat-file-preview-code-table artifact-code-table${wordWrap ? " artifact-code-table--wrap" : ""}`}
+        aria-label={fileName}
+      >
+        <tbody>
+          {lines.map((line, idx) => {
+            const isMatch = matchedLines.has(idx);
+            const tokens = highlightCodeLine(line, lang);
+            return (
+              <tr key={idx} className={isMatch ? "artifact-code-row--match" : undefined}>
+                <td className="chat-file-preview-code-ln" aria-hidden="true">
+                  {idx + 1}
+                </td>
+                <td className="chat-file-preview-code-line">
+                  <code>
+                    {tokens.map((tok, tIdx) =>
+                      tok.type === "plain" ? (
+                        <span key={tIdx}>{tok.text}</span>
+                      ) : (
+                        <span key={tIdx} className={`artifact-tok-${tok.type}`}>
+                          {tok.text}
+                        </span>
+                      ),
+                    )}
+                  </code>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DiffLinesTable({
+  lines,
+  fileName,
+  wordWrap,
+}: {
+  lines: string[];
+  fileName: string;
+  wordWrap: boolean;
+}) {
+  return (
+    <div className="chat-file-preview-code-wrap">
+      <table
+        className={`chat-file-preview-code-table artifact-code-table artifact-diff-table${wordWrap ? " artifact-code-table--wrap" : ""}`}
+        aria-label={fileName}
+      >
+        <tbody>
+          {lines.map((line, idx) => {
+            const kind = classifyDiffLine(line);
+            return (
+              <tr key={idx} className={`artifact-diff-row artifact-diff-row--${kind}`}>
+                <td className="chat-file-preview-code-ln" aria-hidden="true">
+                  {idx + 1}
+                </td>
+                <td className="chat-file-preview-code-line">
+                  <code>{line || " "}</code>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}

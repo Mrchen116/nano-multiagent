@@ -254,11 +254,126 @@ export function useHtmlPreviewBridge({
     [nonce],
   );
 
+  const buildFramedSrcDoc = useCallback(
+    (rawHtml: string) => buildSandboxedHtmlSrcDoc(rawHtml, nonce, window.location.origin),
+    [nonce],
+  );
+
   return {
     iframeRef,
     externalLinks: linkState.links,
     ready: linkState.ready,
     activateDocument,
     buildFramedSrc,
+    buildFramedSrcDoc,
   };
+}
+
+const SRCDOC_META_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">`;
+
+function buildInlineSrcDocBridgeScript(nonce: string, parentOrigin: string): string {
+  const safeNonce = JSON.stringify(nonce);
+  const safeOrigin = JSON.stringify(parentOrigin);
+  const safeMarker = JSON.stringify(htmlPreviewBridgeMarker);
+  return `<script>(function(){
+"use strict";
+try{
+if(window.parent===window)return;
+var nonce=${safeNonce};
+var parentOrigin=${safeOrigin};
+if(!nonce||!parentOrigin)return;
+var MARKER=${safeMarker};
+var MAX_LINKS=64;
+var MAX_RECTS=8;
+var documentEpoch=null;
+var scheduled=0;
+function normText(s){return (typeof s==="string"?s:"").replace(/\\s+/g," ").trim().slice(0,200);}
+function collectLinks(){
+var vw=window.innerWidth||0;
+var vh=window.innerHeight||0;
+if(vw<=0||vh<=0)return[];
+var out=[];
+var anchors=document.querySelectorAll("a[href]");
+for(var i=0;i<anchors.length&&out.length<MAX_LINKS;i++){
+var a=anchors[i];
+var raw=a.getAttribute("href");
+if(!raw)continue;
+var href=raw.trim();
+if(!href||href.charAt(0)==="#"||href.length>4097||/[\\x00-\\x1f\\x7f]/.test(href))continue;
+if(!/^https?:\\/\\//i.test(href))continue;
+var style=window.getComputedStyle?window.getComputedStyle(a):null;
+if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
+var rawRects=a.getClientRects?a.getClientRects():[];
+var rects=[];
+for(var j=0;j<rawRects.length&&rects.length<MAX_RECTS;j++){
+var r=rawRects[j];
+var x1=Math.max(0,r.left);
+var y1=Math.max(0,r.top);
+var x2=Math.min(vw,r.right);
+var y2=Math.min(vh,r.bottom);
+var w=x2-x1;
+var h=y2-y1;
+if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
+}
+if(!rects.length)continue;
+out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
+}
+return out;
+}
+function sendLinks(){
+scheduled=0;
+if(!documentEpoch)return;
+var msg={nonce:nonce,documentEpoch:documentEpoch,type:"links",links:collectLinks()};
+msg[MARKER]=1;
+window.parent.postMessage(msg,parentOrigin);
+}
+function scheduleSend(){
+if(!documentEpoch||scheduled)return;
+scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
+}
+window.addEventListener("message",function(ev){
+if(ev.source!==window.parent)return;
+var d=ev.data;
+if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
+if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
+documentEpoch=d.documentEpoch;
+sendLinks();
+}
+});
+window.addEventListener("scroll",scheduleSend,true);
+window.addEventListener("resize",scheduleSend);
+window.addEventListener("load",scheduleSend);
+if(typeof MutationObserver==="function"){
+var obs=new MutationObserver(scheduleSend);
+var observeRoot=function(){if(document.documentElement)obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","style","class","hidden"]});};
+if(document.documentElement)observeRoot();else window.addEventListener("DOMContentLoaded",observeRoot);
+}
+}catch(_){}
+})();<` + `/script>`;
+}
+
+/** Build a hardened `srcDoc` HTML document with defense-in-depth CSP and external-link reporting.
+ *
+ * Used strictly for local-file or inline-snippet HTML inside `<iframe sandbox="allow-scripts">`
+ * where there is no server URL or `location.search`.
+ */
+export function buildSandboxedHtmlSrcDoc(rawHtml: string, nonce: string, parentOrigin: string): string {
+  const bridge = buildInlineSrcDocBridgeScript(nonce, parentOrigin);
+  const trimmed = rawHtml.trim();
+  const hasDocShell = /<html[\s>]/i.test(trimmed) || /<!doctype\s+html/i.test(trimmed);
+  if (!hasDocShell) {
+    return `<!doctype html><html><head><meta charset="utf-8">${SRCDOC_META_CSP}${bridge}</head><body>${rawHtml}</body></html>`;
+  }
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(rawHtml);
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    return `${rawHtml.slice(0, insertAt)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(insertAt)}`;
+  }
+  const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(rawHtml);
+  if (htmlMatch) {
+    const insertAt = htmlMatch.index + htmlMatch[0].length;
+    return `${rawHtml.slice(0, insertAt)}<head>${SRCDOC_META_CSP}${bridge}</head>${rawHtml.slice(insertAt)}`;
+  }
+  return `${SRCDOC_META_CSP}${bridge}${rawHtml}`;
 }
