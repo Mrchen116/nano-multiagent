@@ -19,3 +19,5 @@
 - ci_review 独立增量 Approved。核实 iostat 输出、连续五次 CPU 空闲 <10% 的分支与单次恢复重置。注入清理 OSError 后 pass、fail、cloud 均保留。Mini 上实测闲时采样正常。34 项合同测试通过，仍待真实负载复测。
 - validated_at: 891115a01
 - ci_review 增量 Approved。两个 plist 语法与安装权限边界核验通过，系统执行身份 nanoci，控制器仅主账号 GUI 会话。主作者已停用旧控制器并在无任务时向新控制器发送 SIGTERM，launchd 自动重启，runs 从 1 到 2，PID 36973 到 37005。35 项合同测试通过。执行账号系统服务安装需本机管理员认证，后续实测另跟踪。
+- validated_at: 0e33dd7a2
+- 4aa655ff3 首审发现空采样异常。0e33dd7a2 已修正，ci_review 增量 Approved。独立模拟验证空输出时活动任务回退、已退出任务保留三类结论。38 项合同测试通过。Mini 的系统服务 nanoci、nice 12 实测，过载后进程保留，主机生产健康检查通过。
