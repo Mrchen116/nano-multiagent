@@ -1048,6 +1048,7 @@ export function ChatComposer({
       selEnd,
     );
     if (serialized === null) return;
+    if (typeof event.clipboardData?.setData !== "function") return;
     event.preventDefault();
     event.clipboardData.setData("text/plain", serialized);
     if (isCut && !disabled) {
@@ -1100,7 +1101,10 @@ export function ChatComposer({
       pasteComposerFiles(event, onAddFiles);
       return;
     }
-    const pastedText = event.clipboardData?.getData("text/plain") ?? "";
+    const pastedText =
+      typeof event.clipboardData?.getData === "function"
+        ? (event.clipboardData.getData("text/plain") ?? "")
+        : "";
     if (!pastedText) return;
     const el = event.currentTarget;
     const selStart = el.selectionStart ?? currentSelection.start;
