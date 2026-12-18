@@ -92,7 +92,9 @@ const LIST_DESCRIPTION =
 const VIEW_DESCRIPTION = 'View one scheduled task bound to this main Session by id.';
 
 const EDIT_DESCRIPTION =
-  'Update, pause, resume, or delete one scheduled task bound to this main Session by id. Deleting does not retract queued messages.';
+  'Update, pause, resume, or delete one standalone scheduled task bound to this main Session by id. '
+  + 'Task-managed reminders created via task_graph must be rescheduled, cancelled, or closed through task_graph—schedule_edit rejects direct changes to task-managed schedules. '
+  + 'Deleting does not retract queued messages.';
 
 const TITLE_HELP = `Task name of at most ${MAX_TITLE_LENGTH} characters in the user's language: action plus object. `
   + 'Omit timing, status, ids, and bracketed suffixes.';
@@ -264,6 +266,24 @@ export function apply(ctx: Context, config: Config) {
       execute: (args, exec) =>
         runForRootSession(exec, async agent => {
           const input = (args ?? {}) as ScheduleInput<'edit'>['args'];
+          if (typeof input.id === 'string' && input.id.trim()) {
+            const guard = await child.nanoProduct.call('schedule.guard', { id: input.id.trim() }, exec) as {
+              allowed?: boolean;
+              code?: string;
+              graph_id?: string;
+              node_id?: string;
+              message?: string;
+            };
+            if (guard && guard.allowed === false) {
+              return {
+                id: input.id,
+                code: guard.code ?? 'task_managed_schedule',
+                ...(guard.graph_id ? { graph_id: guard.graph_id } : {}),
+                ...(guard.node_id ? { node_id: guard.node_id } : {}),
+                message: guard.message ?? 'This schedule is managed by a task; use task_graph instead.',
+              };
+            }
+          }
           if (input.action === 'delete') {
             if (input.title !== undefined || input.prompt !== undefined || input.rrule !== undefined || input.active !== undefined) {
               return { code: 'invalid_selector', message: 'delete accepts only id, action, and expectedUpdatedAt.' };

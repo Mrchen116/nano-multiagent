@@ -747,13 +747,13 @@ export class TaskGraphService {
    * Returns:
    *   A confirmed task result; stale revisions and unavailable schedules leave the graph unchanged.
    */
-  async executeChecked(actor:TaskGraphActor, action:string, args:Obj):Promise<Obj> {
-    const result=this.execute(actor, action, args, await this.prepareWaits(actor,action,args));
+  async executeChecked(actor:TaskGraphActor, action:string, args:Obj, forceRefreshNodeIds?:readonly string[]):Promise<Obj> {
+    const result=this.execute(actor, action, args, await this.prepareWaits(actor,action,args,undefined,forceRefreshNodeIds));
     if(action==='get') await this.waitHealth(result);
     return result;
   }
   /** Prepare short-lived schedule evidence for an original, optionally PA-reviewed command. */
-  async prepareWaits(actor:TaskGraphActor,action:string,args:Obj,personal?:{ownerUserId:string;sourceAllowed:(id:string)=>boolean}):Promise<CheckedWait[]> {
+  async prepareWaits(actor:TaskGraphActor,action:string,args:Obj,personal?:{ownerUserId:string;sourceAllowed:(id:string)=>boolean},forceRefreshNodeIds?:readonly string[]):Promise<CheckedWait[]> {
     this.validateCommand(action,args);
     if (!['apply','create'].includes(action)) return [];
     // The transaction remains responsible for receipt identity and authorization checks.
@@ -774,10 +774,11 @@ export class TaskGraphService {
       const draft = initialTaskGraph(args, rootDefinition(args), {graph_id: 'tg_preview', conversation_id: chat, thread_root_id: threadRoot}, identity, actor.id, nowIso);
       next = args.operations !== undefined ? applyOperations(draft, args.operations, actor.id, nowIso, '', identity).document : (validateDocument(draft), draft);
     }
+    const forced = new Set(forceRefreshNodeIds ?? []);
     const checked:CheckedWait[]=[];
     for (const n of next.nodes) {
       const old=graphNode(before, n.id);
-      if (n.status!=='waiting' || (old?.status==='waiting' && sortedJsonUtf8(old.wait)===sortedJsonUtf8(n.wait))) continue;
+      if (n.status!=='waiting' || (!forced.has(n.id) && old?.status==='waiting' && sortedJsonUtf8(old.wait)===sortedJsonUtf8(n.wait))) continue;
       if (n.wait?.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
         const expMs = Date.parse(n.wait.expires_at);
         if (!(expMs > this.nowMs())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
@@ -785,6 +786,7 @@ export class TaskGraphService {
       }
       if (n.wait?.schedule_id == null) continue;
       if (
+        !forced.has(n.id) &&
         old?.status === 'waiting' &&
         old.wait?.schedule_id &&
         n.wait.schedule_id === old.wait.schedule_id &&
@@ -1487,7 +1489,7 @@ export class TaskGraphService {
   }
   private async waitHealth(result:Obj):Promise<void> {
     const nodes:Obj[]=result.nodes??[result.root,result.scope,...(result.children??[])].filter(Boolean);
-    const checks=new Map<string,Promise<Obj>>();
+    const checks=new Map<string,Promise<{health:Obj;liveNextCheckAt?:string}>>();
     for(const node of nodes) if(node.status==='waiting' && node.assignee?.type==='agent' && node.wait?.schedule_id) {
       let check=checks.get(node.id);
       if(!check) {
@@ -1495,11 +1497,17 @@ export class TaskGraphService {
           try {
             if(!this.execution)throw Error();
             const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id});
-            return {state:proof.valid&&proof.owner_agent_id===node.assignee.id&&proof.session_id===node.wait.session_id?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code};
-          } catch {return {state:'unknown',checked_at:this.nowIso(),reason_code:'runtime_unavailable'};}
+            const valid=proof.valid&&proof.owner_agent_id===node.assignee.id&&proof.session_id===node.wait.session_id;
+            return {
+              health:{state:valid?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code},
+              ...(valid&&typeof proof.next_check_at==='string'&&proof.next_check_at?{liveNextCheckAt:proof.next_check_at}:{}),
+            };
+          } catch {return {health:{state:'unknown',checked_at:this.nowIso(),reason_code:'runtime_unavailable'}};}
         })(); checks.set(node.id,check);
       }
-      node.wait_health=await check;
+      const outcome=await check;
+      node.wait_health=outcome.health;
+      if(outcome.liveNextCheckAt) node.wait={...node.wait,next_check_at:outcome.liveNextCheckAt};
     }
   }
   private resolveCreateThreadRoot(conversationId: string, raw: unknown): string | null {

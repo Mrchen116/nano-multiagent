@@ -62,6 +62,7 @@ export const productCalls = {
   'memory.conversations':rpc(z.object({action:z.enum(['info','read','search']),target:id,message_id:text.optional(),cutoff:z.number(),afterTime:z.number()})
     .refine(v=>v.afterTime<=v.cutoff),dataObject),
   'schedule.delete':rpc(scheduleDelete,dataObject),
+  'schedule.guard':rpc(z.object({id}),z.object({allowed:bool,code:text.optional(),graph_id:id.optional(),node_id:id.optional(),message:text.optional()})),
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),

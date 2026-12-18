@@ -11,6 +11,42 @@ import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
 
 export type WorkStopClaim = NodeParams<'agent.work.stop'> & {stoppedAt:string;settled?:boolean;paused?:number};
+export interface TaskManagedScheduleRow {
+  scheduleId: string;
+  agentId: string;
+  sessionId: string;
+  conversationId: string;
+  graphId: string;
+  nodeId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface TaskManagedScheduleOpEntry {
+  nodeKey: string;
+  opKind: 'create' | 'update';
+  conversationId: string;
+  graphId?: string;
+  nodeId?: string;
+  clientRef?: string;
+  scheduleId: string;
+  sessionId: string;
+  scheduledAt?: string;
+  scheduledAtLocal?: string;
+  previousSnapshot?: {
+    title: string;
+    prompt: string;
+    rrule: string;
+    active: boolean;
+  };
+}
+export interface TaskManagedScheduleOpRow {
+  agentId: string;
+  requestKey: string;
+  state: 'prepared' | 'committed' | 'rolled_back';
+  entries: TaskManagedScheduleOpEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
 interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
 const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
 const inputReceiptIdentity = "coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)";
@@ -100,6 +136,28 @@ export class NodeStore {
         PRIMARY KEY(operation_id,seq)
       );
       CREATE TABLE IF NOT EXISTS schedule_deletions(operation_id TEXT PRIMARY KEY,intent TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_managed_schedules(
+        schedule_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        graph_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(agent_id, graph_id, node_id)
+      );
+      CREATE INDEX IF NOT EXISTS task_managed_schedules_agent ON task_managed_schedules(agent_id);
+      CREATE TABLE IF NOT EXISTS task_managed_schedule_ops(
+        agent_id TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        state TEXT NOT NULL,
+        entries_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(agent_id, request_key)
+      );
+      CREATE INDEX IF NOT EXISTS task_managed_schedule_ops_state ON task_managed_schedule_ops(agent_id, state);
       CREATE TABLE IF NOT EXISTS task_context_cursors(agent_id TEXT PRIMARY KEY,seq INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS system_context_inputs(agent_id TEXT,message_id TEXT,conversation_id TEXT,session_id TEXT,input_id TEXT,digest TEXT,state TEXT NOT NULL,turn INTEGER,PRIMARY KEY(agent_id,message_id),UNIQUE(session_id,input_id));
       CREATE INDEX IF NOT EXISTS system_context_state ON system_context_inputs(agent_id,state);
@@ -298,7 +356,7 @@ export class NodeStore {
   /** Drop target-owned execution rows after native purge and Work receipt. */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
     writeTransaction(this.db, () => {
-      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','proactive_state'])
+      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','proactive_state','task_managed_schedules','task_managed_schedule_ops'])
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get())
         this.db.prepare('DELETE FROM schedule_runs WHERE agent_id=?').run(agentId);
@@ -531,6 +589,12 @@ export class NodeStore {
           agentId,
           oldBinding.sessionId,
         );
+        this.db.prepare('UPDATE task_managed_schedules SET session_id=?,updated_at=? WHERE agent_id=? AND session_id=?').run(
+          newBinding.sessionId,
+          new Date().toISOString(),
+          agentId,
+          oldBinding.sessionId,
+        );
         rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
       }
     });
@@ -538,6 +602,150 @@ export class NodeStore {
   }
 
   /** Park the original without starting its session. Only live messages carry a deadline. */
+  /** Look up a task-managed schedule registration by its native schedule ID. */
+  managedScheduleById(agentId: string, scheduleId: string): TaskManagedScheduleRow | undefined {
+    const row = this.db.prepare(
+      `SELECT schedule_id AS scheduleId, agent_id AS agentId, session_id AS sessionId,
+              conversation_id AS conversationId, graph_id AS graphId, node_id AS nodeId,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM task_managed_schedules WHERE agent_id=? AND schedule_id=?`,
+    ).get(agentId, scheduleId) as TaskManagedScheduleRow | undefined;
+    return row;
+  }
+
+  /** Look up a task-managed schedule registration by its owning task graph node. */
+  managedScheduleForTask(agentId: string, graphId: string, nodeId: string): TaskManagedScheduleRow | undefined {
+    const row = this.db.prepare(
+      `SELECT schedule_id AS scheduleId, agent_id AS agentId, session_id AS sessionId,
+              conversation_id AS conversationId, graph_id AS graphId, node_id AS nodeId,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM task_managed_schedules WHERE agent_id=? AND graph_id=? AND node_id=?`,
+    ).get(agentId, graphId, nodeId) as TaskManagedScheduleRow | undefined;
+    return row;
+  }
+
+  /** List all task-managed schedules owned by one Agent on this node. */
+  listManagedSchedules(agentId: string): TaskManagedScheduleRow[] {
+    return this.db.prepare(
+      `SELECT schedule_id AS scheduleId, agent_id AS agentId, session_id AS sessionId,
+              conversation_id AS conversationId, graph_id AS graphId, node_id AS nodeId,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM task_managed_schedules WHERE agent_id=? ORDER BY created_at ASC`,
+    ).all(agentId) as unknown as TaskManagedScheduleRow[];
+  }
+
+  /** Persist or update the authoritative ownership row for one task-managed schedule. */
+  saveManagedSchedule(row: TaskManagedScheduleRow): void {
+    writeTransaction(this.db, () => {
+      this.db.prepare('DELETE FROM task_managed_schedules WHERE agent_id=? AND graph_id=? AND node_id=? AND schedule_id!=?')
+        .run(row.agentId, row.graphId, row.nodeId, row.scheduleId);
+      this.db.prepare(
+        `INSERT INTO task_managed_schedules(schedule_id, agent_id, session_id, conversation_id, graph_id, node_id, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(schedule_id) DO UPDATE SET
+           session_id=excluded.session_id,
+           conversation_id=excluded.conversation_id,
+           graph_id=excluded.graph_id,
+           node_id=excluded.node_id,
+           updated_at=excluded.updated_at`,
+      ).run(row.scheduleId, row.agentId, row.sessionId, row.conversationId, row.graphId, row.nodeId, row.createdAt, row.updatedAt);
+    });
+  }
+
+  /** Remove one task-managed schedule registration by schedule ID. */
+  deleteManagedSchedule(agentId: string, scheduleId: string): boolean {
+    return Number(
+      this.db.prepare('DELETE FROM task_managed_schedules WHERE agent_id=? AND schedule_id=?').run(agentId, scheduleId).changes,
+    ) > 0;
+  }
+
+  /** Remove one task-managed schedule registration by graph/node identity. */
+  deleteManagedScheduleForTask(agentId: string, graphId: string, nodeId: string): TaskManagedScheduleRow | undefined {
+    const existing = this.managedScheduleForTask(agentId, graphId, nodeId);
+    if (!existing) return undefined;
+    this.db.prepare('DELETE FROM task_managed_schedules WHERE agent_id=? AND graph_id=? AND node_id=?')
+      .run(agentId, graphId, nodeId);
+    return existing;
+  }
+
+  /** Rebind persisted task-managed schedule rows when runtime sessions are remapped. */
+  rebindManagedSchedules(agentId: string, fromSessionIds: readonly string[], toSessionId: string): number {
+    if (!fromSessionIds.length) return 0;
+    const nowIso = new Date().toISOString();
+    let updated = 0;
+    writeTransaction(this.db, () => {
+      for (const fromId of fromSessionIds) {
+        if (!fromId || fromId === toSessionId) continue;
+        updated += Number(
+          this.db.prepare('UPDATE task_managed_schedules SET session_id=?,updated_at=? WHERE agent_id=? AND session_id=?')
+            .run(toSessionId, nowIso, agentId, fromId).changes,
+        );
+      }
+    });
+    return updated;
+  }
+
+  /** Read an idempotent managed-schedule orchestration ledger entry by request_key. */
+  managedScheduleOp(agentId: string, requestKey: string): TaskManagedScheduleOpRow | undefined {
+    const row = this.db.prepare(
+      `SELECT agent_id AS agentId, request_key AS requestKey, state, entries_json AS entriesJson,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM task_managed_schedule_ops WHERE agent_id=? AND request_key=?`,
+    ).get(agentId, requestKey) as {
+      agentId: string;
+      requestKey: string;
+      state: 'prepared' | 'committed' | 'rolled_back';
+      entriesJson: string;
+      createdAt: string;
+      updatedAt: string;
+    } | undefined;
+    if (!row) return undefined;
+    return {
+      agentId: row.agentId,
+      requestKey: row.requestKey,
+      state: row.state,
+      entries: JSON.parse(row.entriesJson) as TaskManagedScheduleOpEntry[],
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  /** Persist or update an idempotent managed-schedule orchestration ledger entry. */
+  saveManagedScheduleOp(op: TaskManagedScheduleOpRow): void {
+    this.db.prepare(
+      `INSERT INTO task_managed_schedule_ops(agent_id, request_key, state, entries_json, created_at, updated_at)
+       VALUES(?, ?, ?, ?, ?, ?)
+       ON CONFLICT(agent_id, request_key) DO UPDATE SET
+         state=excluded.state,
+         entries_json=excluded.entries_json,
+         updated_at=excluded.updated_at`,
+    ).run(op.agentId, op.requestKey, op.state, JSON.stringify(op.entries), op.createdAt, op.updatedAt);
+  }
+
+  /** List all unresolved prepared managed-schedule ledger entries for crash recovery. */
+  listPreparedManagedScheduleOps(agentId: string): TaskManagedScheduleOpRow[] {
+    const rows = this.db.prepare(
+      `SELECT agent_id AS agentId, request_key AS requestKey, state, entries_json AS entriesJson,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM task_managed_schedule_ops WHERE agent_id=? AND state='prepared' ORDER BY created_at ASC`,
+    ).all(agentId) as unknown as Array<{
+      agentId: string;
+      requestKey: string;
+      state: 'prepared';
+      entriesJson: string;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    return rows.map(row => ({
+      agentId: row.agentId,
+      requestKey: row.requestKey,
+      state: row.state,
+      entries: JSON.parse(row.entriesJson) as TaskManagedScheduleOpEntry[],
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
+  }
+
   bufferGroup(input: RelayInput, dueAt: number | null = null): void {
     input = this.admitInput(input);
     const id = `${input.agent_id}:${input.message.id}`;

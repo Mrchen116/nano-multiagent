@@ -1109,6 +1109,7 @@ const handlers:NodeHandlers = {
     const {agentId} = workspaceAgent(input);
     const job = (await scheduleJobs(agentId)).find(job=>job.id===input.job_id);
     const result = job && await scheduleDeletions.delete({agentId,scheduleId:job.id,operationId:input.operation_id,actor:{kind:'user',id:input.actor_user_id}});
+    if (job && result?.deleted === true) paRuntime.managedSchedules.handleHumanScheduleDeleted(agentId, job.id);
     return {deleted:result?.deleted===true};
   },
   'node.setup.request':input=>modelSetup.handle(input).catch(()=>({error_code:'setup_invalid',message:'Model setup is unavailable'})),
@@ -2018,7 +2019,11 @@ async function resumeChange(operationId: string) {
     } finally { updateHolding = undefined; }
     for(const recovery of readyRecovery.values())recovery.resume?.();
     if (runtime.available && !stopping) await admitted(async () => {
-      if (relay.ready) await tasks.recoverStops(agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId));
+      if (relay.ready) {
+        const availableIds = agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId);
+        await tasks.recoverStops(availableIds);
+        await paRuntime.reconcileManagedSchedules(availableIds);
+      }
       await external.recover(); await product.recover(!relay.ready); await globalProduct.recover();
       await knowledge.recover(); await workflows.recover();
       await managedEventSources.resumeAll();

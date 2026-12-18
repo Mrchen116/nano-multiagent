@@ -16,6 +16,57 @@ import { decodePersonalImages } from './personal-images.js';
 import type { PersonalAgents } from './personal-agent.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function taskHasWaitSchedule(command: Row | undefined): boolean {
+  const args = command?.arguments;
+  if (!args || typeof args !== 'object') return false;
+  if (command.action === 'create' && args.wait && typeof args.wait === 'object' && Object.prototype.hasOwnProperty.call(args.wait, 'schedule')) {
+    return true;
+  }
+  if (Array.isArray(args.operations)) {
+    for (const op of args.operations) {
+      if (!op || typeof op !== 'object') continue;
+      if (op.op === 'add_task' && op.wait && typeof op.wait === 'object' && Object.prototype.hasOwnProperty.call(op.wait, 'schedule')) return true;
+      if (op.op === 'update_task' && op.patch?.wait && typeof op.patch.wait === 'object' && Object.prototype.hasOwnProperty.call(op.patch.wait, 'schedule')) return true;
+    }
+  }
+  return false;
+}
+
+function applyResolvedManagedSchedules(command: Row, resolved: unknown): Row {
+  const cloned: Row = JSON.parse(JSON.stringify(command));
+  const map = resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? (resolved as Record<string, unknown>) : {};
+  const consumed = new Set<string>();
+  const resolveWait = (nodeKey: string, wait: Row | undefined) => {
+    if (!wait || typeof wait !== 'object' || !Object.prototype.hasOwnProperty.call(wait, 'schedule')) return;
+    const raw = wait.schedule;
+    delete wait.schedule;
+    if (raw === null) {
+      delete wait.schedule_id;
+      return;
+    }
+    if (raw === undefined) return;
+    const scheduleId = map[nodeKey];
+    if (typeof scheduleId !== 'string' || !scheduleId.trim()) {
+      fail(422, 'invalid_managed_schedule_binding');
+    }
+    wait.schedule_id = scheduleId.trim();
+    consumed.add(nodeKey);
+  };
+  if (cloned.action === 'create') resolveWait('root', cloned.arguments?.wait);
+  if (Array.isArray(cloned.arguments?.operations)) {
+    for (let i = 0; i < cloned.arguments.operations.length; i += 1) {
+      const op = cloned.arguments.operations[i];
+      if (!op || typeof op !== 'object') continue;
+      if (op.op === 'add_task') resolveWait(`op:${i}`, op.wait);
+      else if (op.op === 'update_task') resolveWait(`op:${i}`, op.patch?.wait);
+    }
+  }
+  for (const key of Object.keys(map)) {
+    if (!consumed.has(key)) fail(422, 'invalid_managed_schedule_binding');
+  }
+  return cloned;
+}
 function additionalGroupReaders(chat: Row | undefined) {
   return chat?.type === 'group' && chat.space_id === 'company:default' && chat.visibility === 'public'
     ? 'eligible_team_members_outside_group' : undefined;
@@ -200,6 +251,15 @@ export class PersonalActions {
   }
   private lastOwnerMessage(b:Row,cid:string):string|null {
     return one(this.db,"SELECT m.id FROM messages m WHERE m.conversation_id=? AND m.sender_user_id=? AND NOT EXISTS(SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=m.id AND d.representation_operation_id IS NOT NULL) ORDER BY m.rowid DESC LIMIT 1",cid,b.owner_user_id)?.id??null;
+  }
+  private validatePureOwnerPrivate(b: Row, op: Row, lifecycleRevision?: number): void {
+    const evidence = JSON.parse(op.evidence_json);
+    requireLifecycle(this.db, b.agent_id, lifecycleRevision ?? evidence.lifecycle_revision);
+    if (!isPureOwnerPrivateConversation(this.db, op.conversation_id, b.owner_id, b.agent_id)) {
+      fail(409, 'audience_changed');
+    }
+    const frozen = JSON.parse(op.payload_json);
+    this.destination(b, op.conversation_id, frozen);
   }
   validate(b:Row,op:Row): (Row & {bytes:Buffer})[] {
     const evidence=JSON.parse(op.evidence_json);
@@ -473,6 +533,30 @@ export class PersonalActions {
       if(previous) {
         if(previous.conversation_id!==destination || previous.payload_digest!==hash)fail(409,'operation_key_content_conflict');
         if(previous.state==='confirmed')return {state:'confirmed',conversation_id:previous.conversation_id,result:previous.result_json?JSON.parse(previous.result_json):undefined};
+        if(previous.state==='allowed' && previous.verdict_ref && taskHasWaitSchedule(command)) {
+          return {state:'pure_owner_private_allowed',proposal_ref:previous.operation_id,verdict_ref:previous.verdict_ref,conversation_id:previous.conversation_id};
+        }
+      }
+      if(taskHasWaitSchedule(command)) {
+        const allowed=transaction(this.db,()=>{
+          if(!isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
+          if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
+          this.destination(b,destination,payload);
+          const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
+          const opId=previous?.operation_id ?? randomUUID();
+          const verdictRef=randomUUID();
+          const evidenceJson=JSON.stringify({pure_owner_private:true,lifecycle_revision:args.lifecycle_revision ?? lifecycle(this.db,b.agent_id).revision});
+          if(previous) {
+            this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,evidence_json=?,state='allowed',verdict_ref=?,verdict_json=NULL WHERE operation_id=?")
+              .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,evidenceJson,verdictRef,opId);
+          } else {
+            this.db.prepare("INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,state,verdict_ref,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'allowed',?,?)")
+              .run(opId,b.binding_id,args.request_key,policy.revision,0,destination,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,evidenceJson,verdictRef,now());
+          }
+          return {state:'pure_owner_private_allowed',proposal_ref:opId,verdict_ref:verdictRef,conversation_id:destination};
+        });
+        if(allowed)return allowed;
+        return undefined;
       }
       const taskService=this.pa.ctx.gateway.tasks;
       const waits=await taskService.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},command.action,command.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)});
@@ -586,10 +670,14 @@ export class PersonalActions {
     try {
     const b=this.pa.authority(principal,args),initial=this.operation(b,args.proposal_ref);
     if(initial.state==='confirmed')return this.commit(principal,args);
-    this.validate(b,initial);
+    const isPurePrivate=JSON.parse(initial.evidence_json)?.pure_owner_private===true;
+    if(isPurePrivate)this.validatePureOwnerPrivate(b,initial,args.lifecycle_revision);
+    else this.validate(b,initial);
     if(initial.state!=='allowed'||!initial.verdict_ref||initial.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
-    const original=JSON.parse(initial.payload_json).task;
-    const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)}):[];
+    const rawTask=JSON.parse(initial.payload_json).task;
+    const original=rawTask?applyResolvedManagedSchedules(rawTask,args.resolved_managed_schedules):undefined;
+    const forceIds=Array.isArray(args.force_wait_inspect_node_ids)?args.force_wait_inspect_node_ids:undefined;
+    const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)},forceIds):[];
     return this.commit(principal,args,waits);
     } catch(error) {
       if(typeof (error as {statusCode?:number}).statusCode==='number')return {state:'not_sent',changed_reason:(error as Error).message,proposal_ref:args.proposal_ref};
@@ -606,11 +694,13 @@ export class PersonalActions {
     const hint=original?taskService.changeHint(original.arguments.graph_id):undefined;
     const notices:ChatMessage[]=[];
     const result=transaction(this.db,()=>{
-      const op=this.operation(b,args.proposal_ref);const snapshots=this.validate(b,op);
+      const op=this.operation(b,args.proposal_ref);
+      const isPurePrivate=JSON.parse(op.evidence_json)?.pure_owner_private===true;
+      const snapshots=isPurePrivate?(this.validatePureOwnerPrivate(b,op,args.lifecycle_revision),[]):this.validate(b,op);
       if(op.state!=='allowed'||!op.verdict_ref||op.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
       const payload=JSON.parse(op.payload_json);
       if(payload.task) {
-        const task=payload.task;
+        const task=applyResolvedManagedSchedules(payload.task,args.resolved_managed_schedules);
         const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,task.action,task.arguments,notices,waits);
         this.db.prepare("UPDATE pa_operations SET state='confirmed',result_json=?,verdict_ref=NULL WHERE operation_id=?").run(JSON.stringify(result),op.operation_id);
         return {state:'confirmed',conversation_id:op.conversation_id,result};

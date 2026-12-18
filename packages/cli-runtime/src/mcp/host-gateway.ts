@@ -343,7 +343,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'schedule_edit',
-    description: 'Update, pause (active=false), resume (active=true), trigger, or delete one scheduled task by id.',
+    description: 'Update, pause (active=false), resume (active=true), trigger, or delete one standalone scheduled task by id. Task-managed reminders created via task_graph must be rescheduled, cancelled, or closed via task_graph—schedule_edit rejects direct changes to task-managed schedules.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -872,6 +872,25 @@ export class HostMcpGateway {
       if (toolName === 'schedule_create') return this.options.scheduler.create(this.options.agentId, this.options.sessionId, args);
       if (toolName === 'schedule_list') return this.options.scheduler.list(this.options.agentId, this.options.sessionId, args);
       if (toolName === 'schedule_view') return this.options.scheduler.view(this.options.agentId, this.options.sessionId, args);
+      const scheduleId = typeof args.id === 'string' ? args.id.trim() : '';
+      if (scheduleId) {
+        const guard = await this.options.onProductCall('schedule.guard', { id: scheduleId }, callId, signal) as {
+          allowed?: boolean;
+          code?: string;
+          graph_id?: string;
+          node_id?: string;
+          message?: string;
+        } | undefined;
+        if (guard && guard.allowed === false) {
+          return {
+            id: scheduleId,
+            code: guard.code ?? 'task_managed_schedule',
+            ...(guard.graph_id ? { graph_id: guard.graph_id } : {}),
+            ...(guard.node_id ? { node_id: guard.node_id } : {}),
+            message: guard.message ?? 'This schedule is managed by a task; use task_graph instead.',
+          };
+        }
+      }
       return this.options.scheduler.edit(this.options.agentId, this.options.sessionId, args);
     }
 

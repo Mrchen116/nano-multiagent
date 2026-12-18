@@ -175,7 +175,7 @@ export class TaskExecutionDriver {
     });
     const context={tasks,checks};
     return [
-      "This scheduled check concerns the Tasks listed in checks. Read current Task state, Inbox, and external facts (including original/revised source_message_ids via read_messages when present) first—completion, cancellation, or changes may already have happened. Judge Wait / Observe / Act / Satisfied / Invalidated, keep each Task's root North Star goal in view, retire one-off tasks only after confirmed delivery, update or close Tasks that are already resolved or cancelled without sending redundant nudges, or establish an appropriate next Schedule if timed waiting is still needed. This timer grants no new human consent and cannot reopen paused, backlog, closed, done or in_review Tasks.",
+      "This scheduled check concerns the Tasks listed in checks. Read current Task state, Inbox, and external facts (including original/revised source_message_ids via read_messages when present) first—completion, cancellation, or changes may already have happened. Judge Wait / Observe / Act / Satisfied / Invalidated, keep each Task's root North Star goal in view, retire one-off tasks only after confirmed delivery, update or close Tasks that are already resolved or cancelled without sending redundant nudges (leaving waiting automatically cleans up task-managed schedules), or reschedule in place via task_graph (wait.schedule) if timed waiting is still needed. This timer grants no new human consent and cannot reopen paused, backlog, closed, done or in_review Tasks.",
       'Current Task context:',JSON.stringify(context),closing,
     ].join('\n\n');
   }
