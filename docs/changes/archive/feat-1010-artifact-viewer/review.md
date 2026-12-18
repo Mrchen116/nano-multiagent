@@ -4,7 +4,7 @@
 
 - **Change Unit**: `feat-1010-artifact-viewer`
 - **Branch**: `unit/feat-1010-artifact-viewer` (base: `origin/develop` `9ec08526f8ca3c0450f1876c54f18622a81da944`)
-- **Reviewed HEAD**: `a9e44f3411cd45c271465e1027d34b007391b6b2`
+- **Reviewed HEAD**: `657c7b51ff72183d1da18158555dd354c74ab1f2`
 - **Overall Verdict**: `pass`
 
 ## 审查结果
@@ -13,8 +13,8 @@
 |---|---|---|---|
 | `change-code-review` | Round 2 | `pass` | 独立审阅完整 diff（含 `6aa0da6d1..a9e44f341`）；Round 1 提出的 3 CRITICAL、6 WARNING 与 5 SUGGESTION 全部关闭，新增 `/artifact-sandbox.html` HTTP-CSP 架构、Rust 非 ASCII UTF-8 字节偏移修复、fail-closed `workspace_root` containment、5 处 `workspace_html_tickets` 清理、SVG `<img>` 隔离、KaTeX 安全降级与前后台撤权隔离均已验证通过；`check:client-contracts`、`inventory:contracts`、`docs_check.py`、`check_platform_parity.py`、Rust/Node/IM-Server/Frontend 测试全绿。 |
 | `frontend-experience-review` | Round 2 | `pass` | 独立复核隔离 E2E 实栈（`http://127.0.0.1:51998`）与实测截图；确认 `1280×840` 默认分栏（`0/9` 重叠）及 `1520×900` Thread+Artifact 并列态（`0/12` 重叠）附件卡片零重叠与全视口零水平溢出、`1024×768` 紧凑分栏收窄侧栏至 `236px` 且缩放后激活标签完全可见、Files 按钮与标签页间分隔清晰、工具栏文件名完整可读，整体视觉契合 Crewden 轻盈明亮风格。 |
-| `product-journey-review` | Round 2 | `pass` | 独立在真实 Chromium 浏览器走通端到端旅程：实测 IM 附件（Markdown+KaTeX/HTML/SVG/CSV/JSON/Diff/Code/Image/PDF/Binary）、本地挑选 `.html`/`.md` 文件（经 `/artifact-sandbox.html` 在 63ms 完成握手、交互按钮生效、`hotspots=1`、0 CSP 报错、可一键添加至聊天）、真实 `@E2E Agent` 回复的 fenced `html` 代码块一键在右侧打开（165ms 完成、按钮点击生效、外链热点可用）、非破坏性引用回聊并发送消息（右侧保持开启）、拖拽调宽持久与全宽展开还原、任务栏互斥以及 `820px`/`390px` 抽屉与 `Esc` 关闭；关键旅程录屏保存于 `~/.cache/nano-evidence/journeys/feat-1010/artifact-workspace-journey.webm`。 |
-| Delta-Spec 对齐 | Final | `aligned` | 已将 `design.md` `## 契约层增量 (delta-spec)` 完整归并至 `docs/specs/im/spec.md`（Web Chat UX 计数 `61 -> 62`）、`docs/specs/im/web-chat-ux.md` 与 `docs/specs/im/desktop-client.md`，并通过 `scripts/docs_check.py` 校验。 |
+| `product-journey-review` | Round 2 + Follow-up | `pass` | 独立在真实 Chromium 浏览器走通端到端旅程：实测 IM 附件（Markdown+KaTeX/HTML/SVG/CSV/JSON/Diff/Code/Image/PDF/Binary）、本地挑选 `.html`/`.md` 文件（经 `/artifact-sandbox.html` 在 63ms 完成握手、交互按钮生效、`hotspots=1`、0 CSP 报错、可一键添加至聊天）、真实 `@E2E Agent` 回复的 fenced `html` 代码块一键在右侧打开（165ms 完成、按钮点击生效、外链热点可用）、非破坏性引用回聊并发送消息（右侧保持开启）、拖拽调宽持久与全宽展开还原、任务栏互斥以及 `820px`/`390px` 抽屉与 `Esc` 关闭；Follow-up（`657c7b51f`）额外实测 Thread+Artifact 内联并列（`1280×840` 自动折叠左侧会话列表、`1080×768` 自动聚焦 Thread+Artifact 双栏、关闭面板即时恢复）、引用/添加自动路由到当前打开的话题输入框（`Quote to thread` / `引用到话题`）、本会话文件清单自动聚合话题内附件、以及移动端 `<768px` 轻量化全屏单文件预览（隐藏桌面标签栏与本地打开入口、返回箭头直返清单、引用后自动收起回到输入框），13/13 校验全绿。 |
+| Delta-Spec 对齐 | Final | `aligned` | 已将 `design.md` `## 契约层增量 (delta-spec)` 与 Thread/移动端交互补充同步归并至 `docs/specs/im/spec.md`（Web Chat UX 计数 `61 -> 62`）、`docs/specs/im/web-chat-ux.md` 与 `docs/specs/im/desktop-client.md`，并通过 `scripts/docs_check.py` 校验。 |
 
 ## 历史问题闭环 (Findings)
 
@@ -42,7 +42,7 @@
 - `cd src/IM/frontend && npm run build && npx vitest run --maxWorkers=4`: PASS
 - `npx vitest run apps/im-server/tests/media.test.ts apps/node/tests/desktop-local-admin.test.ts apps/desktop/tests/http-contracts.test.ts`: PASS (13/13)
 - `cd apps/desktop && cargo test --lib`: PASS (82/82)
-- 真实 Chromium E2E 旅程校验（`1280×840`、`1024×768`、`1520×900`、`820×800`、`390×844`）: 24/24 PASS，录屏与截图存档于 `~/.cache/nano-evidence/journeys/feat-1010/`
+- 真实 Chromium E2E 旅程校验（`1440×900`、`1280×840`、`1080×768`、`1024×768`、`1520×900`、`820×800`、`390×844`）: 原核心旅程 24/24 PASS + Thread 与移动端补充旅程 13/13 PASS，H.264 MP4 录屏与关键帧截图存档于 `~/.cache/nano-evidence/journeys/feat-1010/`
 
 ## 流程收口
 
