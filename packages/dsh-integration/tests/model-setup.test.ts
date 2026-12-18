@@ -12,11 +12,13 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('configures a real empty DSH through settings and credentials, probes native HTTP and restores routes after failure and cold restart', async () => {
   const calls: { url?: string; authorization?: string }[] = [];
+  let lastMessages = '';
   let hang = false;
   let transientCalls = 0;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
+    lastMessages = JSON.stringify(body.messages);
     calls.push({ url: req.url, authorization: req.headers.authorization });
     if (hang) return;
     if (body.model === 'transient' && ++transientCalls === 1) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({error:{message:'temporary unavailable'}})); return; }
@@ -70,11 +72,19 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await client!.rpc.request('session.ensure', binding);
     hang = true;
     const started = calls.length;
+    const notice='runtime-recovery:idle:once';
+    await expect(client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:notice,mode:'inject',onlyIfIdle:true,
+      source:{kind:'system',channel:'runtime-recovery',actorId:binding.agentId,messageId:notice},
+      content:[{type:'text',text:'The user manually restarted you while you were idle.'}]}))
+      .resolves.toMatchObject({accepted:true,durable:true});
+    expect(calls).toHaveLength(started);
+    expect(await client!.rpc.request('session.handoff.snapshot',{...binding,idleOnly:true})).toMatchObject({busy:false});
     // First turn also contains runtime context and a skill catalog. Neither is another task.
-    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'stalled',mode:'steer',
+    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'stalled',mode:'steer',onlyIfIdle:true,
       source:{kind:'system',channel:'inbox',actorId:binding.agentId,messageId:'stalled'},
       content:[{type:'text',text:'Reply when available'}]});
     await expect.poll(() => calls.length).toBeGreaterThan(started);
+    expect(lastMessages).toContain('The user manually restarted you while you were idle.');
     const handoff = {...binding,recover:true,restart:true,deadlineAt:Date.now()+4000};
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,idleOnly:true})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()-1})).toMatchObject({busy:true});

@@ -1183,6 +1183,13 @@ export class CliMainRuntime {
       return { accepted: false, busy: true };
     }
 
+    if (continuation && mode === 'inject') {
+      // This survives loss of the provider session and is removed after the next driver send.
+      ledger.enqueuePendingContext({inputId,sessionId,kind:'manual_restart',conversationId:null,
+        payload:{text:content[0].text},createdAt:this.nowMs()});
+      return {accepted:true,pending:true,durable:true};
+    }
+
     // Stage inbound images locally under `<agentHome>/downloads/inbox/` with bounded LRU GC.
     const mediaStaging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));
     const stagedMedia: StagedInboxMedia[] = [];

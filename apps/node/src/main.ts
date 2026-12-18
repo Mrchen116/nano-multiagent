@@ -1647,7 +1647,7 @@ async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?
   if (recoveringRoots.has(id) || Date.now()>=deadlineAt || !runtime.availableFor(id)) throw busy();
   recoveringRoots.set(id,'');
   await globalProduct.holdRecovery(id);
-  const binding=store.bindingFor(id,`global:${id}`);
+  const binding=restart ? globalProduct.binding(current) : store.bindingFor(id,`global:${id}`);
   if (!binding) return false;
   const {conversationId:_,...root}=binding;
   await runtime.request('session.ensure',{...root,ownerRef:store.toolReferences.userRef(id,binding.ownerId)});
@@ -1666,12 +1666,13 @@ async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?
   }
   await globalProduct.settleRecovery(id);
   store.lifecycle.assert(id,revision);
-  if (!restart || interruptedTurn === undefined) return false;
+  if (!restart) return false;
   try {
     if (Date.now()>=deadlineAt) throw busy();
     await globalProduct.continueAfterRestart(binding,interruptedTurn,revision);
-    return true;
+    return interruptedTurn !== undefined;
   } catch (cause) {
+    if (!interruptedTurn) throw cause;
     throw Object.assign(new Error('Unable to confirm continuation',{cause}),{code:'resume_failed'});
   }
 }

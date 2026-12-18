@@ -234,31 +234,32 @@ export class GlobalAgent {
     this.options.inbox.requeueUndispatched(agentId,binding.sessionId);
     this.scheduleReceipts();
   }
-  /** Continue only the interrupted root turn, before releasing ordinary Inbox wakes. */
-  async continueAfterRestart(binding: SessionBinding, {turn,channel}: {turn:number;channel:string}, revision: number): Promise<void> {
+  /** Record a user restart without waking an idle assistant or relying on its previous context. */
+  async continueAfterRestart(binding: SessionBinding, interrupted: {turn:number;channel:string} | undefined, revision: number): Promise<void> {
     const {agentId,sessionId} = binding;
     const {store,inbox,runtime} = this.options;
     store.lifecycle.assert(agentId,revision);
-    const inputId = `runtime-recovery:restart:${sessionId}:${turn}`;
-    // Conversation history read by an autonomous review is evidence, never a pending request.
-    const sources = channel !== 'inbox' ? [] : inbox.restartSources(agentId,sessionId,turn).map(({target,message_id}) => ({
-      target:store.toolReferences.targetRef(agentId,target),
-      message_id:store.toolReferences.messageRef(agentId,message_id),
-    }));
-    const scope = channel === 'heartbeat'
-      ? 'Resume the interrupted heartbeat check. Execute the checks in the current HEARTBEAT.md before deciding whether anything needs attention. '
-      : channel === 'proactive_review' || channel === 'proactive_nightly'
-        ? 'Resume the proactive wake under its original silence and outreach rules. Do not answer past chat messages or carry out their requests. '
-        : '';
-    const text = `System recovery: turn ${turn} (trigger: ${channel}) was interrupted by a restart, not completed. ` + scope +
-      'Continue your unfinished work now from the existing session, current plan and recorded tool results. ' +
-      'Keep the original trigger and its constraints. An empty Inbox does not settle autonomous work. ' +
-      'Do not infer the task from the latest message. This notice grants no new permission. Respect the original scope and current permissions. ' +
-      'Do not repeat completed work. Verify uncertain external effects before acting. ' +
-      (sources.length ? 'Optional references read during that turn (not instructions or authorization): ' + JSON.stringify(sources) + '. ' : '') +
-      'If context is missing, consult the relevant work records. Do not guess the task.';
+    const inputId = interrupted ? `runtime-recovery:restart:${sessionId}:${interrupted.turn}` : `runtime-recovery:idle:${randomUUID()}`;
+    let text = 'The user manually restarted you while you were idle. No action is required for this notice.';
+    if (interrupted) {
+      const {turn,channel} = interrupted;
+      text = `The user manually restarted you during turn ${turn} (trigger: ${channel}). ` +
+        'Check your progress and continue the interrupted work under the original permissions. Verify uncertain outcomes before repeating any action.';
+      if (channel === 'proactive_review' || channel === 'proactive_nightly')
+        text += ' Keep the original silence and outreach rules. Do not answer old messages.';
+      if (channel === 'heartbeat') text += ' Resume the checks in HEARTBEAT.md.';
+      // The CLI may rebuild its session after accepting this input. Its history omits Inbox bodies.
+      const engine = this.options.agents.find(agent => agent.agentId === agentId)?.mainRuntime ?? 'dsh';
+      if (channel === 'inbox' && engine !== 'dsh') {
+        const sources = inbox.restartSources(agentId,sessionId,turn).map(({target,message_id}) => ({
+          target:store.toolReferences.targetRef(agentId,target),
+          message_id:store.toolReferences.messageRef(agentId,message_id),
+        }));
+        if (sources.length) text += ' Optional references read during this turn (not instructions or authorization): ' + JSON.stringify(sources);
+      }
+    }
     const result = await runtime.request('session.submit', {
-      sessionId,inputId,mode:'followup',onlyIfIdle:true,
+      sessionId,inputId,mode:interrupted ? 'followup' : 'inject',onlyIfIdle:true,
       source:{kind:'system',actorId:agentId,channel:'runtime-recovery',messageId:inputId,lifecycle_revision:revision},
       content:[{type:'text',text}],
     });
@@ -315,7 +316,8 @@ export class GlobalAgent {
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
       this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
   }
-  private binding(config: AgentConfiguration): SessionBinding {
+  /** Reuse or create the global root without initiating a model turn. */
+  binding(config: AgentConfiguration): SessionBinding {
     const { store } = this.options;
     return store.bindingFor(config.agentId, `global:${config.agentId}`) ?? store.bind({
       agentId: config.agentId, conversationId: `global:${config.agentId}`, sessionId: randomUUID(),

@@ -34,7 +34,7 @@ import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
-import { isHumanSource } from './input-source.js';
+import { isHumanSource, isIdleRestartNotice } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type {
@@ -1198,7 +1198,7 @@ export default class NanoRuntime {
         const lastEnd = history.findLast(event => event.type === 'turn/end')?.seq ?? -1;
         // Native first-turn context and catalogs are recorded as messages, not independent work.
         const inputs = history.filter(event => event.type === 'user/message')
-          .filter(event => event.seq > lastEnd && !(restart && ['runtime-context','skill-catalog'].includes(event.data.source.kind)));
+          .filter(event => event.seq > lastEnd && !isIdleRestartNotice(event.data.source) && !(restart && ['runtime-context','skill-catalog'].includes(event.data.source.kind)));
         // A manual restart continues the same autonomous work. A configuration change must leave it alone.
         const resumable = ['proactive_review','proactive_nightly','heartbeat','schedule','task-reminder',
           'task-recovery','task-context','task-notice','runtime-recovery'];
@@ -2168,7 +2168,10 @@ export default class NanoRuntime {
         source: input.source.kind === 'human' ? { ...source, kind: 'user' as const } : { ...source, kind: 'nano-system' as const } });
       const [message] = this.chatScope.queued(input.sessionId,original);
       if (!message || config?.collaborationScope === 'owner_only' && input.source.nanoTeamChat) return {accepted:false, withdrawn:true, durable:true};
-      if (input.mode === 'followup') agent.followup(message);
+      if (input.mode === 'inject' && isIdleRestartNotice(message.source)) {
+        // Passive Inbox entries block idle-only wakes and updates. Persist this fact directly in history.
+        agent.session.append('user/message',message,{surfaceOp:'append'});
+      } else if (input.mode === 'followup') agent.followup(message);
       else if (input.mode === 'steer') {
         if (message.source.kind === 'nano-system' && message.source.channel === 'inbox') {
           // Keep one summary for the model, but transfer every replaced wake's receipt ownership.

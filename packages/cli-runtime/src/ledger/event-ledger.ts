@@ -39,7 +39,7 @@ export interface LedgerInputReceipt {
 export interface PendingContextItem {
   inputId: string;
   sessionId: string;
-  kind: 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
+  kind: 'manual_restart' | 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
   conversationId: string | null;
   payload: Record<string, unknown>;
   createdAt: number;

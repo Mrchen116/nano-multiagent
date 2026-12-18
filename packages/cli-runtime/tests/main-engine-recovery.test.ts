@@ -109,6 +109,34 @@ it.each(['restore-resume-conflict', 'restore-load-conflict', 'restore-resume-mal
   },
 );
 
+it.each(['ok','restore-resume'])('carries an idle manual restart into the next real prompt without waking the CLI (%s)',async mode=>{
+  const f=fixture();
+  f.mode('restore-resume');
+  await f.start();
+  await f.submit('token-1');
+  await f.rt.drainAgent('a');
+  expect(await f.rt.recoverAgent('a',false,false,'s')).toBeUndefined();
+  f.mode(mode);
+  const notice='The user manually restarted you while you were idle.';
+  const inputId='runtime-recovery:idle:123';
+  await expect(f.rt.request('session.submit',{sessionId:'s',inputId,mode:'inject',onlyIfIdle:true,
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:inputId},
+    content:[{type:'text',text:notice}]})).resolves.toMatchObject({accepted:true,durable:true});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  const prompts=()=>f.wire().filter(m=>m.method==='session/prompt').map(m=>m.params.prompt[0].text);
+  expect(prompts()).toHaveLength(1);
+  await f.submit('new-request');
+  await f.rt.drainAgent('a');
+  expect(prompts()[1]).toContain('new-request');
+  expect(prompts()[1]).toContain('interactive="true"');
+  expect(prompts()[1]).toContain(notice);
+  expect(prompts()[1].includes('reconstructed')).toBe(mode==='ok');
+  await f.submit('next-request');
+  await f.rt.drainAgent('a');
+  expect(prompts()[2]).not.toContain(notice);
+});
+
 it('continues autonomous work without a human message when ACP has lost the session', async () => {
   const f=fixture();
   f.mode('silent');
@@ -121,11 +149,12 @@ it('continues autonomous work without a human message when ACP has lost the sess
   f.mode('ok');
   await f.rt.request('session.submit',{sessionId:'s',inputId:'resume',mode:'followup',
     source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:'resume'},
-    content:[{type:'text',text:'Continue unfinished work from turn 1.'}]});
+    content:[{type:'text',text:'The user manually restarted you. Continue unfinished work from turn 1.'}]});
   f.rt.releaseRecovery('a');
   await f.rt.drainAgent('a');
   const resumed=f.wire().filter(m=>m.method==='session/prompt').at(-1).params.prompt[0].text;
   expect(resumed).toContain('interactive="false"');
+  expect(resumed).toContain('The user manually restarted you');
   expect(resumed).toContain('[system:proactive_review] Review unfinished task plan ALPHA.');
   expect(resumed).not.toContain('[user]');
 });

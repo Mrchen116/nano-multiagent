@@ -535,7 +535,7 @@ it('continues the interrupted turn without deriving an instruction from unrelate
   const submissions: any[] = [];
   let busy = false;
   const agent = createGlobalAgent({store,inbox,
-    agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'global',provider:'p',model:'m'}],
+    agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'global',mainRuntime:'acp:lab',provider:'p',model:'m'}],
     relay:{ready:false,request:async()=>({type:'ack',payload:{}})},
     runtime:{request:async(method,params)=>{
       if (method === 'session.submit') submissions.push(params);
@@ -548,6 +548,7 @@ it('continues the interrupted turn without deriving an instruction from unrelate
     expect(submissions[0]).toMatchObject({sessionId:'main',mode:'followup',source:{
       kind:'system',channel:'runtime-recovery',actorId:'a',lifecycle_revision:1,
     }});
+    expect(submissions[0].content[0].text).toContain('The user manually restarted you');
     expect(submissions[0].content[0].text).toContain('turn 7 (trigger: heartbeat)');
     expect(submissions[0].content[0].text).not.toContain('Optional references');
     const item=makeInput({agent_id:'a'});
@@ -567,5 +568,9 @@ it('continues the interrupted turn without deriving an instruction from unrelate
     await agent.continueAfterRestart(binding,{turn:9,channel:'proactive_review'},1);
     expect(submissions[3].content[0].text).toContain('original silence and outreach rules');
     expect(submissions[3].content[0].text).not.toContain('Optional references');
+    await agent.continueAfterRestart(binding,undefined,1);
+    expect(submissions[4]).toMatchObject({mode:'inject',onlyIfIdle:true,source:{kind:'system',channel:'runtime-recovery'}});
+    expect(submissions[4].content[0].text).toContain('The user manually restarted you while you were idle');
+    expect(submissions[4].inputId).not.toMatch(/^runtime-recovery:restart:/);
   } finally { await agent.stop(); inbox.close(); store.close(); }
 });
