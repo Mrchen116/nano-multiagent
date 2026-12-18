@@ -25,6 +25,7 @@ import { windowsHost } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
+import { redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import type { NodeRelease } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
@@ -741,6 +742,7 @@ export async function manageGateway(
       () => 0,
     );
     await rm(statePath(path), { force: true });
+    const AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
     const extractLogFailure = async () => {
       try {
         const raw = await readFile(log, "utf8");
@@ -748,7 +750,7 @@ export async function manageGateway(
         if (!recent) return undefined;
         const lines = recent
           .split(/\r?\n/)
-          .map((l) => l.trim())
+          .map((l) => redactUrlCredentials(l.trim()).replace(AUTH_HEADER_SECRET_RE, "[redacted-auth]"))
           .filter(Boolean);
         const preferred = lines.find((l) =>
           /^(Error|[A-Za-z]+Error|Exception|Unhandled)/i.test(l),

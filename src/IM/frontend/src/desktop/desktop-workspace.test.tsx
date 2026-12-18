@@ -1,7 +1,7 @@
 import { desktopManifest } from '../test/desktop-release';
 import { createTestQueryClient, withDataRouter } from "../test/query-providers";
 import "fake-indexeddb/auto";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -179,7 +179,13 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
             { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
             { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "unprobed", default_model: null, models: [] },
           ],
-          proxy: { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1,::1" },
+          proxy: {
+            enabled: true,
+            url: "http://127.0.0.1:7890",
+            no_proxy: "localhost,127.0.0.1,::1",
+            username: "w00123",
+            has_password: true,
+          },
           tool_approval_model: null,
           registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
           environment: [{ key: "SEARXNG_URL", value: "http://127.0.0.1:8888" }],
@@ -247,7 +253,17 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
           ],
           tool_approval_model: body.tool_approval_model ?? null,
           registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
-          proxy: body.proxy ?? { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1" },
+          proxy: body.proxy
+            ? {
+                enabled: Boolean(body.proxy.enabled),
+                url: body.proxy.url ?? "",
+                no_proxy: body.proxy.no_proxy ?? "localhost,127.0.0.1",
+                ...(body.proxy.username ? { username: body.proxy.username } : {}),
+                ...(body.proxy.password || (!body.proxy.clear_password && body.proxy.username !== "")
+                  ? { has_password: true }
+                  : {}),
+              }
+            : { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1" },
           environment: body.environment ?? [],
         });
       }
@@ -314,23 +330,52 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       worker_runtime: "dsh",
     });
 
-    const proxyInput = within(localCard).getByLabelText("代理地址");
+    // Authenticated proxy inspect never echoes plaintext password; hot-applying worker_runtimes stays restart-free.
+    const proxyInput = within(localCard).getByLabelText("代理地址") as HTMLInputElement;
+    const proxyUserInput = within(localCard).getByLabelText("代理账号（可选）") as HTMLInputElement;
+    const proxyPassInput = within(localCard).getByLabelText("代理密码（可选）") as HTMLInputElement;
     expect(proxyInput).toBeEnabled();
+    expect(proxyUserInput).toHaveValue("w00123");
+    expect(proxyPassInput).toHaveValue("");
+    expect(proxyPassInput.type).toBe("password");
+    expect(within(localCard).getByTestId("desktop-proxy-password-status")).toHaveTextContent("已保存密码（留空沿用）");
+    expect(within(localCard).getByText(/本地命令行工具也会继承该代理设置/)).toBeInTheDocument();
+
+    // Invalid socks5:// scheme is consistently intercepted upfront while preserving user draft.
     await user.clear(proxyInput);
     await user.type(proxyInput, "socks5://127.0.0.1:1080");
     // Editing proxy (without changing PATH) must NOT trigger probeDesktopWorkers or clobber the running Gateway snapshot!
     expect(probePayloads).toHaveLength(0);
     await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
-    // Active tasks > 0 requires explicit confirmation before restarting the local node when proxy/env changed!
+    expect(await within(localCard).findByRole("alert")).toHaveTextContent(/不支持 socks:\/\//);
+    expect(savedConfigPayloads).toHaveLength(1);
+    expect(proxyInput).toHaveValue("socks5://127.0.0.1:1080");
+
+    // Pasting a new authenticated proxy URL splits cleanly and requires active-task confirmation before restarting.
+    fireEvent.paste(proxyInput, {
+      clipboardData: {
+        getData: () => "http://w00456:P@ss:99@proxyhk.huawei.com:8080",
+      },
+    });
+    expect(proxyInput).toHaveValue("http://proxyhk.huawei.com:8080");
+    expect(proxyUserInput).toHaveValue("w00456");
+    expect(proxyPassInput).toHaveValue("P@ss:99");
+    await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
     expect(savedConfigPayloads).toHaveLength(1);
     await user.click(within(localCard).getByRole("button", { name: "确认立即保存并重启" }));
-    expect(await within(localCard).findByRole("alert")).toHaveTextContent(/不支持 socks:\/\//);
+    await waitFor(() => expect(savedConfigPayloads).toHaveLength(2));
     expect(savedConfigPayloads[1]).toMatchObject({
       confirm_restart: true,
       worker_runtimes: ["dsh", "codex"],
       worker_runtime: "dsh",
+      proxy: {
+        enabled: true,
+        url: "http://proxyhk.huawei.com:8080",
+        username: "w00456",
+        password: "P@ss:99",
+      },
     });
-    expect(proxyInput).toHaveValue("socks5://127.0.0.1:1080");
+    expect(proxyPassInput).toHaveValue("");
 
     const qc = createTestQueryClient();
     useAuthStore.setState({ user: TEST_AUTH_USER, accessToken: TEST_ACCESS_TOKEN, hydrated: true });
@@ -386,7 +431,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     const shCard = screen.getByTestId("sh-card");
     expect(within(shCard).queryByRole("button", { name: "打开文件" })).toBeNull();
     expect(within(shCard).getByRole("button", { name: "在 Finder 中显示" })).toBeInTheDocument();
-  });
+  }, 15000);
 
   it("connects AgentTrajectory directly over /desktop/ws/trajectory when prepared in local mode", async () => {
     setDesktopBootContextForTest({

@@ -1,7 +1,7 @@
 import { setDesktopBootContextForTest } from '../../../desktop/desktop-context';
 import { DesktopApiError, inspectDesktopLocalNode, saveDesktopLocalNodeConfig } from '../../../desktop/desktop-api';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -489,9 +489,10 @@ it('keeps other runtime settings, requires explicit restart confirmation and wai
   const cache = await desktopEditor();
   await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
   const url = screen.getByLabelText('Proxy URL');
-  await userEvent.type(url,'http://user:pass@localhost');
+  await userEvent.type(url,'http://localhost:7890/bad-path');
   await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
   expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/valid http:\/\/ or https:\/\//i);
   await userEvent.clear(url);
   await userEvent.type(url,'http://localhost:7890');
   await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
@@ -515,7 +516,7 @@ it('keeps other runtime settings, requires explicit restart confirmation and wai
 });
 
 
-it('lets a new user enter an address directly and confirms interruption only for running tasks', async () => {
+it('lets a new user enter an address directly, mentions local command-line tools, and confirms interruption only for running tasks', async () => {
   setDesktopBootContextForTest({platform:'win32-x64', imOrigin:'https://im.test', contextEpoch:1, workspaceMode:'solo'});
   vi.mocked(inspectDesktopLocalNode).mockResolvedValue({...managed, active_tasks:1});
   vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[],models:[],default_model:''});
@@ -527,7 +528,8 @@ it('lets a new user enter an address directly and confirms interruption only for
   const dialog = await within(shell).findByRole('dialog');
   const address = await within(dialog).findByLabelText('Proxy URL');
   expect(address).toBeEnabled();
-  expect(dialog).not.toHaveTextContent(/node|restart|CLI tools|NO_PROXY/i);
+  expect(dialog).toHaveTextContent(/local command-line tools/i);
+  expect(dialog).not.toHaveTextContent(/NO_PROXY/i);
   expect(dialog.querySelector('details')).not.toHaveAttribute('open');
   await userEvent.type(address, 'http://localhost:7890');
   await userEvent.click(shell);
@@ -539,4 +541,78 @@ it('lets a new user enter an address directly and confirms interruption only for
     proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:true,
   })));
   view.unmount();
+});
+
+it('auto-splits pasted authenticated proxy URLs in ModelProxyDialog, enforces conflict protection, and supports write-only password clearing', async () => {
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue(managed);
+  vi.mocked(saveDesktopLocalNodeConfig).mockResolvedValue({...managed, restarted:true});
+  await desktopEditor();
+  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
+
+  // 1. Direct paste auto-splits into clean URL, username, and masked password.
+  const urlInput = screen.getByLabelText('Proxy URL') as HTMLInputElement;
+  const userInput = screen.getByLabelText('Proxy username (optional)') as HTMLInputElement;
+  const passInput = screen.getByLabelText('Proxy password (optional)') as HTMLInputElement;
+  fireEvent.paste(urlInput, {
+    clipboardData: {
+      getData: () => 'http://w00123:P@ss:123@proxyhk.huawei.com:8080',
+    },
+  });
+  expect(urlInput).toHaveValue('http://proxyhk.huawei.com:8080');
+  expect(userInput).toHaveValue('w00123');
+  expect(passInput).toHaveValue('P@ss:123');
+  expect(passInput.type).toBe('password');
+  expect(screen.getByRole('status')).toHaveTextContent(/Automatically split/i);
+
+  // 2. Conflicting embedded URL credentials while separate fields are filled is blocked without clobbering drafts.
+  await userEvent.clear(urlInput);
+  await userEvent.type(urlInput, 'http://bob:other@proxyhk.huawei.com:8080');
+  await userEvent.click(screen.getByRole('button', {name: 'Save and restart'}));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/Conflicting or invalid proxy credentials/i);
+  expect(userInput).toHaveValue('w00123');
+  expect(passInput).toHaveValue('P@ss:123');
+
+  // 3. Fix URL to clean origin and save -> sends encoded-ready raw credentials.
+  await userEvent.clear(urlInput);
+  await userEvent.type(urlInput, 'http://proxyhk.huawei.com:8080');
+  await userEvent.click(screen.getByRole('button', {name: 'Save and restart'}));
+  await waitFor(() => expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
+    proxy: {
+      enabled: true,
+      url: 'http://proxyhk.huawei.com:8080',
+      no_proxy: 'localhost',
+      username: 'w00123',
+      password: 'P@ss:123',
+    },
+    confirm_restart: false,
+  })));
+});
+
+it('never echoes saved password when reopening ModelProxyDialog and detects concurrent credential state changes', async () => {
+  const authedManaged = {
+    ...managed,
+    proxy: {
+      enabled: true,
+      url: 'http://proxyhk.huawei.com:8080',
+      no_proxy: 'localhost',
+      username: 'w00123',
+      has_password: true,
+    },
+  };
+  vi.mocked(inspectDesktopLocalNode)
+    .mockResolvedValueOnce(authedManaged)
+    .mockResolvedValueOnce({ ...authedManaged, proxy: { ...authedManaged.proxy, has_password: false } });
+  await desktopEditor();
+
+  expect(await screen.findByLabelText('Proxy URL')).toHaveValue('http://proxyhk.huawei.com:8080');
+  expect(screen.getByLabelText('Proxy username (optional)')).toHaveValue('w00123');
+  expect(screen.getByLabelText('Proxy password (optional)')).toHaveValue('');
+  expect(screen.getByTestId('desktop-proxy-password-status')).toHaveTextContent(/Saved password/i);
+
+  // Clicking Clear saved password enables Save, and concurrent inspect change (has_password changed) blocks overwrite.
+  await userEvent.click(screen.getByRole('button', { name: 'Clear saved password' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save and restart' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/proxy settings changed/i);
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
 });

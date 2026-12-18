@@ -7,9 +7,11 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
+  DESKTOP_PROXY_MANAGED_KEYS,
   extractDesktopProxySettings,
   isBlockedDesktopOpenPath,
   mergeDesktopEnvironment,
+  redactUrlCredentials,
   type DesktopBrowserActionInput,
   type DesktopBrowserActionResponse,
   type DesktopLocalConfigInput,
@@ -827,6 +829,12 @@ export async function deleteLocalNodeAcpWorker(input: {
   };
 }
 
+const AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
+
+function redactDiagnosticText(text: string): string {
+  return redactUrlCredentials(text).replace(AUTH_HEADER_SECRET_RE, '[redacted-auth]');
+}
+
 async function readLogTail(configPath: string, query?: string, maxLines = 200): Promise<string[]> {
   const logPath = join(dirname(configPath), 'gateway.log');
   let raw = '';
@@ -836,7 +844,8 @@ async function readLogTail(configPath: string, query?: string, maxLines = 200): 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  let lines = raw.split(/\r?\n/).filter(Boolean);
+  // Redact credentials before filtering so `?log_query=` cannot act as a password oracle.
+  let lines = raw.split(/\r?\n/).filter(Boolean).map(redactDiagnosticText);
   if (query && query.trim()) {
     const needle = query.trim().toLowerCase();
     lines = lines.filter(line => line.toLowerCase().includes(needle));
@@ -1106,6 +1115,7 @@ export async function controlLocalNodeLifecycle(input: {
 
 function classifyConfigValidationCode(message: string): string {
   if (message.includes('socks://')) return 'invalid_proxy_scheme';
+  if (message.includes('Proxy credentials')) return 'invalid_proxy_credentials';
   if (message.includes('Proxy URL')) return 'invalid_proxy_url';
   if (message.includes('tool_approval_model')) return 'unregistered_approval_model';
   if (message.includes('worker_runtime')) return 'invalid_worker_runtime';
@@ -1113,6 +1123,34 @@ function classifyConfigValidationCode(message: string): string {
     return 'invalid_env_var';
   }
   return 'invalid_config';
+}
+
+function clearRemovedProcessEnvKeys(
+  previousConfiguredEnv: Record<string, string> | undefined,
+  nextConfiguredEnv: Record<string, string>,
+): void {
+  for (const key of DESKTOP_PROXY_MANAGED_KEYS) {
+    if (!(key in nextConfiguredEnv)) {
+      delete process.env[key];
+    }
+  }
+  for (const key of Object.keys(previousConfiguredEnv ?? {})) {
+    if (key !== 'NANO_OWNER_CONFIG_ROOT' && !(key in nextConfiguredEnv)) {
+      delete process.env[key];
+    }
+  }
+}
+
+function restoreProcessEnvSnapshot(snapshot: Record<string, string | undefined>): void {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in snapshot)) {
+      delete process.env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 }
 
 /** Atomically validate, persist, and apply local node configuration with automatic rollback on failed restart. */
@@ -1141,7 +1179,7 @@ export async function updateLocalNodeConfig(input: {
     );
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), msg);
+    throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), redactDiagnosticText(msg));
   }
 
   const nextLlm = { ...config.value.llm };
@@ -1181,9 +1219,12 @@ export async function updateLocalNodeConfig(input: {
     throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), msg);
   }
 
+  const previousConfiguredEnv = config.value.gateway?.environment
+    ? { ...config.value.gateway.environment }
+    : undefined;
   const beforeState = await gatewayState(config.path);
   const wasRunning = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
-  const envChanged = !sameEnvironment(config.value.gateway?.environment, mergedEnvironment);
+  const envChanged = !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
 
   // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
   if (wasRunning && !envChanged) {
@@ -1216,22 +1257,26 @@ export async function updateLocalNodeConfig(input: {
     await config.persistNodeSettings(nextValue);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), msg);
+    throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), redactDiagnosticText(msg));
   }
 
   if (!wasRunning) {
     return { ok: true, restarted: false, running: false };
   }
 
+  const previousEnv: Record<string, string | undefined> = { ...process.env };
   try {
+    clearRemovedProcessEnvKeys(previousConfiguredEnv, mergedEnvironment);
     applyGatewayEnvironment(nextValue);
     await manageGateway(config.path, nextValue, 'restart');
     return { ok: true, restarted: true, running: true };
   } catch (restartError) {
     // Atomically restore the previous working configuration and recover the prior running state.
     await atomicPrivate(config.path, originalRaw);
+    restoreProcessEnvSnapshot(previousEnv);
     try {
       const restored = await NodeConfiguration.read(config.path);
+      clearRemovedProcessEnvKeys(mergedEnvironment, restored.value.gateway?.environment ?? {});
       applyGatewayEnvironment(restored.value);
       await manageGateway(restored.path, restored.value, 'start').catch(() =>
         manageGateway(restored.path, restored.value, 'restart'),
@@ -1239,10 +1284,11 @@ export async function updateLocalNodeConfig(input: {
     } catch {
       // Preserve rollback error surface below.
     }
+    const rawErr = restartError instanceof Error ? restartError.message : String(restartError);
     throw new LocalAdminHttpError(
       422,
       'restart_rolled_back',
-      `Restart failed and configuration was rolled back: ${restartError instanceof Error ? restartError.message : String(restartError)}`,
+      `Restart failed and configuration was rolled back: ${redactDiagnosticText(rawErr)}`,
       { rolled_back: true },
     );
   }
