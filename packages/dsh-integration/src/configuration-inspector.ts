@@ -137,43 +137,55 @@ export class ConfigurationInspector {
     return this.inspectCandidate(input, signal, false);
   }
 
-  private async waitForReleaseSlot(signal: AbortSignal | undefined, maxWorkers: number): Promise<void> {
+  private async awaitPendingWithAbort(pending: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> {
+    if (this.closed || signal?.aborted) throw cancelled();
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(cancelled());
+      signal?.addEventListener('abort', onAbort, {once:true});
+    });
+    try {
+      await Promise.race([pending, aborted]);
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async waitForReleaseSlot(signal: AbortSignal | undefined, maxWorkers: number, generation: number): Promise<void> {
     while (this.active < maxWorkers && this.active + this.pendingReleases.size >= maxWorkers && this.pendingReleases.size > 0) {
-      if (this.closed || signal?.aborted) throw cancelled();
-      let onAbort: (() => void) | undefined;
-      const aborted = new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(cancelled());
-        signal?.addEventListener('abort', onAbort, {once:true});
-      });
-      try {
-        await Promise.race([Promise.race(this.pendingReleases), aborted]);
-      } finally {
-        if (onAbort) signal?.removeEventListener('abort', onAbort);
-      }
+      if (this.closed || signal?.aborted || generation !== this.generation) throw cancelled();
+      await this.awaitPendingWithAbort(Promise.race(this.pendingReleases), signal);
     }
   }
 
   private async inspectCandidate(input: ConfigurationInspection, signal: AbortSignal | undefined, fresh: boolean): Promise<unknown> {
     if (this.closed || signal?.aborted) throw cancelled();
+    const generation = this.generation;
     const maxWorkers = this.options.maxWorkers ?? 2;
-    const key = createHash('sha256').update(JSON.stringify([this.generation, input.method, input.config, input.cwd,
+    const key = createHash('sha256').update(JSON.stringify([generation, input.method, input.config, input.cwd,
       input.providers, input.packageManager, input.profilePatch, fresh, !!input.nodeCatalog, !!input.validationOnly])).digest('hex');
     const now = Date.now();
     for (const [id, failure] of this.failures) if (failure.until <= now) this.failures.delete(id);
     const failed = this.failures.get(key);
     if (failed) throw failed.error;
 
-    if (!this.flights.has(key) && this.active < maxWorkers && this.active + this.pendingReleases.size >= maxWorkers) {
-      await this.waitForReleaseSlot(signal, maxWorkers);
-      if (this.closed || signal?.aborted) throw cancelled();
-    }
-
-    if (this.cleanupError && (this.active || this.pendingReleases.size)) {
-      if (this.pendingReleases.size && !this.active) {
-        await Promise.allSettled([...this.pendingReleases]);
+    while (!this.flights.has(key)) {
+      if (this.closed || signal?.aborted || generation !== this.generation) throw cancelled();
+      if (this.cleanupError && (this.active || this.pendingReleases.size)) {
+        if (this.pendingReleases.size && !this.active) {
+          await this.awaitPendingWithAbort(Promise.allSettled([...this.pendingReleases]), signal);
+          continue;
+        }
+        throw this.cleanupError;
       }
-      if (this.cleanupError && (this.active || this.pendingReleases.size)) throw this.cleanupError;
+      if (this.active >= maxWorkers) throw new InspectionError('catalog_busy', 'Capability inspections are busy; retry shortly');
+      if (this.active + this.pendingReleases.size >= maxWorkers) {
+        await this.waitForReleaseSlot(signal, maxWorkers, generation);
+        continue;
+      }
+      break;
     }
+    if (this.closed || signal?.aborted || generation !== this.generation) throw cancelled();
 
     let flight = this.flights.get(key);
     if (!flight) {
@@ -184,7 +196,7 @@ export class ConfigurationInspector {
       if (this.active >= maxWorkers) throw new InspectionError('catalog_busy', 'Capability inspections are busy; retry shortly');
       flight = {
         id: randomUUID(),
-        generation: this.generation,
+        generation,
         agentId: input.config.agentId,
         cwd: input.cwd,
         abort: new AbortController(),

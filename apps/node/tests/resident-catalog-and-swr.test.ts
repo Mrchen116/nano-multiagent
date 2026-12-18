@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { InspectionError, type ConfigurationInspector } from '@nano/dsh-integration/client';
+import { InspectionError, RpcError, type ConfigurationInspector } from '@nano/dsh-integration/client';
 import type { DesktopWorkerProbeItem } from '@nano/product-contracts';
 import { CapabilityRequests } from '../src/capability-requests.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
@@ -87,9 +87,9 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
       levels: ['low', 'medium', 'high'],
     });
 
-    // 2) Fallback on resident_catalog_ineligible preserves requestId/deadlineAt/signal propagation/nodeCatalog.
-    const ineligibleError = Object.assign(new Error('ineligible'), {
-      data: { diagnostic_code: 'resident_catalog_ineligible' },
+    // 2) Fallback on RpcError(resident_catalog_ineligible) preserves requestId/deadlineAt/signal propagation/nodeCatalog.
+    const ineligibleError = new RpcError(-32000, 'ineligible', {
+      diagnostic_code: 'resident_catalog_ineligible',
     });
     residentCatalog.mockRejectedValueOnce(ineligibleError);
     let capturedSignal: AbortSignal | undefined;
@@ -122,19 +122,25 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     );
     expect(inspect).toHaveBeenCalledTimes(2);
 
-    // 4) Must NOT fall back on catalog_cancelled / catalog_timeout / catalog_busy / catalog_cleanup_failed.
+    // 4) Must NOT fall back on catalog_cancelled / catalog_timeout / catalog_busy / catalog_cleanup_failed
+    //    (both InspectionError and RpcError with diagnostic_code).
     for (const code of ['catalog_cancelled', 'catalog_timeout', 'catalog_busy', 'catalog_cleanup_failed'] as const) {
-      residentCatalog.mockRejectedValueOnce(new InspectionError(code, `failed: ${code}`));
-      let errReply: unknown;
-      await requests.catalog(
-        { agent_id: 'a1' },
-        { requestId: `req-${code}`, deadlineAt: Date.now() + 10_000 },
-        async value => { errReply = value; },
-      );
-      if (code === 'catalog_cancelled') {
-        expect(errReply).toBeUndefined();
-      } else {
-        expect(errReply).toMatchObject({ error_code: code });
+      for (const err of [
+        new InspectionError(code, `failed: ${code}`),
+        new RpcError(-32000, `rpc failed: ${code}`, { diagnostic_code: code }),
+      ]) {
+        residentCatalog.mockRejectedValueOnce(err);
+        let errReply: unknown;
+        await requests.catalog(
+          { agent_id: 'a1' },
+          { requestId: `req-${code}`, deadlineAt: Date.now() + 10_000 },
+          async value => { errReply = value; },
+        );
+        if (code === 'catalog_cancelled') {
+          expect(errReply).toBeUndefined();
+        } else {
+          expect(errReply).toMatchObject({ error_code: code });
+        }
       }
     }
     expect(inspect).toHaveBeenCalledTimes(2);

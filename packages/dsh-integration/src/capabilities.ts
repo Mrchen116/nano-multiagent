@@ -77,6 +77,7 @@ export function allowsComputerUseSkill(config: AgentConfiguration | undefined): 
 export class ToolSelection {
   private readonly agents = new Map<Agent, { config: AgentConfiguration; isWorkWorker: boolean; dispose?: () => void }>();
   private changing = false;
+  private suppressCount = 0;
   private nativeDefaults?: Set<string>;
   constructor(
     private readonly ctx: Context,
@@ -85,7 +86,7 @@ export class ToolSelection {
     private readonly dynamicMcpTools: (config: AgentConfiguration) => string[] = () => [],
   ) {
     ctx.on('tools/change', () => {
-      if (this.changing) return;
+      if (this.changing || this.suppressCount > 0) return;
       this.changing = true;
       try { for (const [agent, state] of this.agents) this.refresh(agent, state); }
       finally { this.changing = false; }
@@ -93,10 +94,9 @@ export class ToolSelection {
   }
   /** Suppress live Agent restriction refreshes while sampling an isolated catalog template scope. */
   async withToolChangeSuppressed<T>(fn: () => Promise<T>): Promise<T> {
-    const previous = this.changing;
-    this.changing = true;
+    this.suppressCount += 1;
     try { return await fn(); }
-    finally { this.changing = previous; }
+    finally { this.suppressCount -= 1; }
   }
   /** Snapshot the loaded runtime before Nano mounts product or workspace contributions. */
   captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.schemas().map(tool => tool.name)); }

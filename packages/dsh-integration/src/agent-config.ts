@@ -44,7 +44,7 @@ export class ConfigurationScopes extends Service {
   private readonly globalPluginToolSchemas = new Map<string, CatalogToolSchema>();
   private readonly mountedAgentExtensions = new Map<string, Set<string>>();
   private readonly agentDeclarativeTools = new Map<string, Set<string>>();
-  private readonly agentDeclarativeToolSchemas = new Map<string, Map<string, CatalogToolSchema>>();
+  private readonly agentDeclarativeToolSchemas = new Map<string, Map<string, Map<string, CatalogToolSchema>>>();
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
@@ -109,16 +109,21 @@ export class ConfigurationScopes extends Service {
   globalPluginToolNames(): ReadonlySet<string> { return this.globalPluginTools; }
   /** Return globally mounted declarative plugin tool schemas. */
   globalPluginSchemas(): CatalogToolSchema[] { return [...this.globalPluginToolSchemas.values()]; }
-  /** Return active workspace tool names for `agentId`. */
-  workspaceTools(agentId: string): string[] { return this.extensions.tools(agentId); }
-  /** Return active workspace tool attribution metadata for `agentId`. */
-  workspaceToolMetadata(agentId: string): ReadonlyMap<string, WorkspaceToolMetadata> { return this.extensions.toolMetadata(agentId); }
-  /** Return `{ name, description }` schemas for active live workspace & declarative tools on `agentId`. */
-  liveMountedToolSchemas(agentId: string): CatalogToolSchema[] {
-    const merged = new Map<string, CatalogToolSchema>();
-    for (const schema of this.extensions.liveMountToolSchemas(agentId)) merged.set(schema.name, schema);
-    for (const [name, schema] of this.agentDeclarativeToolSchemas.get(agentId) ?? []) merged.set(name, schema);
-    return [...merged.values()];
+  /** Return active workspace tool names for `(agentId, canonicalAgentHome)`. */
+  liveWorkspaceMountTools(agentId: string, canonicalAgentHome: string): string[] {
+    return this.extensions.liveMountTools(agentId, canonicalAgentHome);
+  }
+  /** Return active workspace tool attribution metadata for `(agentId, canonicalAgentHome)`. */
+  liveWorkspaceMountToolMetadata(agentId: string, canonicalAgentHome: string): ReadonlyMap<string, WorkspaceToolMetadata> {
+    return this.extensions.liveMountToolMetadata(agentId, canonicalAgentHome);
+  }
+  /** Return `{ name, description }` schemas for active live workspace plugin tools on `(agentId, canonicalAgentHome)`. */
+  liveWorkspaceMountToolSchemas(agentId: string, canonicalAgentHome: string): CatalogToolSchema[] {
+    return this.extensions.liveMountToolSchemas(agentId, canonicalAgentHome);
+  }
+  /** Return `{ name, description }` schemas for a specific live declarative extension manifest on `agentId`. */
+  liveAgentExtensionToolSchemas(agentId: string, manifestPath: string): CatalogToolSchema[] {
+    return [...(this.agentDeclarativeToolSchemas.get(agentId)?.get(manifestPath)?.values() ?? [])];
   }
   /** Apply owner plugin changes only while this Agent's sessions are reserved idle. */
   managePlugins(config: AgentConfiguration, command: PluginCommand) {
@@ -238,23 +243,27 @@ export class ConfigurationScopes extends Service {
       }
       if (added.size) {
         const existing = this.agentDeclarativeTools.get(agentId) ?? new Set<string>();
-        const existingSchemas = this.agentDeclarativeToolSchemas.get(agentId) ?? new Map<string, CatalogToolSchema>();
+        const byManifest = this.agentDeclarativeToolSchemas.get(agentId) ?? new Map<string, Map<string, CatalogToolSchema>>();
+        const existingSchemas = byManifest.get(agentManifest) ?? new Map<string, CatalogToolSchema>();
         for (const [name, schema] of added) {
           existing.add(name);
           existingSchemas.set(name, schema);
         }
+        byManifest.set(agentManifest, existingSchemas);
         this.agentDeclarativeTools.set(agentId, existing);
-        this.agentDeclarativeToolSchemas.set(agentId, existingSchemas);
+        this.agentDeclarativeToolSchemas.set(agentId, byManifest);
         ctx.effect(() => () => {
           const current = this.agentDeclarativeTools.get(agentId);
-          const currentSchemas = this.agentDeclarativeToolSchemas.get(agentId);
+          const currentByManifest = this.agentDeclarativeToolSchemas.get(agentId);
+          const currentSchemas = currentByManifest?.get(agentManifest);
           if (current) {
             for (const name of added.keys()) current.delete(name);
             if (!current.size) this.agentDeclarativeTools.delete(agentId);
           }
           if (currentSchemas) {
             for (const name of added.keys()) currentSchemas.delete(name);
-            if (!currentSchemas.size) this.agentDeclarativeToolSchemas.delete(agentId);
+            if (!currentSchemas.size) currentByManifest!.delete(agentManifest);
+            if (!currentByManifest!.size) this.agentDeclarativeToolSchemas.delete(agentId);
           }
         });
       }

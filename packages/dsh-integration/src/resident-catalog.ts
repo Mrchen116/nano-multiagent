@@ -1,6 +1,6 @@
 /** Resident read-only capability catalog without spawning disposable DSH subprocesses or creating Sessions. */
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import ContextRolloverEngine from 'dsh-agent-context';
@@ -56,8 +56,9 @@ export type ResidentCatalogEligibility =
       isIsolatedPreviewHome: boolean;
       contextBundleEnabled: boolean;
       allowGlobalPluginTools: boolean;
-      hasLiveAgentExtensions: boolean;
+      mountedAgentExtensionPath?: string;
       hasLiveWorkspaceMount: boolean;
+      canonicalAgentHome?: string;
     }
   | {
       eligible: false;
@@ -193,8 +194,8 @@ async function isFreshEmptyWorkspace(
     for (const manifest of Object.values(config.extensions ?? {})) {
       if (!manifest) continue;
       if (!isAbsolute(manifest)) return false;
-      const check = await inspectDeclarativeManifest(manifest);
-      if (check.status !== 'absent_or_empty') return false;
+      const present = await lstat(manifest).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
+      if (present) return false;
     }
     return true;
   } catch {
@@ -232,7 +233,7 @@ export async function assessResidentCatalogEligibility(
     allowGlobalPluginTools = true;
   }
 
-  let hasLiveAgentExtensions = false;
+  let mountedAgentExtensionPath: string | undefined;
   const agentManifest = effectiveExtensions?.agent ?? effectiveExtensions?.workspace;
   const agentCheck = await inspectDeclarativeManifest(agentManifest);
   if (agentCheck.status === 'ineligible') return { eligible: false, reason: agentCheck.reason };
@@ -240,7 +241,7 @@ export async function assessResidentCatalogEligibility(
     if (!scopes.hasMountedAgentExtension(config.agentId, agentCheck.path)) {
       return { eligible: false, reason: 'unmounted_agent_extension' };
     }
-    hasLiveAgentExtensions = true;
+    mountedAgentExtensionPath = agentCheck.path;
   }
 
   if (isIsolatedPreviewHome) {
@@ -249,7 +250,7 @@ export async function assessResidentCatalogEligibility(
       isIsolatedPreviewHome: true,
       contextBundleEnabled: true,
       allowGlobalPluginTools,
-      hasLiveAgentExtensions,
+      mountedAgentExtensionPath,
       hasLiveWorkspaceMount: false,
     };
   }
@@ -261,7 +262,7 @@ export async function assessResidentCatalogEligibility(
       isIsolatedPreviewHome: false,
       contextBundleEnabled: true,
       allowGlobalPluginTools,
-      hasLiveAgentExtensions,
+      mountedAgentExtensionPath,
       hasLiveWorkspaceMount: false,
     };
   }
@@ -278,21 +279,24 @@ export async function assessResidentCatalogEligibility(
         isIsolatedPreviewHome: false,
         contextBundleEnabled: scopes.liveMountContextEnabled(config.agentId, canonicalHome) ?? false,
         allowGlobalPluginTools,
-        hasLiveAgentExtensions,
+        mountedAgentExtensionPath,
         hasLiveWorkspaceMount: true,
+        canonicalAgentHome: canonicalHome,
       };
     }
     return { eligible: false, reason: 'unmounted_custom_agent_plugins' };
   }
 
-  const liveContext = canonicalHome ? scopes.liveMountContextEnabled(config.agentId, canonicalHome) : undefined;
+  const hasLiveWorkspaceMount = Boolean(canonicalHome && scopes.hasLiveWorkspaceMount(config.agentId, canonicalHome));
+  const liveContext = hasLiveWorkspaceMount && canonicalHome ? scopes.liveMountContextEnabled(config.agentId, canonicalHome) : undefined;
   return {
     eligible: true,
     isIsolatedPreviewHome: false,
     contextBundleEnabled: liveContext ?? pluginsCheck.contextBundleEnabled,
     allowGlobalPluginTools,
-    hasLiveAgentExtensions,
-    hasLiveWorkspaceMount: Boolean(canonicalHome && scopes.hasLiveWorkspaceMount(config.agentId, canonicalHome)),
+    mountedAgentExtensionPath,
+    hasLiveWorkspaceMount,
+    ...(hasLiveWorkspaceMount && canonicalHome ? { canonicalAgentHome: canonicalHome } : {}),
   };
 }
 
@@ -451,8 +455,13 @@ export async function buildResidentTools(
       if (!byName.has(schema.name)) byName.set(schema.name, schema);
     }
   }
-  if (eligibility.hasLiveWorkspaceMount || eligibility.hasLiveAgentExtensions) {
-    for (const schema of scopes.liveMountedToolSchemas(config.agentId)) {
+  if (eligibility.hasLiveWorkspaceMount && eligibility.canonicalAgentHome) {
+    for (const schema of scopes.liveWorkspaceMountToolSchemas(config.agentId, eligibility.canonicalAgentHome)) {
+      if (!schema.name.startsWith('mcp__') && !byName.has(schema.name)) byName.set(schema.name, schema);
+    }
+  }
+  if (eligibility.mountedAgentExtensionPath) {
+    for (const schema of scopes.liveAgentExtensionToolSchemas(config.agentId, eligibility.mountedAgentExtensionPath)) {
       if (!schema.name.startsWith('mcp__') && !byName.has(schema.name)) byName.set(schema.name, schema);
     }
   }
@@ -476,11 +485,11 @@ export async function buildResidentTools(
       }
     }
   }
-  if (eligibility.hasLiveWorkspaceMount) {
-    for (const name of scopes.workspaceTools(config.agentId)) {
+  if (eligibility.hasLiveWorkspaceMount && eligibility.canonicalAgentHome) {
+    for (const name of scopes.liveWorkspaceMountTools(config.agentId, eligibility.canonicalAgentHome)) {
       if (byName.has(name)) workspaceToolNames.add(name);
     }
-    for (const [name, meta] of scopes.workspaceToolMetadata(config.agentId)) {
+    for (const [name, meta] of scopes.liveWorkspaceMountToolMetadata(config.agentId, eligibility.canonicalAgentHome)) {
       metadata.set(name, meta);
     }
   }

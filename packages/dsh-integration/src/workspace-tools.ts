@@ -196,11 +196,26 @@ export class WorkspaceExtensions {
     }
     return found ? false : undefined;
   }
-  /** Return `{ name, description }` schemas for active workspace plugin tools mounted on this Agent. */
-  liveMountToolSchemas(agentId: string): CatalogToolSchema[] {
+  /** Return active workspace tool names for `(agentId, canonicalAgentHome)`. */
+  liveMountTools(agentId: string, canonicalAgentHome: string): string[] {
+    return [...new Set([...this.mounts]
+      .filter(mount => mount.config.agentId === agentId && mount.canonicalAgentHome === canonicalAgentHome)
+      .flatMap(mount => mount.tools))];
+  }
+  /** Return owning bundle metadata for active workspace tools on `(agentId, canonicalAgentHome)`. */
+  liveMountToolMetadata(agentId: string, canonicalAgentHome: string): ReadonlyMap<string, WorkspaceToolMetadata> {
+    const result = new Map<string, WorkspaceToolMetadata>();
+    for (const mount of this.mounts) {
+      if (mount.config.agentId !== agentId || mount.canonicalAgentHome !== canonicalAgentHome) continue;
+      for (const [name, meta] of mount.toolMetadata) result.set(name, meta);
+    }
+    return result;
+  }
+  /** Return `{ name, description }` schemas for active workspace plugin tools mounted on `(agentId, canonicalAgentHome)`. */
+  liveMountToolSchemas(agentId: string, canonicalAgentHome: string): CatalogToolSchema[] {
     const result = new Map<string, CatalogToolSchema>();
     for (const mount of this.mounts) {
-      if (mount.config.agentId !== agentId) continue;
+      if (mount.config.agentId !== agentId || mount.canonicalAgentHome !== canonicalAgentHome) continue;
       for (const [name, schema] of mount.toolSchemas) result.set(name, schema);
     }
     return [...result.values()];
