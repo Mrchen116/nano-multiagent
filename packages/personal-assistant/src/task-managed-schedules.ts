@@ -75,6 +75,8 @@ export interface MaterializedTaskSchedules {
   forceWaitInspectNodeIds: string[];
   entries: TaskManagedScheduleOpEntry[];
   reusedPreparedOp: boolean;
+  /** True when materialize/replay reused an already-committed op ledger entry (never rolled back on retry error). */
+  reusedCommittedOp?: boolean;
 }
 
 interface Options {
@@ -522,6 +524,9 @@ export class TaskManagedSchedules {
       const wait = this.locateWaitSlot(directArgs, nodeKey);
       if (!wait) return;
       delete wait.schedule;
+      delete wait.next_check_at;
+      delete wait.owner_agent_id;
+      delete wait.session_id;
       if (scheduleId === null) {
         delete wait.schedule_id;
       } else {
@@ -546,7 +551,11 @@ export class TaskManagedSchedules {
     const existingOp = plan.requestKey
       ? this.options.store.managedScheduleOp(plan.agentId, plan.requestKey)
       : undefined;
-    if (existingOp && existingOp.state === 'prepared' && existingOp.entries.length === plan.specs.length) {
+    if (
+      existingOp
+      && (existingOp.state === 'prepared' || existingOp.state === 'committed')
+      && existingOp.entries.length === plan.specs.length
+    ) {
       const byKey = new Map(existingOp.entries.map(e => [e.nodeKey, e]));
       if (plan.specs.every(s => byKey.has(s.nodeKey))) {
         for (const spec of plan.specs) {
@@ -565,6 +574,7 @@ export class TaskManagedSchedules {
           forceWaitInspectNodeIds,
           entries,
           reusedPreparedOp: true,
+          reusedCommittedOp: existingOp.state === 'committed',
         };
       }
     }
@@ -753,7 +763,19 @@ export class TaskManagedSchedules {
         });
       }
 
+      const postDeletes = new Map<string, TaskManagedScheduleRow>();
       for (const row of plan.postCommitDeletes) {
+        postDeletes.set(row.scheduleId, row);
+      }
+      if (plan.action === 'delete' && plan.graphId && Array.isArray(imResult?.deleted_ids)) {
+        const deletedIds = new Set(imResult.deleted_ids.filter((id): id is string => typeof id === 'string'));
+        for (const row of this.options.store.listManagedSchedules(plan.agentId)) {
+          if (row.graphId === plan.graphId && deletedIds.has(row.nodeId)) {
+            postDeletes.set(row.scheduleId, row);
+          }
+        }
+      }
+      for (const row of postDeletes.values()) {
         if (activeScheduleIds.has(row.scheduleId)) continue;
         const deleted = await this.tryDeleteSchedule(plan.agentId, row.sessionId, row.scheduleId);
         if (deleted) {
@@ -772,12 +794,51 @@ export class TaskManagedSchedules {
   }
 
   /**
+   * Build a read-only materialization view for an already-confirmed PA replay.
+   *
+   * Never mints or mutates local schedules: reuses matching ledger entries if present so
+   * ownership rows remain intact and idempotent post-commit deletes can still finish.
+   */
+  materializeForConfirmedReplay(plan: PreparedTaskSchedulePlan): MaterializedTaskSchedules {
+    const directArgs = cloneJson(plan.preparedArgs);
+    const resolvedManagedSchedules: Record<string, string> = {};
+    const entries: TaskManagedScheduleOpEntry[] = [];
+    const existingOp = plan.requestKey
+      ? this.options.store.managedScheduleOp(plan.agentId, plan.requestKey)
+      : undefined;
+    if (
+      existingOp
+      && (existingOp.state === 'prepared' || existingOp.state === 'committed')
+      && existingOp.entries.length === plan.specs.length
+    ) {
+      const byKey = new Map(existingOp.entries.map(e => [e.nodeKey, e]));
+      if (plan.specs.every(s => byKey.has(s.nodeKey))) {
+        for (const spec of plan.specs) {
+          const entry = byKey.get(spec.nodeKey)!;
+          resolvedManagedSchedules[spec.nodeKey] = entry.scheduleId;
+          entries.push(entry);
+        }
+      }
+    }
+    return {
+      plan,
+      directArgs,
+      resolvedManagedSchedules,
+      forceWaitInspectNodeIds: [],
+      entries,
+      reusedPreparedOp: entries.length > 0,
+      reusedCommittedOp: existingOp?.state === 'committed',
+    };
+  }
+
+  /**
    * Roll back newly created or edited local schedules after a definitive IM rejection or PA commit failure.
    * Do NOT call on `write_outcome_unknown` — keep ledger `prepared` so retries reuse identical `schedule_id`s.
    */
   async rollback(materialized: MaterializedTaskSchedules): Promise<void> {
-    const { plan, entries } = materialized;
+    const { plan, entries, reusedCommittedOp } = materialized;
     try {
+      if (reusedCommittedOp) return;
       await this.rollbackEntries(plan.agentId, entries);
       if (plan.requestKey && entries.length > 0) {
         const nowIso = new Date(this.now()).toISOString();

@@ -1895,7 +1895,10 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         hostScheduler.importLegacyDshSchedules(next.agentId);
       }
       const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
-      if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+      if (primary) {
+        hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        store.rebindAgentManagedSchedules(next.agentId, primary.newBinding.sessionId);
+      }
     }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
@@ -1914,6 +1917,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         if (content.trim()) handoffStore.save({agentId:id,conversationId,fromRuntime:transition.fromRuntime,toRuntime:nextRuntime,content});
         globalProduct.recordRuntimeSwitch({...old,conversationId},current,nextRuntime,next.mainRuntimeDisplayName);
         hostScheduler.rebindAgentSessions(id,current.sessionId);
+        store.rebindAgentManagedSchedules(id,current.sessionId);
       }
     }
     if (previous) {

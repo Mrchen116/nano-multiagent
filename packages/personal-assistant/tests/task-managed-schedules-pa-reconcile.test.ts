@@ -204,6 +204,79 @@ describe('TaskManagedSchedules PA review ordering, single_thread reconciliation,
       expect(priv.ok).toBe(true);
       expect(committedPayloads[1]!.resolved_managed_schedules).toEqual({ root: 'sched_2' });
       expect(priv.result.managed_schedules).toEqual([expect.objectContaining({ node_id: 'n1', action: 'created', schedule_id: 'sched_2' })]);
+
+      // CR-C2: PA proposal.state === 'confirmed' replay must never mint duplicate schedules or corrupt ownership.
+      const prevRelayReq = relay.request;
+      relay.request = async (type: string, payload: Record<string, unknown>) => {
+        if (type === 'pa.action.prepare') {
+          return {
+            type: 'result',
+            payload: {
+              ok: true,
+              result: {
+                state: 'confirmed',
+                proposal_ref: 'prop-replay',
+                conversation_id: 'shared-group',
+                result: { graph_id: 'tg_pa', root_node_id: 'n1', revision: 1 },
+              },
+            },
+          };
+        }
+        return prevRelayReq(type, payload);
+      };
+      const replayed = await pa.globalAgent.call(makeProductCall({
+        agentId: 'pa-1', sessionId: 'sess-pa', rootSessionId: 'sess-pa', method: 'task_graph',
+        args: {
+          action: 'create', target: 'shared-group', request_key: 'rk-pa-allow', title: 'Shared reminder',
+          status: 'waiting', assignee: { type: 'agent', id: 'pa-1' },
+          wait: { reason: 'Follow up', schedule: { at: '2026-12-20T04:00:00Z' } },
+        },
+      })) as { ok: boolean; result: { managed_schedules?: Array<Record<string, unknown>> } };
+      expect(replayed.ok).toBe(true);
+      expect(harness.schedules.size).toBe(2);
+      expect(store.managedScheduleById('pa-1', 'sched_1')).toBeDefined();
+      expect(replayed.result.managed_schedules).toEqual([expect.objectContaining({ node_id: 'n1', schedule_id: 'sched_1' })]);
+
+      // CR-C1: PA commitChecked definitive rejection ({ state: 'not_sent' } or { ok: false }) rolls back create & restores reschedule.
+      relay.request = async (type: string, payload: Record<string, unknown>) => {
+        if (type === 'pa.action.prepare') {
+          return { type: 'result', payload: { ok: true, result: { state: 'pure_owner_private_allowed', proposal_ref: 'prop-fail', verdict_ref: 'v-fail', conversation_id: 'private-group' } } };
+        }
+        if (type === 'pa.action.commit') {
+          return { type: 'result', payload: { ok: false, error: { code: 'personal_operation_failed', message: 'version_conflict' } } };
+        }
+        return prevRelayReq(type, payload);
+      };
+      const origRRule = harness.schedules.get('sched_1')!.rrule;
+      const failedCreate = await pa.globalAgent.call(makeProductCall({
+        agentId: 'pa-1', sessionId: 'sess-pa', rootSessionId: 'sess-pa', method: 'task_graph',
+        args: {
+          action: 'create', target: 'private-group', request_key: 'rk-pa-create-fail', title: 'Fail create',
+          status: 'waiting', assignee: { type: 'agent', id: 'pa-1' },
+          wait: { reason: 'Fail', schedule: { at: '2026-12-20T04:00:00Z' } },
+        },
+      })) as { ok: boolean };
+      expect(failedCreate.ok).toBe(false);
+      expect(harness.schedules.size).toBe(2);
+
+      const failedReschedule = await pa.globalAgent.call(makeProductCall({
+        agentId: 'pa-1', sessionId: 'sess-pa', rootSessionId: 'sess-pa', method: 'task_graph',
+        args: {
+          action: 'apply', graph_id: 'tg_pa', base_revision: 1, request_key: 'rk-pa-move-fail', change_note: 'Move',
+          operations: [{ op: 'update_task', node_id: 'n1', patch: { status: 'waiting', wait: { reason: 'Move', schedule: { at: '2026-12-20T06:00:00Z' } } } }],
+        },
+      })) as { ok: boolean };
+      expect(failedReschedule.ok).toBe(false);
+      expect(harness.schedules.get('sched_1')!.rrule).toBe(origRRule);
+
+      // CR-W1: rebindAgentManagedSchedules aligns multi-conversation and retired history sessions to hostScheduler target.
+      store.saveManagedSchedule({
+        scheduleId: 'sched_retired', agentId: 'pa-1', sessionId: 'history:old-sess', conversationId: 'chat-x',
+        graphId: 'tg_x', nodeId: 'n1', createdAt: '2026-12-19T00:00:00Z', updatedAt: '2026-12-19T00:00:00Z',
+      });
+      expect(store.rebindAgentManagedSchedules('pa-1', 'sess-pa-new')).toBeGreaterThanOrEqual(2);
+      expect(store.managedScheduleById('pa-1', 'sched_1')?.sessionId).toBe('sess-pa-new');
+      expect(store.managedScheduleById('pa-1', 'sched_retired')?.sessionId).toBe('sess-pa-new');
     } finally {
       store.close();
       inbox.close();

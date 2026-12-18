@@ -72,7 +72,8 @@ describe('IM Server task-managed schedules: force refresh, live waitHealth, wait
         operations: [{
           op: 'update_task',
           node_id: 'n1',
-          patch: { status: 'waiting', wait: { kind: 'scheduled', reason: 'Wait for report', schedule_id: 'sched-1' } },
+          // Copy old.wait verbatim (including prior next_check_at/owner_agent_id/session_id) to prove CR-W2 forced check still updates next_check_at.
+          patch: { status: 'waiting', wait: { ...created.wait } },
         }],
       },
       ['n1'],
@@ -93,7 +94,8 @@ describe('IM Server task-managed schedules: force refresh, live waitHealth, wait
         operations: [{
           op: 'update_task',
           node_id: 'n1',
-          patch: { status: 'waiting', wait: { kind: 'scheduled', reason: 'Wait for report', schedule_id: 'sched-1' } },
+          // Copy old.wait verbatim (including prior next_check_at/owner_agent_id/session_id) to prove CR-W2 forced check still updates next_check_at.
+          patch: { status: 'waiting', wait: { ...created.wait } },
         }],
       },
       ['n1'],
@@ -358,5 +360,39 @@ describe('IM Server task-managed schedules: force refresh, live waitHealth, wait
     expect(cancelCommit).toMatchObject({ state: 'confirmed' });
     const afterCancel = ctx.gateway.tasks.execute(humanActor, 'get', { graph_id: goodCommit.result.graph_id, view: 'all' });
     expect(afterCancel.nodes[0].wait.schedule_id).toBeUndefined();
+
+    // CR-C1: commitChecked converts TaskGraphError (e.g. version_conflict) into { state: 'not_sent', changed_reason } instead of throwing.
+    const conflictPrep = await pa.actions.prepareChecked(principal, {
+      agent_id: 'a',
+      request_key: 'pa-shared-conflict',
+      task: {
+        action: 'apply',
+        arguments: {
+          graph_id: goodCommit.result.graph_id,
+          base_revision: 1, // stale (current is 2)
+          request_key: 'pa-shared-conflict',
+          change_note: 'Stale reschedule',
+          operations: [{
+            op: 'update_task',
+            node_id: 'n1',
+            patch: { status: 'waiting', wait: { kind: 'scheduled', reason: 'Retry', schedule: { at: '2026-12-20T05:00:00Z' } } },
+          }],
+        },
+      },
+    });
+    const conflictReview = pa.actions.review(principal, {
+      agent_id: 'a',
+      proposal_ref: conflictPrep.proposal_ref,
+      payload_digest: conflictPrep.payload_digest,
+      evidence_digest: conflictPrep.evidence_digest,
+      verdict: { decision: 'allow', reason: 'owner authorized' },
+    });
+    const conflictCommit = await pa.actions.commitChecked(principal, {
+      agent_id: 'a',
+      proposal_ref: conflictPrep.proposal_ref,
+      verdict_ref: conflictReview.verdict_ref,
+      resolved_managed_schedules: { 'op:0': 'sched-shared-1' },
+    });
+    expect(conflictCommit).toMatchObject({ state: 'not_sent', changed_reason: 'version_conflict' });
   });
 });

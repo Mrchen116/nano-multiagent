@@ -607,7 +607,11 @@ export class PersonalAssistant {
       }
       return { ...committed, proposal_ref: proposalRef };
     } catch (error) {
-      managedHook?.unknown();
+      if (error && typeof error === 'object' && 'detail' in error) {
+        if (managedHook) await managedHook.rollback();
+      } else {
+        managedHook?.unknown();
+      }
       throw error;
     }
   }

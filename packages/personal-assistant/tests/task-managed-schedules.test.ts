@@ -170,6 +170,18 @@ describe('TaskManagedSchedules core single-entry flow, guard, rollback, and retr
       expect(seenScheduleIds).toHaveLength(2);
       expect(seenScheduleIds[0]).toBe(seenScheduleIds[1]);
 
+      // Post-commit retry with the same request_key must reuse the committed schedule_id without minting duplicates
+      // and must NOT delete the already-committed live schedule if IM rejects with request_key_reused.
+      mode = 'reject';
+      expect(await pa.globalAgent.call(makeProductCall({
+        method: 'task_graph',
+        args: { action: 'create', target: 'chat-1', request_key: 'rk-retry', title: 'Retry changed', status: 'waiting', assignee: { type: 'agent', id: 'agent-1' }, wait: { reason: 'W', schedule: { at: '2026-12-20T04:00:00Z' } } },
+      }))).toMatchObject({ ok: false, error: { code: 'version_conflict' } });
+      expect(seenScheduleIds).toHaveLength(3);
+      expect(seenScheduleIds[2]).toBe(seenScheduleIds[0]);
+      expect(harness.schedules.has(seenScheduleIds[0]!)).toBe(true);
+      expect(store.managedScheduleOp('agent-1', 'rk-retry')?.state).toBe('committed');
+
       mode = 'reject';
       harness.setRollbackEditFailure('not_future');
       expect(await pa.globalAgent.call(makeProductCall({
@@ -180,6 +192,26 @@ describe('TaskManagedSchedules core single-entry flow, guard, rollback, and retr
         },
       }))).toMatchObject({ ok: false, error: { code: 'version_conflict' } });
       expect(errors.length).toBeGreaterThan(0);
+
+      // Deleting a container node synchronously cleans up managed schedules of descendant nodes listed in deleted_ids.
+      store.saveManagedSchedule({
+        scheduleId: seenScheduleIds[0]!, agentId: 'agent-1', sessionId: 'sess-main', conversationId: 'chat-1',
+        graphId: 'tg_parent', nodeId: 'n3', createdAt: '2026-12-19T00:00:00Z', updatedAt: '2026-12-19T00:00:00Z',
+      });
+      const prevReq = relay.request;
+      relay.request = async (type: string, payload: Record<string, unknown>) => {
+        if (type === 'task_graph.command' && payload.action === 'delete') {
+          return { type: 'task_graph.result', payload: { ok: true, result: { graph_id: 'tg_parent', deleted_ids: ['n2', 'n3'] } } };
+        }
+        return prevReq(type, payload);
+      };
+      const delRes = await pa.globalAgent.call(makeProductCall({
+        method: 'task_graph',
+        args: { action: 'delete', graph_id: 'tg_parent', node_id: 'n2', base_revision: 1, request_key: 'rk-del-tree', change_note: 'Drop branch' },
+      })) as { ok: boolean; result: { managed_schedules?: Array<Record<string, unknown>> } };
+      expect(delRes.ok).toBe(true);
+      expect(delRes.result.managed_schedules).toEqual([{ node_id: 'n3', action: 'deleted', schedule_id: seenScheduleIds[0] }]);
+      expect(harness.schedules.has(seenScheduleIds[0]!)).toBe(false);
     } finally {
       store.close();
       inbox.close();

@@ -685,6 +685,16 @@ export class NodeStore {
     return updated;
   }
 
+  /** Rebind all persisted task-managed schedule rows of an agent to match host scheduler rebinding. */
+  rebindAgentManagedSchedules(agentId: string, toSessionId: string): number {
+    if (!toSessionId) return 0;
+    const nowIso = new Date().toISOString();
+    return Number(
+      this.db.prepare('UPDATE task_managed_schedules SET session_id=?,updated_at=? WHERE agent_id=? AND session_id!=?')
+        .run(toSessionId, nowIso, agentId, toSessionId).changes,
+    );
+  }
+
   /** Read an idempotent managed-schedule orchestration ledger entry by request_key. */
   managedScheduleOp(agentId: string, requestKey: string): TaskManagedScheduleOpRow | undefined {
     const row = this.db.prepare(

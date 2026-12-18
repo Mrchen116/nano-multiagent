@@ -1904,10 +1904,8 @@ export class GlobalAgent {
                   };
                 },
                 commit: async imResult => {
-                  if (!paMaterialized) {
-                    paMaterialized = await this.managedSchedules.materialize(plan);
-                  }
-                  const summaries = await this.managedSchedules.commit(paMaterialized, imResult);
+                  const target = paMaterialized ?? this.managedSchedules.materializeForConfirmedReplay(plan);
+                  const summaries = await this.managedSchedules.commit(target, imResult);
                   return summaries as unknown as Array<Record<string, unknown>>;
                 },
                 rollback: async () => {

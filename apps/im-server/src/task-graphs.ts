@@ -1161,7 +1161,8 @@ export class TaskGraphService {
     }
     for (const n of doc.nodes) if (n.status === 'waiting') {
       const old = graphNode(before, n.id);
-      if (old?.status === 'waiting' && sortedJsonUtf8(old.wait) === sortedJsonUtf8(n.wait)) continue;
+      const hasForcedCheck = waits.some(item => item.node_id === n.id && !item.preserved);
+      if (!hasForcedCheck && old?.status === 'waiting' && sortedJsonUtf8(old.wait) === sortedJsonUtf8(n.wait)) continue;
       if (n.wait.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
         const expMs = Date.parse(n.wait.expires_at);
         if (!(expMs > this.nowMs())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
