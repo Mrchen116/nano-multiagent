@@ -2280,7 +2280,7 @@ export class GlobalAgent {
       if (!stopped && event.type === 'tool/result') this.commitInboxRead(binding, event);
       const run = result.modelRuns?.find(run => run.attempts.some(attempt => attempt.turn === turn));
       if (!stopped && event.type === 'turn/end') {
-        const effectiveTurn = run?.turn ?? turn!;
+        const effectiveTurn = run?.turn ?? turn;
         const terminal = event.data.reason as {
           kind?: string;
           error?: { message?: string; code?: string };
@@ -2302,10 +2302,11 @@ export class GlobalAgent {
           const message = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
           const model = lastAttempt?.route?.model ?? agentConfig?.model;
           const classified = classifyAgentFailure({ code, message, model, mainRuntime:agentConfig?.mainRuntime });
+          const turnId = effectiveTurn !== undefined ? String(effectiveTurn) : `seq:${event.seq}`;
           const details = {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
-            ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
+            turn_id: turnId,
             ...(classified.detail ? { detail: classified.detail } : {}),
             occurred_at,
           };
@@ -2313,9 +2314,11 @@ export class GlobalAgent {
           failure = {...details, ...(code ? {error_code:code} : {})};
         }
         const status = failure ? 'failed' : 'completed';
-        for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
-          await this.receipt(entry.input,status,failure ?? {occurred_at});
-          inbox.confirmReceipt(entry.seq,status);
+        if (effectiveTurn !== undefined) {
+          for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
+            await this.receipt(entry.input,status,failure ?? {occurred_at});
+            inbox.confirmReceipt(entry.seq,status);
+          }
         }
         // CLI queues can merge several notices, and native user/message has no turn field.
         // Acknowledged reads and the as-yet unread dispatches are independent obligations.

@@ -55,6 +55,19 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   addColumn("thread_follows", "reactivated_by_message_id", "TEXT");
   db.exec('CREATE INDEX IF NOT EXISTS messages_thread_root ON messages(thread_root_id, created_at, id)');
   db.exec('CREATE INDEX IF NOT EXISTS messages_thread_page ON messages(conversation_id,thread_root_id) WHERE thread_root_id IS NOT NULL');
+  // Add columns before creating indexes that reference them so legacy DBs upgrade cleanly.
+  addColumn("agent_failure_notices", "thread_root_id", "TEXT NOT NULL DEFAULT ''");
+  addColumn("agent_failure_notices", "turn_id", "TEXT");
+  addColumn("agent_failure_notices", "health_epoch", "INTEGER");
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_turn ON agent_failure_notices(conversation_id, thread_root_id, failed_agent_id, health_epoch, turn_id) WHERE turn_id IS NOT NULL AND health_epoch IS NOT NULL",
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS agent_failure_notices_epoch ON agent_failure_notices(conversation_id, failed_agent_id, health_epoch) WHERE health_epoch IS NOT NULL",
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS agent_failure_bounces_notice ON agent_failure_bounces(notice_message_id, notify_agent_id)",
+  );
   // CREATE TABLE does not upgrade deployed databases. Keep the old company rows
   // intact; new private inserts must choose their scope explicitly.
   db.exec("BEGIN IMMEDIATE");

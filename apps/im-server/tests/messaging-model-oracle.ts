@@ -182,9 +182,14 @@ export function assertMessagingInvariants(model: OracleModel, sut: RealMessaging
         all(db, "SELECT relay_task_id FROM agent_failure_notices WHERE source_message_id=?", messageId)
           .map(row => String(row.relay_task_id)),
       );
-      const regressingFailure = activeRelays.some(
-        r => r.status === "failed" && !failedGlobalNotices.has(String(r.relay_task_id)),
+      const globalAgents = new Set(
+        all(db, "SELECT agent_id FROM agent_profiles WHERE work_mode='global'")
+          .map(row => String(row.agent_id)),
       );
+      const regressingFailure = activeRelays.some((r) => {
+        const agentId = String(JSON.parse(r.payload_json).agent_id ?? "");
+        return r.status === "failed" && !failedGlobalNotices.has(String(r.relay_task_id)) && !globalAgents.has(agentId);
+      });
       const expectedStatus = regressingFailure ? "failed" : "completed";
       expect(msgRow!.delivery_status, `I4 settled status for ${messageId}`).toBe(expectedStatus);
     } else if (tracked.initialPending) {

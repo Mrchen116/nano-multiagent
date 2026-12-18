@@ -290,6 +290,25 @@ describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
       }),
     ).toBe(true);
   });
+
+  it('returns unconsumedInputsForWake strictly ordered by i.seq ASC', () => {
+    const inbox = new InboxStore(':memory:');
+    const m1 = makeInput({ relay_task_id: 'r-seq-1', message: { id: 'm-seq-1', content: 'first', sender_user_id: 'u1', sender_type: 'user', attachments: [] } });
+    const m2 = makeInput({ relay_task_id: 'r-seq-2', message: { id: 'm-seq-2', content: 'second', sender_user_id: 'u1', sender_type: 'user', attachments: [] } });
+    const m3 = makeInput({ relay_task_id: 'r-seq-3', message: { id: 'm-seq-3', content: 'third', sender_user_id: 'u1', sender_type: 'user', attachments: [] } });
+    inbox.acceptRelay(m1, true, false, true);
+    inbox.acceptRelay(m2, true, false, true);
+    inbox.acceptRelay(m3, true, false, true);
+    const wake = inbox.wakePending('personal-agent')!;
+    inbox.notification('personal-agent', 'sess-order', 'inbox-wake:order', () => 'batch', false, undefined, wake);
+    inbox.admitWake('personal-agent', wake, 'sess-order', 'inbox-wake:order');
+    expect(inbox.unconsumedInputsForWake('sess-order', 'inbox-wake:order').map(r => r.relay_task_id)).toEqual([
+      'r-seq-1',
+      'r-seq-2',
+      'r-seq-3',
+    ]);
+    inbox.close();
+  });
 });
 
 describe('GlobalAgent turn/end health reporting and structured failure receipts', () => {
@@ -520,6 +539,70 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       });
     } finally {
       await agent.stop();
+      store.close();
+    }
+  });
+
+  it('injects deterministic fallback turn_id seq:<event.seq> when failed turn/end omits numeric turn', async () => {
+    const { store, inbox, binding } = agentSessionStores({
+      agentId: 'pa',
+      sessionId: 'main-pa-fallback',
+      conversationId: 'global:pa',
+      ownerId: 'owner',
+      cwd: '/tmp',
+      revision: '1',
+    });
+    const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+    const m1 = makeInput({ relay_task_id: 'relay-fb-1', agent_id: 'pa', message: { id: 'm-fb-1', content: '第一个', sender_user_id: 'u1', sender_type: 'user', attachments: [] } });
+    const m2 = makeInput({ relay_task_id: 'relay-fb-2', agent_id: 'pa', message: { id: 'm-fb-2', content: '第二个', sender_user_id: 'u1', sender_type: 'user', attachments: [] } });
+    inbox.acceptRelay(m1, true, false, true);
+    inbox.acceptRelay(m2, true, false, true);
+    const wake = inbox.wakePending('pa')!;
+    inbox.notification('pa', binding.sessionId, 'inbox-wake:fb', () => 'batch', false, undefined, wake);
+    inbox.admitWake('pa', wake, binding.sessionId, 'inbox-wake:fb');
+
+    const events: RuntimeEvent[] = [
+      { seq: 10, type: 'user/message', time: 4000, data: { source: { channel: 'inbox', messageId: 'inbox-wake:fb' } } },
+      { seq: 11, type: 'turn/end', time: 4005, data: { reason: { kind: 'failed', error: { code: '503', message: '503 upstream' } } } },
+    ];
+
+    const agent = createGlobalAgent({
+      nodeId: 'node-1',
+      ownerId: 'owner',
+      store,
+      inbox,
+      agents: [{ agentId: 'pa', revision: '1', mode: 'global', provider: 'zhencan', model: 'claude-opus-5-5', workspace: '/tmp' }],
+      runtime: {
+        async request(method, args: { afterSeq?: number } = {}) {
+          if (method === 'session.work.root') {
+            return { durable: true, events: events.filter(e => e.seq > (args.afterSeq ?? -1)), modelRuns: [], modelVersion: '1', throughSeq: 11, more: false };
+          }
+          if (method === 'session.work.children') return { children: [] };
+          if (method === 'session.work.check') return { rootSettled: false };
+          return { accepted: true };
+        },
+      },
+      relay: {
+        async request(type, payload) {
+          sent.push({ type, payload });
+          return { type: 'ack', payload: {} };
+        },
+      },
+    });
+
+    try {
+      await agent.recover();
+      await flushAsync();
+      const healthReport = sent.find(item => item.type === 'agent.health.report');
+      expect(healthReport?.payload.turn_id).toBe('seq:11');
+      const receipts = sent.filter(item => item.type === 'node.delivery_receipt');
+      expect(receipts).toHaveLength(2);
+      expect(receipts.map(r => r.payload.relay_task_id)).toEqual(['relay-fb-1', 'relay-fb-2']);
+      expect(receipts.every(r => r.payload.turn_id === 'seq:11')).toBe(true);
+    } finally {
+      await agent.stop();
+      inbox.close();
       store.close();
     }
   });
