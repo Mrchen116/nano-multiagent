@@ -47,7 +47,7 @@ def publish(name, value):
 
 def healthy(active=False):
     free = shutil.disk_usage(HOME).free / 2**30
-    if free <= (25 if active else 32) or os.getloadavg()[0] > (25 if active else 7):
+    if free <= (25 if active else 32) or (not active and os.getloadavg()[0] > 7):
         return False
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
@@ -55,7 +55,16 @@ def healthy(active=False):
     return pressure.strip() == b"1"
 
 
+def cpu_busy():
+    # Simulator startup queues many processes. Sample actual CPU idle time.
+    sample = subprocess.check_output(
+        ["/usr/sbin/iostat", "-c", "2", "-w", "1", "-n", "0"], timeout=4
+    )
+    return int(sample.splitlines()[-1].split()[2]) < 10
+
+
 def monitor(proc, job):
+    busy = 0
     deadline = time.monotonic() + 17 * 60
     try:
         while proc.poll() is None:
@@ -63,7 +72,10 @@ def monitor(proc, job):
                 return "cloud"
             if time.monotonic() > deadline:
                 return "fail"
-            time.sleep(2)
+            busy = busy + 1 if cpu_busy() else 0
+            if busy >= 5 and proc.poll() is None:
+                return "cloud"
+            time.sleep(1)
         return {0: "pass", 75: "cloud"}.get(proc.returncode, "fail")
     finally:
         with suppress(ProcessLookupError):
@@ -85,7 +97,8 @@ def cleanup(work):
                 subprocess.run(
                     ["xcrun", "simctl", "delete", device.decode()], timeout=30
                 )
-    shutil.rmtree(work)
+    # Xcode helpers may still unlink temporary files during cancellation.
+    subprocess.run(["/bin/rm", "-rf", str(work)], check=True, timeout=60)
 
 
 def execute(job):
@@ -119,12 +132,19 @@ def execute(job):
             )
             return monitor(proc, job)
     finally:
-        cleanup(work)
-        cache = BASE / "DerivedData"
-        if cache.is_dir():
-            size = subprocess.check_output(["du", "-sk", str(cache)]).split()[0]
-            if int(size) > 5 * 1024**2 or shutil.disk_usage(HOME).free <= 32 * 2**30:
-                shutil.rmtree(cache)
+        try:
+            cleanup(work)
+            trim_cache()
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("cleanup", type(exc).__name__, flush=True)
+
+
+def trim_cache():
+    cache = BASE / "DerivedData"
+    if cache.is_dir():
+        size = subprocess.check_output(["du", "-sk", str(cache)]).split()[0]
+        if int(size) > 5 * 1024**2 or shutil.disk_usage(HOME).free <= 32 * 2**30:
+            shutil.rmtree(cache)
 
 
 def main():
@@ -156,7 +176,11 @@ def main():
                 nonce = job["nonce"]
                 if not last.exists() or nonce != last.read_text():
                     last.write_text(nonce)
-                    result = execute(job)
+                    try:
+                        result = execute(job)
+                    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                        print("execution", type(exc).__name__, flush=True)
+                        result = "fail"
                     if request() == job:
                         publish(nonce, result)
             elif healthy():

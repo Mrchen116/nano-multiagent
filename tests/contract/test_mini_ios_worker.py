@@ -30,7 +30,7 @@ def test_only_pinned_job_and_plain_result(tmp_path, monkeypatch):
         (32, 3, 1, False, True),
         (25, 3, 1, False, False),
         (40, 8, 1, False, True),
-        (40, 30, 1, False, False),
+        (40, 30, 1, False, True),
         (40, 3, 2, False, False),
     ],
 )
@@ -60,3 +60,17 @@ def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
     assert worker.monitor(proc, {"nonce": "a" * 32}) == result
     assert kill.call_args_list == [call(123, signal.SIGTERM), call(123, signal.SIGKILL)]
     proc.wait.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "samples,expected", [([True] * 5, "cloud"), ([True] * 4 + [False, True], "pass")]
+)
+def test_sustained_cpu_pressure(monkeypatch, samples, expected):
+    monkeypatch.setattr(worker, "request", lambda: {})
+    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "cpu_busy", lambda: samples.pop(0))
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.os, "killpg", Mock())
+    proc = Mock(pid=123, returncode=0)
+    proc.poll.side_effect = lambda: None if samples or expected == "cloud" else 0
+    assert worker.monitor(proc, {}) == expected
