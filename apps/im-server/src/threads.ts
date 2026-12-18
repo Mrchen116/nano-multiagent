@@ -209,7 +209,7 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
   const message = one(db, 'SELECT thread_root_id, conversation_id, rowid FROM messages WHERE id=?', messageId);
   if (!message?.thread_root_id) return {};
   const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
-  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content FROM messages m
+  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content,m.attachment_annotation_json FROM messages m
     JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=? AND m.thread_root_id=? AND m.rowid<?
       AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed'
     ORDER BY m.rowid DESC LIMIT ?`,
@@ -219,7 +219,24 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
   const rootExcerpt = excerpt(root?.content);
   let truncated = hasOlderReplies || rootExcerpt.truncated;
   const earlier = earlierRows.map(row => {
-    const item = excerpt(row.content);
+    let rawText = String(row.content ?? '').trim();
+    if (!rawText && typeof row.attachment_annotation_json === 'string') {
+      try {
+        const parsed = JSON.parse(row.attachment_annotation_json) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const items = parsed as Array<{ file_name?: string; comment?: string }>;
+          const first = items[0]!;
+          const summary = items
+            .map(item => (item.file_name ? `[${item.file_name}] ${item.comment ?? ''}` : String(item.comment ?? '')))
+            .filter(Boolean)
+            .join('; ');
+          rawText = summary || String(first.comment ?? '');
+        }
+      } catch {
+        // Ignore malformed legacy annotation JSON.
+      }
+    }
+    const item = excerpt(rawText);
     if (item.truncated) truncated = true;
     return { id: row.id, sender: row.name, represents: paPrincipal(db, message.conversation_id, row.id), excerpt: item.text };
   });

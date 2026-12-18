@@ -325,6 +325,15 @@ struct ChatProcessCounts: Codable, Sendable {
     var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
 }
 
+struct ChatAttachmentAnnotationBatchItem: Codable, Sendable {
+    var attachment_message_id: String
+    var attachment_url: String
+    var file_name: String
+    var content_type: String?
+    var anchor: JSONValue?
+    var comment: String
+}
+
 struct ChatMessage: Codable, Sendable, Identifiable {
     var id: String
     var conversation_id: String
@@ -341,6 +350,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var background_returns: [JSONValue]?
     var reply_process: [JSONValue]?
     var reply_to: ChatReply?
+    var attachment_annotations: [ChatAttachmentAnnotationBatchItem]?
     var work_record_deleted: Bool?
     var isSystemMessage: Bool { system_notice != nil || sender.type == "system" || sender_type == "system" }
 

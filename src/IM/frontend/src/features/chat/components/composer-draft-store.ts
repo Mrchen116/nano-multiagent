@@ -50,6 +50,7 @@ export type ComposerArtifactQuote = {
   label: string;
   excerpt?: string;
   messageId?: string;
+  sourceConversationId?: string;
   attachmentUrl?: string;
 };
 
@@ -491,6 +492,7 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const changed = current.draft !== next.draft
     || current.replyTo?.message_id !== next.replyTo?.message_id
     || (current.replyTo?.quoted_text ?? "") !== (next.replyTo?.quoted_text ?? "")
+    || JSON.stringify(current.artifactQuote ?? null) !== JSON.stringify(next.artifactQuote ?? null)
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
     || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))

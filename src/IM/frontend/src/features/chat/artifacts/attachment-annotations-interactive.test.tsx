@@ -7,6 +7,8 @@ import type { AttachmentAnnotationAnchor, Message } from "../chat-types";
 import {
   applyPersistentTextHighlights,
   capturePdfPageAnchor,
+  clearQueuedDraftsForConversation,
+  clearQueuedDraftsForUser,
   expandAttachmentAnnotations,
   loadQueuedDrafts,
   saveQueuedDrafts,
@@ -60,15 +62,22 @@ afterEach(() => {
 });
 
 describe("attachment annotations persistent drafts, highlights, inspector & image/PDF", () => {
-  it("persists queued drafts in localStorage, captures PDF selections, and highlights clickable quotes", () => {
+  it("persists queued drafts in localStorage scoped by user/conversation, captures PDF selections, and highlights clickable quotes", () => {
     window.localStorage.clear();
     const key = "conv-1:msg-1:/att/1";
-    saveQueuedDrafts(key, [{ id: "d1", anchor: { kind: "lines", start: 2, end: 2 }, content: "Draft note" }]);
-    expect(loadQueuedDrafts(key)).toEqual([
+    saveQueuedDrafts(key, [{ id: "d1", anchor: { kind: "lines", start: 2, end: 2 }, content: "Draft note" }], "user-a");
+    expect(loadQueuedDrafts(key, "user-a")).toEqual([
       { id: "d1", anchor: { kind: "lines", start: 2, end: 2 }, content: "Draft note" },
     ]);
-    saveQueuedDrafts(key, []);
-    expect(loadQueuedDrafts(key)).toEqual([]);
+    // Different user must never see user-a's unsent annotation drafts
+    expect(loadQueuedDrafts(key, "user-b")).toEqual([]);
+    // Revoking conversation purges drafts for that conversation
+    clearQueuedDraftsForConversation("user-a", "conv-1");
+    expect(loadQueuedDrafts(key, "user-a")).toEqual([]);
+    // Sign-out purges all drafts for the user
+    saveQueuedDrafts(key, [{ id: "d2", anchor: { kind: "lines", start: 3, end: 3 }, content: "Private note" }], "user-a");
+    clearQueuedDraftsForUser("user-a");
+    expect(loadQueuedDrafts(key, "user-a")).toEqual([]);
 
     const root = document.createElement("div");
     root.innerHTML = `

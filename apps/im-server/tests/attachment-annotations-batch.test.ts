@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createServer } from '../src/server.js';
+import { threadRelayMetadata } from '../src/threads.js';
 
 async function createBatchFixture() {
   const directory = mkdtempSync(join(tmpdir(), 'im-batch-ann-'));
@@ -150,6 +151,24 @@ describe('Batched multi-annotation messages', () => {
       const hostItem = mainRes.json().items.find((i: any) => i.type === 'message' && i.message.id === hostId);
       expect(hostItem.message.thread.reply_count).toBe(1);
       expect(hostItem.message.thread.recent_replies[0].preview).toContain('Extract MAX_RETRY_EXPONENT');
+
+      // Subsequent thread reply sees non-empty summary excerpt of earlier batched review in threadRelayMetadata
+      const followUpRes = await fx.app.inject({
+        method: 'POST',
+        url: '/im/v1/conversations/grp-batch/messages',
+        headers: fx.aliceHeaders,
+        payload: {
+          sender: { type: 'user', id: fx.alice.user.id },
+          content: 'Got it, will refactor both',
+          thread_root_message_id: hostId,
+        },
+      });
+      expect(followUpRes.statusCode).toBe(201);
+      const relayMeta = threadRelayMetadata(fx.app.im.db, followUpRes.json().id) as {
+        thread_earlier?: Array<{ id: string; excerpt: string }>;
+      };
+      expect(relayMeta.thread_earlier?.[0]?.excerpt).toContain('retry-policy.ts');
+      expect(relayMeta.thread_earlier?.[0]?.excerpt).toContain('Extract MAX_RETRY_EXPONENT');
     } finally {
       await fx.cleanup();
     }

@@ -645,8 +645,8 @@ export function ThreadColumn({
       canWrite,
       setArtifactQuote(quote) {
         if (!canWrite) return;
-        // Structured banner above the thread composer (matches message quote UX, keeps textarea clean).
-        saveRef.current({ artifactQuote: quote, replyTo: undefined });
+        // Structured banner above the thread composer; preserves draft, mentions, replyTo, and attachments non-destructively.
+        saveRef.current({ artifactQuote: quote });
         window.requestAnimationFrame(() => inputRef.current?.focus());
       },
       appendQuote(quoteText: string) {
@@ -745,11 +745,15 @@ export function ThreadColumn({
     }
     const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? []);
     let text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const submittedAttachments = onlyText ? [] : submitted.pending;
+    if (!text && !submittedAttachments.length) return;
     let effectiveReplyTo = submitted.replyTo;
-    if (!effectiveReplyTo && submitted.artifactQuote) {
+    if (submitted.artifactQuote) {
       const aq = submitted.artifactQuote;
       const zh = i18n.language.startsWith("zh");
-      if (aq.messageId) {
+      const sameConversation = !aq.sourceConversationId || aq.sourceConversationId === conversation.id;
+      const inCurrentThread = Boolean(aq.messageId && (aq.messageId === rootId || threadMessagesById.has(aq.messageId)));
+      if (!effectiveReplyTo && sameConversation && inCurrentThread && aq.messageId) {
         const hostMsg = threadMessagesById.get(aq.messageId);
         const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
         effectiveReplyTo = {
@@ -759,20 +763,18 @@ export function ThreadColumn({
           quoted_text: quotedText.slice(0, 1200),
           attachments: hostMsg?.attachments ?? [],
         };
-      } else if (text) {
+      } else {
         const prefix = aq.excerpt
           ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
               .split(/\r?\n/)
               .map((line) => `> ${line}`)
-              .join("\n")}\n\n`
+              .join("\n")}`
           : zh
-            ? `关于 \`${aq.label}\`：`
-            : `Regarding \`${aq.label}\`: `;
-        text = `${prefix}${text}`;
+            ? `关于 \`${aq.label}\``
+            : `Regarding \`${aq.label}\``;
+        text = text ? `${prefix}\n\n${text}` : prefix;
       }
     }
-    const submittedAttachments = onlyText ? [] : submitted.pending;
-    if (!text && !submittedAttachments.length) return;
     setError("");
     stickRef.current = true;
     const submittedUrls = new Set(submittedAttachments.map((item) => item.url));

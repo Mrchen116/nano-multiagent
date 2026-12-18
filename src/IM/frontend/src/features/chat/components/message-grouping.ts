@@ -41,11 +41,15 @@ export function shouldGroupWithPreviousMessage(
   if (!isSameLocalDay(prevMs, currMs)) return false;
 
   if (prev.kind === "history" && curr.kind === "history") {
+    if ((prev.message.sender_type as string | undefined) === "system" || (curr.message.sender_type as string | undefined) === "system") {
+      return false;
+    }
     if (prev.message.sender_type !== curr.message.sender_type) return false;
+    if (prev.message.author !== curr.message.author) return false;
     if (prev.message.sender_user_id && curr.message.sender_user_id) {
       return prev.message.sender_user_id === curr.message.sender_user_id;
     }
-    return prev.message.author === curr.message.author;
+    return true;
   }
 
   const a = prev.message as Message;

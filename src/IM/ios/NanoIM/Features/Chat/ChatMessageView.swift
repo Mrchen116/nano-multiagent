@@ -318,6 +318,29 @@ struct ChatMessageView: View {
                 if let name = notice["source_agent_display_name"].stringValue { Text(name).font(.caption).foregroundStyle(.secondary) }
                 if let targets = notice["updated_targets"].arrayValue { Text(targets.compactMap(\.stringValue).joined(separator: ", ")).font(.caption) }
             }
+            if let batchAnnotations = message.attachment_annotations, !batchAnnotations.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(batchAnnotations.enumerated()), id: \.offset) { idx, item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("re: \(item.file_name)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            if let quote = item.anchor?["quote"].stringValue, !quote.isEmpty {
+                                Text("“\(quote)”")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Text(item.comment)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                        }
+                        if idx < batchAnnotations.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
             if !message.content.isEmpty {
                 let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
                 let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)

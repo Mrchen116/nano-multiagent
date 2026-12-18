@@ -826,10 +826,16 @@ export function MessagePane({
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
     const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? []);
     let wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const submittedAttachments = onlyText ? [] : submittedDraft.pending;
+    if (!wireContent && !submittedAttachments.length) return;
     let effectiveReplyTo = submittedDraft.replyTo;
-    if (!effectiveReplyTo && submittedDraft.artifactQuote) {
+    if (submittedDraft.artifactQuote) {
       const aq = submittedDraft.artifactQuote;
-      if (aq.messageId) {
+      const canUseReplyTarget =
+        !effectiveReplyTo &&
+        Boolean(aq.messageId) &&
+        (!aq.sourceConversationId || aq.sourceConversationId === sourceConversationId);
+      if (canUseReplyTarget && aq.messageId) {
         const hostMsg = mainMessagesById.get(aq.messageId);
         const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
         effectiveReplyTo = {
@@ -839,20 +845,18 @@ export function MessagePane({
           quoted_text: quotedText.slice(0, 1200),
           attachments: hostMsg?.attachments ?? [],
         };
-      } else if (wireContent) {
+      } else {
         const prefix = aq.excerpt
           ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
               .split(/\r?\n/)
               .map(line => `> ${line}`)
-              .join("\n")}\n\n`
+              .join("\n")}`
           : zh
-            ? `关于 \`${aq.label}\`：`
-            : `Regarding \`${aq.label}\`: `;
-        wireContent = `${prefix}${wireContent}`;
+            ? `关于 \`${aq.label}\``
+            : `Regarding \`${aq.label}\``;
+        wireContent = wireContent ? `${prefix}\n\n${wireContent}` : prefix;
       }
     }
-    const submittedAttachments = onlyText ? [] : submittedDraft.pending;
-    if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
     const submittedUrls = new Set(submittedAttachments.map(item => item.url));
     enqueueOptimisticSend({
@@ -960,8 +964,8 @@ export function MessagePane({
       canWrite: canWriteConversation,
       setArtifactQuote(quote) {
         if (!canWriteConversation) return;
-        // Structured banner above the composer (matches message quote UX, keeps textarea clean).
-        editDraftRef.current({ artifactQuote: quote, replyTo: undefined });
+        // Structured banner above the composer; preserves draft, mentions, replyTo, and attachments non-destructively.
+        editDraftRef.current({ artifactQuote: quote });
         window.requestAnimationFrame(() => composerRef.current?.focus());
       },
       appendQuote(quoteText: string) {

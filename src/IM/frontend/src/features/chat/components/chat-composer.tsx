@@ -875,7 +875,7 @@ export function ChatComposer({
           </button>
         </div>
       )}
-      {!replyTo && artifactQuote && (
+      {artifactQuote && (
         <div
           className="chat-composer-reply"
           data-testid="composer-artifact-quote"

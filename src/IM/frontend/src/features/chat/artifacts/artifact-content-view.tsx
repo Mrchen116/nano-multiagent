@@ -1147,7 +1147,11 @@ export function ArtifactContentView({
       label,
       ...(clipped ? { excerpt: clipped } : {}),
       ...(tab.source.kind === "im_attachment" && tab.source.messageId
-        ? { messageId: tab.source.messageId, attachmentUrl: tab.source.href }
+        ? {
+            messageId: tab.source.messageId,
+            sourceConversationId: tab.source.conversationId,
+            attachmentUrl: tab.source.href,
+          }
         : {}),
     };
     if (onQuoteToChat(snippet, payload)) {
@@ -1186,51 +1190,51 @@ export function ArtifactContentView({
 
   const queuedDrafts = useMemo<QueuedDraftAnnotation[]>(() => {
     void queuedDraftsVersion;
-    return loadQueuedDrafts(annotationStorageKey);
-  }, [annotationStorageKey, queuedDraftsVersion]);
+    return loadQueuedDrafts(annotationStorageKey, self);
+  }, [annotationStorageKey, queuedDraftsVersion, self]);
 
   const handleQueueDraft = useCallback(
     (anchor: AttachmentAnnotationAnchor, content: string) => {
-      if (!annotationStorageKey) return;
-      const existing = loadQueuedDrafts(annotationStorageKey);
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next: QueuedDraftAnnotation = {
         id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         anchor,
         content,
       };
-      saveQueuedDrafts(annotationStorageKey, [...existing, next]);
+      saveQueuedDrafts(annotationStorageKey, [...existing, next], self);
       setQueuedDraftsVersion((v) => v + 1);
     },
-    [annotationStorageKey],
+    [annotationStorageKey, self],
   );
 
   const handleUpdateQueuedDraft = useCallback(
     (draftId: string, content: string) => {
-      if (!annotationStorageKey) return;
-      const existing = loadQueuedDrafts(annotationStorageKey);
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.map((d) => (d.id === draftId ? { ...d, content } : d));
-      saveQueuedDrafts(annotationStorageKey, next);
+      saveQueuedDrafts(annotationStorageKey, next, self);
       setQueuedDraftsVersion((v) => v + 1);
     },
-    [annotationStorageKey],
+    [annotationStorageKey, self],
   );
 
   const handleRemoveQueuedDraft = useCallback(
     (draftId: string) => {
-      if (!annotationStorageKey) return;
-      const existing = loadQueuedDrafts(annotationStorageKey);
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.filter((d) => d.id !== draftId);
-      saveQueuedDrafts(annotationStorageKey, next);
+      saveQueuedDrafts(annotationStorageKey, next, self);
       setQueuedDraftsVersion((v) => v + 1);
     },
-    [annotationStorageKey],
+    [annotationStorageKey, self],
   );
 
   const handleClearQueuedDrafts = useCallback(() => {
-    if (!annotationStorageKey) return;
-    saveQueuedDrafts(annotationStorageKey, []);
+    if (!annotationStorageKey || !self) return;
+    saveQueuedDrafts(annotationStorageKey, [], self);
     setQueuedDraftsVersion((v) => v + 1);
-  }, [annotationStorageKey]);
+  }, [annotationStorageKey, self]);
 
   const {
     annotatedLines,
@@ -2245,9 +2249,16 @@ export function ArtifactContentView({
                   fileName={effectiveFileName}
                   wordWrap={wordWrap}
                   matchedLines={findMatches}
+                  annotatedLines={annotatedLines}
+                  draftLines={draftLines}
                   onSelectLine={
-                    canWrite && annotationTarget
-                      ? (lineNum, lineText, rect) =>
+                    annotationTarget
+                      ? (lineNum, lineText, rect) => {
+                          if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                            openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                            return;
+                          }
+                          if (!canWrite) return;
                           openDraftAnchor(
                             {
                               kind: "lines",
@@ -2256,7 +2267,8 @@ export function ArtifactContentView({
                               ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
                             },
                             rect,
-                          )
+                          );
+                        }
                       : undefined
                   }
                 />
@@ -2488,9 +2500,16 @@ export function ArtifactContentView({
             lines={lines}
             fileName={effectiveFileName}
             wordWrap={wordWrap}
+            annotatedLines={annotatedLines}
+            draftLines={draftLines}
             onSelectLine={
-              canWrite && annotationTarget
-                ? (lineNum, lineText, rect) =>
+              annotationTarget
+                ? (lineNum, lineText, rect) => {
+                    if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                      openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                      return;
+                    }
+                    if (!canWrite) return;
                     openDraftAnchor(
                       {
                         kind: "lines",
@@ -2499,7 +2518,8 @@ export function ArtifactContentView({
                         ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
                       },
                       rect,
-                    )
+                    );
+                  }
                 : undefined
             }
           />
@@ -2755,11 +2775,15 @@ function DiffLinesTable({
   lines,
   fileName,
   wordWrap,
+  annotatedLines,
+  draftLines,
   onSelectLine,
 }: {
   lines: string[];
   fileName: string;
   wordWrap: boolean;
+  annotatedLines?: ReadonlySet<number>;
+  draftLines?: ReadonlySet<number>;
   onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
@@ -2772,10 +2796,28 @@ function DiffLinesTable({
           {lines.map((line, idx) => {
             const lineNum = idx + 1;
             const kind = classifyDiffLine(line);
+            const hasDraft = Boolean(draftLines?.has(lineNum));
+            const hasPosted = Boolean(annotatedLines?.has(lineNum));
             return (
-              <tr key={idx} data-anchor-line={lineNum} className={`artifact-diff-row artifact-diff-row--${kind}`}>
+              <tr
+                key={idx}
+                data-anchor-line={lineNum}
+                className={[
+                  "artifact-diff-row",
+                  `artifact-diff-row--${kind}`,
+                  hasDraft ? "artifact-code-row--draft" : hasPosted ? "artifact-code-row--annotated" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
                 <td
-                  className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
+                  className={[
+                    "chat-file-preview-code-ln",
+                    onSelectLine ? "artifact-anchor-gutter-clickable" : "",
+                    hasDraft ? "artifact-anchor-gutter--draft" : hasPosted ? "artifact-anchor-gutter--annotated" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   aria-hidden={!onSelectLine}
                   onClick={
                     onSelectLine

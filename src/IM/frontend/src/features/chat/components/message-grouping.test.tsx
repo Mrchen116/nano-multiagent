@@ -70,6 +70,22 @@ describe("consecutive same-sender message grouping", () => {
     expect(shouldGroupWithPreviousMessage(first, delegated, false)).toBe(false);
     expect(shouldGroupWithPreviousMessage(first, systemMsg, false)).toBe(false);
     expect(shouldGroupWithPreviousMessage(first, externalShadow, false)).toBe(false);
+
+    // Offline/Desktop history entries must not merge different external shadow authors sharing sender_user_id
+    const histA = {
+      kind: "history" as const,
+      message: { id: "h1", root_id: null, author: "Lin", sender_type: "user" as const, sender_user_id: "u1", text: "hi", created_at: "2026-06-15T10:00:00.000Z", position: 1 },
+    };
+    const histB = {
+      kind: "history" as const,
+      message: { id: "h2", root_id: null, author: "Alex", sender_type: "user" as const, sender_user_id: "u1", text: "yo", created_at: "2026-06-15T10:01:00.000Z", position: 2 },
+    };
+    const histA2 = {
+      kind: "history" as const,
+      message: { id: "h3", root_id: null, author: "Lin", sender_type: "user" as const, sender_user_id: "u1", text: "again", created_at: "2026-06-15T10:02:00.000Z", position: 3 },
+    };
+    expect(shouldGroupWithPreviousMessage(histA, histB, false)).toBe(false);
+    expect(shouldGroupWithPreviousMessage(histA, histA2, false)).toBe(true);
   });
 
   it("collapses repeated avatar and sender header in Thread and Main Chat MessageFrame when grouped", () => {

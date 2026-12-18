@@ -27,6 +27,7 @@ export interface ArtifactQuotePayload {
   label: string;
   excerpt?: string;
   messageId?: string;
+  sourceConversationId?: string;
   attachmentUrl?: string;
 }
 

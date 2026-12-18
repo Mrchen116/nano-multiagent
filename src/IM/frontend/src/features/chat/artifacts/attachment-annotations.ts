@@ -1,6 +1,8 @@
 import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
 
+import { desktopScopedKey } from "../../../desktop/desktop-context";
 import type { Message } from "../chat-types";
+import { registerComposerCleanupHooks } from "../components/composer-draft-store";
 import type { ArtifactKind } from "./artifact-types";
 
 /** One individual posted annotation entry expanded from either a single-annotation or batched message. */
@@ -71,16 +73,22 @@ export interface QueuedDraftAnnotation {
   content: string;
 }
 
-const DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
+const DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
+const LEGACY_DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
 const MAX_STORED_ATTACHMENTS = 50;
 const MAX_DRAFTS_PER_ATTACHMENT = 50;
 
-const inMemoryDraftFallback = new Map<string, QueuedDraftAnnotation[]>();
+// Keyed by scoped bucket (`desktopScopedKey(prefix + userId)`) → attachment storageKey → drafts.
+const inMemoryDraftFallback = new Map<string, Map<string, QueuedDraftAnnotation[]>>();
 
-function readAllStoredDrafts(): Record<string, QueuedDraftAnnotation[]> {
+function draftBucketKey(userId: string): string {
+  return desktopScopedKey(`${DRAFT_STORAGE_PREFIX}${userId}`);
+}
+
+function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
   if (typeof window !== "undefined") {
     try {
-      const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = window.localStorage.getItem(bucketKey);
       if (raw) {
         const parsed = JSON.parse(raw) as unknown;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -105,14 +113,17 @@ function readAllStoredDrafts(): Record<string, QueuedDraftAnnotation[]> {
       // Fall back to in-memory store when localStorage is unavailable or corrupted.
     }
   }
+  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
   const fallback: Record<string, QueuedDraftAnnotation[]> = {};
-  for (const [k, v] of inMemoryDraftFallback.entries()) {
-    if (v.length > 0) fallback[k] = v;
+  if (fallbackBucket) {
+    for (const [k, v] of fallbackBucket.entries()) {
+      if (v.length > 0) fallback[k] = v;
+    }
   }
   return fallback;
 }
 
-function writeAllStoredDrafts(all: Record<string, QueuedDraftAnnotation[]>): void {
+function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
   const keys = Object.keys(all);
   const trimmed: Record<string, QueuedDraftAnnotation[]> = {};
   for (const key of keys.slice(-MAX_STORED_ATTACHMENTS)) {
@@ -121,16 +132,21 @@ function writeAllStoredDrafts(all: Record<string, QueuedDraftAnnotation[]>): voi
       trimmed[key] = list.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
     }
   }
-  inMemoryDraftFallback.clear();
-  for (const [k, v] of Object.entries(trimmed)) {
-    inMemoryDraftFallback.set(k, v);
+  if (Object.keys(trimmed).length === 0) {
+    inMemoryDraftFallback.delete(bucketKey);
+  } else {
+    const bucket = new Map<string, QueuedDraftAnnotation[]>();
+    for (const [k, v] of Object.entries(trimmed)) {
+      bucket.set(k, v);
+    }
+    inMemoryDraftFallback.set(bucketKey, bucket);
   }
   if (typeof window !== "undefined") {
     try {
       if (Object.keys(trimmed).length === 0) {
-        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        window.localStorage.removeItem(bucketKey);
       } else {
-        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(trimmed));
+        window.localStorage.setItem(bucketKey, JSON.stringify(trimmed));
       }
     } catch {
       // Ignore quota / private-mode storage errors; in-memory fallback stays active.
@@ -138,27 +154,87 @@ function writeAllStoredDrafts(all: Record<string, QueuedDraftAnnotation[]>): voi
   }
 }
 
-/** Load persisted queued draft annotations for one attachment key. */
-export function loadQueuedDrafts(storageKey: string | null): QueuedDraftAnnotation[] {
-  if (!storageKey) return [];
-  const all = readAllStoredDrafts();
+/** Load persisted queued draft annotations for one attachment scoped to the signed-in user & origin. */
+export function loadQueuedDrafts(
+  storageKey: string | null,
+  userId?: string | null,
+): QueuedDraftAnnotation[] {
+  if (!storageKey || !userId) return [];
+  const all = readAllStoredDrafts(draftBucketKey(userId));
   return all[storageKey] ?? [];
 }
 
-/** Persist the queued draft list for one attachment key (deletes key when empty). */
+/** Persist the queued draft list for one attachment scoped to the signed-in user & origin. */
 export function saveQueuedDrafts(
   storageKey: string | null,
   drafts: readonly QueuedDraftAnnotation[],
+  userId?: string | null,
 ): void {
-  if (!storageKey) return;
-  const all = readAllStoredDrafts();
+  if (!storageKey || !userId) return;
+  const bucketKey = draftBucketKey(userId);
+  const all = readAllStoredDrafts(bucketKey);
   if (drafts.length === 0) {
     delete all[storageKey];
   } else {
     all[storageKey] = [...drafts].slice(0, MAX_DRAFTS_PER_ATTACHMENT);
   }
-  writeAllStoredDrafts(all);
+  writeAllStoredDrafts(bucketKey, all);
 }
+
+/** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
+export function clearQueuedDraftsForConversation(
+  userId: string | null | undefined,
+  conversationId: string,
+): void {
+  if (!userId || !conversationId) return;
+  const bucketKey = draftBucketKey(userId);
+  const prefix = `${conversationId}:`;
+  const all = readAllStoredDrafts(bucketKey);
+  let mutated = false;
+  for (const key of Object.keys(all)) {
+    if (key.startsWith(prefix)) {
+      delete all[key];
+      mutated = true;
+    }
+  }
+  if (mutated) writeAllStoredDrafts(bucketKey, all);
+}
+
+/** Purge persisted and in-memory annotation drafts for one user (or all users when omitted). */
+export function clearQueuedDraftsForUser(userId?: string | null): void {
+  if (userId) {
+    const bucketKey = draftBucketKey(userId);
+    inMemoryDraftFallback.delete(bucketKey);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(bucketKey);
+        window.localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    return;
+  }
+  inMemoryDraftFallback.clear();
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [LEGACY_DRAFT_STORAGE_KEY];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.includes(DRAFT_STORAGE_PREFIX)) toRemove.push(key);
+      }
+      for (const key of toRemove) window.localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
+registerComposerCleanupHooks({
+  onReset: () => clearQueuedDraftsForUser(),
+  onForgetUser: (userId) => clearQueuedDraftsForUser(userId),
+  onForgetConversation: (userId, conversationId) => clearQueuedDraftsForConversation(userId, conversationId),
+});
 
 /** Format a non-negative playback timestamp in seconds as `MM:SS` or `H:MM:SS`. */
 export function formatMediaTimestamp(seconds: number): string {
