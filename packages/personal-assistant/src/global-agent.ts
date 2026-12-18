@@ -1951,6 +1951,9 @@ export class GlobalAgent {
           if (error instanceof TaskManagedScheduleError) {
             return { ok: false, error: { code: error.code, message: error.message } };
           }
+          if (error && typeof error === 'object' && 'detail' in error && (error as { detail?: unknown }).detail) {
+            return { ok: false, error: (error as { detail: unknown }).detail };
+          }
           return { ok: false, error: { code: ['create', 'apply', 'delete'].includes(String(action)) ? 'write_outcome_unknown' : 'source_unavailable',
             message: String(error), request_key: args.request_key } };
         }

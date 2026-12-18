@@ -14,7 +14,6 @@ import { conversationAccess } from './conversation-access.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
 import type { PersonalAgents } from './personal-agent.js';
-import { TaskGraphError } from './task-graphs.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -684,15 +683,6 @@ export class PersonalActions {
     const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)},forceIds):[];
     return this.commit(principal,args,waits);
     } catch(error) {
-      if(error instanceof TaskGraphError) {
-        return {
-          state:'not_sent',
-          changed_reason:error.code,
-          message:error.message,
-          ...(error.details?{details:error.details}:{}),
-          proposal_ref:args.proposal_ref,
-        };
-      }
       if(typeof (error as {statusCode?:number}).statusCode==='number')return {state:'not_sent',changed_reason:(error as Error).message,proposal_ref:args.proposal_ref};
       throw error;
     }

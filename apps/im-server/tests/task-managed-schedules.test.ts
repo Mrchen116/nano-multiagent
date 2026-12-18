@@ -361,7 +361,7 @@ describe('IM Server task-managed schedules: force refresh, live waitHealth, wait
     const afterCancel = ctx.gateway.tasks.execute(humanActor, 'get', { graph_id: goodCommit.result.graph_id, view: 'all' });
     expect(afterCancel.nodes[0].wait.schedule_id).toBeUndefined();
 
-    // CR-C1: commitChecked converts TaskGraphError (e.g. version_conflict) into { state: 'not_sent', changed_reason } instead of throwing.
+    // CR-C1: commitChecked rejects with TaskGraphError (version_conflict), serialized by gateway as structured error so Node rolls back.
     const conflictPrep = await pa.actions.prepareChecked(principal, {
       agent_id: 'a',
       request_key: 'pa-shared-conflict',
@@ -387,12 +387,11 @@ describe('IM Server task-managed schedules: force refresh, live waitHealth, wait
       evidence_digest: conflictPrep.evidence_digest,
       verdict: { decision: 'allow', reason: 'owner authorized' },
     });
-    const conflictCommit = await pa.actions.commitChecked(principal, {
+    await expect(pa.actions.commitChecked(principal, {
       agent_id: 'a',
       proposal_ref: conflictPrep.proposal_ref,
       verdict_ref: conflictReview.verdict_ref,
       resolved_managed_schedules: { 'op:0': 'sched-shared-1' },
-    });
-    expect(conflictCommit).toMatchObject({ state: 'not_sent', changed_reason: 'version_conflict' });
+    })).rejects.toMatchObject({ code: 'version_conflict' });
   });
 });
