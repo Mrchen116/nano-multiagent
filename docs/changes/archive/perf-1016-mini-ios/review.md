@@ -15,3 +15,5 @@
 - ci_review 独立增量 Approved。Node 25.8.2 复现原版 SIGABRT，修正后退出正常，读取日志内容、重新打开追加、访问 ready 元数据或新建回执仍被拒绝。主作者在 Mini 验证重定向 pnpm 11.7.0 可正常启动，沙箱读日志内容、ready 和直连生产 8011 仍失败。
 - validated_at: dfef0be2c
 - ci_review 独立增量 Approved。仅 Mini 包装器影响 SwiftPM 清单与 Swift 编译器子进程，主机与托管 CI 不变，worker.sb 保留。主作者在本机 Xcode 26.4.1 外层沙箱下验证完整包装器解析锁定依赖、Swift 宏类型检查，真实 Mini 编译以 Actions 为准。
+- validated_at: f9bb24159
+- ci_review 独立增量 Approved。核实 iostat 输出、连续五次 CPU 空闲 <10% 的分支与单次恢复重置。注入清理 OSError 后 pass、fail、cloud 均保留。Mini 上实测闲时采样正常。34 项合同测试通过，仍待真实负载复测。
