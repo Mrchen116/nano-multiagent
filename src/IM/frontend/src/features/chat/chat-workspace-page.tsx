@@ -748,12 +748,25 @@ export function ChatWorkspacePage() {
           p.type === "agent"
             ? publicAgents.find(a => a.agent_id === p.id)
             : visibleHumansById.get(uid);
+        const owned =
+          p.type === "agent" && !contact
+            ? agentsQuery.data?.find(a => a.agent_id === p.id)
+            : undefined;
         const username = p.type === "user" ? contact?.username ?? null : null;
+        const agentNodeStatus: "online" | "offline" | "degraded" =
+          contact?.status
+          ?? (owned?.node_status === "online" || owned?.node_status === "degraded" ? owned.node_status : "offline");
         const subtitle =
           p.type === "agent"
             ? contact
               ? formatAgentOwnershipSubtitle(contact, selfUserId, t)
-              : t("chat.identityCard.agentRole")
+              : owned
+                ? formatAgentOwnershipSubtitle(
+                    { role: p.role, owner_user_id: selfUserId ?? undefined },
+                    selfUserId,
+                    t,
+                  )
+                : t("chat.identityCard.agentRole")
             : username
               ? `@${username}`
               : t("chat.contacts.person");
@@ -766,12 +779,19 @@ export function ChatWorkspacePage() {
           username,
           subtitle,
           initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
-          status: p.type === "agent" ? contact?.status ?? "offline" : ("online" as const),
+          status: p.type === "agent" ? agentNodeStatus : ("online" as const),
           ...(p.type === "agent"
             ? {
                 displayStatus: contact
                   ? resolveContactStatus(contact, { is_deleted: p.is_deleted })
-                  : resolveAgentStatus({ node_status: null, health: null, is_deleted: p.is_deleted }),
+                  : resolveAgentStatus({
+                      node_status: owned?.node_status ?? null,
+                      health: owned?.health ?? null,
+                      lifecycle_disabled: owned?.lifecycle_disabled,
+                      lifecycle_stopping: owned?.lifecycle_stopping,
+                      runtime_unavailable: owned?.runtime_unavailable,
+                      is_deleted: p.is_deleted,
+                    }),
               }
             : {}),
         };
@@ -789,7 +809,7 @@ export function ChatWorkspacePage() {
       }
       return item;
     });
-  }, [displayConversation, publicAgents, visibleHumansById, selfUserId, t]);
+  }, [displayConversation, publicAgents, agentsQuery.data, visibleHumansById, selfUserId, t]);
 
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),

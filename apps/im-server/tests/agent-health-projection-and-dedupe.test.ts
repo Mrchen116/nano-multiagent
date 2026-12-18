@@ -176,10 +176,10 @@ describe('feat-926: Agent health projections, group unavailability, turn dedupe,
       turn_id: 'turn-100',
       detail: '503 upstream',
     });
-    const failMsg = app.im.messaging.insertMessage('c_shared', 'u_o1', 'user', '普通消息', [], null, 'completed');
+    const failMsg = app.im.messaging.insertMessage('c_shared', 'u_o1', 'user', '@Agent 1 普通消息', [], null, 'completed');
     db.prepare(
       "INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at) VALUES('r_fail',?, 'c_shared','n1',?, 'k_fail','sent',?,?)",
-    ).run(failMsg.id, JSON.stringify({ agent_id: 'ag1', message: failMsg, metadata: { conversation_type: 'group' } }), ts, ts);
+    ).run(failMsg.id, JSON.stringify({ agent_id: 'ag1', message: failMsg, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts);
     await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
       node_id: 'n1',
       relay_task_id: 'r_fail',

@@ -544,7 +544,8 @@ export class InboxStore {
   /** Read only the dispatch batch, independent of the full unread snapshot shown to the model. */
   unconsumedInputsForWake(session: string, inputId: string): RelayInput[] {
     return this.db.prepare(`SELECT i.payload FROM inbox_dispatches d JOIN inbox i USING(seq)
-      WHERE d.session_id=? AND d.input_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')`)
+      WHERE d.session_id=? AND d.input_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')
+      ORDER BY i.seq ASC`)
       .all(session,inputId).map(row => JSON.parse(String(row.payload)) as RelayInput);
   }
   /** Commit a wake outcome together with the outbox intent so a crash cannot lose an unread retry. */

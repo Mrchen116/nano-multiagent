@@ -2862,4 +2862,98 @@ describe("ChatWorkspacePage — integration", () => {
     await user.type(composer, "a-planner");
     expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Planner"]);
   });
+
+  it("bugfix-1014: group @ mention picker falls back to agentsQuery.data and live-updates degraded warning badge on agent.status_changed", async () => {
+    const user = userEvent.setup();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      // Simulate contacts endpoint omitting owned agent a-planner so mentionCandidates must fall back to agentsQuery.data.
+      if (/\/im\/v1\/contacts/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/im\/v1\/agents(\?|$)/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(
+          JSON.stringify([
+            {
+              agent_id: "a-planner",
+              display_name: "Planner",
+              user_id: "user-uuid-planner",
+              node_id: "node-prod",
+              owner_id: "u-self",
+              description: "",
+              profile_version: 1,
+              default_model: null,
+              workspace_root: null,
+              workspace_is_default: true,
+              node_status: "online",
+              health: { state: "healthy" },
+            },
+            {
+              agent_id: "a-writer",
+              display_name: "Writer",
+              user_id: "user-uuid-writer",
+              node_id: "node-other",
+              owner_id: "u-self",
+              description: "",
+              profile_version: 1,
+              default_model: null,
+              workspace_root: null,
+              workspace_is_default: true,
+              node_status: "online",
+              health: { state: "degraded", failure_category: "model_unavailable" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return baseFetch(input, init);
+    }));
+
+    renderAtRoute("/chat/c2");
+    const composer = await screen.findByRole("textbox");
+    await user.type(composer, "@");
+
+    // Writer is initially degraded via agentsQuery.data fallback; Planner is online (no badge).
+    await waitFor(() => {
+      const writerOpt = screen.getByRole("option", { name: /Writer/ });
+      expect(writerOpt.querySelector(".im-agent-lifecycle-badge.warning")).toBeInTheDocument();
+      expect(writerOpt.querySelector(".chat-avatar-status--degraded")).toBeInTheDocument();
+    });
+    const plannerOptBefore = screen.getByRole("option", { name: /Planner/ });
+    expect(plannerOptBefore.querySelector(".im-agent-lifecycle-badge")).toBeNull();
+
+    // Realtime agent.status_changed(degraded) flips Planner into warning badge immediately via agentsQuery.data dependency.
+    act(() => {
+      emitSharedChatEvent({
+        type: "agent.status_changed",
+        agent_id: "a-planner",
+        status: "online",
+        health: { state: "degraded", failure_category: "model_unavailable" },
+      });
+    });
+    await waitFor(() => {
+      const plannerOpt = screen.getByRole("option", { name: /Planner/ });
+      expect(plannerOpt.querySelector(".im-agent-lifecycle-badge.warning")).toBeInTheDocument();
+      expect(plannerOpt.querySelector(".chat-avatar-status--degraded")).toBeInTheDocument();
+    });
+
+    // Realtime agent.status_changed(healthy) clears Planner's warning badge and restores online dot.
+    act(() => {
+      emitSharedChatEvent({
+        type: "agent.status_changed",
+        agent_id: "a-planner",
+        status: "online",
+        health: { state: "healthy" },
+      });
+    });
+    await waitFor(() => {
+      const plannerOpt = screen.getByRole("option", { name: /Planner/ });
+      expect(plannerOpt.querySelector(".im-agent-lifecycle-badge")).toBeNull();
+      expect(plannerOpt.querySelector(".chat-avatar-status--online")).toBeInTheDocument();
+    });
+  });
 });

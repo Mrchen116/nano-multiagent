@@ -1,4 +1,6 @@
 import { createRef } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -298,6 +300,46 @@ describe("MentionPicker", () => {
 
       screen.getByRole("textbox", { name: "Search" }).focus();
       expect(onClose).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("degraded status badge and global CSS availability (bugfix-1014)", () => {
+    it("renders amber .warning badge + degraded avatar dot for degraded agents, neutral badge for offline/disabled, and no badge for online", () => {
+      const STATUS_CANDIDATES: MentionCandidate[] = [
+        { user_id: "u-a1", agent_id: "a-online", display_name: "Online Bot", initials: "ON", status: "online", displayStatus: "online" },
+        { user_id: "u-a2", agent_id: "a-degraded", display_name: "Degraded Bot", initials: "DG", status: "online", displayStatus: "degraded" },
+        { user_id: "u-a3", agent_id: "a-offline", display_name: "Offline Bot", initials: "OF", status: "offline", displayStatus: "offline" },
+        { user_id: "u-a4", agent_id: "a-disabled", display_name: "Disabled Bot", initials: "DS", status: "online", displayStatus: "disabled" },
+      ];
+      render(<MentionPicker candidates={STATUS_CANDIDATES} query="" onSelect={() => {}} onClose={() => {}} />);
+
+      const onlineOption = screen.getByRole("option", { name: /Online Bot/ });
+      expect(onlineOption.querySelector(".im-agent-lifecycle-badge")).toBeNull();
+      expect(onlineOption.querySelector(".chat-avatar-status--online")).toBeInTheDocument();
+
+      const degradedOption = screen.getByRole("option", { name: /Degraded Bot/ });
+      const degradedBadge = degradedOption.querySelector(".im-agent-lifecycle-badge");
+      expect(degradedBadge).toBeInTheDocument();
+      expect(degradedBadge).toHaveClass("warning");
+      expect(degradedBadge?.textContent).toMatch(/^(异常|Degraded)$/);
+      expect(degradedOption.querySelector(".chat-avatar-status--degraded")).toBeInTheDocument();
+
+      const offlineOption = screen.getByRole("option", { name: /Offline Bot/ });
+      const offlineBadge = offlineOption.querySelector(".im-agent-lifecycle-badge");
+      expect(offlineBadge).toBeInTheDocument();
+      expect(offlineBadge).not.toHaveClass("warning");
+
+      const disabledOption = screen.getByRole("option", { name: /Disabled Bot/ });
+      const disabledBadge = disabledOption.querySelector(".im-agent-lifecycle-badge");
+      expect(disabledBadge).toBeInTheDocument();
+      expect(disabledBadge).not.toHaveClass("warning");
+    });
+
+    it("hoists .im-agent-lifecycle-badge and token-based .warning styles into global.css for cold-start chat views", () => {
+      const globalCss = readFileSync(resolve(__dirname, "../../../styles/global.css"), "utf8");
+      expect(globalCss).toMatch(/\.im-agent-lifecycle-badge\s*\{/);
+      expect(globalCss).toMatch(/\.im-agent-lifecycle-badge\.warning\s*\{[\s\S]*var\(--im-warning\)/);
+      expect(globalCss).toMatch(/\[data-theme="dark"\]\s+\.im-agent-lifecycle-badge\.warning/);
     });
   });
 });
