@@ -91,8 +91,16 @@ type LoadedContent =
   | {
       status: "html_local";
       localBytes: ArrayBuffer;
-      html: string;
       byteLength: number;
+      source:
+        | {
+            status: "text";
+            text: string;
+            truncated: boolean;
+            byteLength: number;
+            totalBytes: number;
+          }
+        | { status: "binary" };
     }
   | {
       status: "svg";
@@ -180,6 +188,25 @@ async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
     reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
     reader.readAsArrayBuffer(blob);
   });
+}
+
+function decodeBoundedUtf8(
+  buf: ArrayBuffer,
+  maxBytes = TEXT_PREVIEW_MAX_BYTES,
+):
+  | { status: "text"; text: string; truncated: boolean; byteLength: number; totalBytes: number }
+  | { status: "binary" } {
+  const truncated = buf.byteLength > maxBytes;
+  const view = new Uint8Array(buf, 0, Math.min(buf.byteLength, maxBytes));
+  for (let i = 0; i < view.length; i += 1) {
+    if (view[i] === 0) return { status: "binary" };
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
+    return { status: "text", text, truncated, byteLength: view.byteLength, totalBytes: buf.byteLength };
+  } catch {
+    return { status: "binary" };
+  }
 }
 
 function readFileAsBoundedText(
@@ -651,8 +678,8 @@ export function ArtifactContentView({
               setState({
                 status: "html_local",
                 localBytes,
-                html: new TextDecoder("utf-8").decode(localBytes),
                 byteLength: localBytes.byteLength,
+                source: decodeBoundedUtf8(localBytes),
               });
               return;
             }
@@ -805,6 +832,9 @@ export function ArtifactContentView({
           setState({ status: "binary", byteLength: readRes.byteLength });
           return;
         }
+        const localSizeHeader = localResponse?.headers?.get("x-crewden-file-size");
+        const localTotalBytes = localSizeHeader ? Number.parseInt(localSizeHeader, 10) : Number.NaN;
+        const totalBytes = Number.isFinite(localTotalBytes) ? localTotalBytes : readRes.totalBytes;
         if (!readRes.truncated) {
           cachedBlobRef.current = new Blob([new Uint8Array(readRes.bytes)], {
             type: src.contentType || "text/plain;charset=utf-8",
@@ -815,7 +845,7 @@ export function ArtifactContentView({
           text: readRes.text,
           truncated: readRes.truncated,
           byteLength: readRes.byteLength,
-          totalBytes: readRes.totalBytes,
+          totalBytes,
         });
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -939,13 +969,16 @@ export function ArtifactContentView({
         totalBytes: state.totalBytes,
       };
     }
-    if (state.status === "html_srcdoc" || state.status === "html_local") {
+    if (state.status === "html_srcdoc") {
       return {
         text: state.html,
         truncated: false,
         byteLength: state.byteLength,
         totalBytes: state.byteLength,
       };
+    }
+    if (state.status === "html_local") {
+      return state.source.status === "text" ? state.source : null;
     }
     if (state.status === "html_url" && viewMode === "raw" && htmlSourceState.status === "text") {
       return htmlSourceState;
@@ -1428,6 +1461,14 @@ export function ArtifactContentView({
           {tab.source.kind === "im_attachment" && (
             desktopDownload.file ? (
               <>
+                <span
+                  className="desktop-download-done"
+                  role="status"
+                  title={desktopDownload.file.path}
+                >
+                  <Check size={12} strokeWidth={2.1} />
+                  {zh ? "已下载" : "Downloaded"}
+                </span>
                 <button
                   type="button"
                   className="artifact-icon-btn"
@@ -1456,13 +1497,19 @@ export function ArtifactContentView({
             ) : desktopDownload.busy && desktopDownload.cancel ? (
               <button
                 type="button"
-                className="artifact-icon-btn"
+                className="artifact-action-btn"
+                data-testid="artifact-download-cancel"
                 onClick={() => void desktopDownload.cancel?.()}
                 disabled={desktopDownload.cancelling}
                 title={desktopDownload.label}
                 aria-label={desktopDownload.label}
               >
                 <CancelIcon />
+                <span>
+                  {desktopDownload.cancelling
+                    ? desktopDownload.label
+                    : desktopDownload.progressText || (zh ? "取消下载" : "Cancel download")}
+                </span>
               </button>
             ) : (
               <button
@@ -1610,8 +1657,24 @@ export function ArtifactContentView({
                 </button>
               )}
               {tab.source.kind === "im_attachment" && (
-                isDesktopClient() && imAttachmentUrl && (desktopDownload.file || desktopDownload.busy || desktopDownload.failed) ? (
+                isDesktopClient() && imAttachmentUrl && (desktopDownload.file || desktopDownload.failed) ? (
                   <DownloadActions download={desktopDownload} />
+                ) : isDesktopClient() && desktopDownload.busy && desktopDownload.cancel ? (
+                  <button
+                    type="button"
+                    className="chat-file-preview-btn chat-file-preview-btn--primary"
+                    onClick={() => void desktopDownload.cancel?.()}
+                    disabled={desktopDownload.cancelling}
+                    aria-label={desktopDownload.label}
+                    title={desktopDownload.label}
+                  >
+                    <CancelIcon />
+                    <span>
+                      {desktopDownload.cancelling
+                        ? desktopDownload.label
+                        : desktopDownload.progressText || (zh ? "取消下载" : "Cancel download")}
+                    </span>
+                  </button>
                 ) : (
                   <button
                     type="button"
@@ -1652,11 +1715,13 @@ export function ArtifactContentView({
                   <span className="chat-composer-attachment-spinner" aria-hidden="true" />
                   <span>{zh ? "正在加载源码…" : "Loading source…"}</span>
                 </div>
-              ) : state.status === "html_url" && (htmlSourceState.status === "binary" || htmlSourceState.status === "error") ? (
+              ) : (state.status === "html_url" && (htmlSourceState.status === "binary" || htmlSourceState.status === "error")) ||
+                  (state.status === "html_local" && state.source.status === "binary") ? (
                 <div className="chat-file-preview-state">
                   <AlertCircle size={26} strokeWidth={1.7} className="chat-file-preview-state-icon" />
                   <p className="chat-file-preview-state-title">
-                    {htmlSourceState.status === "binary"
+                    {(state.status === "html_local" && state.source.status === "binary") ||
+                    (state.status === "html_url" && htmlSourceState.status === "binary")
                       ? zh
                         ? "该 HTML 文件不是 UTF-8 编码，暂不支持源码预览"
                         : "This HTML file is not UTF-8 encoded and cannot be shown as source."

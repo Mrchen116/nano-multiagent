@@ -14,6 +14,7 @@ const desktopMocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   act: vi.fn(),
   preview: vi.fn(),
+  openMail: vi.fn(),
 }));
 
 const authFetchMock = vi.hoisted(() => vi.fn());
@@ -35,6 +36,7 @@ vi.mock("../../../desktop/desktop-api", async () => {
     cancelDesktopAttachment: desktopMocks.cancel,
     actOnDesktopAttachment: desktopMocks.act,
     previewDesktopAttachment: desktopMocks.preview,
+    openDesktopMail: desktopMocks.openMail,
   };
 });
 
@@ -69,6 +71,7 @@ describe("Desktop downloaded attachment integration in Artifact Panel", () => {
     desktopMocks.cancel.mockReset();
     desktopMocks.act.mockReset();
     desktopMocks.preview.mockReset();
+    desktopMocks.openMail.mockReset();
     authFetchMock.mockReset();
     setLanguage("en");
     useAuthStore.setState({
@@ -178,5 +181,86 @@ describe("Desktop downloaded attachment integration in Artifact Panel", () => {
     expect(screen.getByText(/Inline preview is not available/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open file" }));
     await waitFor(() => expect(desktopMocks.act).toHaveBeenCalledWith("dl-zip", "open"));
+  });
+
+  it("routes mailto links in MarkdownArtifactView through DesktopMailLink and honors x-crewden-file-size", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-mail";
+    const saved = {
+      download_id: "dl-mail",
+      file_name: "contact.md",
+      path: "/Users/tester/Downloads/contact.md",
+      byte_size: 2097152,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+    desktopMocks.preview.mockResolvedValue(
+      new Response("[Email Team](mailto:team@example.org)", {
+        status: 200,
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "x-crewden-file-size": "2097152",
+        },
+      }),
+    );
+    desktopMocks.openMail.mockResolvedValue({});
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <WorkspaceHarness href={href} fileName="contact.md" contentType="text/markdown" />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "contact.md · Preview" }));
+
+    const mailLink = await screen.findByRole("link", { name: "Email Team" });
+    expect(screen.getByText(/2(\.0+)?\s*MB/)).toBeTruthy();
+    fireEvent.click(mailLink);
+    await waitFor(() => expect(desktopMocks.openMail).toHaveBeenCalledWith("mailto:team@example.org"));
+  });
+
+  it("renders cancel controls while downloading an unsupported file inside Artifact Panel", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-busy";
+    desktopMocks.status.mockResolvedValue({ items: [] });
+    desktopMocks.save.mockReturnValue(new Promise(() => {}));
+    desktopMocks.cancel.mockResolvedValue({});
+
+    function OpenDirectly() {
+      const ws = useArtifactWorkspace();
+      return (
+        <div>
+          <DesktopDownloadSession />
+          <button
+            type="button"
+            onClick={() =>
+              ws.openArtifact({
+                kind: "im_attachment",
+                href,
+                fileName: "archive.dmg",
+                contentType: "application/octet-stream",
+                conversationId: "conv-1",
+              })
+            }
+          >
+            Open unsupported
+          </button>
+          {ws.isOpen && <ArtifactPanel asDrawer={false} availableRowWidth={1280} />}
+        </div>
+      );
+    }
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <OpenDirectly />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open unsupported" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Download file" }));
+
+    const cancelButtons = await screen.findAllByRole("button", { name: /Cancel download of archive\.dmg/ });
+    expect(cancelButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(cancelButtons[0]);
+    await waitFor(() => expect(desktopMocks.cancel).toHaveBeenCalledTimes(1));
   });
 });

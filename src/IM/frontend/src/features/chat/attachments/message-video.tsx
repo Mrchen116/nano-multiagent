@@ -371,6 +371,7 @@ function PrivateMessageVideo({
               <AttachmentLink
                 href={privateUrl}
                 fileName={name}
+                forceDownload
                 title={zh ? `下载 ${name}` : `Download ${name}`}
                 ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
                 className="chat-message-video-fallback-dl"
@@ -499,6 +500,7 @@ function PrivateMessageVideo({
                 <AttachmentLink
                   href={privateUrl}
                   fileName={name}
+                  forceDownload
                   title={zh ? `下载 ${name}` : `Download ${name}`}
                   ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
                   className="chat-video-modal-btn"
