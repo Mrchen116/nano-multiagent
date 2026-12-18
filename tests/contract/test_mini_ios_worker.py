@@ -74,3 +74,19 @@ def test_sustained_cpu_pressure(monkeypatch, samples, expected):
     proc = Mock(pid=123, returncode=0)
     proc.poll.side_effect = lambda: None if samples or expected == "cloud" else 0
     assert worker.monitor(proc, {}) == expected
+
+
+def test_services_restart_without_privileged_worker():
+    import plistlib
+
+    for role in ("worker", "dispatch"):
+        service = plistlib.loads(
+            (worker.ROOT / f"io.nano.ios-{role}.plist").read_bytes()
+        )
+        assert service["KeepAlive"] is True
+        assert service["ThrottleInterval"] >= 10
+        if role == "worker":
+            assert service["UserName"] == "nanoci"
+            assert service["Nice"] == 12
+        else:
+            assert "UserName" not in service

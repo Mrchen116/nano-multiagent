@@ -23,3 +23,6 @@ CI 在 changes 后仅对本人同仓 PR 运行 Ubuntu 等待作业，不 checkou
 |---|---|---|---|---|
 | M1-ios | 无 | 单组 | CI、scripts、测试、testing.md | [reviewer] 可信分流与不漏测 [worker] 合同测试、Mini 预检、真实 PR |
 仅开发 CI，no spec delta。无产品录屏、数据迁移或正式发行变化。
+
+## 上线修正
+用户要求过载后自动恢复。worker 由 launchd 系统服务以 nanoci 身份启动并保持单实例，静态 plist 仅安装时需要管理员批准，不改变 sudoers。控制器由主账号登录会话 LaunchAgent 维持。资源拒绝只结束当前构建，异常退出后重启不重复执行同一 nonce，也不将失联标绿。FileVault 解锁和主账号登录仍为重启后完整恢复前提。
