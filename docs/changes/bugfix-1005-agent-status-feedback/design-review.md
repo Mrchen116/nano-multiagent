@@ -175,3 +175,27 @@ R1-C1、R1-C2、R3-W1 保持 closed。Round 3 已核实撤回独立内存分类�
 - R5-C1 · accepted。追加真实 Global 任务、模型消费和回复次数核验，录屏及 M1 范围已更新。
 - R5-C2 · accepted。已读交办以当前轮次及短引用定位，丢失原会话时可按现有权限回查，未读与失权分别处理。
 - R5-W1 · accepted。补充锁内系统输入与非交互来源、队列顺序、持久准入和失败反馈。
+
+## Round 6
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，受审版本 `c0bd1f793`。
+- review_mode 为 delta。mode_reason 为补齐 CLI 续做来源、恢复期间的受理顺序与真实模型验收。对比 `ecc896f1b..c0bd1f793`，改动限于设计及审查记录，M1 范围显式纳入两个既有实现包，未改变对外契约和单组安排。
+- started_at = 2026-12-18T11:32:35+09:00
+- completed_at = 2026-12-18T11:33:11+09:00
+- duration = 36s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 5。用户目标、双端设置入口、管理权限、验证与重启分离、DSH 中断判断和 delta 未变，沿用前轮证据。以下结论限于设计可行性，真实模型及客户端结果仍需 Gate 4 核验。
+
+- **R5-C1 · closed**。Author Resolution 已采纳。design.md 第 42、60、75 行要求在隔离 Global 读到任务后暂挂一次请求，实际操作独立测试和确认重启，续做交给真实模型，对照中断前后请求、工具结果、实际回复内容及次数。补入测试、重启、续做与移动菜单录屏，移除了验证后重连的旧例子。受控驱动继续覆盖 CLI 重建等分支。
+- **R5-C2 · closed**。Author Resolution 已采纳。第 41 行补入被中断轮次的会话与消息短引用。复核 `packages/personal-assistant/src/global-agent.ts:2346-2368` 与 `inbox.ts:1430-1449`，完整消费后有会话、轮次及消息序号可定位。关联仍存在的 Inbox 记录并排除撤销来源，可用 `tool-references.ts:103-111,300` 的短引用回查。已读尚未回答时即使 CLI 摘要缺少正文，仍有具体任务依据；未读查 Inbox，失权不猜测。重建摘要保留系统来源。
+- **R5-W1 · closed**。Author Resolution 已采纳。第 40、82 行明确宿主锁内仅为本次系统续做开放准入，普通输入仍被阻挡，确认 accepted 且 durable 后才报告续做，最终释放队列。该顺序针对 `cli-main-runtime.ts:403-430,1165` 的忙碌拒绝与释放时启动队列行为。第 152–187 行的来源映射需按设计将续做识别为非交互系统输入，无新增授权。M1 已列入 cli-runtime 与 dsh-integration。
+
+### Issues 与 Recommendations
+
+无。
