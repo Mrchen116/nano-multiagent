@@ -48,9 +48,10 @@ describe('Agent context projection for partial quotes & attachment annotations',
     );
   });
 
-  it('compacts attachment_annotation IDs via ToolReferences and surfaces structured context in Inbox.read', () => {
+  it('compacts attachment_annotation IDs via ToolReferences and surfaces deduplicated header + attachment_id in Inbox.read', () => {
     const store = new NodeStore(':memory:', 'owner');
     const inbox = new InboxStore(':memory:');
+    inbox.attachToolReferences(store.toolReferences);
     try {
       const ann: AttachmentAnnotationRef = {
         attachment_message_id: '1234567890abcdef1234567890abcdef',
@@ -71,7 +72,7 @@ describe('Agent context projection for partial quotes & attachment annotations',
       expect((projectedAnn.attachment_message_id as string).length).toBeLessThanOrEqual(8);
       expect(String(projectedAnn.attachment_id)).toMatch(/^a_/);
 
-      // Inbox.read includes both readable annotation scope header and structured attachment_annotation
+      // Inbox.read includes readable header with attachment_id without duplicating the structured quote
       inbox.receive({
         relay_task_id: 'rt-1',
         agent_id: 'agent-a',
@@ -97,10 +98,11 @@ describe('Agent context projection for partial quotes & attachment annotations',
       ) as any;
       expect(readRes.messages).toHaveLength(1);
       const msg = readRes.messages[0];
-      expect(msg.content[0].text).toContain('[Attachment annotation on `metrics.csv` · Rows 3–5]');
-      expect(msg.content[0].text).toContain('> APAC,1200,18%');
+      expect(msg.content[0].text).toMatch(/\[Attachment annotation on `metrics\.csv` · Rows 3–5 \(attachment_id=a_[^)]+\)\]/);
+      expect(msg.content[0].text).not.toContain('APAC,1200,18%');
       expect(msg.content[1].text).toContain('Please verify APAC revenue');
       expect(msg.attachment_annotation.file_name).toBe('metrics.csv');
+      expect(msg.attachment_annotation.anchor.quote).toBe('APAC,1200,18%');
       expect(msg.attachment_annotation.attachment_message_id.length).toBeLessThanOrEqual(8);
       expect(msg.attachment_annotation.attachment_id).toMatch(/^a_/);
     } finally {

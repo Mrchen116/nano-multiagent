@@ -55,10 +55,11 @@ export interface MessageVideoProps {
   attachment: Attachment;
   name: string;
   messageId?: string;
+  threadRootMessageId?: string;
 }
 
 /** Render a protected IM video attachment with lazy metadata poster, inline playback, and theater modal. */
-export function MessageVideo({ attachment, name, messageId }: MessageVideoProps) {
+export function MessageVideo({ attachment, name, messageId, threadRootMessageId }: MessageVideoProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const userId = useAuthStore((state) => (state.accessToken ? state.user?.id : undefined));
@@ -101,6 +102,7 @@ export function MessageVideo({ attachment, name, messageId }: MessageVideoProps)
       signedIn={Boolean(userId)}
       name={name}
       messageId={messageId}
+      threadRootMessageId={threadRootMessageId}
     />
   );
 }
@@ -112,6 +114,7 @@ function PrivateMessageVideo({
   signedIn,
   name,
   messageId,
+  threadRootMessageId,
 }: {
   conversationId: string;
   resourceId: string;
@@ -119,6 +122,7 @@ function PrivateMessageVideo({
   signedIn: boolean;
   name: string;
   messageId?: string;
+  threadRootMessageId?: string;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -449,6 +453,7 @@ function PrivateMessageVideo({
                   contentType: state.status === "ready" ? state.meta.contentType : "video/mp4",
                   conversationId,
                   ...(messageId ? { messageId } : {}),
+                  ...(threadRootMessageId ? { threadRootMessageId } : {}),
                 });
               }}
               title={zh ? "在右侧面板打开" : "Open in side panel"}

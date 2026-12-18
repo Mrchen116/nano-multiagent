@@ -1063,6 +1063,13 @@ export class InboxStore {
       const partBlocks = this.parts(input, fragment.seq)[fragment.part] ?? [];
       let chars = 0;
       let images = 0;
+      if (fragment.part === 0 && input.message.attachment_annotation) {
+        const attachmentId = this.toolReferences?.attachmentRef(agent, input.message.attachment_annotation.attachment_url);
+        chars += formatAttachmentAnnotationForAgent(input.message.attachment_annotation, {
+          ...(attachmentId ? { attachmentId } : {}),
+          includeQuote: false,
+        }).length;
+      }
       for (const block of partBlocks) {
         if (typeof block.text === 'string') chars += block.text.length;
         if (typeof block.content_type === 'string' && isRasterImageMime(block.content_type)) images++;
@@ -1126,7 +1133,18 @@ export class InboxStore {
         : parts[fragment.part];
       const content =
         fragment.part === 0 && input.message.attachment_annotation
-          ? [{ type: 'text', text: formatAttachmentAnnotationForAgent(input.message.attachment_annotation) }, ...(baseContent ?? [])]
+          ? [
+              {
+                type: 'text',
+                text: formatAttachmentAnnotationForAgent(input.message.attachment_annotation, {
+                  ...(this.toolReferences
+                    ? { attachmentId: this.toolReferences.attachmentRef(agent, input.message.attachment_annotation.attachment_url) }
+                    : {}),
+                  includeQuote: false,
+                }),
+              },
+              ...(baseContent ?? []),
+            ]
           : baseContent;
       if (input.message.sender_type === 'system') {
         return { id:input.message.id, type:'system', event:sysNotice?.kind, time, content,

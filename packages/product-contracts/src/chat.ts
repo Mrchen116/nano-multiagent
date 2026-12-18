@@ -185,12 +185,12 @@ export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotati
 /** Format an attachment annotation scope header and optional quoted excerpt for Agent consumption. */
 export function formatAttachmentAnnotationForAgent(
   ref: AttachmentAnnotationRef,
-  options?: { attachmentId?: string },
+  options?: { attachmentId?: string; includeQuote?: boolean },
 ): string {
   const location = ref.anchor ? ` · ${formatAttachmentAnnotationAnchorLabel(ref.anchor)}` : '';
   const attPart = options?.attachmentId ? ` (attachment_id=${options.attachmentId})` : '';
   const header = `[Attachment annotation on \`${ref.file_name}\`${location}${attPart}]`;
-  const quote = ref.anchor && 'quote' in ref.anchor ? ref.anchor.quote?.trim() : '';
+  const quote = options?.includeQuote === false ? '' : ref.anchor && 'quote' in ref.anchor ? ref.anchor.quote?.trim() : '';
   if (!quote) return header;
   const quotedLines = quote
     .split(/\r?\n/)

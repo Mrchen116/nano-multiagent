@@ -100,6 +100,75 @@ describe('Partial text quotes & attachment anchored annotations', () => {
       expect(histRes.statusCode).toBe(200);
       const projected = histRes.json().items.find((i: any) => i.message?.id === reply.id)?.message;
       expect(projected?.reply_to?.quoted_text).toBe('Second paragraph about latency budget.');
+
+      // Reject interaction_reply combined with orphan reply_quoted_text or attachment_annotation
+      const badInteractionQuote = await fx.app.inject({
+        method: 'POST',
+        url: '/im/v1/conversations/grp-1/messages',
+        headers: fx.bobHeaders,
+        payload: {
+          sender: { type: 'user', id: fx.bob.user.id },
+          content: 'Card action',
+          reply_quoted_text: 'Should be rejected',
+          interaction_reply: { source_message_id: rootId, action_id: 'submit', fields: [] },
+        },
+      });
+      expect(badInteractionQuote.statusCode).toBe(422);
+
+      const badInteractionAnn = await fx.app.inject({
+        method: 'POST',
+        url: '/im/v1/conversations/grp-1/messages',
+        headers: fx.bobHeaders,
+        payload: {
+          sender: { type: 'user', id: fx.bob.user.id },
+          content: 'Card action',
+          interaction_reply: { source_message_id: rootId, action_id: 'submit', fields: [] },
+          attachment_annotation: {
+            attachment_message_id: rootId,
+            attachment_url: '/im/v1/conversations/grp-1/attachments/a1',
+          },
+        },
+      });
+      expect(badInteractionAnn.statusCode).toBe(422);
+
+      // Copy-on-fork history SQL preserves reply_to_json.quoted_text verbatim
+      const forkedId = 'grp-1-forked';
+      fx.app.im.db.prepare("INSERT INTO conversations(id,title,type,space_id,created_at) VALUES(?,'Forked','group',?,?)").run(forkedId, 'company:default', new Date().toISOString());
+      fx.app.im.db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(forkedId, fx.alice.user.id);
+      const origRow = fx.app.im.db.prepare('SELECT reply_to_json FROM messages WHERE id=?').get(reply.id) as { reply_to_json: string };
+      expect(JSON.parse(origRow.reply_to_json).quoted_text).toBe('Second paragraph about latency budget.');
+      fx.app.im.db.prepare(
+        "INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,reply_to_json,delivery_status,created_at) VALUES('fork-copy',?,?, 'user', ?, ?, 'sent', ?)",
+      ).run(forkedId, fx.bob.user.id, 'Copied reply', origRow.reply_to_json, new Date().toISOString());
+      const forkedHist = await fx.app.inject({
+        method: 'GET',
+        url: `/im/v1/conversations/${forkedId}/messages?view=summary`,
+        headers: fx.aliceHeaders,
+      });
+      expect(forkedHist.statusCode).toBe(200);
+      expect(forkedHist.json().items[0]?.message?.reply_to?.quoted_text).toBe('Second paragraph about latency budget.');
+
+      // External shadow conversations reject attachment annotations with 422
+      fx.app.im.db.prepare(
+        "INSERT INTO conversations(id,title,type,space_id,external_source,created_at) VALUES('ext-1','Feishu Mirror','group',?,'feishu',?)",
+      ).run('company:default', new Date().toISOString());
+      fx.app.im.db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run('ext-1', fx.alice.user.id);
+      const extHost = fx.app.im.messaging.insertMessage('ext-1', fx.alice.user.id, 'user', 'Shadow msg');
+      const extReject = await fx.app.inject({
+        method: 'POST',
+        url: '/im/v1/conversations/ext-1/messages',
+        headers: fx.aliceHeaders,
+        payload: {
+          sender: { type: 'user', id: fx.alice.user.id },
+          content: 'Annotate shadow',
+          thread_root_message_id: extHost.id,
+          attachment_annotation: {
+            attachment_message_id: extHost.id,
+            attachment_url: '/im/v1/conversations/ext-1/attachments/any',
+          },
+        },
+      });
+      expect(extReject.statusCode).toBe(422);
     } finally {
       await fx.cleanup();
     }
@@ -232,6 +301,24 @@ describe('Partial text quotes & attachment anchored annotations', () => {
         },
       });
       expect(wrongAtt.statusCode).toBe(422);
+
+      // Reject out-of-bounds line range (> 1,000,000) to prevent client jump DoS
+      const hugeRange = await fx.app.inject({
+        method: 'POST',
+        url: '/im/v1/conversations/grp-1/messages',
+        headers: fx.bobHeaders,
+        payload: {
+          sender: { type: 'user', id: fx.bob.user.id },
+          content: 'Huge range',
+          thread_root_message_id: hostId,
+          attachment_annotation: {
+            attachment_message_id: hostId,
+            attachment_url: codeAtt.url,
+            anchor: { kind: 'lines', start: 1, end: 5_000_000 },
+          },
+        },
+      });
+      expect(hugeRange.statusCode).toBe(422);
 
       // 5. Filtered GET endpoint returns ONLY annotations for codeAtt (2 items), never mdAtt or general chatter
       const listRes = await fx.app.inject({

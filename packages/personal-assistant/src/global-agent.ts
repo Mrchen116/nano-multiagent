@@ -2754,7 +2754,11 @@ export class GlobalAgent {
         ];
         matchesThread = allMessages.some(msg => {
           const atts = Array.isArray(msg.attachments) ? (msg.attachments as { url?: unknown }[]) : [];
-          return atts.some(att => att?.url === url);
+          if (atts.some(att => att?.url === url)) return true;
+          const contentParts = Array.isArray(msg.content) ? (msg.content as { url?: unknown }[]) : [];
+          if (contentParts.some(part => part?.url === url)) return true;
+          const ann = msg.attachment_annotation as { attachment_url?: unknown } | undefined;
+          return ann?.attachment_url === url;
         });
         const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor ? page.next_cursor : undefined;
         if (!nextCursor || nextCursor === cursor) break;

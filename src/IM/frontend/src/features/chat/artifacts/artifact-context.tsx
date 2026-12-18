@@ -256,11 +256,16 @@ export function ArtifactWorkspaceProvider({
     (rawSource: ArtifactSource) => {
       const key = canonicalArtifactKey(rawSource);
       let source = rawSource;
-      if (source.kind === "im_attachment" && !source.messageId) {
+      if (source.kind === "im_attachment" && (!source.messageId || !source.threadRootMessageId)) {
         const match = mergedInventoryRef.current.find(item => item.key === key);
-        const backfilled = match?.messageId ?? (match?.source.kind === "im_attachment" ? match.source.messageId : undefined);
-        if (backfilled) {
-          source = { ...source, messageId: backfilled };
+        const backfilledId = source.messageId ?? match?.messageId ?? (match?.source.kind === "im_attachment" ? match.source.messageId : undefined);
+        const backfilledRoot = source.threadRootMessageId ?? (match?.source.kind === "im_attachment" ? match.source.threadRootMessageId : undefined);
+        if (backfilledId !== source.messageId || backfilledRoot !== source.threadRootMessageId) {
+          source = {
+            ...source,
+            ...(backfilledId ? { messageId: backfilledId } : {}),
+            ...(backfilledRoot ? { threadRootMessageId: backfilledRoot } : {}),
+          };
         }
       }
       const title = titleForSource(source);
@@ -277,18 +282,26 @@ export function ArtifactWorkspaceProvider({
           const existing = current.tabs[existingIdx]!;
           const existingMessageId = existing.source.kind === "im_attachment" ? existing.source.messageId : undefined;
           const incomingMessageId = source.kind === "im_attachment" ? source.messageId : undefined;
+          const existingRootId = existing.source.kind === "im_attachment" ? existing.source.threadRootMessageId : undefined;
+          const incomingRootId = source.kind === "im_attachment" ? source.threadRootMessageId : undefined;
           const mergedSource =
-            existing.source.kind === "im_attachment" && source.kind === "im_attachment" && !incomingMessageId && existingMessageId
-              ? { ...source, messageId: existingMessageId }
+            existing.source.kind === "im_attachment" && source.kind === "im_attachment"
+              ? {
+                  ...source,
+                  ...((incomingMessageId ?? existingMessageId) ? { messageId: incomingMessageId ?? existingMessageId } : {}),
+                  ...((incomingRootId ?? existingRootId) ? { threadRootMessageId: incomingRootId ?? existingRootId } : {}),
+                }
               : source;
-          const needsMessageIdBackfill =
-            existing.source.kind === "im_attachment" && mergedSource.kind === "im_attachment" && !existingMessageId && Boolean(mergedSource.messageId);
+          const needsMetaBackfill =
+            existing.source.kind === "im_attachment" &&
+            mergedSource.kind === "im_attachment" &&
+            ((!existingMessageId && Boolean(mergedSource.messageId)) || (!existingRootId && Boolean(mergedSource.threadRootMessageId)));
           const sameInline =
             existing.source.kind === "inline_snippet" &&
             mergedSource.kind === "inline_snippet" &&
             existing.source.content === mergedSource.content &&
             existing.source.language === mergedSource.language;
-          const sameNonInline = existing.source.kind === mergedSource.kind && mergedSource.kind !== "inline_snippet" && !needsMessageIdBackfill;
+          const sameNonInline = existing.source.kind === mergedSource.kind && mergedSource.kind !== "inline_snippet" && !needsMetaBackfill;
           // Preserve existing tab object identity on dedupe clicks so active viewers do not re-fetch/reset.
           nextTabs =
             existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameNonInline)

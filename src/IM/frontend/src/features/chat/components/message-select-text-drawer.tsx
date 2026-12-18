@@ -40,9 +40,22 @@ export function MessageSelectTextDrawer({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
+    const onSelectionChange = () => {
+      const el = textareaRef.current;
+      if (!el || document.activeElement !== el) return;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      selectedRangeRef.current = { start, end };
+      const snippet = end > start ? normalizeSelectedQuoteText(readableText.slice(start, end)) : "";
+      setSelectedLength(snippet.length);
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [message, onClose]);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [message, readableText, onClose]);
 
   if (!message || typeof document === "undefined") return null;
 

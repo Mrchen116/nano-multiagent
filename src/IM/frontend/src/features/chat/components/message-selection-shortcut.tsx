@@ -151,6 +151,18 @@ export function MessageSelectionShortcut({
     };
   }, [clearTimer, dismissCurrent, scheduleEvaluation]);
 
+  // Suppress overlapping hover message action toolbars while the selection pill is visible.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (active) {
+      document.documentElement.dataset.imSelectionPillOpen = "true";
+      return () => {
+        delete document.documentElement.dataset.imSelectionPillOpen;
+      };
+    }
+    delete document.documentElement.dataset.imSelectionPillOpen;
+  }, [active]);
+
   if (!active || typeof document === "undefined") return null;
 
   const quoteAllowed = canQuote && canReplyMessage(active.message);

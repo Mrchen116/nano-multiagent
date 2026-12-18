@@ -811,7 +811,14 @@ export class Messaging {
     switch (raw.kind) {
       case 'lines':
       case 'csv-rows': {
-        if (!Number.isInteger(raw.start) || !Number.isInteger(raw.end) || raw.start < 1 || raw.end < raw.start) {
+        if (
+          !Number.isInteger(raw.start) ||
+          !Number.isInteger(raw.end) ||
+          raw.start < 1 ||
+          raw.end < raw.start ||
+          raw.end > 1_000_000 ||
+          raw.end - raw.start > 10_000
+        ) {
           fail(422, `invalid ${raw.kind} anchor range`);
         }
         const quote = cleanQuote(raw.quote);
@@ -1061,7 +1068,7 @@ export class Messaging {
     if (b.interaction_contexts !== undefined && c.type !== 'direct') fail(422, 'Private interaction background is only supported in direct chats');
     if (c.type === 'group' && b.interaction_reply && !b.interaction_reply.action_id && !b.interaction_reply.event)
       fail(422, 'Group interaction state requires an explicit card action');
-    if (b.interaction_reply !== undefined && b.reply_to_message_id !== undefined) fail(422, 'Send quoted replies separately from card actions');
+    if (b.interaction_reply !== undefined && (b.reply_to_message_id !== undefined || Boolean(b.reply_quoted_text?.trim()))) fail(422, 'Send quoted replies separately from card actions');
     if (b.interaction_reply !== undefined && b.attachment_annotation !== undefined) fail(422, 'Send attachment annotations separately from card actions');
     if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');

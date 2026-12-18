@@ -99,6 +99,7 @@ import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
+import { isDesktopSelectionPillEligible } from "./message-selection-utils";
 import { MessageSelectTextDrawer } from "./message-select-text-drawer";
 import {
   editComposerDraft,
@@ -2224,7 +2225,7 @@ export function MessagePane({
                   : undefined
             }
             onSelectTextQuote={
-              isMobile && activeSurface.bodyElement && canReplyMessage(activeMessage) && (
+              (isMobile || !isDesktopSelectionPillEligible()) && activeSurface.bodyElement && canReplyMessage(activeMessage) && (
                 activeSurface.source === "thread"
                   ? Boolean(activeSurface.onReply)
                   : conversation.can_write !== false && !composerBusy
@@ -3549,21 +3550,21 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
           {imageItems.length > 0 && (
             <div className="chat-bubble-attachment-images">
               {imageItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}
           {videoItems.length > 0 && (
             <div className="chat-bubble-attachment-videos">
               {videoItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}
           {fileItems.length > 0 && (
             <div className={`chat-bubble-attachment-files${fileItems.length === 1 ? " chat-bubble-attachment-files--single" : ""}`}>
               {fileItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}

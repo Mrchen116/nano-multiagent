@@ -7262,6 +7262,13 @@ button.chat-message-quote {
 .chat-bubble--user .chat-message-quote > span { color: rgb(68 52 36 / 0.62); }
 
 /* Floating text-selection Copy | Quote pill (desktop fine-pointer) */
+html[data-im-selection-pill-open="true"] .chat-message-toolbar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.chat-bubble-card:has(> .chat-message-quote) > .chat-message-toolbar {
+  top: -28px;
+}
 .chat-selection-pill {
   position: fixed;
   z-index: 60;
@@ -7378,6 +7385,12 @@ button.chat-message-quote {
   resize: none;
   user-select: text;
   -webkit-user-select: text;
+}
+.chat-select-drawer-textarea:focus,
+.chat-select-drawer-textarea:focus-visible {
+  outline: none;
+  border-color: var(--im-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-accent) 18%, transparent);
 }
 .chat-select-drawer-footer {
   display: flex;

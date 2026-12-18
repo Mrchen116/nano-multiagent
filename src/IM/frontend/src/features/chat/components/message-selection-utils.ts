@@ -1,5 +1,5 @@
-/** Maximum length (in UTF-16 code units) persisted for a partial quoted excerpt. */
-export const MAX_SELECTION_QUOTE_LENGTH = 2000;
+/** Maximum length (in UTF-16 code units) persisted for a partial quoted excerpt (matches MAX_REPLY_QUOTED_TEXT_LENGTH). */
+export const MAX_SELECTION_QUOTE_LENGTH = 1200;
 
 export interface SingleMessageSelection {
   messageId: string;

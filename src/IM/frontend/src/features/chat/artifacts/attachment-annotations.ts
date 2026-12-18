@@ -13,7 +13,8 @@ export function formatMediaTimestamp(seconds: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
-const MAX_ANCHOR_QUOTE_LENGTH = 500;
+// Matches MAX_ANNOTATION_QUOTE_LENGTH in @nano/product-contracts.
+const MAX_ANCHOR_QUOTE_LENGTH = 400;
 
 /** Return whether an artifact kind/mode supports one of the 5 anchored annotation kinds. */
 export function isAnnotatableArtifactKind(kind: ArtifactKind, viewMode: "rich" | "raw"): boolean {

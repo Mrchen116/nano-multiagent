@@ -340,7 +340,6 @@ export function ArtifactContentView({
     htmlSourceLoadedRef.current = false;
     setHtmlSourceState({ status: "idle" });
     setAnnotationsOpen(false);
-    setAnnotationCount(0);
     setDraftAnchor(null);
     setHtmlSelectingRegion(false);
     setHighlightedHtmlRegion(null);
@@ -1141,6 +1140,7 @@ export function ArtifactContentView({
     return {
       conversationId: tab.source.conversationId,
       messageId: tab.source.messageId,
+      threadRootMessageId: tab.source.threadRootMessageId,
       attachmentUrl: tab.source.href,
     };
   }, [artifactWorkspace?.conversationSupportsAnnotations, tab.source, effectiveKind, viewMode]);
@@ -1203,11 +1203,10 @@ export function ArtifactContentView({
         }
         const root = bodyRef.current;
         if (!root) return;
-        const rows: HTMLElement[] = [];
-        for (let line = anchor.start; line <= anchor.end; line += 1) {
-          const row = root.querySelector<HTMLElement>(`tr[data-anchor-line="${line}"]`);
-          if (row) rows.push(row);
-        }
+        const rows = Array.from(root.querySelectorAll<HTMLElement>("tr[data-anchor-line]")).filter(row => {
+          const n = Number.parseInt(row.dataset.anchorLine ?? "", 10);
+          return Number.isFinite(n) && n >= anchor.start && n <= anchor.end;
+        });
         flashAnchorElements(rows);
         return;
       }
@@ -1221,11 +1220,10 @@ export function ArtifactContentView({
         }
         const root = bodyRef.current;
         if (!root) return;
-        const rows: HTMLElement[] = [];
-        for (let rowNum = anchor.start; rowNum <= anchor.end; rowNum += 1) {
-          const row = root.querySelector<HTMLElement>(`tr[data-anchor-row="${rowNum}"]`);
-          if (row) rows.push(row);
-        }
+        const rows = Array.from(root.querySelectorAll<HTMLElement>("tr[data-anchor-row]")).filter(row => {
+          const n = Number.parseInt(row.dataset.anchorRow ?? "", 10);
+          return Number.isFinite(n) && n >= anchor.start && n <= anchor.end;
+        });
         flashAnchorElements(rows);
         return;
       }
@@ -2087,8 +2085,10 @@ export function ArtifactContentView({
       </div>
       {annotationTarget && (
         <AttachmentAnnotationsPanel
+          key={`${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`}
           conversationId={annotationTarget.conversationId}
           messageId={annotationTarget.messageId}
+          threadRootMessageId={annotationTarget.threadRootMessageId}
           attachmentUrl={annotationTarget.attachmentUrl}
           canWrite={canWrite}
           zh={zh}

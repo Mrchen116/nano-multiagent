@@ -20,6 +20,7 @@ import {
 export function AttachmentAnnotationsPanel({
   conversationId,
   messageId,
+  threadRootMessageId,
   attachmentUrl,
   canWrite,
   zh,
@@ -33,6 +34,7 @@ export function AttachmentAnnotationsPanel({
 }: {
   conversationId: string;
   messageId: string;
+  threadRootMessageId?: string;
   attachmentUrl: string;
   canWrite: boolean;
   zh: boolean;
@@ -76,7 +78,9 @@ export function AttachmentAnnotationsPanel({
     }
   }, [draftAnchor, expanded]);
 
-  const hostThreadRootId = annotationsQuery.data?.thread_root_message_id ?? messageId;
+  const hostThreadRootId = annotationsQuery.data?.thread_root_message_id ?? threadRootMessageId ?? messageId;
+  const threadRootReady = Boolean(annotationsQuery.data?.thread_root_message_id || threadRootMessageId);
+  const submitBlockedByLoad = !threadRootReady && (annotationsQuery.isLoading || annotationsQuery.isError);
 
   const postMutation = useMutation({
     mutationFn: async (payload: { content: string; anchor: AttachmentAnnotationAnchor }) => {
@@ -111,7 +115,7 @@ export function AttachmentAnnotationsPanel({
 
   function handleSubmit(event?: React.FormEvent) {
     event?.preventDefault();
-    if (!canWrite || !draftAnchor || postMutation.isPending) return;
+    if (!canWrite || !draftAnchor || postMutation.isPending || submitBlockedByLoad) return;
     const trimmed = comment.trim();
     if (!trimmed) return;
     setSubmitError(null);
@@ -188,13 +192,22 @@ export function AttachmentAnnotationsPanel({
               type="submit"
               className="artifact-annotations-submit"
               data-testid="artifact-annotation-submit"
-              disabled={postMutation.isPending || !comment.trim()}
+              disabled={postMutation.isPending || submitBlockedByLoad || !comment.trim()}
               aria-label={zh ? "发送批注" : "Post annotation"}
             >
               <Send size={13} strokeWidth={2} aria-hidden="true" />
               <span>{postMutation.isPending ? (zh ? "发送中" : "Sending") : (zh ? "发送" : "Post")}</span>
             </button>
           </div>
+          {annotationsQuery.isError && !threadRootReady && (
+            <p className="artifact-annotations-error" role="alert">
+              {zh ? "无法定位原话题，请重试加载批注。" : "Unable to resolve host thread. Retry loading annotations."}
+              {" "}
+              <button type="button" className="artifact-annotations-thread-link" onClick={() => void annotationsQuery.refetch()}>
+                {zh ? "重试" : "Retry"}
+              </button>
+            </p>
+          )}
           {submitError && (
             <p className="artifact-annotations-error" role="alert">
               {submitError}
