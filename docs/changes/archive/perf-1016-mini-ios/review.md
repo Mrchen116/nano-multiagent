@@ -11,3 +11,5 @@
 - validated_at: 53d110184
 - validated_at: f6402395d
 - ci_review 独立增量复核 d186ee211..f6402395d Approved。四组状态模拟通过，仅在作业本身运行时接受排队中的工作流，完成态拒绝。仅检索最近 30 条 PR 工作流，超出窗口走托管。
+- validated_at: 9686952e8
+- ci_review 独立增量 Approved。Node 25.8.2 复现原版 SIGABRT，修正后退出正常，读取日志内容、重新打开追加、访问 ready 元数据或新建回执仍被拒绝。主作者在 Mini 验证重定向 pnpm 11.7.0 可正常启动，沙箱读日志内容、ready 和直连生产 8011 仍失败。
