@@ -8,6 +8,7 @@ import { AttachmentChip } from "./attachment-chip";
 const api = vi.hoisted(() => ({
   saveDesktopAttachment: vi.fn(),
   desktopAttachmentStatus: vi.fn(),
+  previewDesktopAttachment: vi.fn(),
   openDesktopMail: vi.fn(),
   cancelDesktopAttachment: vi.fn(),
   actOnDesktopAttachment: vi.fn(),
@@ -48,6 +49,7 @@ function showFile() {
 
 beforeEach(() => {
   setLanguage("en");
+  api.previewDesktopAttachment.mockImplementation(async () => new Response("local copy"));
   api.desktopAttachmentStatus.mockResolvedValue({items: []});
   useAuthStore.setState({ accessToken: "token", user: { id: "self" } as never });
   render(<DesktopDownloadSession />);
@@ -69,8 +71,9 @@ test("only a committed save offers the actual destination and receipt-bound acti
   expect(screen.getByTitle(saved.path)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Show in File Explorer" }));
   expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "reveal");
-  const open = await screen.findByRole("button", { name: "Open file" });
-  await waitFor(() => expect(open).toBeEnabled());
+  await waitFor(() => expect(screen.getByTitle(saved.path)).toBeEnabled());
+  fireEvent.contextMenu(screen.getByTitle(saved.path));
+  const open = screen.getByRole("menuitem", { name: "Open file" });
   api.actOnDesktopAttachment.mockRejectedValueOnce({ code: "download_changed" });
   fireEvent.click(open);
   expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
@@ -223,7 +226,7 @@ test("keeps independent downloads on the matching card until its own conversatio
   act(() => window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c1" })));
   await act(async () => pending.resolve(saved));
   expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
-  const button = screen.getByRole("button", { name: "Open file" });
+  const button = screen.getByTitle(saved.path);
   act(() => button.focus());
   act(() => vi.advanceTimersByTime(8000));
   expect(button).toHaveFocus();
@@ -237,8 +240,10 @@ test("restores a saved file on mount without starting a new transfer, and checks
   api.desktopAttachmentStatus.mockResolvedValueOnce({ items: [{ source: path, file: saved }] });
   const { container } = render(<AttachmentChip attachment={{ url: path, content_type: "text/plain", file_name: "report.txt" }} />);
   expect(await within(container).findByText("Downloaded")).toBeVisible();
-  fireEvent.click(within(container).getByRole("button", { name: /Open file/ }));
-  expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
+  fireEvent.click(within(container).getByRole("button", { name: /Preview/ }));
+  expect(await screen.findByText("local copy")).toBeVisible();
+  expect(api.actOnDesktopAttachment).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
   expect(api.saveDesktopAttachment).not.toHaveBeenCalled();
   api.desktopAttachmentStatus.mockResolvedValueOnce({ items: [{ source: path }] });
   fireEvent(window, new Event("focus"));
@@ -253,7 +258,7 @@ test("the saved card keeps preview, reveal and explicit re-download in its conte
   fireEvent.contextMenu(card);
   expect(screen.getByRole("menuitem", { name: "Show in File Explorer" })).toBeVisible();
   fireEvent.click(screen.getByRole("menuitem", { name: "Preview" }));
-  expect(await screen.findByText("report body")).toBeVisible();
+  expect(await screen.findByText("local copy")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
   expect(api.saveDesktopAttachment).toHaveBeenCalledOnce();
   fireEvent.contextMenu(card);
@@ -280,7 +285,8 @@ test.each(["download_cancelled", "download_interrupted"])("keeps the previous lo
   fireEvent.click(showFile());
   fireEvent.contextMenu(await screen.findByTitle(saved.path));
   fireEvent.click(screen.getByRole("menuitem", { name: "Download again" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open file" }));
+  fireEvent.contextMenu(await screen.findByTitle(saved.path));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open file" }));
   expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
 });
 
@@ -306,4 +312,63 @@ test.each(["preview","video"])("shows transfer progress in the %s download contr
   fireEvent.click(control);
   expect(api.cancelDesktopAttachment).toHaveBeenCalledOnce();
   await act(async () => pending.reject({ code: "download_cancelled" }));
+});
+
+test("clicking a downloaded file previews local bytes without launching an app", async () => {
+  api.saveDesktopAttachment.mockResolvedValueOnce(saved);
+  fireEvent.click(showFile());
+  fireEvent.click(await screen.findByTitle(saved.path));
+  expect(await screen.findByText("local copy")).toBeVisible();
+  expect(api.actOnDesktopAttachment).not.toHaveBeenCalled();
+  expect(screen.queryByText("report body")).toBeNull();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Open file" }));
+  expect(api.actOnDesktopAttachment).toHaveBeenCalledWith("receipt", "open");
+});
+
+test("checks the saved copy on a click before the initial status query finishes", async () => {
+  const pending = Promise.withResolvers<{ items: { source: string; file: typeof saved }[] }>();
+  api.desktopAttachmentStatus.mockReturnValue(pending.promise);
+  showFile();
+  fireEvent.click(screen.getByRole("button", { name: /Preview/ }));
+  expect(screen.queryByText("report body")).toBeNull();
+  await act(async () => pending.resolve({ items: [{ source: path, file: saved }] }));
+  expect(await screen.findByText("local copy")).toBeVisible();
+  expect(api.previewDesktopAttachment).toHaveBeenCalledWith(path, "receipt", "text", expect.any(AbortSignal));
+});
+
+test("an invalidated file falls back to the original preview without launching another app", async () => {
+  api.saveDesktopAttachment.mockResolvedValueOnce(saved);
+  api.previewDesktopAttachment.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  fireEvent.click(showFile());
+  fireEvent.click(await screen.findByTitle(saved.path));
+  expect(await screen.findByText("report body")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Download report.txt" })).toBeEnabled();
+  expect(api.actOnDesktopAttachment).not.toHaveBeenCalled();
+});
+
+test("a saved unsupported attachment stays inside IM and offers explicit actions", async () => {
+  api.desktopAttachmentStatus.mockResolvedValue({ items: [{ source: path, file: { ...saved, file_name: "data.zip", can_open: false } }] });
+  render(<AttachmentChip attachment={{ url: path, content_type: "application/zip", file_name: "data.zip" }} />);
+  fireEvent.click(await screen.findByTitle(saved.path));
+  expect(await screen.findByText(/Preview is unavailable/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Show in File Explorer" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Open file" })).toBeNull();
+  expect(api.actOnDesktopAttachment).not.toHaveBeenCalled();
+});
+
+test("saved HTML uses the sandbox, bridge and same local source bytes", async () => {
+  const html = "<h1>Local file only</h1>";
+  api.desktopAttachmentStatus.mockResolvedValue({ items: [{ source: path, file: { ...saved, file_name: "report.html", can_open: false } }] });
+  api.previewDesktopAttachment.mockResolvedValueOnce(new Response(html));
+  render(<AttachmentChip attachment={{ url: path, content_type: "text/html", file_name: "report.html" }} />);
+  fireEvent.click(await screen.findByTitle(saved.path));
+  const iframe = await screen.findByTitle("HTML preview: report.html");
+  expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+  const src = iframe.getAttribute("srcdoc")!;
+  expect(src).toContain("bridge_nonce=");
+  expect(src).toContain("connect-src 'none'");
+  expect(src.endsWith(html)).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Source" }));
+  expect(await screen.findByText(html)).toBeVisible();
+  expect(api.previewDesktopAttachment).toHaveBeenCalledOnce();
 });

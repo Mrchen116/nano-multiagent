@@ -6,6 +6,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import {
   actOnDesktopAttachment,
   desktopAttachmentStatus,
+  previewDesktopAttachment,
   cancelDesktopAttachment,
   saveDesktopAttachment,
 } from "../../../desktop/desktop-api";
@@ -119,6 +120,21 @@ async function refresh(paths: string[]) {
     }
     useDownloads.setState({ tasks });
   }
+}
+
+/** Resolve once per preview. Early clicks can precede the card's batched status response. */
+export async function readDownloadedPreview(url: string, kind: "text" | "pdf" | "html", signal: AbortSignal) {
+  const path = new URL(url).pathname;
+  const find = () => useDownloads.getState().tasks.find(t => t.path === path);
+  const epoch = generation;
+  if (!find()) await refresh([path]);
+  const task = find();
+  if (signal.aborted || epoch !== generation || task?.result.phase !== "saved") return null;
+  const response = await previewDesktopAttachment(path, task.result.file.download_id, kind, signal);
+  if (signal.aborted || epoch !== generation) return null;
+  if (response.ok || response.status === 413) return response;
+  if (response.status === 409) dismiss(task.id);
+  return null;
 }
 
 const checks = new Set<string>();

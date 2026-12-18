@@ -198,6 +198,8 @@ export const desktopHttp = {
       source: z.string(), file: savedAttachment.optional(), received: z.int().nonnegative().optional(), total: z.int().nonnegative().optional(),
     })),
   })),
+  // The response is the bounded original byte stream, not a JSON envelope.
+  attachmentPreview: {method: 'POST', path: '/desktop/v1/attachment/preview', body: 'json'} as const,
   attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
   attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
@@ -304,6 +306,7 @@ interface Bodies {
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
   attachmentStatus: {context_epoch: number; paths: string[]};
+  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html'};
   attachmentCancel: {context_epoch: number; request_id: string};
   attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
   localImportSoloModels: DesktopImportSoloModelsInput;

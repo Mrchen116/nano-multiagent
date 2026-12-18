@@ -1,4 +1,4 @@
-import { DownloadActions, useDesktopDownload } from "./desktop-download";
+import { DownloadActions, readDownloadedPreview, useDesktopDownload } from "./desktop-download";
 import * as Dialog from "@radix-ui/react-dialog";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import { AlertCircle, Check, Copy, Download, X } from "lucide-react";
@@ -35,7 +35,7 @@ export interface AttachmentPreviewModalProps {
   href: string;
   fileName: string;
   contentType?: string | null;
-  kind: AttachmentPreviewKind;
+  kind: AttachmentPreviewKind | "details";
 }
 
 type PreviewState =
@@ -54,7 +54,8 @@ type PreviewState =
     }
   | {
       status: "html";
-      previewUrl: string;
+      previewUrl?: string;
+      localBytes?: ArrayBuffer;
       byteLength: number;
     }
   | {
@@ -211,6 +212,7 @@ export function AttachmentPreviewModal({
       return;
     }
 
+    if (kind === "details") return;
     const controller = new AbortController();
     let pdfObjectUrl: string | null = null;
     cachedBlobRef.current = null;
@@ -218,7 +220,22 @@ export function AttachmentPreviewModal({
 
     async function load() {
       try {
+        const local = privateUrl && self && isDesktopClient()
+          ? await readDownloadedPreview(privateUrl, kind === "pdf" || kind === "html" ? kind : "text", controller.signal)
+              .catch(() => null)
+          : null;
+        if (controller.signal.aborted) return;
+        if (local?.status === 413) {
+          setState({ status: "too_large", totalBytes: null });
+          return;
+        }
         if (kind === "html") {
+          if (local) {
+            const bytes = await local.arrayBuffer();
+            if (controller.signal.aborted) return;
+            setState({ status: "html", localBytes: bytes, byteLength: bytes.byteLength });
+            return;
+          }
           if (!self || !attachmentParams) {
             setState({ status: "error" });
             return;
@@ -246,7 +263,9 @@ export function AttachmentPreviewModal({
         }
 
         let response: Response;
-        if (privateUrl) {
+        if (local) {
+          response = local;
+        } else if (privateUrl) {
           if (!self) {
             setState({ status: "error" });
             return;
@@ -308,7 +327,7 @@ export function AttachmentPreviewModal({
           text: result.text,
           truncated: result.truncated,
           byteLength: result.byteLength,
-          totalBytes: result.totalBytes,
+          totalBytes: Number(local?.headers.get("x-crewden-file-size")) || result.totalBytes,
         });
       } catch {
         if (!controller.signal.aborted) setState({ status: "error" });
@@ -323,6 +342,7 @@ export function AttachmentPreviewModal({
     };
   }, [open, href, privateUrl, attachmentParams, sameOriginProxyUrl, self, kind, contentType]);
 
+  const localBytes = state.status === "html" ? state.localBytes : undefined;
   // Lazy-load raw HTML source independently so source errors/non-UTF-8 never reset the sandbox iframe.
   useEffect(() => {
     if (!open || kind !== "html" || viewMode !== "raw" || htmlSourceLoadedRef.current) return;
@@ -337,11 +357,13 @@ export function AttachmentPreviewModal({
 
     async function loadHtmlSource() {
       try {
-        const response = await authFetch(privateUrl!, {
-          signal: controller.signal,
-          cache: "no-store",
-          redirect: "error",
-        });
+        const response = localBytes
+          ? new Response(localBytes, { headers: { "Content-Length": String(localBytes.byteLength) } })
+          : await authFetch(privateUrl!, {
+              signal: controller.signal,
+              cache: "no-store",
+              redirect: "error",
+            });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const result = await readBoundedTextPreview(response, TEXT_PREVIEW_MAX_BYTES);
         if (controller.signal.aborted) return;
@@ -368,7 +390,7 @@ export function AttachmentPreviewModal({
     }
 
     void loadHtmlSource();
-  }, [open, kind, viewMode, self, privateUrl, contentType]);
+  }, [open, kind, viewMode, self, privateUrl, contentType, localBytes]);
 
   useEffect(() => {
     return () => {
@@ -561,7 +583,13 @@ export function AttachmentPreviewModal({
           )}
 
           <div className={`chat-file-preview-body chat-file-preview-body--${kind}`}>
-            {state.status === "loading" || state.status === "idle" ? (
+            {kind === "details" ? (
+              <div className="chat-file-preview-state">
+                <FileTypeBadge fileName={fileName} contentType={contentType} />
+                <p>{zh ? "暂不支持预览此格式。" : "Preview is unavailable for this file type."}</p>
+                <span>{desktop.file?.path}</span>
+              </div>
+            ) : state.status === "loading" || state.status === "idle" ? (
               <div className="chat-file-preview-state" role="status">
                 <span className="chat-composer-attachment-spinner" aria-hidden="true" />
                 <span>{zh ? "正在加载预览…" : "Loading preview…"}</span>
@@ -590,6 +618,7 @@ export function AttachmentPreviewModal({
               <>
                 <HtmlPreviewFrame
                   previewUrl={state.previewUrl}
+                  localBytes={state.localBytes}
                   fileName={fileName}
                   active={viewMode === "rich"}
                   zh={zh}

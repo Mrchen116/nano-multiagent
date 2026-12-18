@@ -466,6 +466,29 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
         .await
         .unwrap();
     assert_eq!(snapshot["items"][0]["file"], reply, "{snapshot:?}");
+    let preview = |path: &str, id: &Value| {
+        fixture
+            .request(Method::POST, "/desktop/v1/attachment/preview")
+            .json(&json!({
+                "context_epoch":epoch, "path":path, "download_id":id, "kind":"text"
+            }))
+    };
+    let id = &reply["download_id"];
+    let local = preview(ATTACHMENT, id).send().await.unwrap();
+    assert_eq!(local.status(), StatusCode::OK);
+    assert_eq!(local.bytes().await.unwrap().as_ref(), b"1234");
+    assert!(!preview("/im/v1/conversations/c2/attachments/file1", id)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert!(!preview(ATTACHMENT, &json!("wrong"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
     fixture.cancel("ok").await;
     assert_eq!(std::fs::read(&existing).unwrap(), b"old");
     assert_eq!(std::fs::read(&actual).unwrap(), b"1234");
@@ -479,6 +502,12 @@ async fn desktop_download_commit_cancellation_cleanup_and_receipts() {
         .unwrap();
     assert!(missing["items"][0].get("file").is_none());
     std::fs::write(&actual, b"1234").unwrap();
+    assert!(!preview(ATTACHMENT, id)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
     assert_eq!(
         action(&reply)
             .send()

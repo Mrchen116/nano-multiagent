@@ -233,7 +233,8 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
   const openText = zh ? "打开文件" : "Open file";
   const retry = zh ? "重试" : "Retry";
   const download = zh ? `下载 ${name}` : `Download ${name}`;
-  const primary = d.file ? (d.file.can_open ? openText : kind ? previewText : d.reveal) : kind ? previewText : download;
+  const primary = kind ? `${name} · ${previewText}` : d.file
+    ? (zh ? `${name} · 文件信息` : `${name} · File details`) : download;
   const action = d.file ? d.reveal : d.busy ? d.label : d.failed ? retry : download;
   const { received = 0, total } = d.progress ?? {};
   const { percent } = d;
@@ -241,9 +242,7 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
     : d.progressText || (zh ? "下载中…" : "Downloading…");
 
   function select() {
-    if (d.file?.can_open) void d.act("open");
-    else if (kind) setPreview(true);
-    else if (d.file) void d.act("reveal");
+    if (kind || d.file) setPreview(true);
     else if (!d.busy) void d.start?.();
   }
 
@@ -257,7 +256,7 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
       }}>
       <button type="button" className="chat-attachment-card-action chat-attachment-card-action--preview"
         disabled={!owner || d.opening || (d.busy && !kind)} title={d.file?.path ?? name}
-        aria-label={kind && !d.file ? `${name} · ${previewText}` : primary}
+        aria-label={primary}
         onClick={select}>
         <FileTypeBadge fileName={name} contentType={attachment.content_type} />
         <span className="chat-attachment-file-meta">
@@ -285,8 +284,8 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
           <button type="button" className="chat-message-action" role="menuitem" onClick={() => { closeMenu(); void d.start?.(); }}>{zh ? "重新下载" : "Download again"}</button>
         </ContextMenu>, document.body,
       )}
-      {kind && <AttachmentPreviewModal open={preview} onOpenChange={setPreview} href={attachment.url}
-        fileName={name} contentType={attachment.content_type} kind={kind} />}
+      {preview && <AttachmentPreviewModal open onOpenChange={setPreview} href={attachment.url}
+        fileName={name} contentType={attachment.content_type} kind={kind ?? "details"} />}
     </div>
   );
 }

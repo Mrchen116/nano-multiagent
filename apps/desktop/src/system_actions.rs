@@ -568,6 +568,71 @@ pub(super) async fn status(
     .map_err(|_| error("download_changed"))?
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preview {
+    context_epoch: u64,
+    path: String,
+    download_id: String,
+    kind: String,
+}
+
+/// Read the same file handle whose identity was checked, never a caller-supplied local path.
+pub(super) async fn preview(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Preview>,
+) -> Result<Response, Response> {
+    let session = Session::snapshot(&state, &headers, body.context_epoch)?;
+    if !valid_source(&body.path) {
+        return Err(error("download_invalid"));
+    }
+    let limit: u64 = match body.kind.as_str() {
+        "text" => 512 * 1024,
+        "pdf" => 25 * 1024 * 1024,
+        "html" => 10 * 1024 * 1024,
+        _ => return Err(error("download_invalid")),
+    };
+    session.authenticate(&state, &headers).await?;
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let key = sha256_hex(body.path.as_bytes());
+        let receipt = Receipt::load(&state, &session, &key)
+            .filter(|r| r.record.id == body.download_id)
+            .ok_or_else(|| error("download_changed"))?;
+        let file = receipt.identity.as_file();
+        let len = file
+            .metadata()
+            .map_err(|_| error("download_changed"))?
+            .len();
+        if len > limit && body.kind != "text" {
+            return Ok(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+        }
+        // A single extra byte tells the existing UTF-8 decoder to trim at a safe boundary.
+        let mut bytes = Vec::with_capacity(len.min(limit + 1) as usize);
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error("download_changed"))?;
+        if bytes.len() as u64 != len.min(limit + 1) {
+            return Err(error("download_changed"));
+        }
+        session.current(&state, || {
+            Ok((
+                [
+                    ("cache-control", "private, no-store"),
+                    ("x-content-type-options", "nosniff"),
+                    ("content-type", "application/octet-stream"),
+                    ("x-crewden-file-size", &len.to_string()),
+                ],
+                bytes,
+            )
+                .into_response())
+        })
+    })
+    .await
+    .map_err(|_| error("download_changed"))?
+}
+
 pub(super) async fn act(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,

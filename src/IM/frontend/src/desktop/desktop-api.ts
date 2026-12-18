@@ -222,7 +222,7 @@ export async function openDesktopExternal(url: string): Promise<void> {
 }
 
 // Signing out and back in changes the host epoch without reloading the WebView.
-async function systemAction<Result>(request: (epoch: number) => HostRequest<Result>): Promise<Result> {
+async function systemActionEpoch(): Promise<number> {
   const boot = getDesktopBootContext();
   const revision = useAuthStore.getState().revision;
   const host = await hostFetchJson(desktopRequest("context"), { cache: "no-store" });
@@ -233,7 +233,11 @@ async function systemAction<Result>(request: (epoch: number) => HostRequest<Resu
       revision !== useAuthStore.getState().revision) {
     throw new DesktopApiError(409, "Desktop session changed", "desktop_session_changed");
   }
-  return authedDesktopJson(request(host.context_epoch));
+  return host.context_epoch;
+}
+
+async function systemAction<Result>(request: (epoch: number) => HostRequest<Result>): Promise<Result> {
+  return authedDesktopJson(request(await systemActionEpoch()));
 }
 
 /** Ask the host to open a validated mail draft with the system mail application. */
@@ -251,6 +255,16 @@ export async function saveDesktopAttachment(
 /** Resolve local file receipts and active transfer progress for visible IM resources. */
 export function desktopAttachmentStatus(paths: string[]): Promise<DesktopReply<"attachmentStatus">> {
   return systemAction((context_epoch) => desktopRequest("attachmentStatus", { paths, context_epoch }));
+}
+
+/** Read a previously committed IM download by receipt without exposing a local path API. */
+export async function previewDesktopAttachment(
+  path: string, downloadId: string, kind: "text" | "pdf" | "html", signal: AbortSignal,
+): Promise<Response> {
+  const request = desktopRequest("attachmentPreview", {
+    context_epoch: await systemActionEpoch(), path, download_id: downloadId, kind,
+  });
+  return authFetch(request.path, { ...request.init, signal, cache: "no-store", redirect: "error" });
 }
 
 /** Request cancellation. Only the original save response determines the final outcome. */
