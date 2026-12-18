@@ -198,7 +198,9 @@ function localizeDesktopReadError(err: unknown, zh: boolean): string {
 export interface ArtifactContentViewProps {
   tab: ArtifactTab;
   isDrawer: boolean;
+  isMobile?: boolean;
   canWrite: boolean;
+  composerTarget?: "chat" | "thread";
   onQuoteToChat(text: string): boolean;
   onAttachFileToChat(file: File): boolean;
   onInAppNavigate?(): void;
@@ -208,7 +210,9 @@ export interface ArtifactContentViewProps {
 export function ArtifactContentView({
   tab,
   isDrawer,
+  isMobile = false,
   canWrite,
+  composerTarget = "chat",
   onQuoteToChat,
   onAttachFileToChat,
   onInAppNavigate,
@@ -1016,10 +1020,14 @@ export function ArtifactContentView({
       snippet = zh ? `关于 \`${label}\`：` : `Regarding \`${label}\`: `;
     }
     if (onQuoteToChat(snippet)) {
+      if (isMobile && onInAppNavigate) {
+        onInAppNavigate();
+        return;
+      }
       setQuoted(true);
       window.setTimeout(() => setQuoted(false), 1600);
     }
-  }, [tab.source, desktopMeta, effectiveFileName, onQuoteToChat, zh]);
+  }, [tab.source, desktopMeta, effectiveFileName, onQuoteToChat, isMobile, onInAppNavigate, zh]);
 
   const handleAttachToChat = useCallback(() => {
     if (tab.source.kind !== "local_file") return;
@@ -1054,30 +1062,32 @@ export function ArtifactContentView({
 
   return (
     <div className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
-      <div className="artifact-toolbar">
-        <div className="artifact-toolbar-heading">
-          <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
-          <div className="artifact-toolbar-title-block">
-            <div className="artifact-toolbar-title-row">
-              <span className="artifact-toolbar-title" title={effectiveFileName}>
-                {effectiveFileName}
+      <div className={`artifact-toolbar${isMobile ? " artifact-toolbar--mobile" : ""}`}>
+        {!isMobile && (
+          <div className="artifact-toolbar-heading">
+            <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
+            <div className="artifact-toolbar-title-block">
+              <div className="artifact-toolbar-title-row">
+                <span className="artifact-toolbar-title" title={effectiveFileName}>
+                  {effectiveFileName}
+                </span>
+                {tab.source.kind === "desktop_workspace" && (
+                  <span className="artifact-source-pill artifact-source-pill--local">
+                    {zh ? "本机" : "Local"}
+                  </span>
+                )}
+                {tab.source.kind === "local_file" && (
+                  <span className="artifact-source-pill artifact-source-pill--picked">
+                    {zh ? "本地" : "Picked"}
+                  </span>
+                )}
+              </div>
+              <span className="artifact-toolbar-subtitle" title={subtitle}>
+                {subtitle}
               </span>
-              {tab.source.kind === "desktop_workspace" && (
-                <span className="artifact-source-pill artifact-source-pill--local">
-                  {zh ? "本机" : "Local"}
-                </span>
-              )}
-              {tab.source.kind === "local_file" && (
-                <span className="artifact-source-pill artifact-source-pill--picked">
-                  {zh ? "本地" : "Picked"}
-                </span>
-              )}
             </div>
-            <span className="artifact-toolbar-subtitle" title={subtitle}>
-              {subtitle}
-            </span>
           </div>
-        </div>
+        )}
 
         <div className="artifact-toolbar-actions">
           {showModeToggle && (
@@ -1177,11 +1187,39 @@ export function ArtifactContentView({
               className="artifact-action-btn"
               data-testid="artifact-quote-btn"
               onClick={handleQuote}
-              title={zh ? "引用当前文件或选中文本到聊天输入框" : "Quote file or selected text into chat"}
-              aria-label={zh ? "引用到对话" : "Quote to chat"}
+              title={
+                composerTarget === "thread"
+                  ? zh
+                    ? "引用当前文件或选中文本到当前话题输入框"
+                    : "Quote file or selected text into active thread"
+                  : zh
+                    ? "引用当前文件或选中文本到聊天输入框"
+                    : "Quote file or selected text into chat"
+              }
+              aria-label={
+                composerTarget === "thread"
+                  ? zh
+                    ? "引用到话题"
+                    : "Quote to thread"
+                  : zh
+                    ? "引用到对话"
+                    : "Quote to chat"
+              }
             >
               {quoted ? <Check size={14} strokeWidth={2} /> : <MessageSquareQuote size={14} strokeWidth={1.85} />}
-              <span>{quoted ? (zh ? "已带入" : "Quoted") : zh ? "引用" : "Quote"}</span>
+              <span>
+                {quoted
+                  ? zh
+                    ? "已带入"
+                    : "Quoted"
+                  : composerTarget === "thread"
+                    ? zh
+                      ? "引用到话题"
+                      : "Quote to thread"
+                    : zh
+                      ? "引用"
+                      : "Quote"}
+              </span>
             </button>
           )}
 
@@ -1191,10 +1229,30 @@ export function ArtifactContentView({
               className="artifact-action-btn artifact-action-btn--accent"
               data-testid="artifact-attach-chat-btn"
               onClick={handleAttachToChat}
-              title={zh ? "作为附件添加到当前聊天输入框" : "Attach this local file to chat"}
+              title={
+                composerTarget === "thread"
+                  ? zh
+                    ? "作为附件添加到当前话题输入框"
+                    : "Attach this local file to active thread"
+                  : zh
+                    ? "作为附件添加到当前聊天输入框"
+                    : "Attach this local file to chat"
+              }
             >
               {attachedNotice ? <Check size={14} strokeWidth={2} /> : <Paperclip size={14} strokeWidth={1.85} />}
-              <span>{attachedNotice ? (zh ? "已添加" : "Added") : zh ? "发送到聊天" : "Attach"}</span>
+              <span>
+                {attachedNotice
+                  ? zh
+                    ? "已添加"
+                    : "Added"
+                  : composerTarget === "thread"
+                    ? zh
+                      ? "发到话题"
+                      : "Attach to thread"
+                    : zh
+                      ? "发送到聊天"
+                      : "Attach"}
+              </span>
             </button>
           )}
 

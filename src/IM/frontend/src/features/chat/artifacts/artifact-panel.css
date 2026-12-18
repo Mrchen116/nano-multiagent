@@ -1049,3 +1049,77 @@
 .chat-workspace--artifact-expanded > .chat-pane {
   display: none;
 }
+
+/* Desktop Thread + Artifact side-by-side focus modes (1024px–1479px): avoid covering Thread with a drawer */
+.chat-workspace--thread-collapse-sidebar > .chat-sidebar {
+  display: none;
+}
+
+.chat-workspace--thread-focus-artifact > .chat-sidebar,
+.chat-workspace--thread-focus-artifact .chat-pane-main {
+  display: none;
+}
+
+.chat-workspace--thread-focus-artifact .chat-thread-column {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 340px;
+  border-left: 0;
+}
+
+/* Mobile (< 768px) lightweight single-file full-screen preview header */
+.artifact-mobile-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 52px;
+  padding: 0 8px;
+  background: var(--im-surface);
+  border-bottom: 1px solid var(--im-border);
+  flex-shrink: 0;
+}
+
+.artifact-mobile-nav-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--im-text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.artifact-mobile-nav-btn:hover {
+  background: var(--im-hover);
+}
+
+.artifact-mobile-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.artifact-mobile-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--im-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-toolbar--mobile {
+  padding: 8px 12px;
+  background: var(--im-surface-2);
+}
+
+.artifact-toolbar--mobile .artifact-toolbar-actions {
+  width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}

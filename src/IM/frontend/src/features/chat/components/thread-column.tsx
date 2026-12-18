@@ -9,7 +9,11 @@ import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
-import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference } from "../chat-types";
+import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
+import { isDesktopClient } from "../../../desktop/desktop-context";
+import { useDesktopLocalAgentMap } from "../../../desktop/use-desktop-local-agents";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
@@ -604,6 +608,70 @@ export function ThreadColumn({
     save({ uploads: [...currentUploads, ...items] });
     items.forEach((item) => void upload(item));
   }
+
+  // Register this open Thread's composer & loaded files with the Artifact Workspace so Quote/Attach
+  // target the Thread composer and the conversation Files inventory includes Thread attachments.
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const desktopLocalAgents = useDesktopLocalAgentMap();
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
+  const readDraftRef = useRef(readDraft);
+  readDraftRef.current = readDraft;
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const registerThreadComposerBridge = artifactWorkspace?.registerThreadComposerBridge;
+  const registerSupplementalArtifacts = artifactWorkspace?.registerSupplementalArtifacts;
+
+  useEffect(() => {
+    if (!registerThreadComposerBridge) return;
+    registerThreadComposerBridge({
+      conversationId: conversation.id,
+      canWrite,
+      appendQuote(quoteText: string) {
+        if (!canWrite || !quoteText) return;
+        const current = readDraftRef.current();
+        const existing = current.draft ?? "";
+        const separator = existing.length === 0 ? "" : /\s$/.test(existing) ? "" : "\n";
+        const nextDraft = `${existing}${separator}${quoteText}`;
+        saveRef.current({ draft: nextDraft });
+        window.requestAnimationFrame(() => {
+          const input = inputRef.current;
+          if (!input) return;
+          input.focus();
+          const end = input.value.length;
+          try {
+            input.setSelectionRange(end, end);
+          } catch {
+            // Ignore non-selectable input states.
+          }
+        });
+      },
+      attachFiles(files: File[]) {
+        if (!canWrite || !files.length) return;
+        addFilesRef.current(files);
+      },
+    });
+    return () => registerThreadComposerBridge(null);
+  }, [registerThreadComposerBridge, conversation.id, canWrite, inputRef]);
+
+  const threadArtifacts = useMemo(() => {
+    if (!registerSupplementalArtifacts || !data) return [];
+    const timeline: TimelineItem[] = [
+      { type: "message", message: data.root },
+      ...data.items.map((item) => ({ type: "message" as const, message: item.message })),
+    ];
+    return extractConversationArtifacts(timeline, {
+      conversationId: conversation.id,
+      isDesktop: isDesktopClient(),
+      localAgentIds: new Set(desktopLocalAgents.keys()),
+    });
+  }, [registerSupplementalArtifacts, data, conversation.id, desktopLocalAgents]);
+
+  useEffect(() => {
+    if (!registerSupplementalArtifacts) return;
+    registerSupplementalArtifacts(threadArtifacts);
+    return () => registerSupplementalArtifacts([]);
+  }, [registerSupplementalArtifacts, threadArtifacts]);
 
   function removePending(url: string) {
     const current = readDraft();

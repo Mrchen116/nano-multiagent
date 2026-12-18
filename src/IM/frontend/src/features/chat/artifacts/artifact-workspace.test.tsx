@@ -1,3 +1,4 @@
+import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -581,5 +582,163 @@ describe("Artifact Workspace", () => {
       expect(value).toContain("Please check this:");
       expect(value).toContain("data.json");
     });
+  });
+
+  it("routes Quote and Attach to the active Thread composer and merges Thread files into inventory", async () => {
+    const onMainQuote = vi.fn();
+    const onThreadQuote = vi.fn();
+    const onThreadAttach = vi.fn();
+
+    function ThreadBridgeHarness() {
+      const ws = useArtifactWorkspace();
+      const [threadOpen, setThreadOpen] = React.useState(true);
+      React.useEffect(() => {
+        ws.registerComposerBridge({
+          conversationId: "conv-1",
+          canWrite: true,
+          appendQuote: onMainQuote,
+          attachFiles: vi.fn(),
+        });
+        return () => ws.registerComposerBridge(null);
+      }, [ws.registerComposerBridge]);
+      React.useEffect(() => {
+        if (!threadOpen) return;
+        ws.registerThreadComposerBridge({
+          conversationId: "conv-1",
+          canWrite: true,
+          appendQuote: onThreadQuote,
+          attachFiles: onThreadAttach,
+        });
+        ws.registerSupplementalArtifacts([
+          {
+            key: "im:conv-1:thread-doc-1",
+            title: "thread-spec.md",
+            artifactKind: "markdown",
+            source: {
+              kind: "im_attachment",
+              href: "/im/v1/conversations/conv-1/attachments/thread-doc-1",
+              fileName: "thread-spec.md",
+              contentType: "text/markdown",
+              conversationId: "conv-1",
+            },
+          },
+        ]);
+        return () => {
+          ws.registerThreadComposerBridge(null);
+          ws.registerSupplementalArtifacts([]);
+        };
+      }, [threadOpen, ws.registerThreadComposerBridge, ws.registerSupplementalArtifacts]);
+
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="open-local-for-thread"
+            onClick={() => {
+              const file = new File(["# Thread Note"], "thread-note.md", { type: "text/markdown" });
+              ws.openLocalFiles([file]);
+            }}
+          >
+            open
+          </button>
+          <button type="button" data-testid="close-thread" onClick={() => setThreadOpen(false)}>
+            close-thread
+          </button>
+          <ArtifactPanel asDrawer={false} availableRowWidth={920} />
+        </>
+      );
+    }
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <ThreadBridgeHarness />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("open-local-for-thread"));
+    await waitFor(() => expect(screen.getByTestId("artifact-panel")).toBeInTheDocument());
+    expect(screen.getByTestId("artifact-quote-btn")).toHaveTextContent(/Quote to thread|引用到话题/i);
+    fireEvent.click(screen.getByTestId("artifact-quote-btn"));
+    expect(onThreadQuote).toHaveBeenCalledWith(expect.stringContaining("thread-note.md"));
+    expect(onMainQuote).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("artifact-attach-chat-btn"));
+    expect(onThreadAttach).toHaveBeenCalledTimes(1);
+
+    // Files inventory includes supplemental Thread artifact
+    fireEvent.click(screen.getByTestId("artifact-files-view-btn"));
+    await waitFor(() => expect(screen.getByText("thread-spec.md")).toBeInTheDocument());
+
+    // Closing Thread reverts Quote back to main chat composer
+    fireEvent.click(screen.getByTestId("close-thread"));
+    fireEvent.click(screen.getByTestId("artifact-files-view-btn"));
+    await waitFor(() => expect(screen.getByTestId("artifact-quote-btn")).not.toHaveTextContent(/thread|话题/i));
+    fireEvent.click(screen.getByTestId("artifact-quote-btn"));
+    expect(onMainQuote).toHaveBeenCalledWith(expect.stringContaining("thread-note.md"));
+  });
+
+  it("renders lightweight single-file mobile sheet without desktop tabstrip or open-local-file button", async () => {
+    const onQuote = vi.fn();
+    const inv = [
+      {
+        key: "snippet:mobile-1",
+        title: "summary.md",
+        artifactKind: "markdown" as const,
+        source: {
+          kind: "inline_snippet" as const,
+          id: "mobile-1",
+          title: "summary.md",
+          language: "markdown",
+          content: "# Mobile Summary",
+          conversationId: "conv-1",
+        },
+      },
+    ];
+
+    function MobileHarness() {
+      const ws = useArtifactWorkspace();
+      React.useEffect(() => {
+        ws.registerComposerBridge({
+          conversationId: "conv-1",
+          canWrite: true,
+          appendQuote: onQuote,
+          attachFiles: vi.fn(),
+        });
+        return () => ws.registerComposerBridge(null);
+      }, [ws.registerComposerBridge]);
+      return (
+        <>
+          <button type="button" data-testid="mobile-open-files" onClick={() => ws.openFilesInventory()}>
+            files
+          </button>
+          <ArtifactPanel asDrawer isMobile availableRowWidth={390} />
+        </>
+      );
+    }
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={inv}>
+        <MobileHarness />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("mobile-open-files"));
+    await waitFor(() => expect(screen.getByTestId("artifact-mobile-header")).toBeInTheDocument());
+    expect(screen.getByTestId("artifact-panel")).toHaveAttribute("data-mode", "mobile");
+    expect(screen.queryByTestId("artifact-open-local-file-btn")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: /Open artifacts|已打开的文件/i })).not.toBeInTheDocument();
+
+    // Open item from inventory -> Back arrow returns to Files list -> Back again closes sheet
+    fireEvent.click(screen.getByText("summary.md"));
+    await waitFor(() => expect(screen.getByText("Mobile Summary")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("artifact-mobile-back-btn"));
+    await waitFor(() => expect(screen.getByTestId("artifact-files-inventory")).toBeInTheDocument());
+
+    // Open again and tap Quote -> appends quote and closes mobile sheet straight back to composer
+    fireEvent.click(screen.getByText("summary.md"));
+    await waitFor(() => expect(screen.getByTestId("artifact-quote-btn")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("artifact-quote-btn"));
+    expect(onQuote).toHaveBeenCalledWith(expect.stringContaining("summary.md"));
+    await waitFor(() => expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument());
   });
 });

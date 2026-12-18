@@ -69,6 +69,7 @@ export interface ArtifactWorkspaceContextValue {
   activeTab: ArtifactTab | null;
   inventory: ConversationArtifactItem[];
   canWrite: boolean;
+  composerTarget: "chat" | "thread";
   openArtifact(source: ArtifactSource): void;
   openLocalFiles(files: FileList | File[]): void;
   openFilesInventory(): void;
@@ -83,6 +84,8 @@ export interface ArtifactWorkspaceContextValue {
   quoteToChat(text: string): boolean;
   attachFileToChat(file: File): boolean;
   registerComposerBridge(bridge: ConversationComposerBridge | null): void;
+  registerThreadComposerBridge(bridge: ConversationComposerBridge | null): void;
+  registerSupplementalArtifacts(items: ConversationArtifactItem[]): void;
 }
 
 const ArtifactWorkspaceContext = createContext<ArtifactWorkspaceContextValue | null>(null);
@@ -135,7 +138,10 @@ export function ArtifactWorkspaceProvider({
   const [panelWidth, setPanelWidthState] = useState<number>(loadPersistedWidth);
   const [isExpanded, setIsExpanded] = useState(false);
   const composerBridgeRef = useRef<ConversationComposerBridge | null>(null);
+  const threadComposerBridgeRef = useRef<ConversationComposerBridge | null>(null);
   const [bridgeMeta, setBridgeMeta] = useState<{ conversationId: string; canWrite: boolean } | null>(null);
+  const [threadBridgeMeta, setThreadBridgeMeta] = useState<{ conversationId: string; canWrite: boolean } | null>(null);
+  const [supplementalInventory, setSupplementalInventory] = useState<ConversationArtifactItem[]>([]);
   const prevAccountKeyRef = useRef(accountKey);
   const onPanelOpenRef = useRef(onPanelOpen);
   onPanelOpenRef.current = onPanelOpen;
@@ -154,14 +160,18 @@ export function ArtifactWorkspaceProvider({
     const onInvalidated = (event: Event) => {
       const revokedId = (event as CustomEvent<string>).detail;
       if (typeof revokedId !== "string" || !revokedId) return;
-      let closedActiveConv = false;
+      const activeSnapshot = conversationId ? byConversationRef.current[conversationId] : undefined;
+      const activeEmptied = Boolean(
+        activeSnapshot &&
+          activeSnapshot.tabs.length > 0 &&
+          activeSnapshot.tabs.every(t => t.source.kind === "im_attachment" && t.source.conversationId === revokedId),
+      );
       setByConversation(prev => {
         let changed = false;
         const next: Record<string, ConversationArtifactState> = {};
         for (const [convKey, convStateEntry] of Object.entries(prev)) {
           if (convKey === revokedId) {
             changed = true;
-            if (convKey === conversationId) closedActiveConv = true;
             continue;
           }
           const remaining = convStateEntry.tabs.filter(
@@ -173,7 +183,6 @@ export function ArtifactWorkspaceProvider({
           }
           changed = true;
           if (remaining.length === 0) {
-            if (convKey === conversationId) closedActiveConv = true;
             next[convKey] = {
               tabs: [],
               activeKey: null,
@@ -191,7 +200,7 @@ export function ArtifactWorkspaceProvider({
         }
         return changed ? next : prev;
       });
-      if (revokedId === conversationId || closedActiveConv) {
+      if (revokedId === conversationId || activeEmptied) {
         setIsExpanded(false);
       }
     };
@@ -403,16 +412,56 @@ export function ArtifactWorkspaceProvider({
     });
   }, []);
 
+  const registerThreadComposerBridge = useCallback((bridge: ConversationComposerBridge | null) => {
+    threadComposerBridgeRef.current = bridge;
+    setThreadBridgeMeta(prev => {
+      if (!bridge) return prev === null ? prev : null;
+      if (prev && prev.conversationId === bridge.conversationId && prev.canWrite === bridge.canWrite) {
+        return prev;
+      }
+      return { conversationId: bridge.conversationId, canWrite: bridge.canWrite };
+    });
+  }, []);
+
+  const registerSupplementalArtifacts = useCallback((items: ConversationArtifactItem[]) => {
+    setSupplementalInventory(prev => {
+      if (prev.length === items.length && prev.every((item, idx) => item.key === items[idx]?.key)) {
+        return prev;
+      }
+      return items;
+    });
+  }, []);
+
+  const mergedInventory = useMemo(() => {
+    if (supplementalInventory.length === 0) return inventory;
+    const seen = new Set<string>();
+    const out: ConversationArtifactItem[] = [];
+    for (const item of [...supplementalInventory, ...inventory]) {
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      out.push(item);
+    }
+    return out;
+  }, [inventory, supplementalInventory]);
+
+  const threadActiveForConv = Boolean(threadBridgeMeta && conversationId && threadBridgeMeta.conversationId === conversationId);
+  const composerTarget: "chat" | "thread" = threadActiveForConv ? "thread" : "chat";
+  const activeBridgeMeta = threadActiveForConv ? threadBridgeMeta : bridgeMeta;
+
   const canWrite = Boolean(
-    bridgeMeta &&
+    activeBridgeMeta &&
       conversationId &&
-      bridgeMeta.conversationId === conversationId &&
-      bridgeMeta.canWrite,
+      activeBridgeMeta.conversationId === conversationId &&
+      activeBridgeMeta.canWrite,
   );
 
   const quoteToChat = useCallback(
     (text: string): boolean => {
-      const bridge = composerBridgeRef.current;
+      const threadBridge = threadComposerBridgeRef.current;
+      const bridge =
+        threadBridge && conversationId && threadBridge.conversationId === conversationId
+          ? threadBridge
+          : composerBridgeRef.current;
       if (!bridge || !conversationId || bridge.conversationId !== conversationId || !bridge.canWrite) {
         return false;
       }
@@ -424,7 +473,11 @@ export function ArtifactWorkspaceProvider({
 
   const attachFileToChat = useCallback(
     (file: File): boolean => {
-      const bridge = composerBridgeRef.current;
+      const threadBridge = threadComposerBridgeRef.current;
+      const bridge =
+        threadBridge && conversationId && threadBridge.conversationId === conversationId
+          ? threadBridge
+          : composerBridgeRef.current;
       if (!bridge || !conversationId || bridge.conversationId !== conversationId || !bridge.canWrite) {
         return false;
       }
@@ -448,8 +501,9 @@ export function ArtifactWorkspaceProvider({
       panelWidth,
       tabs: convState.tabs,
       activeTab,
-      inventory,
+      inventory: mergedInventory,
       canWrite,
+      composerTarget,
       openArtifact,
       openLocalFiles,
       openFilesInventory,
@@ -464,6 +518,8 @@ export function ArtifactWorkspaceProvider({
       quoteToChat,
       attachFileToChat,
       registerComposerBridge,
+      registerThreadComposerBridge,
+      registerSupplementalArtifacts,
     }),
     [
       conversationId,
@@ -473,8 +529,9 @@ export function ArtifactWorkspaceProvider({
       panelWidth,
       convState.tabs,
       activeTab,
-      inventory,
+      mergedInventory,
       canWrite,
+      composerTarget,
       openArtifact,
       openLocalFiles,
       openFilesInventory,
@@ -488,6 +545,8 @@ export function ArtifactWorkspaceProvider({
       quoteToChat,
       attachFileToChat,
       registerComposerBridge,
+      registerThreadComposerBridge,
+      registerSupplementalArtifacts,
     ],
   );
 

@@ -2272,15 +2272,18 @@ export function ChatWorkspacePage() {
   if (shouldAutoRouteSoloOnboarding) {
     return <Navigate to="/onboarding" replace />;
   }
-  const artifactAsDrawer =
-    isMobile ||
-    viewportWidth < 1024 ||
-    ((hasOpenThread || Boolean(threadLocator)) && viewportWidth < 1480);
-  const sidebarWidthEstimate = showList
-    ? viewportWidth >= 1024 && viewportWidth < 1200
-      ? 236
-      : 300
-    : 0;
+  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
+  // Desktop (>= 1024px) always docks the Artifact Panel inline — even when a Thread is open —
+  // by temporarily collapsing the conversation sidebar (1180–1479px) or sidebar+main (1024–1179px).
+  const artifactAsDrawer = isMobile || viewportWidth < 1024;
+  const collapseSidebarForThreadArtifact =
+    !artifactAsDrawer && threadIsOpen && viewportWidth >= 1024 && viewportWidth < 1480;
+  const sidebarWidthEstimate =
+    showList && !collapseSidebarForThreadArtifact
+      ? viewportWidth >= 1024 && viewportWidth < 1200
+        ? 236
+        : 300
+      : 0;
   const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
   const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
 
@@ -2296,6 +2299,8 @@ export function ChatWorkspacePage() {
       chatRootRef={chatRootRef}
       artifactAsDrawer={artifactAsDrawer}
       tasksRailOpen={isTasksRailVisible}
+      threadOpen={threadIsOpen}
+      viewportWidth={viewportWidth}
     >
       {(workReturnUrl || visibleLocatorNotice || hasContextWindow) && <div className="im-work-chat-navigation" role="status">
         {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
@@ -2606,6 +2611,7 @@ export function ChatWorkspacePage() {
       {!showFirstUseWelcome && showDetail && displayConversation && (
         <ArtifactPanel
           asDrawer={artifactAsDrawer}
+          isMobile={isMobile}
           availableRowWidth={availableArtifactRowWidth}
         />
       )}
@@ -2851,11 +2857,15 @@ function ChatWorkspaceShell({
   chatRootRef,
   artifactAsDrawer,
   tasksRailOpen,
+  threadOpen,
+  viewportWidth,
   children,
 }: {
   chatRootRef: React.RefObject<HTMLDivElement | null>;
   artifactAsDrawer: boolean;
   tasksRailOpen: boolean;
+  threadOpen: boolean;
+  viewportWidth: number;
   children: React.ReactNode;
 }) {
   const { isOpen, isExpanded, closePanel } = useArtifactWorkspace();
@@ -2867,10 +2877,16 @@ function ChatWorkspaceShell({
     }
   }, [tasksRailOpen, isOpen, artifactAsDrawer, closePanel]);
 
+  const inlineOpen = isOpen && !artifactAsDrawer;
+  const threadCollapseSidebar = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1180 && viewportWidth < 1480;
+  const threadFocusArtifact = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1024 && viewportWidth < 1180;
+
   const className = [
     "chat-workspace",
-    isOpen && !artifactAsDrawer ? "chat-workspace--with-artifact" : "",
-    isOpen && !artifactAsDrawer && isExpanded ? "chat-workspace--artifact-expanded" : "",
+    inlineOpen ? "chat-workspace--with-artifact" : "",
+    inlineOpen && isExpanded ? "chat-workspace--artifact-expanded" : "",
+    threadCollapseSidebar ? "chat-workspace--thread-collapse-sidebar" : "",
+    threadFocusArtifact ? "chat-workspace--thread-focus-artifact" : "",
   ]
     .filter(Boolean)
     .join(" ");
