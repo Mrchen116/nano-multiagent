@@ -119,14 +119,16 @@ describe('bugfix-994 capability preparation classification & lightweight reserva
   });
 });
 
-describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and scoped invalidation', () => {
-  it.skipIf(process.platform !== 'darwin')('reuses prewarmed spare for clean non-empty workspace with shipped dsh-agent-context and refuses custom plugins/.env', async () => {
+describe('bugfix-994 & refactor-1019 resident catalog eligibility, validationOnly, and isolation', () => {
+  it('serves clean, non-empty, and .env workspaces in resident runtime while isolating unmounted custom/malformed profiles', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nano-994-root-'));
     const cleanWs = await mkdtemp(join(tmpdir(), 'nano-994-clean-ws-'));
     const cleanHome = await mkdtemp(join(tmpdir(), 'nano-994-clean-home-'));
     const envWs = await mkdtemp(join(tmpdir(), 'nano-994-env-ws-'));
     const customPluginHome = await mkdtemp(join(tmpdir(), 'nano-994-plugin-home-'));
-    temps.push(root, cleanWs, cleanHome, envWs, customPluginHome);
+    const malformedHome = await mkdtemp(join(tmpdir(), 'nano-994-bad-profile-'));
+    const execHome = await mkdtemp(join(tmpdir(), 'nano-994-exec-'));
+    temps.push(root, cleanWs, cleanHome, envWs, customPluginHome, malformedHome, execHome);
 
     // Non-empty normal workspace + shipped-only agentHome/plugins (dsh-agent-context + empty cordis.patch.yml).
     await writeFile(join(cleanWs, 'README.md'), '# Existing agent workspace\n');
@@ -138,10 +140,12 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
     }));
     await writeFile(join(cleanHome, 'plugins', 'cordis.patch.yml'), '[]\n');
 
-    // Workspace with .env must NOT reuse spare.
+    // Workspace with .env is now resident-eligible (zero subprocesses).
     await writeFile(join(envWs, '.env'), 'FOO=bar\n');
+    const nestedCwd = join(envWs, 'nested');
+    await mkdir(nestedCwd, { recursive: true });
 
-    // Agent home with custom plugin patch must NOT reuse spare.
+    // Agent home with unmounted custom plugin patch must fall back to isolated inspector.
     await mkdir(join(customPluginHome, 'plugins'), { recursive: true });
     await writeFile(join(customPluginHome, 'plugins', 'package.json'), JSON.stringify({
       name: 'nano-workspace-profile',
@@ -149,6 +153,13 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
       dsh: { profile: { bundles: ['dsh-agent-context', 'my-custom-plugin'] } },
     }));
     await writeFile(join(customPluginHome, 'plugins', 'cordis.patch.yml'), '- id: my-custom-plugin\n');
+
+    // Malformed non-array dsh.profile.bundles must fail closed to isolated inspector.
+    await mkdir(join(malformedHome, 'plugins'), { recursive: true });
+    await writeFile(join(malformedHome, 'plugins', 'package.json'), JSON.stringify({
+      name: 'bad-profile',
+      dsh: { profile: { bundles: 'dsh-agent-context' } },
+    }));
 
     const events: Array<Record<string, unknown>> = [];
     const providers = { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_PROVIDER_KEY', models: [{ id: 'test', contextWindow: 128000 }] } };
@@ -159,89 +170,52 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
         if (line.startsWith('{"component":"node.configuration-inspector"')) events.push(JSON.parse(line));
       },
     });
-    const waitSpareReady = async (expectedCount: number) => {
-      const deadline = Date.now() + 15_000;
-      while (events.filter(e => e.event === 'spare.ready').length < expectedCount) {
-        if (Date.now() > deadline) throw new Error('Timed out waiting for spare.ready');
-        await new Promise(r => setTimeout(r, 50));
-      }
-    };
+    await prepareProfile(execHome, [{ id: 'llm-pi-ai', config: { providers } }], { agentDeletion: true });
+    const runtime = new RuntimeClient({ home: execHome, cwd: cleanWs, inspector, env: { NANO_TEST_PROVIDER_KEY: 'deferred-test-value' } });
     try {
-      inspector.prewarm();
-      await waitSpareReady(1);
+      await runtime.rpc.request('initialize', { protocol: 1, agents: [], bindings: [], providers });
 
-      // 1) Clean non-empty existing agent workspace hits prewarmed: true and replenishes spare!
-      const cleanResult = await inspector.inspect({
-        method: 'catalog',
+      // 1) Clean non-empty existing agent workspace runs in resident runtime (zero inspector spawns).
+      const cleanResult = await runtime.rpc.request('configuration.catalog', {
         cwd: cleanWs,
-        providers,
         config: baseConfig({ agentId: 'clean-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: cleanHome, extensions: { global: join(root, 'missing-plugins.json') } }),
       }) as { tools: unknown[]; skills: unknown[]; workflows: unknown[] };
       expect(Array.isArray(cleanResult.tools)).toBe(true);
-      await waitSpareReady(2);
 
-      // 2) validationOnly returns workflows: [] and also hits prewarmed spare cleanly.
-      const valResult = await inspector.inspect({
-        method: 'catalog',
+      // 2) validationOnly returns workflows: [] in resident runtime too.
+      const valResult = await runtime.rpc.request('configuration.catalog', {
         validationOnly: true,
         cwd: cleanWs,
-        providers,
         config: baseConfig({ agentId: 'clean-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: cleanHome, extensions: { global: join(root, 'missing-plugins.json') } }),
       }) as { workflows: unknown[] };
       expect(valResult.workflows).toEqual([]);
-      await waitSpareReady(3);
 
-      // 3) Workspace with .env must NOT use spare (prewarmed: false).
-      await inspector.inspect({
-        method: 'catalog',
+      // 3) Workspace with .env and subdirectory of .env workspace both run in resident runtime.
+      await runtime.rpc.request('configuration.catalog', {
         cwd: envWs,
-        providers,
         config: baseConfig({ agentId: 'env-agent', provider: 'fixture', model: 'test', workspace: envWs, agentHome: cleanHome }),
       });
-
-      // 4) Agent home with custom plugin must NOT use spare (prewarmed: false).
-      await inspector.inspect({
-        method: 'catalog',
-        cwd: cleanWs,
-        providers,
-        config: baseConfig({ agentId: 'plugin-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: customPluginHome }),
-      });
-
-      // 5) Subdirectory cwd whose parent workspace contains .env must NOT use spare (prewarmed: false).
-      const nestedCwd = join(envWs, 'nested');
-      await mkdir(nestedCwd, { recursive: true });
-      await inspector.inspect({
-        method: 'catalog',
+      await runtime.rpc.request('configuration.catalog', {
         cwd: nestedCwd,
-        providers,
         config: baseConfig({ agentId: 'nested-env-agent', provider: 'fixture', model: 'test', workspace: envWs, agentHome: cleanHome }),
       });
+      expect(events.filter(e => e.event === 'inspection.start')).toHaveLength(0);
 
-      // 6) Malformed non-array dsh.profile.bundles must fail closed (prewarmed: false).
-      const malformedHome = await mkdtemp(join(tmpdir(), 'nano-994-bad-profile-'));
-      temps.push(malformedHome);
-      await mkdir(join(malformedHome, 'plugins'), { recursive: true });
-      await writeFile(join(malformedHome, 'plugins', 'package.json'), JSON.stringify({
-        name: 'bad-profile',
-        dsh: { profile: { bundles: 'dsh-agent-context' } },
-      }));
-      await inspector.inspect({
-        method: 'catalog',
+      // 4) Unmounted custom plugin and malformed profile fail closed to isolated inspector.
+      await runtime.rpc.request('configuration.catalog', {
         cwd: cleanWs,
-        providers,
+        config: baseConfig({ agentId: 'plugin-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: customPluginHome }),
+      }).catch(() => {});
+      await runtime.rpc.request('configuration.catalog', {
+        cwd: cleanWs,
         config: baseConfig({ agentId: 'bad-profile-agent', provider: 'fixture', model: 'test', workspace: cleanWs, agentHome: malformedHome }),
       }).catch(() => {});
 
       const starts = events.filter(e => e.event === 'inspection.start');
-      expect(starts.map(e => [e.agent_id, e.prewarmed])).toEqual([
-        ['clean-agent', true],
-        ['clean-agent', true],
-        ['env-agent', false],
-        ['plugin-agent', false],
-        ['nested-env-agent', false],
-        ['bad-profile-agent', false],
-      ]);
+      expect(starts.map(e => e.agent_id)).toEqual(['plugin-agent', 'bad-profile-agent']);
     } finally {
+      runtime.process.kill('SIGKILL');
+      await runtime.exited;
       await inspector.close();
     }
   }, 45_000);
@@ -316,8 +290,31 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
       });
       expect(applied).toMatchObject({ effective: true, revision: '2' });
 
-      // 2) Capability-sensitive edit calls inspector; catalog_timeout propagates across stdio RpcError without collapsing.
-      const nextCap = { ...nextLight, revision: '3', features: { ...nextLight.features, task_graph: true } };
+      // 2) Standard capability-sensitive edit runs in resident runtime with zero inspector calls,
+      //    enforcing dependency rules (task_graph without cron_scheduling fails; with cron_scheduling succeeds).
+      const invalidResidentCap = { ...nextLight, revision: '3', features: { ...nextLight.features, task_graph: true } };
+      const invalidPrep = await runtime.rpc.request('configuration.prepare', {
+        operationId: 'op-invalid-cap',
+        fingerprint: 'fp-invalid-cap',
+        config: invalidResidentCap,
+      });
+      expect(invalidPrep).toMatchObject({ ready: false });
+      expect(inspectCalls).toBe(0);
+
+      const nextResidentCap = { ...nextLight, revision: '3', features: { ...nextLight.features, cron_scheduling: true, task_graph: true } };
+      const residentCapPrep = await runtime.rpc.request('configuration.prepare', {
+        operationId: 'op-resident-cap',
+        fingerprint: 'fp-resident-cap',
+        config: nextResidentCap,
+      });
+      expect(residentCapPrep).toMatchObject({ ready: true });
+      expect(inspectCalls).toBe(0);
+      await runtime.rpc.request('configuration.release', { agentId: nextResidentCap.agentId, operationId: 'op-resident-cap' });
+
+      // 3) Unmounted custom extension falls back to inspector; catalog_timeout propagates across stdio RpcError without collapsing.
+      const customManifest = join(dir, 'custom-ext.json');
+      await writeFile(customManifest, JSON.stringify([{ module: './custom.mjs' }]));
+      const nextCap = { ...nextResidentCap, revision: '4', extensions: { workspace: customManifest } };
       nextError = new InspectionError('catalog_timeout', 'Capability inspection deadline exceeded');
       const timeoutPrep = await runtime.rpc.request('configuration.prepare', {
         operationId: 'op-timeout',
@@ -327,7 +324,7 @@ describe('bugfix-994 ConfigurationInspector spare reuse, validationOnly, and sco
       expect(inspectCalls).toBe(1);
       expect(timeoutPrep).toMatchObject({ ready: false, error_code: 'catalog_timeout' });
 
-      // 3) catalog_busy also propagates intact across stdio RpcError.
+      // 4) catalog_busy also propagates intact across stdio RpcError.
       nextError = new InspectionError('catalog_busy', 'Capability inspections are busy');
       const busyPrep = await runtime.rpc.request('configuration.prepare', {
         operationId: 'op-busy',

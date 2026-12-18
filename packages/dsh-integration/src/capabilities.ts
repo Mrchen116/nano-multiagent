@@ -77,6 +77,7 @@ export function allowsComputerUseSkill(config: AgentConfiguration | undefined): 
 export class ToolSelection {
   private readonly agents = new Map<Agent, { config: AgentConfiguration; isWorkWorker: boolean; dispose?: () => void }>();
   private changing = false;
+  private suppressCount = 0;
   private nativeDefaults?: Set<string>;
   constructor(
     private readonly ctx: Context,
@@ -85,11 +86,17 @@ export class ToolSelection {
     private readonly dynamicMcpTools: (config: AgentConfiguration) => string[] = () => [],
   ) {
     ctx.on('tools/change', () => {
-      if (this.changing) return;
+      if (this.changing || this.suppressCount > 0) return;
       this.changing = true;
       try { for (const [agent, state] of this.agents) this.refresh(agent, state); }
       finally { this.changing = false; }
     });
+  }
+  /** Suppress live Agent restriction refreshes while sampling an isolated catalog template scope. */
+  async withToolChangeSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+    this.suppressCount += 1;
+    try { return await fn(); }
+    finally { this.suppressCount -= 1; }
   }
   /** Snapshot the loaded runtime before Nano mounts product or workspace contributions. */
   captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.schemas().map(tool => tool.name)); }
@@ -189,6 +196,14 @@ export const name = 'nano-selected-skills';
 export const inject = ['skills', 'nanoApproval'];
 const providers = new WeakMap<AgentConfiguration, Set<{ native: FileSystemSkillProvider; control: SkillProviderControl; index: number; source: string }>>();
 export function invalidateSkills(config: AgentConfiguration) { for (const provider of providers.get(config) ?? []) provider.control.invalidate(); }
+function isCatalogSkillVisible(config: AgentConfiguration, name: string, source: string): boolean {
+  if (name === 'skill-creator') return false;
+  if (name === 'nano-proactive-care' && (source !== 'builtin' || config.mode !== 'global')) return false;
+  if (name === 'nano-event-source-development' && (source !== 'builtin' || config.mode !== 'global')) return false;
+  if (name === 'nano-computer-use' && source !== 'builtin') return false;
+  return true;
+}
+
 /** Unselected candidates for settings, using the same native discovery and precedence. */
 export async function skillCatalog(config: AgentConfiguration, cwd: string) {
   const found = new Map<string, SkillCandidate>();
@@ -196,11 +211,42 @@ export async function skillCatalog(config: AgentConfiguration, cwd: string) {
     const result = await provider.native.list({ cwd });
     const candidates = (Array.isArray(result) ? result : result.candidates) as SkillCandidate[];
     for (const skill of candidates) {
-      if (skill.name === 'skill-creator') continue;
-      if (skill.name === 'nano-proactive-care' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
-      if (skill.name === 'nano-event-source-development' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
-      if (skill.name === 'nano-computer-use' && provider.source !== 'builtin') continue;
+      if (!isCatalogSkillVisible(config, skill.name, provider.source)) continue;
       if (!found.has(skill.name)) found.set(skill.name, { ...skill, rank: provider.index, source: provider.source });
+    }
+  }
+  return [...found.values()];
+}
+
+const noopSkillControl: SkillProviderControl = { invalidate() {}, signal: new AbortController().signal };
+
+/** Discover Skill candidates directly from disk without creating a temporary Agent or file watcher.
+ *
+ * Args:
+ *   ctx: Resident Cordis host context providing DSH filesystem services.
+ *   config: Target Agent configuration supplying ordered `skillRoots` and mode.
+ *   cwd: Effective workspace directory for relative discovery resolution.
+ * Returns:
+ *   Deduplicated Skill candidates matching `skillCatalog` precedence and builtin filters.
+ */
+export async function discoverSkillCatalog(ctx: Context, config: AgentConfiguration, cwd: string): Promise<SkillCandidate[]> {
+  const found = new Map<string, SkillCandidate>();
+  for (const [index, root] of (config.skillRoots ?? []).entries()) {
+    const native = new FileSystemSkillProvider(ctx, noopSkillControl, {
+      providerName: `nano-resident-files-${index}`,
+      includeDefaultRoots: false,
+      customSkillDirs: [root.path],
+      watch: false,
+    });
+    try {
+      const result = await native.list({ cwd });
+      const candidates = (Array.isArray(result) ? result : result.candidates) as SkillCandidate[];
+      for (const skill of candidates) {
+        if (!isCatalogSkillVisible(config, skill.name, root.source)) continue;
+        if (!found.has(skill.name)) found.set(skill.name, { ...skill, rank: index, source: root.source });
+      }
+    } finally {
+      await native.dispose();
     }
   }
   return [...found.values()];

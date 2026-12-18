@@ -2,18 +2,51 @@
 import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import type {NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
-import {ConfigurationInspector, InspectionError} from '@nano/dsh-integration/client';
+import {ConfigurationInspector, InspectionError, RpcError} from '@nano/dsh-integration/client';
+import type {AgentConfiguration} from '@nano/product-contracts';
 import {CliCatalogInspector} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities, projectModelCatalog} from './capabilities.js';
 import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
 import type {installedPackageManager} from './release.js';
 
+type CatalogPayload = Parameters<typeof projectCapabilities>[0];
+
+export interface ResidentCatalogParams {
+  agentId?: string;
+  config: AgentConfiguration;
+  cwd: string;
+  freshDefaultWorkspace?: true;
+  residentOnly: true;
+}
+
 interface Options {
   configuration:NodeConfiguration;
   inspector:ConfigurationInspector;
   packageManager:ReturnType<typeof installedPackageManager>;
   workerCatalogSnapshot?:()=>Promise<WorkerRuntimeCatalogItem[]>;
+  residentCatalog?:(params: ResidentCatalogParams)=>Promise<CatalogPayload | undefined>;
+}
+
+function diagnosticCode(error: unknown): string | undefined {
+  if (error instanceof InspectionError) return error.code;
+  if (error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data) {
+    const value = (error.data as { diagnostic_code?: unknown }).diagnostic_code;
+    return typeof value === 'string' ? value : undefined;
+  }
+  return undefined;
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new InspectionError('catalog_cancelled', 'Capability request cancelled'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new InspectionError('catalog_cancelled', 'Capability request cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
 }
 type Preview = NodeParams<'node.prompt.preview.request'> & {agent_id?:string};
 type Target = {agent_id?:string;workspace_root?:string|null;agent_id_hint?:string|null};
@@ -88,14 +121,40 @@ export class CapabilityRequests {
           };
         } else {
           const revisionBefore = this.options.configuration.modelRevision;
-          catalog = await this.options.inspector.inspect({method:'catalog',nodeCatalog,config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
-            packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
-            ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
+          const freshWorkspace = nodeDefaults && allocated ? { freshDefaultWorkspace: true as const } : {};
+          let resolved: CatalogPayload | undefined;
+          if (this.options.residentCatalog) {
+            try {
+              resolved = await raceWithSignal(
+                this.options.residentCatalog({
+                  ...(agent ? { agentId: input.agent_id } : {}),
+                  config: candidate,
+                  cwd: workspace,
+                  ...freshWorkspace,
+                  residentOnly: true,
+                }),
+                signal,
+              );
+            } catch (error) {
+              if (signal.aborted) throw signal.reason;
+              const code = diagnosticCode(error);
+              if (code && ['catalog_cancelled', 'catalog_timeout', 'catalog_busy', 'catalog_cleanup_failed'].includes(code)) {
+                throw error instanceof InspectionError ? error : new InspectionError(code as 'catalog_timeout' | 'catalog_busy' | 'catalog_cancelled' | 'catalog_cleanup_failed', error instanceof Error ? error.message : String(error));
+              }
+              // Fall back to on-demand isolated inspection on resident_catalog_ineligible or partition disconnect.
+              resolved = undefined;
+            }
+          }
+          if (resolved) {
+            catalog = resolved;
+          } else {
+            catalog = await this.options.inspector.inspect({method:'catalog',nodeCatalog,config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
+              packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
+              ...freshWorkspace},signal) as typeof catalog;
+          }
           if (catalog.model_reasoning && this.options.configuration.modelRevision === revisionBefore) {
             this.modelReasoningCache = { revision: revisionBefore, map: { ...catalog.model_reasoning } };
           }
-          // An existing preview directory needs its own native cwd. Do not race a new spare against that cold read.
-          if (nodeDefaults) this.options.inspector.prewarm();
         }
       }
       const workerRuntimesCatalog = await workerCatalogPromise;

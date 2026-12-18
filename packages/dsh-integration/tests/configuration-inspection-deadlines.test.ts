@@ -49,12 +49,13 @@ it.each(['settings','configuration.prepare'] as const)('reserves the full native
     cleanups.push(async()=>{runtime.process.kill('SIGKILL');await runtime.exited;});
     expect(await runtime.rpc.request('runtime.health',{})).toEqual({healthy:true});
     await runtime.rpc.request('initialize',{protocol:1,agents:[],bindings:[],providers:{}});
-    await expect(runtime.rpc.request('configuration.prepare',{operationId:'test',fingerprint:'fixture',config:{...input.config,workspace:home}}))
+    // Use a relative absent manifest so configuration.prepare exercises the isolated inspector fallback without triggering an owner plugin.
+    await expect(runtime.rpc.request('configuration.prepare',{operationId:'test',fingerprint:'fixture',config:{...input.config,workspace:home,extensions:{workspace:'./absent-manifest.json'}}}))
       .resolves.toMatchObject({ready:true});
   }
   expect(events.some(e=>e.event==='inspection.owner_plugin')).toBe(false);
   expect(elapsed['inspection.done']!-elapsed['inspection.ready']!).toBeGreaterThan(1600);
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
 },25_000);
 
 it.each(['workspace manifest','global manifest','Cordis profile'])('enforces the short deadline before a blocking owner plugin in %s',async source=>{
